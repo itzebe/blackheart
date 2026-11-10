@@ -4,8 +4,10 @@ Subcommands:
     tools verify                      -> verify the toolchain and write the registry
     objectives --profile FILE         -> generate attacker objectives from a profile
     chains --profile FILE             -> generate attack chains
-    fuzz --target {vulnerable,safe}   -> run the stateful invariant engine
+    targets                           -> list executable invariant-engine targets
+    fuzz --target NAME                -> run the stateful invariant engine
     reproduce --target ... --seed N   -> reproduce a specific failing sequence
+    differential                      -> run every vulnerable/guarded pair and assert the contrast
     campaign --profile FILE --authz F -> run the authorization-gated attack loop
     verify --finding FILE --ctx FILE  -> run independent verification on a finding
 
@@ -48,15 +50,15 @@ def _load_authz(path: str) -> AuthorizationRecord:
 
 
 def _make_target(name: str):
-    from .invariants.reference_targets import SafeVault, VulnerableVault
-    from .invariants.wrapper_targets import GuardedWrapper, WrapperTarget
+    from .invariants.registry import make_target
 
-    return {
-        "vulnerable": VulnerableVault,
-        "safe": SafeVault,
-        "wrapper": WrapperTarget,
-        "wrapper-guarded": GuardedWrapper,
-    }[name]()
+    return make_target(name)
+
+
+def _target_choices() -> list[str]:
+    from .invariants.registry import available_targets
+
+    return available_targets()
 
 
 # --------------------------------------------------------------------------- #
@@ -166,6 +168,59 @@ def cmd_campaign(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_targets(args: argparse.Namespace) -> int:
+    from .invariants import TARGET_SPECS
+
+    payload = [
+        {"name": s.name, "kind": s.kind, "guarded": s.guarded, "class": s.cls.__name__}
+        for s in TARGET_SPECS
+    ]
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    for s in payload:
+        role = "guarded" if s["guarded"] else "vulnerable"
+        print(f"  {s['name']:24} kind={s['kind']:8} {role:10} {s['class']}")
+    print(f"\n{len(payload)} executable targets")
+    return 0
+
+
+def cmd_differential(args: argparse.Namespace) -> int:
+    """Run each vulnerable/guarded pair and assert the expected contrast.
+
+    For every pair the vulnerable model MUST yield at least one
+    attacker-reachable violation and the guarded model MUST yield none. A pair
+    that does not behave this way is a regression in the engine or a target.
+    """
+    from .invariants import DIFFERENTIAL_PAIRS, FuzzConfig, StatefulFuzzer
+    from .invariants.registry import make_target
+
+    cfg = FuzzConfig(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
+    results = []
+    ok = True
+    for vuln, guard, hypothesis in DIFFERENTIAL_PAIRS:
+        vr = StatefulFuzzer(make_target(vuln), cfg).run()
+        gr = StatefulFuzzer(make_target(guard), cfg).run()
+        v_reach = [f for f in vr.failures if f.reachable_by_attacker]
+        passed = bool(v_reach) and len(gr.failures) == 0
+        ok = ok and passed
+        results.append({
+            "pair": f"{vuln} / {guard}",
+            "hypothesis": hypothesis,
+            "vulnerable_failures": len(vr.failures),
+            "vulnerable_attacker_reachable": len(v_reach),
+            "guarded_failures": len(gr.failures),
+            "invariants_broken": sorted({f.inv_id for f in v_reach}),
+            "passed": passed,
+        })
+        mark = "PASS" if passed else "FAIL"
+        print(f"[{mark}] {vuln:22} vs {guard:22} "
+              f"vuln_fail={len(vr.failures):2} guarded_fail={len(gr.failures):2}")
+    if args.out:
+        Path(args.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(f"\n{sum(r['passed'] for r in results)}/{len(results)} differential pairs behaved as expected")
+    return 0 if ok else 1
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     finding = Finding.from_dict(json.loads(Path(args.finding).read_text(encoding="utf-8")))
     ctx_data = json.loads(Path(args.ctx).read_text(encoding="utf-8"))
@@ -174,6 +229,73 @@ def cmd_verify(args: argparse.Namespace) -> int:
     )
     result = IndependentVerifier().verify(finding, ctx)
     print(json.dumps(result.to_dict(), indent=2))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Portability and health check: python, package, agents/skills, forge, registry."""
+    import shutil
+    import sys
+
+    from .invariants import TARGET_SPECS
+
+    root = Path(__file__).resolve().parent.parent
+    checks: list[tuple[str, bool, str]] = []
+
+    py_ok = sys.version_info >= (3, 11)
+    checks.append(("python>=3.11", py_ok, sys.version.split()[0]))
+
+    agents = sorted(p.stem for p in (root / "agents").glob("*.md")) if (root / "agents").is_dir() else []
+    skills = sorted(p.parent.name for p in (root / "skills").glob("*/SKILL.md")) if (root / "skills").is_dir() else []
+    checks.append(("agents>=12", len(agents) >= 12, f"{len(agents)} agents"))
+    checks.append(("skills>=5", len(skills) >= 5, f"{len(skills)} skills"))
+
+    checks.append(("targets>=10", len(TARGET_SPECS) >= 10, f"{len(TARGET_SPECS)} executable targets"))
+
+    forge = shutil.which("forge")
+    checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
+
+    reg_path = Path(args.registry)
+    if reg_path.exists():
+        try:
+            data = json.loads(reg_path.read_text(encoding="utf-8"))
+            tools = data.get("tools", [])
+            functional = [t for t in tools if t.get("status") == "functional"]
+            checks.append(("toolchain functional>0", len(functional) > 0,
+                           f"{len(functional)}/{len(tools)} functional"))
+        except Exception as exc:  # pragma: no cover - defensive
+            checks.append(("toolchain registry readable", False, str(exc)))
+    else:
+        checks.append(("toolchain registry present", False, f"{reg_path} (run: tools verify)"))
+
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps([{"check": c, "ok": ok, "detail": d} for c, ok, d in checks], indent=2),
+            encoding="utf-8",
+        )
+    for name, ok, detail in checks:
+        print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
+    hard = [c for c, ok, _ in checks if not ok and c not in {"forge on PATH", "toolchain registry present"}]
+    print(f"\n{'healthy' if not hard else 'issues: ' + ', '.join(hard)}")
+    return 0 if not hard else 1
+
+
+def cmd_demonstrate(args: argparse.Namespace) -> int:
+    from .demonstrations import run_class_demonstration
+
+    summary = run_class_demonstration(
+        args.workdir, pair=args.pair, runs=args.runs, steps_per_run=args.steps, seed=args.seed
+    )
+    print(f"pair={summary['pair']} status={summary['status']}")
+    print(f"  vulnerable_failures={summary['vulnerable_failures']} "
+          f"guarded_failures={summary['guarded_failures']}")
+    if summary.get("finding"):
+        f = summary["finding"]
+        print(f"  finding={f['finding_id']} classification={f['classification']} "
+              f"submission_ready={summary['submission_ready']}")
+        print(f"  report={summary['report_path']}")
+    else:
+        print("  no attacker-reachable counterexample on this model")
     return 0
 
 
@@ -229,7 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_chains)
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
-    f.add_argument("--target", choices=["vulnerable", "safe", "wrapper", "wrapper-guarded"], default="vulnerable")
+    f.add_argument("--target", choices=_target_choices(), default="vulnerable")
     f.add_argument("--runs", type=int, default=200)
     f.add_argument("--steps", type=int, default=12)
     f.add_argument("--seed", type=int, default=0)
@@ -237,12 +359,26 @@ def build_parser() -> argparse.ArgumentParser:
     f.set_defaults(func=cmd_fuzz)
 
     r = sub.add_parser("reproduce", help="reproduce a failing sequence")
-    r.add_argument("--target", choices=["vulnerable", "safe", "wrapper", "wrapper-guarded"], default="vulnerable")
+    r.add_argument("--target", choices=_target_choices(), default="vulnerable")
     r.add_argument("--invariant", required=True)
     r.add_argument("--runs", type=int, default=200)
     r.add_argument("--steps", type=int, default=12)
     r.add_argument("--seed", type=int, default=0)
     r.set_defaults(func=cmd_reproduce)
+
+    tg = sub.add_parser("targets", help="list executable invariant-engine targets")
+    tg.add_argument("--out")
+    tg.set_defaults(func=cmd_targets)
+
+    df = sub.add_parser(
+        "differential",
+        help="run every vulnerable/guarded target pair and assert the expected contrast",
+    )
+    df.add_argument("--runs", type=int, default=400)
+    df.add_argument("--steps", type=int, default=10)
+    df.add_argument("--seed", type=int, default=0)
+    df.add_argument("--out")
+    df.set_defaults(func=cmd_differential)
 
     cm = sub.add_parser("campaign", help="run the authorization-gated attack loop")
     cm.add_argument("--engagement", required=True)
@@ -269,6 +405,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     ag = sub.add_parser("agents", help="list specialist agents and skills")
     ag.set_defaults(func=cmd_agents)
+
+    dr = sub.add_parser("doctor", help="portability and health check")
+    dr.add_argument("--registry", default=str(Path.home() / ".blackheart/tools/registry.json"))
+    dr.add_argument("--out")
+    dr.set_defaults(func=cmd_doctor)
+
+    dm = sub.add_parser("demonstrate", help="drive one vulnerable/guarded pair through the full pipeline")
+    dm.add_argument("--pair", default="lending-oracle/lending-oracle-guarded",
+                    help="vulnerable/guarded target pair (see: blackheart targets)")
+    dm.add_argument("--runs", type=int, default=400)
+    dm.add_argument("--steps", type=int, default=10)
+    dm.add_argument("--seed", type=int, default=0)
+    dm.add_argument("--workdir", default="research/private/demonstration")
+    dm.set_defaults(func=cmd_demonstrate)
 
     return p
 
