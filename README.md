@@ -21,6 +21,8 @@ verified-authorization check.
 | Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
 | Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
+| Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
+| Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
@@ -77,6 +79,13 @@ python3 -m blackheart engagement --workdir research/private/reference-engagement
 # 7. Gate a real engagement on authorization (blocks if not AUTHORIZED)
 python3 -m blackheart campaign --profile p.json --authz auth.json \
     --engagement eng --asset asset-a --workdir research/private/eng
+
+# 8. Drive any attack class end to end (fuzz -> finding -> verify -> report)
+python3 -m blackheart targets                       # list executable targets
+python3 -m blackheart differential                  # assert every vuln/guarded pair
+python3 -m blackheart demonstrate --pair permit-replay/permit-guarded \
+    --workdir research/private/demo-permit
+python3 -m blackheart doctor                        # portability + health check
 ```
 
 ## The authorization gate (read this first)
@@ -113,7 +122,7 @@ it. A failed test alone is **not** a vulnerability.
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 60 tests: authz, invariants, verify, evidence, wrapper, acceptance
+python3 -m pytest tests/            # 73 tests: authz, invariants, attack targets, verify, evidence, wrapper, cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 ```
 

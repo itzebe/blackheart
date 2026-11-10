@@ -22,6 +22,9 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | `blackheart/invariants/engine.py` | Generic stateful fuzzer: random op sequences, invariant checks, seed-preserving minimisation, attacker-reachability triage. |
 | `blackheart/invariants/reference_targets.py` | Vulnerable + safe ERC4626 vault models used to validate the engine (non-vacuity). |
 | `blackheart/invariants/wrapper_targets.py` | Aave aToken / wrapper-share accounting models (the priority research question). |
+| `blackheart/invariants/attack_targets.py` | Executable vulnerable/guarded models for the oracle-manipulation, permit-replay, and proxy-initializer classes (each with its guarded control). |
+| `blackheart/invariants/registry.py` | Name -> target class map and the vulnerable/guarded differential pairs. |
+| `blackheart/demonstrations.py` | Drive any registered pair through the full pipeline (fuzz -> finding -> verify -> report). |
 | `blackheart/verify/` | The independent verifier: seven quality gates + adversarial challenges. |
 | `blackheart/evidence/` | Content-addressed, immutable, tamper-evident evidence store. |
 | `blackheart/ledger/` | Append-only engagement ledger + hypothesis database (never re-runs disproven hypotheses). |
