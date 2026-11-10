@@ -107,6 +107,12 @@ Two facts are worth recording honestly rather than optimistically:
   rail (bank transfer / PayPal) is confirmed for that individual. Do not upgrade
   "not documented as excluded" to "confirmed possible".
 
+`payout_feasible=True` is **evidence-backed**: the gate refuses it unless the
+program record also carries at least one dated evidence item (`evidence=[...]`).
+No bounty brief publishes a supported-countries list, so this fact can only ever
+be established by a dated operator/support record — asserting it without one
+fails the gate closed (see `EVIDENCE_BACKED_FACTS` in `blackheart/eligibility.py`).
+
 ## Gotchas
 
 - **Ownership is not permission.** A company owning an in-scope asset does not
