@@ -72,6 +72,36 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
              ["solc", "--version"], "solc", pinned="0.8.23"),
 ]
 
+# Live-protocol toolchain: web application, API, reconnaissance, and
+# secrets/dependency scanning. These are used against *authorized* live assets
+# only; every one is free and open-source and needs no API key. Commands are
+# written so they work once PATH is set by install.sh.
+LIVE_TOOLCHAIN: list[ToolSpec] = [
+    ToolSpec("ffuf", "web", ["ffuf", "-V"], ["ffuf", "-V"], "ffuf version",
+             pinned="2.1.0", notes="content discovery / fuzzing"),
+    ToolSpec("gobuster", "web", ["gobuster", "version"], ["gobuster", "version"], "3.",
+             pinned="3.6.0", notes="directory/DNS/vhost brute forcing"),
+    ToolSpec("dalfox", "web", ["dalfox", "version"], ["dalfox", "version"], "Dalfox",
+             pinned="2.9.2", notes="XSS scanning (reflected/stored/DOM)"),
+    ToolSpec("sqlmap", "web", ["sqlmap", "--version"], ["sqlmap", "--version"], "1.",
+             pinned="1.10", notes="SQL injection detection/exploitation"),
+    ToolSpec("wafw00f", "web", ["wafw00f", "--version"], ["wafw00f", "--version"], "WAFW00F",
+             pinned="2.4.2", notes="WAF fingerprinting"),
+    ToolSpec("arjun", "api",
+             ["python3", "-m", "pip", "show", "arjun"], ["arjun", "-h"], "usage",
+             pinned="2.2.7", notes="HTTP parameter discovery (API surface)"),
+    ToolSpec("dnsx", "recon", ["dnsx", "-version"], ["dnsx", "-version"], "Current Version",
+             pinned="1.2.1", notes="DNS resolution / subdomain enumeration"),
+    ToolSpec("gau", "recon", ["gau", "--version"], ["gau", "--version"], "gau version",
+             pinned="2.2.3", notes="historical URLs (Wayback/CommonCrawl)"),
+    ToolSpec("naabu", "infra", ["naabu", "-version"], ["naabu", "-version"], "Current Version",
+             pinned="2.3.1", notes="port scanning (needs libpcap)"),
+    ToolSpec("gitleaks", "secrets", ["gitleaks", "version"], ["gitleaks", "version"], "8.",
+             pinned="8.21.2", notes="secret scanning (source, history, artifacts)"),
+    ToolSpec("trivy", "infra", ["trivy", "--version"], ["trivy", "--version"], "Version:",
+             pinned="0.76.2", notes="dependency/config/container vulnerability scanning"),
+]
+
 # Tools that require isolation (their own venv) and are invoked by absolute path.
 ISOLATED_TOOLS: list[ToolSpec] = [
     ToolSpec("myth", "solidity",
@@ -136,8 +166,18 @@ class ToolRegistry:
             rec.notes = (rec.notes + f" | functional test failed: rc={fcode} out={fout[:120]}").strip(" |")
         return rec
 
+    @staticmethod
+    def specs(extra: list[ToolSpec] | None = None) -> list[ToolSpec]:
+        """Every tool this registry knows how to verify, in report order."""
+        return (
+            list(DEFAULT_TOOLCHAIN)
+            + list(LIVE_TOOLCHAIN)
+            + list(ISOLATED_TOOLS)
+            + list(extra or [])
+        )
+
     def verify_all(self, extra: list[ToolSpec] | None = None) -> list[ToolRecord]:
-        specs = list(DEFAULT_TOOLCHAIN) + list(ISOLATED_TOOLS) + list(extra or [])
+        specs = self.specs(extra)
         venv = os.environ.get("BLACKHEART_MYTHRIL_VENV", str(Path.home() / ".blackheart/venvs/mythril"))
         records: list[ToolRecord] = []
         for spec in specs:
