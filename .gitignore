@@ -1,0 +1,21 @@
+# Private research evidence — NEVER commit target data or program-confidential material.
+research/private/*
+!research/private/.gitkeep
+
+# Local install artifacts (created by install.sh --project) and agent working memory.
+.openhands/
+.agents/
+
+# Local tool state, logs, build artefacts
+*.log
+out/
+cache/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
