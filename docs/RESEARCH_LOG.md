@@ -100,6 +100,21 @@ Real results (`forge test`, real fork block ~26,386,2xx):
 | H7 | Wrapper shares rebase as Aave yield accrues | **FALSE_POSITIVE** — share count constant; same shares redeem ~1.4% more after a year (intended) |
 | H8 | Permissionless `skim()` is attacker profit | **FALSE_POSITIVE** — minted shares are worth `floor(assets/rate) <= assets`; 5 WETH in → 4.9999 WETH of shares |
 | H9 | `burnShares_CV` after external liquidation under-backs others | **FALSE_POSITIVE** — a victim's shares stay fully backed after the CV burns seized-collateral shares |
+| H10 | An Aave index change *between* operations is arbitrageable | **FALSE_POSITIVE** — a pre-yield depositor keeps principal + real yield; a post-yield depositor extracts exactly its deposit; total out ≤ the wrapper's aToken backing |
+
+## Engagement authorization (2026-11-10)
+
+The official Twyne Immunefi program page was retrieved and hashed; the record is
+in the authorization registry (`research/private/authz/`, git-ignored) and the
+gate was exercised end-to-end:
+
+- Program **active**; rewards **up to $50,000**; **KYC not required**; **Safe
+  Harbor** applies; **PoC required**.
+- In scope: `0xTwyne/aave-v3-aToken-wrapper` and `0xTwyne/twyne-contracts-v1`.
+- Gate result: the wrapper asset classifies **AUTHORIZED** (active local-fork
+  testing permitted); `twyne-contracts-v1` classifies **PASSIVE_ONLY**; any other
+  asset is **UNKNOWN** and blocked. No active test runs without an AUTHORIZED
+  asset and every program check passing.
 
 Stateful invariants (honest handler: deposit/withdraw/donate/CV-rebalance/
 skim/external-liquidation-burn, 7 ops, 1920 calls, 0 reverts): five properties
@@ -154,9 +169,10 @@ is **not confirmed**.
   wrapper 52 with one test bug, 400 randomized invariant runs, no confirmed
   vulnerability) are treated as **user-supplied and unverified here**, not
   independently reproduced.
-- **Portability not fully verified.** The engine and its tests were verified in
-  *this* sandbox only; a full `./install.sh` on a second, independent sandbox has
-  not been run. See `docs/PORTABILITY.md`.
+- **Portability verified in an independent container (2026-11-10).** The engine
+  self-test (`87 passed, 3 skipped, 0 failed`), `blackheart doctor` (healthy), and
+  `./install.sh --core` (forge 1.9.0) all succeed in a fresh `python:3.13-slim`
+  container. See `docs/PORTABILITY.md`.
 
 ## Next highest-value attack hypotheses
 
