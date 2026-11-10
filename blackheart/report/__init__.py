@@ -153,3 +153,19 @@ def is_submission_ready(finding: Finding) -> bool:
         and finding.gates_pass()
         and bool(finding.scope_reference)
     )
+
+
+def is_submission_ready_with_novelty(finding: Finding, gate) -> tuple[bool, str]:
+    """The full pre-submission gate, including the mandatory novelty review.
+
+    Composes the technical gate (:func:`is_submission_ready`) with the novelty
+    gate. A technically confirmed finding with no documented novelty review, or
+    one classified as a duplicate / already-fixed / insufficient-evidence, is
+    **not** submission-ready. Returns (allowed, reason).
+    """
+    if not is_submission_ready(finding):
+        return False, (
+            "technically not submission-ready: requires CONFIRMED classification, "
+            "all gates passing, and a scope reference"
+        )
+    return gate.allows_submission(finding.finding_id)
