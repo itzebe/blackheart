@@ -1,0 +1,155 @@
+"""Submission-ready report generation (mission section 9).
+
+Reports are written to a *private* engagement directory (never into tracked
+paths). A report is only emitted as "confirmed" when the finding's classification
+is CONFIRMED and all seven gates passed -- otherwise the header states the real
+classification so no hypothesis is ever presented as a vulnerability.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from ..models import Classification, Finding, Severity
+
+
+_TEMPLATE = """# {title}
+
+- **Finding ID:** {finding_id}
+- **Classification:** {classification}
+- **Severity:** {severity}
+- **Target asset:** {target}
+- **Component:** {component}
+- **Official scope reference:** {scope_reference}
+- **Category:** {category}
+- **Created:** {created_at}
+
+> This report was produced by BLACKHEART. A finding is only "CONFIRMED" when all
+> seven quality gates passed and an independent verifier reproduced it. Anything
+> else is labelled honestly above.
+
+## Summary
+
+{summary}
+
+## Attacker prerequisites
+
+{prerequisites}
+
+## Root cause
+
+{root_cause}
+
+## Reproduction steps
+
+{reproduction_steps}
+
+## Minimal PoC
+
+```
+{poc}
+```
+
+## Expected behaviour
+
+{expected}
+
+## Actual behaviour
+
+{actual}
+
+## Demonstrated impact
+
+{impact}
+
+## Commands and outputs
+
+{commands}
+
+## Evidence
+
+{evidence}
+
+## Quality gates
+
+{gates}
+
+## Independent verification
+
+{verification}
+
+## Remediation recommendation
+
+{remediation}
+
+## Known limitations
+
+{limitations}
+"""
+
+
+def _bullets(items: list[str], empty: str = "_None recorded._") -> str:
+    if not items:
+        return empty
+    return "\n".join(f"- {i}" for i in items)
+
+
+def _gates_table(finding: Finding) -> str:
+    if not finding.gates:
+        return "_No gates evaluated._"
+    lines = ["| # | Gate | Status | Detail |", "|---|------|--------|--------|"]
+    for g in finding.gates:
+        lines.append(f"| {g.gate} | {g.name} | {g.status.value} | {g.detail} |")
+    return "\n".join(lines)
+
+
+def render_report(finding: Finding, remediation: str = "") -> str:
+    summary = (
+        f"{finding.title}. "
+        + (finding.impact if finding.impact else "Impact not yet established.")
+    )
+    return _TEMPLATE.format(
+        title=finding.title,
+        finding_id=finding.finding_id,
+        classification=finding.classification.value,
+        severity=finding.severity,
+        target=finding.target,
+        component=finding.component or "_unspecified_",
+        scope_reference=finding.scope_reference or "_not recorded_",
+        category=finding.category or "_unspecified_",
+        created_at=finding.created_at,
+        summary=summary,
+        prerequisites=_bullets(finding.prerequisites),
+        root_cause=finding.root_cause or "_not established._",
+        reproduction_steps=_bullets(finding.reproduction_steps),
+        poc=finding.poc_path or "<no PoC path recorded>",
+        expected=finding.expected_behavior or "_not recorded._",
+        actual=finding.actual_behavior or "_not recorded._",
+        impact=finding.impact or "_not demonstrated._",
+        commands=_bullets([f"`{c}`" for c in finding.commands]),
+        evidence=_bullets(finding.evidence_ids),
+        gates=_gates_table(finding),
+        verification=finding.verification_notes or "_verification not run._",
+        remediation=remediation or "_To be completed before submission._",
+        limitations=_bullets(finding.limitations),
+    )
+
+
+def write_report(finding: Finding, out_dir: str | os.PathLike, remediation: str = "") -> Path:
+    """Write a report into a private directory and return its path."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in finding.title.lower())[:60]
+    path = out / f"{finding.finding_id}-{safe}.md"
+    path.write_text(render_report(finding, remediation), encoding="utf-8")
+    return path
+
+
+def is_submission_ready(finding: Finding) -> bool:
+    """A report may be submitted only for a fully confirmed, in-scope finding."""
+    return (
+        finding.classification == Classification.CONFIRMED
+        and finding.gates_pass()
+        and bool(finding.scope_reference)
+    )

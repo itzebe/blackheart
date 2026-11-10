@@ -1,6 +1,126 @@
-# blackheart
+# BLACKHEART
 
-Portable OpenHands security-research toolkit (skills + specialist agents + verified toolchain).
+**An attacker-driven security-research and exploit-verification engine.**
 
-The toolkit is being introduced in the first pull request against this branch.
-See the PR for the full implementation, verification evidence, and usage.
+BLACKHEART does not merely inspect code, run scanners, or summarise possible
+weaknesses. It generates attacker objectives, builds multi-operation attack
+chains, writes and executes adversarial Foundry / stateful-invariant tests,
+minimises counterexamples, has an independent agent try to *disprove* every
+finding, and prepares submission-ready bounty reports — all gated behind a
+verified-authorization check.
+
+> Core principle: **Don't just identify what might be vulnerable. Attempt to
+> prove how an attacker could break it.**
+
+---
+
+## What is actually implemented (and verified)
+
+| Capability | Where | Verified by |
+|---|---|---|
+| Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
+| Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
+| Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
+| Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
+| Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
+| Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
+| Content-addressed evidence store | `blackheart/evidence/` | `tests/test_evidence_report.py` |
+| Engagement ledger + hypothesis DB | `blackheart/ledger/` | `tests/test_evidence_report.py` |
+| Submission-ready report writer | `blackheart/report/` | `tests/test_evidence_report.py` |
+| Verified, portable toolchain registry | `blackheart/tools/`, `install.sh` | `blackheart tools verify` |
+| 12 specialist agents + 6 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+
+A **reference engagement** exercises the whole pipeline end to end
+(`blackheart engagement`) and produces a CONFIRMED finding against a local,
+deliberately-vulnerable reference target, with all seven gates passing and the
+Foundry fuzzer independently reproducing it. See
+`research/private/reference-engagement/` (gitignored private evidence).
+
+---
+
+## Install
+
+Free and open-source only. No paid tool, subscription, or API key is required.
+
+```bash
+./install.sh --core     # python package + Foundry (fast path)
+./install.sh            # full toolchain (echidna, medusa, halmos, semgrep, ...)
+./install.sh --verify   # re-verify an existing toolchain only
+```
+
+The installer is idempotent and non-fatal per tool: anything it cannot install is
+reported `MISSING`/`UNSUPPORTED`, never silently substituted. See
+[docs/TOOLCHAIN.md](docs/TOOLCHAIN.md).
+
+## Quick start
+
+```bash
+# 1. List what this build can do
+python3 -m blackheart agents
+
+# 2. Verify the toolchain actually runs (not just "binary exists")
+python3 -m blackheart tools verify --out /tmp/blackheart-tools.json
+
+# 3. Generate attacker objectives for a target profile
+python3 -m blackheart objectives --profile examples/profile.example.json
+
+# 4. Build attack chains
+python3 -m blackheart chains --profile examples/profile.example.json
+
+# 5. Search for invariant breaks (stateful fuzzing) and minimise counterexamples
+python3 -m blackheart fuzz --target wrapper --runs 500
+python3 -m blackheart reproduce --target wrapper --invariant no-material-victim-loss --runs 200
+
+# 6. Run the full reference engagement (objectives -> chains -> fuzz -> forge -> verify -> report)
+python3 -m blackheart engagement --workdir research/private/reference-engagement
+
+# 7. Gate a real engagement on authorization (blocks if not AUTHORIZED)
+python3 -m blackheart campaign --profile p.json --authz auth.json \
+    --engagement eng --asset asset-a --workdir research/private/eng
+```
+
+## The authorization gate (read this first)
+
+Active testing against any real target is **blocked by default**. An asset may
+only enter active exploitation when it is explicitly classified `AUTHORIZED`
+*and* every program-level check passes (`program_active`, `safe_harbor`,
+`zero_cost`, researcher eligibility, payout feasibility) *and* dated evidence and
+an official scope URL are recorded. Ownership of one asset is never permission to
+attack another. See [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md).
+
+```bash
+python3 -m pytest tests/test_authz.py    # 15 gate regression tests
+```
+
+## Finding quality gates
+
+Every candidate finding is challenged against seven gates (reachability,
+control, defense-bypass, reproduction, impact, independent verification, scope)
+and classified `CONFIRMED`, `NEEDS_MORE_EVIDENCE`, `INFORMATIONAL`,
+`FALSE_POSITIVE`, `OUT_OF_SCOPE`, `DUPLICATE_OR_KNOWN`, or `BLOCKED`. A finding is
+only `CONFIRMED` when all seven gates `PASS` and an independent agent reproduced
+it. A failed test alone is **not** a vulnerability.
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
+- [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
+- [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
+- [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
+- [docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md) — what was actually tested, honestly
+- [harnesses/erc4626/README.md](harnesses/erc4626/README.md) — the Foundry harness
+
+## Tests
+
+```bash
+python3 -m pytest tests/            # 60 tests: authz, invariants, verify, evidence, wrapper, acceptance
+cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
+```
+
+## Safety
+
+BLACKHEART never spends money, never runs destructive production testing, never
+broadcasts exploit transactions to a live network, and never submits a report or
+discloses a finding without explicit user approval. Private engagement evidence
+lives under `research/private/` and is gitignored — never commit target data,
+secrets, or bounty-confidential material.
