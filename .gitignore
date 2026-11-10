@@ -26,3 +26,11 @@ venv/
 harnesses/*/lib/
 harnesses/*/out/
 harnesses/*/cache/
+
+# Aave aToken wrapper harness: the target source is BUSL-1.1 (target-confidential)
+# and the dependencies are large third-party trees. Both are re-fetched at pinned
+# revisions by harnesses/aave-wrapper/fetch-deps.sh, never committed.
+harnesses/aave-wrapper/src/
+harnesses/aave-wrapper/lib/
+harnesses/aave-wrapper/out/
+harnesses/aave-wrapper/cache/
