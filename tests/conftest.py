@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,3 +17,39 @@ if str(ROOT) not in sys.path:
 @pytest.fixture
 def repo_root() -> Path:
     return ROOT
+
+
+def _ensure_forge_std(harness: Path) -> bool:
+    """Best-effort bootstrap of a harness's forge-std dependency.
+
+    The harness lib/ trees are git-ignored (see .gitignore), so a fresh checkout
+    does not have them. Attempt a one-time fetch; return True if forge-std is
+    present afterwards. Never raises: a failure here means the caller should skip.
+    """
+    if (harness / "lib" / "forge-std").is_dir():
+        return True
+    if shutil.which("forge") is None:
+        return False
+    try:
+        subprocess.run(
+            ["git", "init", "-q"], cwd=harness, capture_output=True, timeout=60
+        )
+        subprocess.run(
+            ["forge", "install", "foundry-rs/forge-std"],
+            cwd=harness, capture_output=True, timeout=300,
+        )
+        for junk in (".git", ".gitmodules", "foundry.lock"):
+            p = harness / junk
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink()
+    except Exception:  # noqa: BLE001 - bootstrap is best-effort by design
+        return False
+    return (harness / "lib" / "forge-std").is_dir()
+
+
+@pytest.fixture(scope="session")
+def erc4626_harness_ready() -> bool:
+    """True when the erc4626 Foundry harness can run (forge + forge-std present)."""
+    return _ensure_forge_std(ROOT / "harnesses" / "erc4626")

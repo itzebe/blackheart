@@ -93,3 +93,57 @@ wrapper source (see blockers).
 4. **Cross-protocol trust.** Wrapper -> lending market -> liquidation paths that
    read the wrapper's reported collateral; attack the divergence between reported
    collateral and redeemable assets.
+
+---
+
+## Twyne Aave aToken wrapper — real-source verification
+
+This section answers hypothesis #1 above ("Twyne wrapper vs real source") by
+running the harness against the **actual** wrapper source instead of a model.
+
+**Target.** `0xTwyne/aave-v3-aToken-wrapper` at tag `1.0.1` (commit `797be33`),
+files `src/AaveV3ATokenWrapper.sol` and `src/CustomERC4626StataTokenUpgradeable.sol`.
+The source is BUSL-1.1 (source-available); it is fetched, not committed, and is
+treated as target-confidential. Authorization scope was recorded before testing.
+
+**Harness.** `harnesses/aave-wrapper/` (see its README). The wrapper is compiled
+from source against pinned Aave/EVC/OpenZeppelin revisions; the Aave pool and
+aToken are minimal mocks. Local, in-process EVM only — no fork, no broadcast, no
+real funds.
+
+**Commands and results.**
+
+```
+./fetch-deps.sh          # fetches wrapper source + pinned deps (fresh copy, exit 0)
+forge test -vv
+  AaveWrapperAccountingAttack  3 passed, 0 failed
+  AaveWrapperInvariants        1 passed, 0 failed   (stateful fuzz, ~6000 calls)
+  total: 4 passed, 0 failed, 0 skipped
+```
+
+- Inflation attack (2 wei seed, 10e18 donation, 1e18 victim deposit): **blocked** —
+  the wrapper reverts with `StaticATokenInvalidZeroShares()` rather than accept a
+  zero-share deposit, so the victim cannot be diluted. A 256-run fuzz over seed /
+  donation / victim-deposit space found **no profitable path**.
+- Repeated conversions across a yield (rate) change: **no value created**; the
+  wrapper never reports more assets than it holds.
+- Stateful invariants (`reported_equals_redeemable`, `shares_backed`): **held**
+  across ~1200 airdrops, 1177 deposits, 1236 skims, 1183 redeems, 1199 donations.
+
+**Conclusion.** The priority hypothesis is **falsified against the real source**.
+No wrapper-share accounting vulnerability is demonstrated. The defence is the
+`StaticATokenInvalidZeroShares()` revert on zero-share deposit/skim.
+
+**Harness artefacts found and discarded (honesty).** Two apparent failures during
+development were mock bugs, not wrapper vulnerabilities, and were fixed before
+any conclusion was drawn: (1) the mock pool was not funded for accrued yield, so
+withdrawal underflowed — real Aave liquidity pays yield; (2) the mock pool
+returned a different rate than the mock aToken used — in real Aave these are the
+same rate. A violation that appears only when a mock is unfunded or internally
+inconsistent is a harness artefact.
+
+**Remaining uncertainty.** The pool/aToken are modelled (scaled-balance rebasing),
+not the deployed contracts; the EVC collateral-vault interaction is not modelled
+here. Next: (a) a fork-based harness against deployed Aave/EVC contracts (local
+fork only); (b) collateral-vault (EVC) interaction during liquidation; (c) the
+wrapper upgrade/initialize path.
