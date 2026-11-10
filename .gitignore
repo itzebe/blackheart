@@ -26,3 +26,7 @@ venv/
 harnesses/*/lib/
 harnesses/*/out/
 harnesses/*/cache/
+harnesses/*/foundry.lock
+
+# Generated Foundry PoCs (blackheart forge-gen) -- regenerate, do not commit
+harnesses/*/test/Generated_*.t.sol

@@ -6,13 +6,49 @@ output is quoted.
 
 ## Environment
 
-- Sandbox: Linux x86_64, Python 3.11+, Foundry `forge 1.9.0`.
-- Engine test suite: `python3 -m pytest tests/` -> **60 passed**.
-- Foundry harness: `forge test` -> PoC 2 pass; vulnerable invariants break
-  (expected); safe control invariants hold.
-- Toolchain: `python3 -m blackheart tools verify` -> **16 tools functional**
-  (forge, cast, anvil, slither, echidna, medusa, halmos, aderyn, semgrep, nmap,
-  nuclei, httpx, subfinder, katana, solc, mythril).
+- Sandbox: Linux x86_64, Python 3.13.15, Foundry `forge 1.9.0`.
+- Engine test suite: `python3 -m pytest tests/` -> **115 passed** (was 60 before the
+  attacker-engine extensions below).
+- Foundry harness: `ExploitPoC` 2 pass; `GeneratedPoC` 2 pass; `SafeInvariantsTest`
+  holds; `InvariantsTest` (vulnerable) breaks 2/2 invariants as expected.
+- Toolchain: `python3 -m blackheart tools verify` -> **3 functional** in this
+  sandbox (forge, cast, anvil). The other 24 registry tools are `missing` here;
+  `install.sh` installs them. This is a fresh container, so tool availability is
+  re-verified per runtime, never assumed.
+
+## Attacker-engine extensions (this session)
+
+Built on branch `feat/adversarial-exploit-engine-v2` (the original
+`feat/adversarial-exploit-engine` is an orphan history from a closed PR and was
+deliberately left untouched).
+
+- **Executable attack-chain database** (`blackheart/attackdb.py`): six concrete,
+  runnable sequences, each bound to a target + invariant and to a guarded control.
+  `python3 -m blackheart chain --run <id>` executes the sequence on both models and
+  reports whether the targeted invariant broke. All 6 verify (vulnerable breaks,
+  guarded holds).
+- **Two more executable attack classes** (`blackheart/invariants/class_targets.py`):
+  `callback-reentrancy` (checks-effects-interactions) and `access-control`
+  (ungated privileged setter), each with a guarded control. Both produce
+  attacker-reachable invariant violations on the vulnerable model and none on the
+  guarded model.
+- **Foundry generator** (`blackheart/foundry.py`): renders a runnable PoC from an
+  executable chain against the real harness API. `forge test --match-contract
+  GeneratedPoC` -> 2 passed (vulnerable exploitable, guarded blocks).
+- **Regression emitter** (`blackheart/regress.py`): turns a captured counterexample
+  into a deterministic, self-contained pytest file. Emitted tests re-run green.
+- **Scope registry** (`blackheart/scope.py`): dated, verbatim scope capture with
+  append-only registry and per-asset gate decisions; refuses a `verified` record
+  with no scope text and refuses invalid classifications.
+- **Agent/skill invocation verifier** (`blackheart/agentverify.py`) and
+  **discovery provisioner** (`blackheart/provision.py`): load the project's skills
+  and agents from the real agent-server; `agents-verify` reports 7 skills and 12
+  agents discoverable from the workspace. In a fresh workspace it reports
+  `available: true, ok: true` after `provision`.
+
+Portability: the working tree was copied to `/tmp/bh-portable` (no `.openhands`, no
+vendored `forge-std`); after `provision` and adding `forge-std`, `pytest tests/`
+-> **115 passed**, and `agents-verify` discovered all 7 skills and 12 agents.
 
 ## Reference engagement (engine validation)
 
