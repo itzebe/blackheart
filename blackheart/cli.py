@@ -451,6 +451,29 @@ def cmd_eligibility_to_scope(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_conformance(args: argparse.Namespace) -> int:
+    """Passively check documented HyperCore invariants against public info reads."""
+    from .hyperliquid_audit import audit_borrow_lend, audit_outcome_books, fetch_info
+
+    base = args.base.rstrip("/")
+    fetch = lambda body: fetch_info(base, body)
+    anomalies = []
+    if not args.books_only:
+        anomalies += audit_borrow_lend(fetch)
+    if not args.ledger_only:
+        anomalies += audit_outcome_books(fetch, limit=args.limit)
+
+    findings = [a for a in anomalies if a.severity != "info"]
+    infos = [a for a in anomalies if a.severity == "info"]
+    print(f"base={base} anomalies={len(anomalies)} "
+          f"(findings={len(findings)} info={len(infos)})")
+    for a in anomalies:
+        print(f"  [{a.severity}] {a.invariant} @ {a.surface}: {a.detail}")
+    if not anomalies:
+        print("  all documented invariants hold on the sampled data")
+    return 0
+
+
 def cmd_agents_verify(args: argparse.Namespace) -> int:
     """Verify skills/agents are discoverable through the real agent-server."""
     from .agentverify import verify_agents
@@ -752,6 +775,13 @@ def build_parser() -> argparse.ArgumentParser:
     ec.add_argument("--program", help="program name to emit (default: top viable)")
     ec.add_argument("--out", required=True, help="path to write the AuthorizationRecord JSON")
     ec.set_defaults(func=cmd_eligibility_to_scope)
+    cf = sub.add_parser("conformance", help="passively check documented HyperCore API invariants")
+    cf.add_argument("--base", default="https://api.hyperliquid-testnet.xyz",
+                    help="info API base URL (default: testnet)")
+    cf.add_argument("--limit", type=int, default=40, help="max outcomes to book-check")
+    cf.add_argument("--ledger-only", action="store_true", help="skip outcome-book checks")
+    cf.add_argument("--books-only", action="store_true", help="skip borrow/lend checks")
+    cf.set_defaults(func=cmd_conformance)
 
     av = sub.add_parser("agents-verify", help="verify skills/agents are discoverable via the agent-server")
     av.add_argument("--out")
