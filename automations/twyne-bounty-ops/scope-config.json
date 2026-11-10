@@ -1,0 +1,11 @@
+{
+  "$comment": "Known Twyne assets and their verified classification. The daily monitor revalidates each against the freshly fetched official scope: an asset is only AUTHORIZED while it still appears in the official in-scope list AND the program checks pass.",
+  "program": "Twyne (Immunefi)",
+  "platform": "immunefi",
+  "scope_url": "https://immunefi.com/bug-bounty/twyne/information/",
+  "program_url": "https://immunefi.com/bug-bounty/twyne/",
+  "assets": {
+    "0xTwyne/aave-v3-aToken-wrapper": "AUTHORIZED",
+    "0xTwyne/twyne-contracts-v1": "PASSIVE_ONLY"
+  }
+}
