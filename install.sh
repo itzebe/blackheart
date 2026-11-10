@@ -50,7 +50,7 @@ add_path_line() {
   [ -f "$rc" ] || touch "$rc"
   grep -qF "$line" "$rc" 2>/dev/null || echo "$line" >> "$rc"
 }
-add_path_line 'export PATH="$PATH:$HOME/.blackheart/bin:$HOME/.foundry/bin:$HOME/.local/bin:$HOME/go/bin"' "$HOME/.bashrc"
+add_path_line 'export PATH="$PATH:$HOME/.blackheart/bin:$HOME/.foundry/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin"' "$HOME/.bashrc"
 
 # --------------------------------------------------------------------------- #
 # OS / arch detection
@@ -74,9 +74,9 @@ install_python_pkg() {
 
 install_python_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
-  say "installing python security tools (slither, solc-select, semgrep, halmos)"
+  say "installing python security tools (slither, solc-select, semgrep, halmos, sqlmap, wafw00f, arjun)"
   python3 -m pip install --quiet --disable-pip-version-check \
-    slither-analyzer solc-select semgrep halmos 2>&1 | tail -3 || \
+    slither-analyzer solc-select semgrep halmos sqlmap wafw00f arjun 2>&1 | tail -3 || \
     say "WARN: some python tools failed to install"
 
   # Mythril needs an isolated venv (it pins old eth-* versions that conflict).
@@ -133,6 +133,32 @@ install_binaries() {
   download_release aderyn \
     "https://github.com/Cyfrin/aderyn/releases/download/aderyn-v0.6.8/aderyn-x86_64-unknown-linux-gnu.tar.xz" \
     "tar xJf" aderyn
+  download_release gitleaks \
+    "https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz" \
+    "tar xzf" gitleaks
+  download_release trivy \
+    "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz" \
+    "tar xzf" trivy
+}
+
+# --------------------------------------------------------------------------- #
+# Go toolchain (needed to build the go-based recon/web tools)
+# --------------------------------------------------------------------------- #
+install_go() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  have go && { say "go already present: $(go version | awk '{print $3}')"; return 0; }
+  [ "$ARCH" = "x86_64" ] || { say "go: no prebuilt for $ARCH -> go tools MISSING"; return 0; }
+  local ver="1.23.4"
+  say "installing go $ver"
+  local tmp; tmp="$(mktemp -d)"
+  curl -sL -o "$tmp/go.tgz" "https://go.dev/dl/go${ver}.linux-amd64.tar.gz" || { say "WARN: go download failed"; rm -rf "$tmp"; return 0; }
+  if sudo -n true 2>/dev/null; then
+    sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf "$tmp/go.tgz" && say "go installed to /usr/local/go"
+  else
+    mkdir -p "$HOME/.local" && tar -C "$HOME/.local" -xzf "$tmp/go.tgz" && say "go installed to ~/.local/go"
+  fi
+  rm -rf "$tmp"
+  export PATH="$PATH:/usr/local/go/bin:$HOME/.local/go/bin"
 }
 
 # --------------------------------------------------------------------------- #
@@ -141,7 +167,7 @@ install_binaries() {
 install_go_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
   if ! have go; then
-    say "go not found; skipping go-based recon tools (nuclei/httpx/subfinder/katana)"
+    say "go not found; skipping go-based recon/web tools (nuclei/httpx/subfinder/katana/ffuf/gobuster/dnsx/dalfox/gau/waybackurls/naabu)"
     return 0
   fi
   export GOBIN="$HOME/go/bin"
@@ -149,7 +175,14 @@ install_go_tools() {
     "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.7" \
     "github.com/projectdiscovery/httpx/cmd/httpx@v1.6.10" \
     "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.7" \
-    "github.com/projectdiscovery/katana/cmd/katana@v1.1.2"; do
+    "github.com/projectdiscovery/katana/cmd/katana@v1.1.2" \
+    "github.com/ffuf/ffuf/v2@v2.1.0" \
+    "github.com/OJ/gobuster/v3@v3.6.0" \
+    "github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.1" \
+    "github.com/hahwul/dalfox/v2@v2.9.2" \
+    "github.com/lc/gau/v2/cmd/gau@v2.2.3" \
+    "github.com/tomnomnom/waybackurls@latest" \
+    "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1"; do
     name="$(basename "${spec%@*}")"
     if [ -x "$GOBIN/$name" ]; then say "$name already present"; continue; fi
     say "installing $name via go"
@@ -159,14 +192,15 @@ install_go_tools() {
 
 install_system_pkgs() {
   [ "$CORE_ONLY" = 1 ] && return 0
-  if have nmap; then say "nmap already present"; return 0; fi
-  if have apt-get && sudo -n true 2>/dev/null; then
-    say "installing nmap via apt"
-    sudo apt-get update -qq >/dev/null 2>&1 && sudo apt-get install -y -qq nmap >/dev/null 2>&1 || \
-      say "WARN: nmap install failed"
-  else
-    say "nmap: no passwordless apt -> MISSING"
-  fi
+  have apt-get && sudo -n true 2>/dev/null || { say "no passwordless apt; skipping system packages (nmap, libpcap-dev)"; return 0; }
+  local pkgs=()
+  have nmap || pkgs+=(nmap)
+  # libpcap is required by naabu's SYN scanner.
+  dpkg -s libpcap-dev >/dev/null 2>&1 || pkgs+=(libpcap-dev)
+  [ "${#pkgs[@]}" -eq 0 ] && { say "system packages already present"; return 0; }
+  say "installing system packages: ${pkgs[*]}"
+  sudo apt-get update -qq >/dev/null 2>&1
+  sudo apt-get install -y -qq "${pkgs[@]}" >/dev/null 2>&1 || say "WARN: system package install failed"
 }
 
 # --------------------------------------------------------------------------- #
@@ -202,6 +236,7 @@ verify_tools() {
 if [ "$VERIFY_ONLY" = 0 ]; then
   install_foundry
   install_harness_deps
+  install_go
   install_binaries
   install_python_tools
   install_go_tools
@@ -216,10 +251,10 @@ if [ "$WRITE_PROJECT" = 1 ]; then
   cat > .openhands/blackheart.env <<EOF
 # Generated by install.sh --project
 export BLACKHEART_HOME="$BLACKHEART_HOME"
-export PATH="\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin"
+export PATH="\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin:/usr/local/go/bin"
 EOF
   say "wrote .openhands/blackheart.env (source it to use the toolchain)"
 fi
 
 say "done. Add to PATH for future shells:"
-say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin\""
+say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin:/usr/local/go/bin\""
