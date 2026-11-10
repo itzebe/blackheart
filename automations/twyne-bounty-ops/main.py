@@ -1,22 +1,23 @@
 """Twyne daily bounty-operations monitor (deterministic, read-only, no LLM).
 
-Each scheduled run:
-  1. fetches the current official Twyne Immunefi program page;
-  2. extracts the facts that matter (program status, in-scope assets/addresses,
-     Safe Harbor, PoC requirement, reward cap, eligibility);
-  3. diffs them against the last verified snapshot;
-  4. revalidates every known asset's authorization against the fresh scope and
-     refreshes the dated authorization evidence so it never goes stale;
-  5. writes a concise daily result.
+Self-contained: standard library only, no import of the BLACKHEART package, so it
+runs identically in a fresh OpenHands sandbox. Cross-run state lives in the
+automation KV store (cloud runs get a fresh pod each time) with a local-file
+fallback for local runs.
 
-It is deliberately read-only and fail-closed: if the official scope cannot be
-fetched it stops, records the reason, and runs nothing. It never broadcasts a
-transaction, never runs active testing, never submits a report, and never
-contacts the program. Local-fork research remains a separate, authorized step.
+Each run:
+  1. fetches the current official Twyne Immunefi program page(s);
+  2. extracts the facts that matter (program status, in-scope repos/addresses,
+     Safe Harbor, PoC/KYC requirements, reward cap);
+  3. diffs them against the last verified snapshot (KV-backed);
+  4. revalidates every known asset's authorization against the fresh scope,
+     failing closed when the program cannot be confirmed active;
+  5. emits a concise daily result and fires the completion callback.
 
-Run locally to validate without the automation service:
-    python3 main.py --dry-run     # fetch + diff + report; no state written
-    python3 main.py               # full run (writes snapshot + refreshes authz)
+It is read-only: it never broadcasts a transaction, never runs active testing,
+never submits a report, and never contacts the program. The refreshed
+authorization evidence is recorded in the private (git-ignored) evidence dir
+*and* in the KV store so the decision survives a fresh sandbox.
 """
 
 from __future__ import annotations
@@ -27,18 +28,71 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT))
-
-CONFIG_PATH = Path(__file__).resolve().parent / "scope-config.json"
+HERE = Path(__file__).resolve().parent
+CONFIG_PATH = HERE / "scope-config.json"
+REPO_ROOT = HERE.parents[1]
 STATE_DIR = REPO_ROOT / "research" / "private" / "twyne-monitor"
 EVIDENCE_DIR = REPO_ROOT / "research" / "private" / "authz" / "evidence"
-AUTHZ_REGISTRY = REPO_ROOT / "research" / "private" / "authz" / "registry.jsonl"
 UA = "Mozilla/5.0 (compatible; blackheart-twyne-monitor/1.0)"
+
+_KV_TOKEN = os.environ.get("AUTOMATION_KV_TOKEN", "")
+_KV_BASE = os.environ.get("AUTOMATION_API_URL", "").rstrip("/")
+
+
+# --- KV store (per-automation state that survives fresh sandboxes) -----------
+
+def kv_available() -> bool:
+    return bool(_KV_TOKEN and _KV_BASE)
+
+
+def kv_get(key: str):
+    req = urllib.request.Request(
+        f"{_KV_BASE}/v1/kv/{key}", headers={"Authorization": f"Bearer {_KV_TOKEN}"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())["value"]
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
+def kv_set(key: str, value) -> None:
+    req = urllib.request.Request(
+        f"{_KV_BASE}/v1/kv/{key}",
+        data=json.dumps(value).encode(),
+        headers={"Authorization": f"Bearer {_KV_TOKEN}", "Content-Type": "application/json"},
+        method="PUT",
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        r.read()
+
+
+def load_state(key: str):
+    """KV first (cloud), then a local file (dev), else None."""
+    if kv_available():
+        return kv_get(key)
+    path = STATE_DIR / f"{key}.json"
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    return None
+
+
+def save_state(key: str, value) -> None:
+    if kv_available():
+        kv_set(key, value)
+        return
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    (STATE_DIR / f"{key}.json").write_text(json.dumps(value, indent=2), encoding="utf-8")
 
 
 # --- automation-service callback (no-op outside the service) -----------------
@@ -75,7 +129,6 @@ def http_get(url: str, timeout: int = 30) -> str:
 
 
 def _visible_text(html: str) -> str:
-    """Collapse the page to searchable text (tags and entities removed)."""
     text = re.sub(r"<script[^>]*>.*?</script>", " ", html, flags=re.S | re.I)
     text = re.sub(r"<[^>]+>", " ", text)
     text = text.replace("&amp;", "&").replace("&#x27;", "'").replace("&quot;", '"')
@@ -83,7 +136,6 @@ def _visible_text(html: str) -> str:
 
 
 def extract_facts(html: str) -> dict:
-    """Extract the scope facts the monitor watches for change."""
     text = _visible_text(html)
     lowered = text.lower()
     repos = sorted(set(re.findall(r"github\.com/[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", html)))
@@ -98,11 +150,10 @@ def extract_facts(html: str) -> dict:
         "poc_required": "poc" in lowered or "proof of concept" in lowered,
         "kyc_required": "kyc not required" not in lowered and "no kyc" not in lowered,
         "reward_cap": reward_match.group(1) if reward_match else None,
-        "page_bytes": len(html),
     }
 
 
-def _scope_urls(config: dict) -> list[str]:
+def scope_urls(config: dict) -> list[str]:
     urls = [config["scope_url"]]
     if config.get("program_url") and config["program_url"] not in urls:
         urls.append(config["program_url"])
@@ -110,22 +161,18 @@ def _scope_urls(config: dict) -> list[str]:
 
 
 def fetch_scope(config: dict) -> tuple[dict, dict, list[dict]]:
-    """Fetch every configured official URL. Returns (facts, pages, retrievals)."""
     pages: dict[str, str] = {}
     retrievals: list[dict] = []
-    for url in _scope_urls(config):
+    for url in scope_urls(config):
         html = http_get(url)
         pages[url] = html
         retrievals.append({"url": url, "retrieved_at": datetime.now(timezone.utc).isoformat()})
-    primary = pages[config["scope_url"]]
-    return extract_facts(primary), pages, retrievals
+    return extract_facts(pages[config["scope_url"]]), pages, retrievals
 
 
 # --- snapshot diff -----------------------------------------------------------
 
-# Fields that legitimately vary between fetches (rendering, counters) and must
-# not be reported as scope changes.
-VOLATILE_FACTS = frozenset({"page_bytes"})
+VOLATILE_FACTS = frozenset()
 
 
 def diff_snapshot(prev: dict | None, cur: dict) -> list[str]:
@@ -139,7 +186,7 @@ def diff_snapshot(prev: dict | None, cur: dict) -> list[str]:
     return changes
 
 
-# --- authorization revalidation + refresh ------------------------------------
+# --- authorization revalidation ----------------------------------------------
 
 def revalidate_assets(config: dict, facts: dict) -> dict[str, dict]:
     """Classify every known asset against the fresh scope. Fails closed."""
@@ -155,7 +202,6 @@ def revalidate_assets(config: dict, facts: dict) -> dict[str, dict]:
             status = recorded
             reasons.append(f"recorded as {recorded}; active testing not authorized")
         else:
-            # The asset must still be referenced in the freshly fetched scope.
             token = asset.split("/")[-1]
             if token in scope_blob or token in json.dumps(facts):
                 status = "AUTHORIZED"
@@ -168,57 +214,40 @@ def revalidate_assets(config: dict, facts: dict) -> dict[str, dict]:
 
 def refresh_authorization(
     config: dict, facts: dict, pages: dict[str, str], retrievals: list[dict]
-) -> str:
-    """Write a fresh dated authorization record so evidence never goes stale."""
-    from blackheart.authz.registry import AuthorizationRegistry
-    from blackheart.models import AuthorizationRecord, utcnow
-
+) -> dict:
+    """Record fresh dated authorization evidence (KV + private dir). Never active."""
     primary_html = pages[config["scope_url"]]
     sha = hashlib.sha256(primary_html.encode()).hexdigest()
-    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
-    evidence_file = EVIDENCE_DIR / f"immunefi-twyne-information-{date}.html"
-    if not evidence_file.exists():
-        evidence_file.write_text(primary_html, encoding="utf-8")
-
     decisions = revalidate_assets(config, facts)
-    record = AuthorizationRecord(
-        program=config["program"],
-        platform=config["platform"],
-        target_url=config["program_url"],
-        scope_url=config["scope_url"],
-        checked_at=utcnow(),
-        program_active=bool(facts.get("program_active")),
-        safe_harbor=bool(facts.get("safe_harbor")),
-        poc_required=bool(facts.get("poc_required")),
-        nigerian_eligible=True,
-        payout_feasible=True,
-        zero_cost=True,
-        assets={a: d["status"] for a, d in decisions.items()},
-        asset_classes={a: d["status"] for a, d in decisions.items()},
-        retrieved_scope={
-            "urls": _scope_urls(config),
-            "retrievals": retrievals,
-            "sha256": sha,
-            "facts": facts,
-        },
-        evidence=[f"ev-{sha[:16]}"],
-        notes="Refreshed by the daily Twyne scope monitor (read-only).",
-        verified=True,
-    )
-    AuthorizationRegistry(AUTHZ_REGISTRY).add(record)
-    return f"ev-{sha[:16]}"
+    record = {
+        "program": config["program"],
+        "platform": config["platform"],
+        "target_url": config["program_url"],
+        "scope_url": config["scope_url"],
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "program_active": bool(facts.get("program_active")),
+        "safe_harbor": bool(facts.get("safe_harbor")),
+        "poc_required": bool(facts.get("poc_required")),
+        "zero_cost": True,
+        "asset_classes": {a: d["status"] for a, d in decisions.items()},
+        "evidence": [f"ev-{sha[:16]}"],
+        "verified": True,
+    }
+    save_state("authorization", record)
+    if not os.environ.get("AUTOMATION_KV_TOKEN"):
+        EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        (EVIDENCE_DIR / f"immunefi-twyne-{stamp}.html").write_text(primary_html, encoding="utf-8")
+    return record
 
 
 # --- daily result ------------------------------------------------------------
 
 def build_result(
-    facts: dict, changes: list[str], decisions: dict, retrievals: list[dict], evidence_id: str | None
+    facts: dict, changes: list[str], decisions: dict, retrievals: list[dict], evidence_id: str
 ) -> dict:
     newly_eligible = [a for a, d in decisions.items() if d["status"] == "AUTHORIZED"]
-    excluded = [
-        a for a, d in decisions.items() if d["status"] in ("OUT_OF_SCOPE", "PASSIVE_ONLY")
-    ]
+    excluded = [a for a, d in decisions.items() if d["status"] in ("OUT_OF_SCOPE", "PASSIVE_ONLY")]
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "scope_verified": bool(facts.get("program_active")),
@@ -229,7 +258,7 @@ def build_result(
         "sources": retrievals,
         "research_opportunities": (
             ["local-fork research on the wrapper remains authorized (see fork harness)"]
-            if any(d["status"] == "AUTHORIZED" for d in decisions.values())
+            if newly_eligible
             else []
         ),
         "blockers": [] if facts.get("program_active") else ["program status not confirmed active"],
@@ -237,27 +266,9 @@ def build_result(
     }
 
 
-def write_state(result: dict, facts: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    (STATE_DIR / "snapshot.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
-    (STATE_DIR / "last-result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    with (STATE_DIR / "runs.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(result) + "\n")
-
-
-def load_previous_snapshot() -> dict | None:
-    path = STATE_DIR / "snapshot.json"
-    if not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true", help="do not write state or evidence")
+    parser.add_argument("--dry-run", action="store_true", help="do not write state")
     args = parser.parse_args()
 
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -270,17 +281,19 @@ def main() -> int:
         fire_callback("FAILED", msg)
         return 2
 
-    changes = diff_snapshot(load_previous_snapshot(), facts)
+    changes = diff_snapshot(load_state("snapshot"), facts)
     decisions = revalidate_assets(config, facts)
 
-    evidence_id = None
+    evidence_id = ""
     if not args.dry_run:
-        evidence_id = refresh_authorization(config, facts, pages, retrievals)
+        record = refresh_authorization(config, facts, pages, retrievals)
+        evidence_id = record["evidence"][0]
 
     result = build_result(facts, changes, decisions, retrievals, evidence_id)
     print(json.dumps(result, indent=2))
     if not args.dry_run:
-        write_state(result, facts)
+        save_state("snapshot", facts)
+        save_state("last-result", result)
 
     fire_callback("COMPLETED")
     return 0

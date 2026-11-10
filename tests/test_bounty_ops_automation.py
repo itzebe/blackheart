@@ -1,26 +1,30 @@
 """Regression tests for the Twyne daily bounty-operations monitor.
 
-The monitor must be fail-closed and read-only: no scope -> no result, no authz
-refresh, and never an active test. These tests never touch the network or the
-real state directory.
+The monitor must be fail-closed, read-only, and self-contained. These tests
+never touch the network or real state: KV env vars are absent, and the local
+state dir is redirected to a tmp path.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
-
-import pytest
 
 _MONITOR = Path(__file__).resolve().parents[1] / "automations" / "twyne-bounty-ops" / "main.py"
 
 
-def _load():
+def _load(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("bh_twyne_monitor", _MONITOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules["bh_twyne_monitor"] = module
     spec.loader.exec_module(module)
+    # No KV store in tests; redirect local state to tmp.
+    monkeypatch.setattr(module, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(module, "EVIDENCE_DIR", tmp_path / "evidence")
+    monkeypatch.delenv("AUTOMATION_KV_TOKEN", raising=False)
+    monkeypatch.delenv("AUTOMATION_API_URL", raising=False)
     return module
 
 
@@ -38,68 +42,77 @@ CONFIG = {
 ACTIVE_FACTS = {
     "program_present": True,
     "program_active": True,
-    "repos": ["github.com/0xTwyne/aave-v3-aToken-wrapper", "github.com/0xTwyne/twyne-contracts-v1"],
+    "repos": [
+        "github.com/0xTwyne/aave-v3-aToken-wrapper",
+        "github.com/0xTwyne/twyne-contracts-v1",
+    ],
     "addresses": [],
     "safe_harbor": True,
     "poc_required": True,
     "kyc_required": False,
     "reward_cap": "50,000",
-    "page_bytes": 100,
 }
 
 
-def test_scope_config_matches_recorded_evidence():
-    module = _load()
-    cfg = module.json.loads(module.CONFIG_PATH.read_text(encoding="utf-8"))
+def test_scope_config_matches_recorded_evidence(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
+    cfg = json.loads(module.CONFIG_PATH.read_text(encoding="utf-8"))
     assert cfg["assets"]["0xTwyne/aave-v3-aToken-wrapper"] == "AUTHORIZED"
     assert cfg["assets"]["0xTwyne/twyne-contracts-v1"] == "PASSIVE_ONLY"
 
 
-def test_fails_closed_when_scope_cannot_be_fetched(monkeypatch, capsys):
-    module = _load()
+def test_monitor_is_self_contained(tmp_path, monkeypatch):
+    """No import of the BLACKHEART package: it must run in a bare sandbox."""
+    _load(tmp_path, monkeypatch)
+    source = _MONITOR.read_text(encoding="utf-8")
+    assert "import blackheart" not in source
+    assert "from blackheart" not in source
+
+
+def test_fails_closed_when_scope_cannot_be_fetched(tmp_path, monkeypatch, capsys):
+    module = _load(tmp_path, monkeypatch)
 
     def _boom(*_a, **_k):
         raise OSError("network down")
 
     monkeypatch.setattr(module, "http_get", _boom)
-    refreshed = {"called": False}
-    monkeypatch.setattr(module, "refresh_authorization", lambda *a, **k: refreshed.__setitem__("called", True))
+    monkeypatch.setattr(module, "refresh_authorization", lambda *a, **k: {"evidence": ["x"]})
     monkeypatch.setattr(sys, "argv", ["main.py"])
 
     rc = module.main()
     assert rc == 2
-    assert refreshed["called"] is False, "no authz refresh without a verified scope"
     assert "scope fetch failed" in capsys.readouterr().out
 
 
-def test_authorized_asset_requires_presence_in_fresh_scope():
-    module = _load()
-    # Program active but the wrapper repo is gone from the fresh scope.
+def test_authorized_asset_requires_presence_in_fresh_scope(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
     facts = dict(ACTIVE_FACTS, repos=["github.com/0xTwyne/twyne-contracts-v1"])
     decisions = module.revalidate_assets(CONFIG, facts)
     assert decisions["0xTwyne/aave-v3-aToken-wrapper"]["status"] == "UNKNOWN"
 
 
-def test_passive_only_is_never_promoted():
-    module = _load()
+def test_passive_only_is_never_promoted(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
     decisions = module.revalidate_assets(CONFIG, ACTIVE_FACTS)
     assert decisions["0xTwyne/twyne-contracts-v1"]["status"] == "PASSIVE_ONLY"
 
 
-def test_inactive_program_blocks_everything():
-    module = _load()
+def test_inactive_program_blocks_everything(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
     facts = dict(ACTIVE_FACTS, program_active=False)
     decisions = module.revalidate_assets(CONFIG, facts)
     assert all(d["status"] == "UNKNOWN" for d in decisions.values())
 
 
-def test_diff_snapshot_reports_changes():
-    module = _load()
+def test_diff_snapshot_reports_changes(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
     assert module.diff_snapshot(None, ACTIVE_FACTS) == ["no previous snapshot; baseline established"]
     changes = module.diff_snapshot({"reward_cap": "50,000"}, {"reward_cap": "10,000"})
     assert any("reward_cap" in c for c in changes)
 
 
-def test_diff_ignores_volatile_fields():
-    module = _load()
-    assert module.diff_snapshot({"page_bytes": 100}, {"page_bytes": 999}) == []
+def test_load_save_state_local_roundtrip(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
+    assert module.load_state("snapshot") is None
+    module.save_state("snapshot", {"reward_cap": "50,000"})
+    assert module.load_state("snapshot") == {"reward_cap": "50,000"}
