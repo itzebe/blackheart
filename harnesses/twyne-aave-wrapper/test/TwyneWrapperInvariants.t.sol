@@ -52,4 +52,25 @@ contract TwyneWrapperInvariantsTest is TwyneWrapperForkBase {
         // totalAssets() == floor(supply * rate / RAY); allow 1 wei of floor drift.
         assertApproxEqAbs(wrapper.totalAssets(), derived, 1, "totalAssets inconsistent with supply");
     }
+
+    /// @notice Every share must be backed in *scaled* aToken terms: the shares
+    /// outstanding cannot exceed the scaled aTokens held by the wrapper plus
+    /// those held by its registered CV (which the wrapper can re-pull).
+    function invariant_shares_fully_backed() public view {
+        uint256 supply = wrapper.totalSupply();
+        if (supply == 0) return;
+        uint256 scaledHeld =
+            IAToken(aWETH).scaledBalanceOf(address(wrapper)) + IAToken(aWETH).scaledBalanceOf(handler.cv());
+        // +1 wei tolerates per-op floor rounding of the scaled balance.
+        assertLe(supply, scaledHeld + 1, "supply exceeds scaled aTokens held by wrapper+CV");
+    }
+
+    /// @notice In *asset* terms, the assets the whole supply claims must be
+    /// covered by the real aToken balances held by the wrapper and its CV.
+    function invariant_reported_within_holdings() public view {
+        uint256 reported = wrapper.totalAssets();
+        uint256 heldAssets =
+            IAToken(aWETH).balanceOf(address(wrapper)) + IAToken(aWETH).balanceOf(handler.cv());
+        assertLe(reported, heldAssets + 2, "reported assets exceed aToken balances held");
+    }
 }

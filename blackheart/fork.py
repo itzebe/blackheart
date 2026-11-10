@@ -76,6 +76,29 @@ FORK_HYPOTHESES: dict[str, list[dict]] = {
             "detail": "share count is constant; the same shares redeem 1.4% more after a year "
                       "of Aave yield -- the intended non-rebasing design (test_H7)",
         },
+        {
+            "id": "twyne-H5-cv-rebalance-unbounded",
+            "title": "rebalanceATokens_CV is not bounded by the wrapper to the CV's shares",
+            "status": Classification.NEEDS_MORE_EVIDENCE.value,
+            "detail": "the wrapper performs no shares check in rebalanceATokens_CV; a registered "
+                      "CV can pull up to its own aToken balance (test_H5). The wrapper only ever "
+                      "moves aTokens CV->wrapper, so other holders are not drained. Trust "
+                      "boundary, not a demonstrated exploit.",
+        },
+        {
+            "id": "twyne-H8-skim-no-value-creation",
+            "title": "Permissionless skim() can be turned into attacker profit",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "skim mints floor(assets/rate) shares to the receiver; value of minted "
+                      "shares never exceeds the underlying supplied (test_H8).",
+        },
+        {
+            "id": "twyne-H9-cv-burn-solvency",
+            "title": "burnShares_CV after an external liquidation leaves remaining holders under-backed",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "a victim's shares remain fully backed after a CV burns the shares matching "
+                      "its seized aTokens (test_H9).",
+        },
     ]
 }
 

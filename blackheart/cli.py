@@ -560,7 +560,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     fl = fsub.add_parser("ledger", help="show the engagement hypothesis ledger for a target")
     fl.add_argument("--target", required=True)
-    fl.add_argument("--ledger-dir", default="research/private/fork")
+    # Must match where `fork run` writes: <workdir>/ledger, and workdir defaults
+    # to research/private/fork (see cmd_fork_run / --workdir).
+    fl.add_argument("--ledger-dir", default="research/private/fork/ledger")
     fl.add_argument("--out")
     fl.set_defaults(func=cmd_fork_ledger)
 

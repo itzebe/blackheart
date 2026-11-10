@@ -170,6 +170,22 @@ def test_every_registered_target_has_hypotheses():
         assert FORK_HYPOTHESES.get(name), f"{name} has no recorded hypotheses"
 
 
+def test_fork_ledger_cli_default_matches_campaign_output_dir(tmp_path, monkeypatch):
+    """`fork ledger` must read the same directory `fork run` writes to.
+
+    Regression: the ledger CLI defaulted to `research/private/fork` while the
+    campaign writes to `<workdir>/ledger`, so `fork ledger` reported an empty
+    ledger even after a successful run.
+    """
+    from blackheart import cli
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["fork", "ledger", "--target", "twyne-aave-wrapper"])
+    run_args = parser.parse_args(["fork", "run", "--target", "twyne-aave-wrapper"])
+    # run writes to Path(run_args.workdir) / "ledger"; ledger must read the same.
+    assert Path(args.ledger_dir) == Path(run_args.workdir) / "ledger"
+
+
 # --------------------------------------------------------------------------- #
 # Fork tests (need forge + RPC; skipped honestly when unavailable)
 # --------------------------------------------------------------------------- #

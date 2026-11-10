@@ -62,19 +62,50 @@ Real results (`forge test`, real fork block ~26,386,2xx):
 | H4/H5 | A registered collateral vault can pull aTokens with zero shares | **NEEDS_MORE_EVIDENCE** — mechanism real and reproduced; no CV-side path that over-states collateral has been shown |
 | H6 | Six-decimal assets (USDC) round-trip losslessly | **FALSE_POSITIVE** — 1m USDC in → 999,999.999999 USDC out |
 | H7 | Wrapper shares rebase as Aave yield accrues | **FALSE_POSITIVE** — share count constant; same shares redeem ~1.4% more after a year (intended) |
+| H8 | Permissionless `skim()` is attacker profit | **FALSE_POSITIVE** — minted shares are worth `floor(assets/rate) <= assets`; 5 WETH in → 4.9999 WETH of shares |
+| H9 | `burnShares_CV` after external liquidation under-backs others | **FALSE_POSITIVE** — a victim's shares stay fully backed after the CV burns seized-collateral shares |
 
-Stateful invariants (honest handler, deposit/withdraw/donate/CV-rebalance): the
-wrapper's aTokens always cover the shares held by non-CV holders, the victim's
-realised value never exceeds what it deposited, and `totalAssets()` stays
-consistent with the supply. **No invariant break.**
+Stateful invariants (honest handler: deposit/withdraw/donate/CV-rebalance/
+skim/external-liquidation-burn, 7 ops, 1920 calls, 0 reverts): five properties
+hold — the wrapper's aTokens always cover the shares held by non-CV holders, the
+victim's realised value never exceeds what it deposited, `totalAssets()` stays
+consistent with the supply, supply is fully backed by scaled aTokens held by
+wrapper+CV, and reported assets never exceed real aToken balances. **No
+invariant break.**
+
+### Phase 3 — CV-side source review (H4/H5 continuation)
+
+The full Twyne collateral-vault source (`0xTwyne/twyne-contracts-v1`) was read:
+`CollateralVaultBase.sol`, `AaveV3CollateralVault.sol`, `CollateralVaultFactory.sol`.
+
+- `CollateralVaultBase` (711 lines) and `AaveV3CollateralVault` (381 lines) were
+  read in full. `rebalanceATokens_CV` is called only from `_handleExcessCredit`
+  with `vaultAssets = totalAssetsDepositedOrReserved` (an EVC-authenticated,
+  internally-tracked value), and from `handleExternalLiquidation` with `0`.
+- The wrapper's `rebalanceATokens_CV(shares)` can **only move aTokens in the
+  CV→wrapper direction beyond the shares check** (a higher `shares` is clamped by
+  the CV's own aToken balance; a lower `shares` pulls aTokens back to the
+  wrapper). It never hands a CV another holder's aTokens, and it never mints
+  shares. So the "zero-share pull" in H4/H5 moves a CV's *own* aTokens.
+- Every CV operation that changes collateral ends with
+  `evc.requireAccountAndVaultStatusCheck`, and `checkVaultStatus` reverts if the
+  vault is liquidatable (`VaultStatusLiquidatable`), so an over-statement that
+  made the position unhealthy is rejected at the EVC boundary.
+- Factory: `isCollateralVault[vault] = true` is set only inside `_deployVault`,
+  reached solely through the `create*CollateralVault` functions, which require
+  `vaultManager.isIntermediateVault` / `isAllowedTargetVault` /
+  `isAllowedTargetAssets`. Registration is governance-gated, not self-service.
+
+**Conclusion.** H4/H5 is a genuine *trust boundary* — the wrapper relies on every
+registered CV passing a correct `shares` value — but no CV-side path that
+over-states collateral has been found, and the wrapper cannot be drained through
+it. Status remains **NEEDS_MORE_EVIDENCE**; it is **not** a demonstrated exploit.
 
 **Interpretation (honest).** The wrapper prices shares from Aave's
 `getReserveNormalizedIncome` index, not from its own aToken balance, and rejects
-zero-share deposits — so the donation/inflation class does not apply. The one
-real trust boundary found is that `rebalanceATokens_CV` is unbounded by the
-wrapper; safety depends on every registered collateral vault passing a correct
-value. **No wrapper-share accounting vulnerability is demonstrated.** The
-priority hypothesis is **not confirmed**; H4/H5 remains open.
+zero-share deposits — so the donation/inflation class does not apply. **No
+wrapper-share accounting vulnerability is demonstrated.** The priority hypothesis
+is **not confirmed**.
 
 ## What was NOT done (and why)
 

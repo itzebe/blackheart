@@ -26,6 +26,7 @@ contract WrapperHandler is Test {
     uint256 public victimWithdrawn;   // assets the victim took out
     uint256 public donorDonated;      // aTokens gifted to the wrapper
     uint256 public cvShares;          // shares the CV legitimately holds
+    address[] public actors;
 
     constructor(AaveV3ATokenWrapper _wrapper, IERC20 _weth, IERC20 _aToken, address _pool) {
         wrapper = _wrapper;
@@ -35,10 +36,16 @@ contract WrapperHandler is Test {
         victim = makeAddr("h.victim");
         donor = makeAddr("h.donor");
         cv = makeAddr("h.cv");
+        actors.push(victim);
+        actors.push(donor);
         vm.prank(victim);
         weth.approve(address(wrapper), type(uint256).max);
         vm.prank(cv);
         weth.approve(address(wrapper), type(uint256).max);
+    }
+
+    function _actorAt(uint256 seed) internal view returns (address) {
+        return actors[seed % actors.length];
     }
 
     function _fundWeth(address who, uint256 amount) internal {
@@ -94,6 +101,36 @@ contract WrapperHandler is Test {
             cvShares = wrapper.balanceOf(cv);
             vm.prank(cv);
             try wrapper.rebalanceATokens_CV(shares) {} catch {}
+        } catch {}
+    }
+
+    /// @dev Permissionless skim: stray underlying pushed into the wrapper is
+    /// supplied to Aave and shares minted to an arbitrary receiver. The receiver
+    /// is the donor (not the victim), so the value that enters is an external
+    /// gift and must not be mistaken for victim profit.
+    function skim(uint256 receiverSeed, uint256 amount) public {
+        receiverSeed; // kept for interface symmetry with other ops
+        amount = bound(amount, 1e12, 10 ether);
+        deal(address(weth), address(wrapper), amount);
+        try wrapper.skim(donor) {} catch {}
+    }
+
+    /// @dev Model an external Aave liquidation of the CV: the protocol seizes
+    /// some of the CV's aTokens, then the CV burns the matching shares so its
+    /// share count tracks the collateral it actually still holds.
+    function externalLiquidationBurn(uint256 seizeSeed, uint256 shares) public {
+        uint256 bal = wrapper.balanceOf(cv);
+        if (bal == 0) return;
+        uint256 aBal = aToken.balanceOf(cv);
+        if (aBal == 0) return;
+        shares = bound(shares, 1, bal);
+        uint256 seize = wrapper.previewRedeem(shares);
+        if (seize > aBal) seize = aBal;
+        address sink = _actorAt(seizeSeed);
+        vm.prank(cv);
+        try IERC20(address(aToken)).transfer(sink, seize) {
+            vm.prank(cv);
+            try wrapper.burnShares_CV(shares) {} catch {}
         } catch {}
     }
 

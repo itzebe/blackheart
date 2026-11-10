@@ -256,4 +256,75 @@ contract TwyneWrapperAdversarialTest is TwyneWrapperForkBase {
         console2.log("assets before yield", assetsBefore);
         console2.log("assets after yield", assetsAfter);
     }
+
+    // ------------------------------------------------------------------ //
+    // H8: skim is not an attacker profit vector (PR #7 coverage).
+    //
+    // Hypothesis: skim() is permissionless; an attacker could push stray
+    // underlying into the wrapper, skim shares to themselves, and extract more
+    // than they put in. Test that the receiver gets shares worth at most the
+    // value they supplied (rounding cannot create value).
+    // ------------------------------------------------------------------ //
+    function test_H8_skim_cannot_create_value() public {
+        uint256 inAmount = 5 ether;
+        deal(WETH, attacker, inAmount);
+
+        // The only way to get underlying "stranded" in the wrapper is to send it
+        // there; the attacker is the one paying, so they cannot gain.
+        vm.prank(attacker);
+        weth.transfer(address(wrapper), inAmount);
+
+        uint256 before = wrapper.balanceOf(attacker);
+        vm.prank(attacker);
+        wrapper.skim(attacker);
+        uint256 shares = wrapper.balanceOf(attacker) - before;
+
+        uint256 valueOut = wrapper.previewRedeem(shares);
+        console2.log("skimmed in (underlying)", inAmount);
+        console2.log("shares minted", shares);
+        console2.log("value of shares (assets)", valueOut);
+        assertGt(shares, 0, "skim minted no shares");
+        // Shares are minted at floor(assets/rate) <= assets, so value cannot exceed input.
+        assertLe(valueOut, inAmount + 1, "skim created value out of nothing");
+    }
+
+    // ------------------------------------------------------------------ //
+    // H9: a CV's external-liquidation share burn keeps the vault solvent
+    // (PR #7 coverage of burnShares_CV).
+    //
+    // Hypothesis: when Aave seizes a CV's aTokens, the matching share burn
+    // could leave remaining holders under-backed (or the burn could be abused
+    // to burn more than the seized collateral). Test that a victim's shares
+    // remain fully redeemable afterwards.
+    // ------------------------------------------------------------------ //
+    function test_H9_cv_share_burn_keeps_victim_solvent() public {
+        // A victim deposits and a CV deposits then pulls its own aTokens out.
+        _fund(victim, 100 ether);
+        vm.startPrank(victim);
+        uint256 victimShares = wrapper.deposit(100 ether, victim);
+        vm.stopPrank();
+
+        factory.setIsCollateralVault(attacker, true);
+        _fund(attacker, 50 ether);
+        vm.startPrank(attacker);
+        uint256 cvShares = wrapper.deposit(50 ether, attacker);
+        wrapper.rebalanceATokens_CV(cvShares); // CV now holds its aTokens
+        vm.stopPrank();
+
+        // Simulate Aave seizing the CV's aTokens during an external liquidation:
+        // seize them, then the CV burns exactly the matching shares.
+        uint256 seized = wrapper.previewRedeem(cvShares);
+        vm.prank(attacker);
+        IERC20(aWETH).transfer(address(0xdead), seized);
+        vm.prank(attacker);
+        wrapper.burnShares_CV(cvShares);
+
+        // The victim's shares must still be fully backed by the wrapper's aTokens.
+        uint256 victimValue = wrapper.previewRedeem(victimShares);
+        uint256 wrapperHeld = IAToken(aWETH).balanceOf(address(wrapper));
+        console2.log("victim shares", victimShares);
+        console2.log("victim redeemable (assets)", victimValue);
+        console2.log("wrapper aToken balance (assets)", wrapperHeld);
+        assertGe(wrapperHeld + 2, victimValue, "victim left under-backed after CV burn");
+    }
 }
