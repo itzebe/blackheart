@@ -39,9 +39,11 @@ from .hyperliquid_targets import (
     GuardedOutcomeMarket,
     GuardedPortfolioMarginLiquidation,
     GuardedPortfolioMarginSupply,
+    GuardedQuestionMarket,
     OutcomeMarket,
     PortfolioMarginLiquidation,
     PortfolioMarginSupply,
+    QuestionMarket,
 )
 from .reference_targets import SafeVault, VulnerableVault
 from .wrapper_targets import GuardedWrapper, WrapperTarget
@@ -79,6 +81,8 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedPortfolioMarginLiquidation, guarded=True),
     TargetSpec("hl-outcome", "outcome", OutcomeMarket),
     TargetSpec("hl-outcome-guarded", "outcome", GuardedOutcomeMarket, guarded=True),
+    TargetSpec("hl-question", "outcome", QuestionMarket),
+    TargetSpec("hl-question-guarded", "outcome", GuardedQuestionMarket, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -103,6 +107,8 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "liquidation uses the borrow LTV instead of 0.5 + 0.5*LTV, seizing healthy positions"),
     ("hl-outcome", "hl-outcome-guarded",
      "HIP-4 outcome merge refunds quote for unmatched Yes/No shares, minting value"),
+    ("hl-question", "hl-question-guarded",
+     "HIP-4 question merge pays n quote for a full No set instead of n-1, minting value"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

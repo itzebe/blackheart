@@ -459,3 +459,137 @@ class GuardedOutcomeMarket(OutcomeMarket):
         st.quote[actor] = st.quote.get(actor, 0) + burn
         st.locked -= burn
         st.collateral_out += burn
+
+
+# --------------------------------------------------------------------------- #
+# 4. HIP-4 question: negate/merge must conserve a full No set
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class QuestionState:
+    # quote[actor][q] = quote on question q; no[actor][q][outcome] = No shares held.
+    # ``redeemed[q]`` counts the total No-set quote paid out by the protocol on
+    # question q; ``fair[q]`` is what the documented (n-1) payout would have been.
+    # The protocol only ever locks quote via ``split``, so at settlement the
+    # question must have paid out at most what it locked.
+    quote: dict[str, dict[int, int]] = field(default_factory=dict)
+    yes: dict[str, dict[int, dict[int, int]]] = field(default_factory=dict)
+    no: dict[str, dict[int, dict[int, int]]] = field(default_factory=dict)
+    locked: dict[int, int] = field(default_factory=dict)
+    redeemed: dict[int, int] = field(default_factory=dict)
+    fair: dict[int, int] = field(default_factory=dict)
+    questions: int = 2
+    outcomes_per_q: int = 3
+    q_quote_in: int = 0
+    q_quote_out: int = 0
+
+
+class QuestionMarket(Target):
+    """A question of ``n`` outcomes whose ``merge`` refunds a No set as ``n`` quote.
+
+    HIP-4: "users with No shares on different outcomes of the same question can
+    redeem quote tokens before the underlying outcomes settle", and exactly one
+    outcome settles Yes, so a full No set is worth exactly ``n - 1`` quote. This
+    model pays ``n`` quote for a full No set (one too many), minting quote the
+    protocol never locked -- value extracted from the collateral pool. The
+    guarded model pays ``n - 1``.
+    """
+
+    name = "hl-question"
+    ATTACKER, VICTIM = "attacker", "victim"
+    ACTORS = [ATTACKER, VICTIM]
+    QUESTIONS = 2
+    OUTCOMES = 3
+
+    def reset(self) -> QuestionState:
+        st = QuestionState(questions=self.QUESTIONS, outcomes_per_q=self.OUTCOMES)
+        st.quote = {a: {q: 500 * SCALE for q in range(st.questions)} for a in self.ACTORS}
+        st.yes = {a: {q: {i: 0 for i in range(st.outcomes_per_q)}
+                      for q in range(st.questions)} for a in self.ACTORS}
+        st.no = {a: {q: {i: 0 for i in range(st.outcomes_per_q)}
+                     for q in range(st.questions)} for a in self.ACTORS}
+        st.locked = {q: 0 for q in range(st.questions)}
+        st.redeemed = {q: 0 for q in range(st.questions)}
+        st.fair = {q: 0 for q in range(st.questions)}
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("split", self.ACTORS,
+                   {"q": list(range(self.QUESTIONS)),
+                    "outcome": list(range(self.OUTCOMES)),
+                    "amount": [10 * SCALE, 100 * SCALE]},
+                   weight=3, description="split quote into Yes+No on one outcome"),
+            OpSpec("merge_no_set", self.ACTORS,
+                   {"q": list(range(self.QUESTIONS)),
+                    "amount": [10 * SCALE, 100 * SCALE]},
+                   weight=5, description="merge a full No set across a question's outcomes"),
+        ]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [
+            InvariantSpec(
+                "question-no-set-conserves",
+                "a full No set across a question's n outcomes redeems exactly n-1 "
+                "quote tokens, so the question's locked collateral always covers "
+                "every redemption",
+                self._conserves,
+                severity_if_broken="critical",
+            ),
+        ]
+
+    def _conserves(self, st: QuestionState) -> bool:
+        # Documented payout for a full No set is n-1 quote per set. If the protocol
+        # paid more than that (redeemed > fair), it minted quote it never locked.
+        return all(st.redeemed[q] <= st.fair[q] for q in st.redeemed)
+
+    def step(self, st: QuestionState, op: str, actor: str, params: dict[str, Any]) -> None:
+        amt = int(params.get("amount", 0))
+        if amt <= 0:
+            return
+        if op == "split":
+            q = int(params["q"])
+            i = int(params["outcome"])
+            pay = min(amt, st.quote[actor][q])
+            if pay <= 0:
+                return
+            st.quote[actor][q] -= pay
+            st.yes[actor][q][i] += pay
+            st.no[actor][q][i] += pay
+            st.locked[q] += pay
+            st.q_quote_in += pay
+        elif op == "merge_no_set":
+            self._merge_no_set(st, actor, int(params["q"]), amt)
+
+    def _merge_no_set(self, st: QuestionState, actor: str, q: int, amt: int) -> None:
+        # Vulnerable: pays `n` quote for a full No set (should be `n - 1`).
+        burn = min(amt, *(st.no[actor][q][i] for i in range(st.outcomes_per_q)))
+        if burn <= 0:
+            return
+        for i in range(st.outcomes_per_q):
+            st.no[actor][q][i] -= burn
+        payout = burn * self.OUTCOMES          # <-- the defect: n, not n-1
+        st.quote[actor][q] += payout
+        st.locked[q] -= payout
+        st.redeemed[q] += payout
+        st.fair[q] += burn * (self.OUTCOMES - 1)
+        st.q_quote_out += payout
+
+
+class GuardedQuestionMarket(QuestionMarket):
+    """Same model, but a full No set redeems ``n - 1`` quote (documented value)."""
+
+    name = "hl-question-guarded"
+
+    def _merge_no_set(self, st: QuestionState, actor: str, q: int, amt: int) -> None:
+        burn = min(amt, *(st.no[actor][q][i] for i in range(st.outcomes_per_q)))
+        if burn <= 0:
+            return
+        for i in range(st.outcomes_per_q):
+            st.no[actor][q][i] -= burn
+        payout = burn * (self.OUTCOMES - 1)     # n - 1, the documented value
+        st.quote[actor][q] += payout
+        st.locked[q] -= payout
+        st.redeemed[q] += payout
+        st.fair[q] += payout
+        st.q_quote_out += payout

@@ -244,6 +244,26 @@ _CHAINS: list[AttackChainSpec] = [
             ChainStep("attacker2", "merge", {"amount": 100 * 10**6}),
         ),
     ),
+    AttackChainSpec(
+        chain_id="hl-question-merge-no-set-overpay",
+        title="Redeem a full No set for n quote when only n-1 is backed",
+        category="accounting-manipulation",
+        target="hl-question",
+        guarded_target="hl-question-guarded",
+        invariant="question-no-set-conserves",
+        hypothesis=(
+            "A question of n outcomes settles with exactly one Yes, so a full No set "
+            "is worth n-1 quote. A negate/merge that pays n quote per No set mints "
+            "quote the question never locked, extracting value from its collateral."
+        ),
+        severity_if_broken="critical",
+        steps=(
+            ChainStep("attacker", "split", {"q": 0, "outcome": 0, "amount": 100 * 10**6}),
+            ChainStep("attacker", "split", {"q": 0, "outcome": 1, "amount": 100 * 10**6}),
+            ChainStep("attacker", "split", {"q": 0, "outcome": 2, "amount": 100 * 10**6}),
+            ChainStep("attacker", "merge_no_set", {"q": 0, "amount": 100 * 10**6}),
+        ),
+    ),
 ]
 
 _BY_ID = {c.chain_id: c for c in _CHAINS}

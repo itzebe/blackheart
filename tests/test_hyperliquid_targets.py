@@ -103,3 +103,35 @@ def test_outcome_merge_mints_value_when_vulnerable():
 def test_hl_chains_are_renderable_targets():
     for chain_id in ("hl-pm-withdraw-lent-supply", "hl-outcome-merge-unmatched-shares"):
         get_chain(chain_id)  # must exist
+
+
+# --------------------------------------------------------------------------- #
+# HIP-4 question: negate/merge conservation
+# --------------------------------------------------------------------------- #
+
+def test_question_merge_no_set_breaks_conservation_but_guarded_holds():
+    from blackheart.attackdb import verify_chain
+    res = verify_chain("hl-question-merge-no-set-overpay")
+    assert res["vulnerable"]["targeted_invariant_broke"] is True
+    assert res["guarded"]["targeted_invariant_broke"] is False
+    assert res["verified"] is True
+
+
+def test_question_guarded_pays_documented_n_minus_1():
+    from blackheart.invariants.hyperliquid_targets import (
+        GuardedQuestionMarket, QuestionMarket,
+    )
+    from blackheart.invariants.engine import run_sequence
+    from blackheart.attackdb import get_chain
+    steps = get_chain("hl-question-merge-no-set-overpay").steps
+
+    vuln = QuestionMarket()
+    vres = run_sequence(vuln, steps)
+    vst = vres.state
+    # The defect pays n quote per No set: redeemed strictly exceeds the fair n-1.
+    assert any(vst.redeemed[q] > vst.fair[q] for q in vst.redeemed)
+
+    guard = GuardedQuestionMarket()
+    gres = run_sequence(guard, steps)
+    gst = gres.state
+    assert all(gst.redeemed[q] <= gst.fair[q] for q in gst.redeemed)
