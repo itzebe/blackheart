@@ -327,4 +327,50 @@ contract TwyneWrapperAdversarialTest is TwyneWrapperForkBase {
         console2.log("wrapper aToken balance (assets)", wrapperHeld);
         assertGe(wrapperHeld + 2, victimValue, "victim left under-backed after CV burn");
     }
+
+    // ------------------------------------------------------------------ //
+    // H10: an Aave index change between operations cannot be arbitraged.
+    //
+    // Hypothesis (next-priority #2): if the wrapper computed a share/asset
+    // conversion using a stale index and settled with a fresh one, a depositor
+    // who entered before a yield jump could be diluted, or could extract more
+    // than they deposited. Two users deposit around a real yield accrual, then
+    // redeem; each must get its fair proportional claim and nobody may profit
+    // beyond what they put in.
+    // ------------------------------------------------------------------ //
+    function test_H10_index_change_between_operations_cannot_be_arbitraged() public {
+        _fund(victim, 100 ether);
+        vm.startPrank(victim);
+        uint256 victimShares = wrapper.deposit(100 ether, victim);
+        vm.stopPrank();
+
+        // Real Aave yield accrues between the two deposits.
+        vm.warp(block.timestamp + 365 days);
+        vm.roll(block.number + 2_200_000);
+        pool.getReserveNormalizedIncome(WETH);
+
+        _fund(attacker, 100 ether);
+        vm.startPrank(attacker);
+        uint256 attackerShares = wrapper.deposit(100 ether, attacker);
+        vm.stopPrank();
+
+        // Both redeem everything. The wrapper's own aToken balance is the real
+        // backing (it includes the year of yield), so total paid out can never
+        // exceed it; the pre-yield depositor keeps its principal; and the
+        // post-yield depositor cannot extract more than it deposited (no
+        // arbitrage from the index change).
+        uint256 backing = IAToken(aWETH).balanceOf(address(wrapper));
+        vm.prank(victim);
+        uint256 victimOut = wrapper.redeem(victimShares, victim, victim);
+        vm.prank(attacker);
+        uint256 attackerOut = wrapper.redeem(attackerShares, attacker, attacker);
+
+        console2.log("wrapper backing (assets)", backing);
+        console2.log("victim out", victimOut);
+        console2.log("attacker out", attackerOut);
+
+        assertGe(victimOut, 100 ether, "pre-yield depositor was diluted by the index change");
+        assertLe(attackerOut, 100 ether + 1, "post-yield depositor extracted more than deposited");
+        assertLe(victimOut + attackerOut, backing + 2, "redemption created value out of nothing");
+    }
 }

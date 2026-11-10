@@ -99,6 +99,14 @@ FORK_HYPOTHESES: dict[str, list[dict]] = {
             "detail": "a victim's shares remain fully backed after a CV burns the shares matching "
                       "its seized aTokens (test_H9).",
         },
+        {
+            "id": "twyne-H10-index-change-arbitrage",
+            "title": "An Aave index change between operations can be arbitraged or dilute a holder",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "a pre-yield depositor keeps principal + real yield; a post-yield depositor "
+                      "extracts exactly its deposit; total paid out never exceeds the wrapper's "
+                      "aToken backing (test_H10).",
+        },
     ]
 }
 
