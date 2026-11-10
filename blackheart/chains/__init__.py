@@ -138,6 +138,28 @@ _TEMPLATES: dict[str, dict] = {
         ],
         "note": "Ordering-dependence hypothesis.",
     },
+    "callback-reentrancy-drain": {
+        "title": "Deposit -> hostile callback re-enters withdraw before state update",
+        "actors": ["attacker"],
+        "invariants": ["an external callback cannot observe or act on partially-updated state"],
+        "steps": [
+            ("attacker", "deposit", {"amount": "A"}, "vault", "enter the vault"),
+            ("attacker", "set_callback", {"target": "hostile"}, "vault", "arm the callback"),
+            ("attacker", "withdraw", {"amount": "A"}, "vault", "trigger external call before update"),
+            ("attacker", "reenter", {"fn": "withdraw"}, "vault", "drain before balance is written"),
+        ],
+        "note": "Checks-effects-interactions violation via a callback.",
+    },
+    "access-control-privileged-call": {
+        "title": "Unprivileged caller invokes a privileged setter",
+        "actors": ["attacker"],
+        "invariants": ["privileged state changes only through an authorized caller"],
+        "steps": [
+            ("attacker", "call_privileged", {"fn": "setOwner", "arg": "attacker"}, "target", "reach a gated fn"),
+            ("attacker", "sweep", {"to": "attacker"}, "target", "exercise the escalated privilege"),
+        ],
+        "note": "Missing or wrong-dimension authorization check.",
+    },
 }
 
 
@@ -165,6 +187,8 @@ def _select_templates(objective: Objective, profile_kind: str) -> list[str]:
         "cross-protocol-trust": ["bridge-settle-replay", "approve-callback-state"],
         "ordering-timing": ["timing-frontrun-deadline"],
         "cross-contract": ["approve-callback-state", "deposit-borrow-transfer-withdraw"],
+        "callback-reentrancy": ["callback-reentrancy-drain", "approve-callback-state"],
+        "access-control": ["access-control-privileged-call"],
     }
     names = by_category.get(objective.category, [])
     if profile_kind in {"web", "api", "infra", "mobile"}:

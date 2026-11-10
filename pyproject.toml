@@ -29,6 +29,11 @@ packages = [
   "blackheart.report",
   "blackheart.tools",
   "blackheart.campaign",
+  "blackheart.research",
+  "blackheart.hypothesis",
+  "blackheart.learning",
+  "blackheart.exploit",
+  "blackheart.targets",
 ]
 
 [tool.pytest.ini_options]

@@ -77,6 +77,34 @@ class ToolStatus(str, Enum):
     UNSUPPORTED = "unsupported"        # cannot run in this environment
 
 
+class InvestigationStatus(str, Enum):
+    """Lifecycle of one research investigation in the persistent memory.
+
+    These four buckets are kept strictly separate so an unverified idea can never
+    be read back as attack knowledge:
+
+      * CONFIRMED  -- reproduced and independently verified.
+      * UNCONFIRMED -- a live hypothesis that has not yet been proven.
+      * DISPROVEN  -- actively falsified (do not re-run without new evidence).
+      * INCOMPLETE -- investigation started but not finished.
+    """
+
+    CONFIRMED = "CONFIRMED"
+    UNCONFIRMED = "UNCONFIRMED"
+    DISPROVEN = "DISPROVEN"
+    INCOMPLETE = "INCOMPLETE"
+
+
+# Statuses that may never be treated as "confirmed attack knowledge".
+_UNVERIFIED_STATUSES = frozenset(
+    {
+        InvestigationStatus.UNCONFIRMED.value,
+        InvestigationStatus.DISPROVEN.value,
+        InvestigationStatus.INCOMPLETE.value,
+    }
+)
+
+
 # --------------------------------------------------------------------------- #
 # Authorization
 # --------------------------------------------------------------------------- #
@@ -333,3 +361,90 @@ class ToolRecord:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+# --------------------------------------------------------------------------- #
+# Persistent research memory
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class ResearchRecord:
+    """A machine-readable record of one investigation (mission Part 2).
+
+    Every investigation -- confirmed, unconfirmed, disproven, or incomplete --
+    produces exactly one of these. The record is the unit of the persistent,
+    searchable research memory: it captures what was tried, with what tooling and
+    configuration, what actually happened, and what was learned, so a later
+    investigation can retrieve the relevant lesson instead of repeating it.
+
+    The record never *asserts* a vulnerability. ``status`` is the only thing that
+    classifies it, and ``promote()`` refuses to move a record to CONFIRMED unless
+    it is independently verified and carries an evidence reference.
+    """
+
+    record_id: str
+    target: str
+    target_revision: str = ""              # exact commit/tag/deployment tested
+    authorization_ref: str = ""            # scope record id / official scope URL
+    scope_reference: str = ""              # asset string as it appears in scope
+    vulnerability_class: str = ""          # e.g. "rounding-precision", "oracle-manipulation"
+    hypothesis: str = ""                   # the initial idea
+    attack_strategy: str = ""              # the approach taken
+    tools: list[str] = field(default_factory=list)         # tools used
+    tool_configs: dict[str, Any] = field(default_factory=dict)  # tool -> config/args
+    commands: list[str] = field(default_factory=list)      # reproducibility
+    expected_outcome: str = ""
+    actual_outcome: str = ""
+    evidence_hashes: list[str] = field(default_factory=list)  # sha256 of evidence bytes
+    exploitability_verdict: str = ""       # human verdict: reachable / not / unknown
+    impact: str = ""                       # economic or security impact
+    false_positive_reason: str = ""        # why it was disproven, if it was
+    lessons: list[str] = field(default_factory=list)       # reusable knowledge
+    confidence: str = "low"                # low | medium | high
+    independently_verified: bool = False
+    verification_ref: str = ""             # evidence id of the verification result
+    status: str = InvestigationStatus.INCOMPLETE.value
+    related: list[str] = field(default_factory=list)       # other record ids
+    created_at: str = field(default_factory=utcnow)
+    updated_at: str = field(default_factory=utcnow)
+
+    # -- serialisation ---------------------------------------------------- #
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ResearchRecord":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+    # -- invariants ------------------------------------------------------- #
+    def is_confirmed(self) -> bool:
+        return self.status == InvestigationStatus.CONFIRMED.value
+
+    def is_unverified(self) -> bool:
+        return self.status in _UNVERIFIED_STATUSES
+
+    def may_be_read_as_attack_knowledge(self) -> bool:
+        """Only a CONFIRMED record may inform 'this is a real vulnerability'.
+
+        Everything else is a lead, a negative result, or unfinished work -- useful
+        for steering the search, never a claim of a live vulnerability.
+        """
+        return self.is_confirmed()
+
+    def promote(self, status: InvestigationStatus | str, *, note: str = "") -> "ResearchRecord":
+        """Move the record to ``status``, enforcing the confirmation gate.
+
+        A record may only become CONFIRMED when it is independently verified and
+        references verification evidence. An attempt to promote without those is
+        refused (returns the record unchanged) rather than silently upgraded.
+        """
+        value = status.value if isinstance(status, InvestigationStatus) else status
+        if value == InvestigationStatus.CONFIRMED.value:
+            if not (self.independently_verified and (self.verification_ref or self.evidence_hashes)):
+                return self
+        self.status = value
+        if note:
+            self.lessons.append(note)
+        self.updated_at = utcnow()
+        return self
