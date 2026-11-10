@@ -47,15 +47,38 @@ requires a paid key.
 | katana | web crawler | go install |
 | solc / solc-select | Solidity compiler + version manager | pip |
 
+### Live-protocol tools (web / API / recon / secrets / infra)
+
+Used against **authorized** live assets only. All free, open-source, no API key.
+
+| Tool | Category | Install path |
+|---|---|---|
+| ffuf | content discovery / fuzzing | go install |
+| gobuster | directory/DNS/vhost brute forcing | go install |
+| dalfox | XSS scanning | go install |
+| sqlmap | SQL injection | pip |
+| wafw00f | WAF fingerprinting | pip |
+| arjun | HTTP parameter discovery (API surface) | pip |
+| dnsx | DNS resolution / subdomains | go install |
+| gau | historical URLs (Wayback/CommonCrawl) | go install |
+| waybackurls | Wayback URL fetch | go install |
+| naabu | port scanning (needs `libpcap`) | go install + apt |
+| gitleaks | secret scanning | prebuilt release |
+| trivy | dependency/config/container CVEs | prebuilt release |
+
 ## Notes
 
 - **Mythril** needs an isolated venv because it pins old `eth-*` versions that
   conflict with the global site-packages. The registry resolves it via
   `BLACKHEART_MYTHRIL_VENV` (default `~/.blackheart/venvs/mythril`).
-- **Go tools** require a Go toolchain; if absent they are reported `missing`
-  rather than faked.
-- **nmap** needs `sudo apt`; without passwordless apt it is reported `missing`.
+- **Go tools** require a Go toolchain; `install.sh` installs Go if missing and
+  reports the tools `missing` rather than faking them when Go is unavailable.
+- **nmap** and **libpcap-dev** (for naabu) need `sudo apt`; without passwordless
+  apt they are reported `missing`.
 - Versions are pinned in `install.sh` and `blackheart/tools/__init__.py` where
   practical.
 - Nothing here needs an API key or a paid tier. Nuclei templates and katana
   crawling are used only against authorized targets.
+- **Active use of web/API/infra tools is gated by `blackheart/authz/`**: a target
+  must be classified AUTHORIZED (with the program brief and testing rules
+  recorded) before the campaign loop will run a scanner against it.

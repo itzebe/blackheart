@@ -30,7 +30,8 @@ verified-authorization check.
 | Engagement ledger + hypothesis DB | `blackheart/ledger/` | `tests/test_evidence_report.py` |
 | Submission-ready report writer | `blackheart/report/` | `tests/test_evidence_report.py` |
 | Verified, portable toolchain registry | `blackheart/tools/`, `install.sh` | `blackheart tools verify` |
-| 12 specialist agents + 6 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+| Live-protocol toolchain (web/API/recon/secrets/infra) | `blackheart/tools/__init__.py` (`LIVE_TOOLCHAIN`), `install.sh` | `blackheart tools verify` |
+| 12 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
 
 A **reference engagement** exercises the whole pipeline end to end
 (`blackheart engagement`) and produces a CONFIRMED finding against a local,
