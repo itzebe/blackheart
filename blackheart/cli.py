@@ -404,6 +404,53 @@ def cmd_scope(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eligibility_evaluate(args: argparse.Namespace) -> int:
+    """Rank candidate programs by the mission's eligibility gate."""
+    from .eligibility import load_programs, rank_programs
+
+    verdicts = rank_programs(load_programs(args.file))
+    out = [v.to_dict() for v in verdicts]
+    if args.out:
+        Path(args.out).write_text(json.dumps(out, indent=2), encoding="utf-8")
+    print(json.dumps(out, indent=2))
+    viable = [v.program for v in verdicts if v.viable]
+    print(f"\nviable programs: {viable or 'NONE'}")
+    return 0 if viable else 2
+
+
+def cmd_eligibility_to_scope(args: argparse.Namespace) -> int:
+    """Emit the AuthorizationRecord for the selected (default: top) viable program."""
+    from .eligibility import evaluate, load_programs, to_authorization_record
+
+    programs = load_programs(args.file)
+    if args.program:
+        matches = [p for p in programs if p.program == args.program]
+        if not matches:
+            print(f"no program named {args.program!r} in {args.file}", file=sys.stderr)
+            return 2
+        chosen = matches[0]
+    else:
+        viable = [p for p in programs if evaluate(p).viable]
+        if not viable:
+            print("no viable program to emit; fix the eligibility facts first", file=sys.stderr)
+            return 2
+        chosen = viable[0]
+
+    verdict = evaluate(chosen)
+    if not verdict.viable:
+        print(
+            f"refusing to emit a scope record for {chosen.program!r}: "
+            + "; ".join(verdict.blockers),
+            file=sys.stderr,
+        )
+        return 2
+    rec = to_authorization_record(chosen)
+    Path(args.out).write_text(json.dumps(rec.to_dict(), indent=2), encoding="utf-8")
+    print(json.dumps(verdict.to_dict(), indent=2))
+    print(f"\nwrote authorization record -> {args.out}")
+    return 0
+
+
 def cmd_agents_verify(args: argparse.Namespace) -> int:
     """Verify skills/agents are discoverable through the real agent-server."""
     from .agentverify import verify_agents
@@ -693,6 +740,18 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--registry", default="research/private/authz/registry.jsonl")
     sc.add_argument("--evidence", default="research/private/authz/evidence")
     sc.set_defaults(func=cmd_scope)
+
+    el = sub.add_parser("eligibility", help="rank candidate bounty programs and gate entry (mission 5/7)")
+    esub = el.add_subparsers(dest="sub", required=True)
+    ee = esub.add_parser("evaluate", help="evaluate + rank candidate programs from a registry")
+    ee.add_argument("--file", required=True, help="eligibility registry JSON (one program or {programs:[...]})")
+    ee.add_argument("--out", help="write the verdict list to a JSON file")
+    ee.set_defaults(func=cmd_eligibility_evaluate)
+    ec = esub.add_parser("to-scope", help="emit an authorization record for the top viable program")
+    ec.add_argument("--file", required=True)
+    ec.add_argument("--program", help="program name to emit (default: top viable)")
+    ec.add_argument("--out", required=True, help="path to write the AuthorizationRecord JSON")
+    ec.set_defaults(func=cmd_eligibility_to_scope)
 
     av = sub.add_parser("agents-verify", help="verify skills/agents are discoverable via the agent-server")
     av.add_argument("--out")

@@ -79,6 +79,34 @@ assert decision.allowed, decision.blockers
 (`program_active`, `safe_harbor`, `zero_cost`, `nigerian_eligible`,
 `payout_feasible`, `verified`, evidence present, scope URL present).
 
+## Ranking candidate programs (mission section 7)
+
+When the mission is *"find the next viable target"* rather than *"test this
+target"*, use the eligibility registry instead of ad-hoc judgement. It encodes
+steps 1–9 above as tri-state facts and **fails closed**: a fact that could not be
+established is `"unknown"` and blocks entry.
+
+```bash
+# Rank every candidate program best-first; exit 0 iff at least one is viable.
+python3 -m blackheart eligibility evaluate --file programs.json
+
+# Emit a ready AuthorizationRecord for the top (or named) viable program.
+python3 -m blackheart eligibility to-scope --file programs.json --out rec.json
+```
+
+A program is viable only when `program_active`, `scope_verified`,
+`safe_harbor`, `zero_cost`, `nigerian_eligible`, and `payout_feasible` are all
+`True` **and** at least one asset is `AUTHORIZED`. Viable programs are ranked
+above non-viable ones, then by advertised top reward.
+
+Two facts are worth recording honestly rather than optimistically:
+
+- `nigerian_eligible` — a Nigerian individual may participate.
+- `payout_feasible` — a Nigerian individual can *practically be paid*. A program
+  that documents no country exclusion is still `"unknown"` here until a payout
+  rail (bank transfer / PayPal) is confirmed for that individual. Do not upgrade
+  "not documented as excluded" to "confirmed possible".
+
 ## Gotchas
 
 - **Ownership is not permission.** A company owning an in-scope asset does not
