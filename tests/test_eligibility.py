@@ -43,6 +43,9 @@ def _program(**over) -> ProgramEligibility:
         poc_required=True,
         assets={"0xabc": "AUTHORIZED"},
         max_reward="$10k-$100k",
+        # payout_feasible=True must cite evidence, so a fully-eligible program
+        # carries a dated record for it.
+        evidence=["research/private/payout-eligibility-2026-11-10.md#bugcrowd-support-response"],
     )
     base.update(over)
     return ProgramEligibility(**base)
@@ -82,6 +85,22 @@ def test_no_authorized_asset_blocks_entry():
     verdict = evaluate(_program(assets={"0xabc": "OUT_OF_SCOPE"}))
     assert verdict.viable is False
     assert any("AUTHORIZED" in b for b in verdict.blockers)
+
+
+def test_payout_feasible_true_without_evidence_blocks_entry():
+    # The gate must not trust an asserted payout fact that carries no dated
+    # evidence -- this is the exact fact that gates entry for a Nigerian
+    # researcher and that no brief publishes.
+    verdict = evaluate(_program(evidence=[]))
+    assert verdict.viable is False
+    assert verdict.checks["payout_feasible"] is False
+    assert any("payout_feasible" in b and "evidence" in b for b in verdict.blockers)
+
+
+def test_payout_feasible_true_with_evidence_is_viable():
+    verdict = evaluate(_program(evidence=["support-ticket-12345-response.txt"]))
+    assert verdict.viable is True
+    assert verdict.checks["payout_feasible"] is True
 
 
 def test_rank_prefers_viable_over_larger_reward():

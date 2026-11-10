@@ -43,6 +43,14 @@ REQUIRED_FACTS = (
     "payout_feasible",     # a Nigerian individual can practically be paid
 )
 
+# Facts that are asserted True must cite at least one dated evidence item.
+# `payout_feasible` is the case that matters: no bounty brief publishes a
+# supported-countries list, so "a Nigerian individual can actually be paid" can
+# only ever be established by a dated operator/support record -- never inferred
+# from the brief. Requiring evidence stops this one entry-gating fact from being
+# flipped to True on an assumption.
+EVIDENCE_BACKED_FACTS = ("payout_feasible",)
+
 # Ranks "how much can this plausibly be worth", for prioritising between two
 # otherwise-eligible programs. Ordered by the advertised top reward.
 _REWARD_ORDER = ["0", "<$1k", "$1k-$10k", "$10k-$100k", ">$100k"]
@@ -122,8 +130,13 @@ def evaluate(program: ProgramEligibility) -> EligibilityVerdict:
     for name in REQUIRED_FACTS:
         value = program.fact(name)
         ok = value is True
+        if ok and name in EVIDENCE_BACKED_FACTS and not program.evidence:
+            # An asserted-True fact with no evidence is treated as unproven.
+            # Fail closed rather than trust the claim.
+            ok = False
+            blockers.append(f"{name}=True requires dated evidence (mission rule 10)")
         checks[name] = ok
-        if not ok:
+        if not ok and value is not True:
             blockers.append(f"{name}={value!r} (must be True)")
 
     authorized = [
