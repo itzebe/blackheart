@@ -219,6 +219,10 @@ def refresh_authorization(
     primary_html = pages[config["scope_url"]]
     sha = hashlib.sha256(primary_html.encode()).hexdigest()
     decisions = revalidate_assets(config, facts)
+    recorded = config.get("recorded_facts", {})
+    # Program-page facts are re-derived every run; eligibility/payout feasibility
+    # are policy facts from the manual review and must be carried forward, or the
+    # authorization gate rejects the refreshed record for missing checks.
     record = {
         "program": config["program"],
         "platform": config["platform"],
@@ -227,8 +231,10 @@ def refresh_authorization(
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "program_active": bool(facts.get("program_active")),
         "safe_harbor": bool(facts.get("safe_harbor")),
-        "poc_required": bool(facts.get("poc_required")),
-        "zero_cost": True,
+        "poc_required": bool(recorded.get("poc_required", facts.get("poc_required"))),
+        "nigerian_eligible": recorded.get("nigerian_eligible"),
+        "payout_feasible": recorded.get("payout_feasible"),
+        "zero_cost": bool(recorded.get("zero_cost", True)),
         "asset_classes": {a: d["status"] for a, d in decisions.items()},
         "evidence": [f"ev-{sha[:16]}"],
         "verified": True,
