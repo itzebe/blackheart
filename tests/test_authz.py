@@ -129,3 +129,42 @@ def test_ownership_is_not_permission():
     rec = _fully_authorized()
     decision = authorize_active_testing(rec, "another-company-asset")
     assert not decision.allowed
+
+
+# --- evidence freshness (mission: "cannot silently reuse expired evidence") ---
+
+def test_stale_evidence_blocks():
+    from datetime import datetime, timedelta, timezone
+
+    rec = _fully_authorized()
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    rec.checked_at = old.isoformat()
+    decision = authorize_active_testing(rec, "asset-a")
+    assert not decision.allowed
+    assert any("stale" in b for b in decision.blockers)
+
+
+def test_unparsable_checked_at_blocks():
+    rec = _fully_authorized()
+    rec.checked_at = "not-a-timestamp"
+    decision = authorize_active_testing(rec, "asset-a")
+    assert not decision.allowed
+    assert any("checked_at" in b for b in decision.blockers)
+
+
+def test_fresh_evidence_is_allowed():
+    from datetime import datetime, timedelta, timezone
+
+    rec = _fully_authorized()
+    rec.checked_at = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    assert authorize_active_testing(rec, "asset-a").allowed
+
+
+def test_evidence_just_within_window_is_allowed():
+    from datetime import datetime, timedelta, timezone
+
+    from blackheart.authz import MAX_EVIDENCE_AGE
+
+    rec = _fully_authorized()
+    rec.checked_at = (datetime.now(timezone.utc) - MAX_EVIDENCE_AGE + timedelta(hours=1)).isoformat()
+    assert authorize_active_testing(rec, "asset-a").allowed
