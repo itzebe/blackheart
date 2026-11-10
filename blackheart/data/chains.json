@@ -1,0 +1,100 @@
+{
+  "templates": [
+    {
+      "id": "deposit_borrow_transfer_withdraw",
+      "title": "Deposit -> borrow -> transfer -> withdraw",
+      "objective_category": "unbacked_credit",
+      "steps": ["deposit collateral", "borrow against it", "transfer the position or collateral", "withdraw the original deposit"],
+      "expected_invariant": "withdrawable value never exceeds the attacker's net contribution",
+      "impact_hypothesis": "attacker extracts value while leaving an unbacked debt"
+    },
+    {
+      "id": "approve_callback_state",
+      "title": "Approve -> callback -> external interaction -> state update",
+      "objective_category": "cross_contract_interaction",
+      "steps": ["approve an allowance", "trigger a callback during the external call", "interact with a second contract", "observe the state update order"],
+      "expected_invariant": "no external call observes inconsistent internal state",
+      "impact_hypothesis": "reentrancy or stale-state read enables double spending"
+    },
+    {
+      "id": "authorize_state_replay",
+      "title": "Create authorization -> change state -> replay authorization",
+      "objective_category": "replay_forgery",
+      "steps": ["obtain a valid authorization", "change the relevant state", "replay the same authorization", "observe the effect"],
+      "expected_invariant": "a signature authorizes exactly one operation once",
+      "impact_hypothesis": "duplicated settlement or double action"
+    },
+    {
+      "id": "collateral_liquidation_accounting",
+      "title": "Modify collateral -> trigger liquidation -> exploit accounting",
+      "objective_category": "collateral_manipulation",
+      "steps": ["adjust collateral", "force a liquidation condition", "exercise the liquidation path", "inspect accounting after"],
+      "expected_invariant": "liquidation conserves value and only seizes unhealthy positions",
+      "impact_hypothesis": "value seized from a healthy position or accounting left inconsistent"
+    },
+    {
+      "id": "bridge_settle_reverse",
+      "title": "Bridge or teleport -> settle -> reverse or replay",
+      "objective_category": "replay_forgery",
+      "steps": ["move value across a boundary", "settle the destination", "attempt to reverse or replay the settlement"],
+      "expected_invariant": "cross-boundary settlement is exactly-once",
+      "impact_hypothesis": "double settlement of a single deposit"
+    },
+    {
+      "id": "upgrade_initialize_privileged",
+      "title": "Upgrade -> initialize -> exercise privileged functionality",
+      "objective_category": "priv_escalation",
+      "steps": ["trigger an upgrade or proxy change", "re-initialize the implementation", "call a privileged function"],
+      "expected_invariant": "upgrades never expose privileged functions to unauthorized callers",
+      "impact_hypothesis": "attacker becomes owner or re-initializes critical state"
+    },
+    {
+      "id": "oracle_change_borrow_restore",
+      "title": "Change oracle state -> borrow -> restore oracle state",
+      "objective_category": "collateral_manipulation",
+      "steps": ["distort the oracle price", "borrow against the inflated collateral", "restore the oracle price", "keep the borrowed value"],
+      "expected_invariant": "borrowing power is based on a manipulation-resistant valuation",
+      "impact_hypothesis": "under-collateralized debt that the protocol cannot recover"
+    },
+    {
+      "id": "donate_share_inflate_redeem",
+      "title": "Donate underlying -> inflate share price -> redeem",
+      "objective_category": "accounting_manipulation",
+      "steps": ["deposit a minimal amount", "donate underlying directly to inflate the share price", "cause another deposit", "redeem shares at the inflated rate"],
+      "expected_invariant": "share price reflects only accounted deposits",
+      "impact_hypothesis": "first-depositor or donation attack steals value from later depositors"
+    },
+    {
+      "id": "roundtrip_rounding_accumulate",
+      "title": "Round-trip conversion -> accumulate rounding -> extract",
+      "objective_category": "rounding_precision",
+      "steps": ["perform a conversion round-trip", "repeat at boundary amounts", "accumulate rounding in the attacker's favour", "redeem the accumulated value"],
+      "expected_invariant": "round-trips never create value",
+      "impact_hypothesis": "value created from rounding differences"
+    },
+    {
+      "id": "flash_loan_governance_manipulate",
+      "title": "Acquire voting power -> manipulate governance -> revert",
+      "objective_category": "ordering_timing",
+      "steps": ["acquire temporary voting power", "pass or veto a proposal", "return the borrowed power"],
+      "expected_invariant": "voting power reflects durable ownership",
+      "impact_hypothesis": "governance captured with borrowed capital"
+    },
+    {
+      "id": "reentrancy_cei_violation",
+      "title": "Re-enter before state update -> double effect",
+      "objective_category": "cross_contract_interaction",
+      "steps": ["call a function that transfers before updating state", "re-enter the same function", "observe duplicated effect"],
+      "expected_invariant": "checks-effects-interactions ordering holds",
+      "impact_hypothesis": "duplicate withdrawal or mint"
+    },
+    {
+      "id": "partial_withdraw_decimal_divergence",
+      "title": "Partial withdrawals across decimal configs -> divergence",
+      "objective_category": "rounding_precision",
+      "steps": ["deposit under one decimal config", "perform partial withdrawals", "repeat across different decimals", "compare redeemable versus reported balance"],
+      "expected_invariant": "reported collateral equals redeemable assets",
+      "impact_hypothesis": "accounting divergence convertible into value extraction"
+    }
+  ]
+}

@@ -15,7 +15,16 @@ __pycache__/
 .venv/
 venv/
 
+# Foundry harness dependencies — bootstrapped by scripts/bootstrap-foundry.sh
+# (pinned clone, not vendored, so the repo stays small and reproducible).
+blackheart/harness/foundry/lib/
+
 # OS / editor
 .DS_Store
 .idea/
 .vscode/
+
+# Slither/Aderyn/foundry build artefacts
+crytic-export/
+blackheart/harness/foundry/out/
+blackheart/harness/foundry/cache/

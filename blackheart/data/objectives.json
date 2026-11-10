@@ -1,0 +1,169 @@
+{
+  "categories": [
+    {
+      "id": "asset_theft",
+      "title": "Steal or withdraw assets without authorization",
+      "attacker_capabilities": ["hold any account", "call public entry points", "supply arbitrary calldata"],
+      "preconditions": ["target custodies value", "a withdrawal path exists"],
+      "assets_at_risk": ["protocol funds", "user deposits", "reward pools"],
+      "trust_boundaries": ["user -> contract", "contract -> token"],
+      "expected_invariant": "no account can move value it does not own or is not authorized to move",
+      "attack_sequence": ["acquire minimal position", "find path that releases value", "withdraw more than deposited"],
+      "safe_test_environment": "local fork or local deploy with funded test actors"
+    },
+    {
+      "id": "unbacked_credit",
+      "title": "Create unbacked debt or credit",
+      "attacker_capabilities": ["open positions", "manipulate accounting inputs"],
+      "preconditions": ["debt accounting depends on attacker-influenced inputs"],
+      "assets_at_risk": ["solvency", "lenders", "protocol reserves"],
+      "trust_boundaries": ["collateral -> debt accounting"],
+      "expected_invariant": "total liabilities never exceed valid, backed obligations",
+      "attack_sequence": ["deposit minimal collateral", "inflate credit via accounting input", "borrow against phantom credit"],
+      "safe_test_environment": "local fork with test collateral"
+    },
+    {
+      "id": "authn_bypass",
+      "title": "Bypass authentication or authorization",
+      "attacker_capabilities": ["unauthenticated requests", "forged tokens", "alternate entry points"],
+      "preconditions": ["a protected action exists", "an alternate path reaches it"],
+      "assets_at_risk": ["protected state", "privileged functions"],
+      "trust_boundaries": ["client -> server", "role -> capability"],
+      "expected_invariant": "only authenticated and authorized principals can perform protected actions",
+      "attack_sequence": ["enumerate entry points", "find an unguarded path", "invoke protected action"],
+      "safe_test_environment": "authorized test deployment with non-destructive test accounts"
+    },
+    {
+      "id": "priv_escalation",
+      "title": "Escalate privileges",
+      "attacker_capabilities": ["low-privilege account", "role management calls"],
+      "preconditions": ["role transitions exist", "role checks are incomplete"],
+      "assets_at_risk": ["admin functions", "protocol config"],
+      "trust_boundaries": ["low role -> high role"],
+      "expected_invariant": "an actor can never acquire more authority than granted",
+      "attack_sequence": ["obtain lowest role", "trigger role transition", "invoke high-role function"],
+      "safe_test_environment": "authorized test deployment with role test accounts"
+    },
+    {
+      "id": "accounting_manipulation",
+      "title": "Manipulate accounting or settlement",
+      "attacker_capabilities": ["deposit/withdraw", "trade", "transfer", "donate"],
+      "preconditions": ["share/balance accounting is not share-invariant"],
+      "assets_at_risk": ["share holders", "settlement correctness"],
+      "trust_boundaries": ["asset -> share", "share -> asset"],
+      "expected_invariant": "accounting balances always reconcile with real obligations",
+      "attack_sequence": ["alter accounting inputs", "observe divergent balances", "redeem the discrepancy"],
+      "safe_test_environment": "local harness with the real accounting module"
+    },
+    {
+      "id": "replay_forgery",
+      "title": "Replay or forge authorization",
+      "attacker_capabilities": ["observe signed messages", "submit transactions"],
+      "preconditions": ["no nonce/chainid/domain binding", "signature reused across contexts"],
+      "assets_at_risk": ["authorized transfers", "one-time actions"],
+      "trust_boundaries": ["signer -> executor"],
+      "expected_invariant": "a signature authorizes exactly one intended operation once",
+      "attack_sequence": ["capture a valid authorization", "replay it in a new context", "duplicate the effect"],
+      "safe_test_environment": "local harness with captured test signatures"
+    },
+    {
+      "id": "sig_bypass",
+      "title": "Bypass signature verification",
+      "attacker_capabilities": ["craft arbitrary signatures", "control message hashes"],
+      "preconditions": ["verification is malleable or skips checks"],
+      "assets_at_risk": ["authorized operations"],
+      "trust_boundaries": ["message -> verifier"],
+      "expected_invariant": "only signatures from the legitimate key authorize operations",
+      "attack_sequence": ["produce a malformed signature", "pass verification", "execute operation"],
+      "safe_test_environment": "local harness with the real verifier"
+    },
+    {
+      "id": "state_inconsistency",
+      "title": "Cause inconsistent contract states",
+      "attacker_capabilities": ["interleave calls", "exploit partial failure"],
+      "preconditions": ["state updates are not atomic or ordered correctly"],
+      "assets_at_risk": ["protocol invariants"],
+      "trust_boundaries": ["multi-step operations"],
+      "expected_invariant": "failed operations leave no partially committed state",
+      "attack_sequence": ["trigger a multi-step op", "force a mid-step failure", "observe inconsistent state"],
+      "safe_test_environment": "local harness with failure injection"
+    },
+    {
+      "id": "collateral_manipulation",
+      "title": "Manipulate collateral valuations",
+      "attacker_capabilities": ["trade the collateral asset", "supply oracle input", "flash liquidity"],
+      "preconditions": ["valuation is spot-priced or attacker-influenced"],
+      "assets_at_risk": ["borrowing power", "liquidation correctness"],
+      "trust_boundaries": ["oracle -> accounting"],
+      "expected_invariant": "collateral value reflects a manipulation-resistant price",
+      "attack_sequence": ["distort the valuation source", "borrow against inflated collateral", "restore the source"],
+      "safe_test_environment": "local fork with controllable oracle mock"
+    },
+    {
+      "id": "rounding_precision",
+      "title": "Exploit rounding or precision differences",
+      "attacker_capabilities": ["repeat operations", "choose amounts", "use odd decimals"],
+      "preconditions": ["conversion rounds in attacker's favour or truncates inconsistently"],
+      "assets_at_risk": ["share accounting", "fee accounting"],
+      "trust_boundaries": ["value -> shares across decimals"],
+      "expected_invariant": "repeated round-trips never create value from rounding",
+      "attack_sequence": ["perform many small conversions", "accumulate rounding gain", "extract the gain"],
+      "safe_test_environment": "local harness with multiple decimal configs"
+    },
+    {
+      "id": "liquidation_bypass",
+      "title": "Circumvent liquidation or risk controls",
+      "attacker_capabilities": ["open/adjust positions", "time transactions"],
+      "preconditions": ["liquidation checks have a bypassable condition"],
+      "assets_at_risk": ["protocol solvency", "liquidators"],
+      "trust_boundaries": ["risk engine -> position state"],
+      "expected_invariant": "healthy positions are never liquidated; unhealthy ones always are",
+      "attack_sequence": ["create an unhealthy position", "evade liquidation", "extract value"],
+      "safe_test_environment": "local harness with the real risk engine"
+    },
+    {
+      "id": "cross_protocol_trust",
+      "title": "Exploit trust between external protocols",
+      "attacker_capabilities": ["interact with both protocols", "control a callback"],
+      "preconditions": ["one protocol trusts another's assumptions"],
+      "assets_at_risk": ["integrated funds", "accounting across protocols"],
+      "trust_boundaries": ["protocol A -> protocol B"],
+      "expected_invariant": "no protocol's safety relies on an unverified external assumption",
+      "attack_sequence": ["violate the trusted assumption", "trigger the dependent logic", "extract value"],
+      "safe_test_environment": "local fork integrating both protocols"
+    },
+    {
+      "id": "info_disclosure",
+      "title": "Obtain unauthorized access to protected information",
+      "attacker_capabilities": ["query endpoints", "enumerate identifiers"],
+      "preconditions": ["object-level authorization is missing"],
+      "assets_at_risk": ["private records", "other users' data"],
+      "trust_boundaries": ["caller -> resource"],
+      "expected_invariant": "a caller can only read resources they own or are entitled to",
+      "attack_sequence": ["enumerate resource ids", "request a foreign resource", "read protected data"],
+      "safe_test_environment": "authorized test deployment with two test accounts"
+    },
+    {
+      "id": "ordering_timing",
+      "title": "Manipulate state through transaction ordering or timing",
+      "attacker_capabilities": ["front-run", "back-run", "control block timing"],
+      "preconditions": ["state depends on ordering or time"],
+      "assets_at_risk": ["pricing", "auctions", "rewards"],
+      "trust_boundaries": ["mempool -> state"],
+      "expected_invariant": "value does not depend on who observes a pending transaction first",
+      "attack_sequence": ["observe a pending state change", "insert a transaction around it", "capture the delta"],
+      "safe_test_environment": "local harness with controlled ordering"
+    },
+    {
+      "id": "cross_contract_interaction",
+      "title": "Exploit cross-contract interactions",
+      "attacker_capabilities": ["deploy helper contracts", "control callbacks"],
+      "preconditions": ["state updates after external calls"],
+      "assets_at_risk": ["all integrated state"],
+      "trust_boundaries": ["contract -> external call -> contract"],
+      "expected_invariant": "external calls cannot observe or mutate inconsistent state",
+      "attack_sequence": ["deploy a malicious callee", "re-enter during the call", "exploit stale state"],
+      "safe_test_environment": "local harness with malicious mock contracts"
+    }
+  ]
+}

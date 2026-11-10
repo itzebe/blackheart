@@ -1,0 +1,62 @@
+{
+  "program_id": "twyne",
+  "name": "Twyne (Immunefi)",
+  "platform": "immunefi",
+  "program_url": "https://immunefi.com/bug-bounty/twyne/",
+  "status": "active",
+  "scope_url": "https://immunefi.com/bug-bounty/twyne/scope/",
+  "self_owned": false,
+  "max_bounty_usd": 50000,
+  "in_scope": [
+    {
+      "name": "aave-v3-aToken-wrapper",
+      "asset_type": "solidity",
+      "classification": "AUTHORIZED",
+      "repository": "0xTwyne/aave-v3-aToken-wrapper",
+      "address": "0x75029a47f28550C93Ad5A3BbD2d9b5315204B561",
+      "notes": "awstETH / aPT22Oct2026 wrapper. Testing must be local-fork only.",
+      "evidence_url": "https://github.com/0xTwyne/aave-v3-aToken-wrapper"
+    },
+    {
+      "name": "twyne-contracts-v1",
+      "asset_type": "solidity",
+      "classification": "AUTHORIZED",
+      "repository": "0xTwyne/twyne-contracts-v1",
+      "notes": "Core Twyne contracts: collateral vaults, vault manager, operators.",
+      "evidence_url": "https://github.com/0xTwyne/twyne-contracts-v1"
+    }
+  ],
+  "out_of_scope": [
+    {
+      "name": "third-party-oracles",
+      "asset_type": "external",
+      "classification": "OUT_OF_SCOPE",
+      "notes": "Prohibited: testing with pricing oracles or third-party smart contracts."
+    },
+    {
+      "name": "mainnet-deployed-code",
+      "asset_type": "external",
+      "classification": "OUT_OF_SCOPE",
+      "notes": "Prohibited: any testing on mainnet or public testnet deployed code; local forks only."
+    }
+  ],
+  "rules": [
+    "Local forks only; never test deployed mainnet/testnet code.",
+    "No testing with pricing oracles or third-party smart contracts.",
+    "No phishing or social engineering.",
+    "No denial of service.",
+    "PoC demonstrating impact is required.",
+    "Euler/Morpho/Aave inherit their own assumptions and are out of scope."
+  ],
+  "safe_harbor": "yes",
+  "poc_required": "yes",
+  "kyc_required": "no",
+  "nigerian_eligible": "unknown",
+  "payout_feasible": "unknown",
+  "zero_cost": "yes",
+  "last_verified": "2026-11-10",
+  "evidence": [
+    {"kind": "program", "url": "https://immunefi.com/bug-bounty/twyne/information/", "note": "maxBounty=50000, endDate=null (active), kyc=false, updatedDate=2026-10-12, PoC Required, Immunefi Standard."},
+    {"kind": "scope", "url": "https://github.com/0xTwyne/aave-v3-aToken-wrapper", "note": "In-scope repository, pinned commit checked out locally."}
+  ]
+}

@@ -1,0 +1,5 @@
+testMode: property
+testLimit: 50000
+seqLen: 10
+shrinkLimit: 5000
+coverage: false

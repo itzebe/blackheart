@@ -1,0 +1,34 @@
+{
+  "program_id": "fixture-vault",
+  "name": "BLACKHEART self-owned vault fixture",
+  "platform": "self",
+  "program_url": "https://github.com/itzebe/blackheart",
+  "status": "active",
+  "scope_url": "https://github.com/itzebe/blackheart/blob/main/blackheart/harness/vault.py",
+  "self_owned": true,
+  "in_scope": [
+    {
+      "name": "vault-fixture",
+      "asset_type": "python-harness",
+      "classification": "AUTHORIZED",
+      "repository": "itzebe/blackheart",
+      "notes": "Synthetic ERC-4626-style vault used to verify the invariant engine end to end.",
+      "evidence_url": "https://github.com/itzebe/blackheart"
+    }
+  ],
+  "out_of_scope": [],
+  "rules": [
+    "Self-owned code: local testing is always permitted.",
+    "No production systems are involved; no funds exist."
+  ],
+  "safe_harbor": "yes",
+  "poc_required": "yes",
+  "kyc_required": "no",
+  "nigerian_eligible": "yes",
+  "payout_feasible": "yes",
+  "zero_cost": "yes",
+  "last_verified": "2026-11-10",
+  "evidence": [
+    {"kind": "self", "url": "https://github.com/itzebe/blackheart", "note": "Repository we own."}
+  ]
+}
