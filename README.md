@@ -32,6 +32,8 @@ verified-authorization check.
 | Submission-ready report writer | `blackheart/report/` | `tests/test_evidence_report.py` |
 | Verified, portable toolchain registry | `blackheart/tools/`, `install.sh` | `blackheart tools verify` |
 | Live-protocol toolchain (web/API/recon/secrets/infra) | `blackheart/tools/__init__.py` (`LIVE_TOOLCHAIN`), `install.sh` | `blackheart tools verify` |
+| GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection) | `blackheart/gha.py` | `tests/test_gha.py` |
+| GitHub Actions analyzer benchmark (precision/recall/safe-accuracy gates) | `blackheart/gha_bench.py` | `tests/test_gha_bench.py` |
 | 12 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
 
 A **reference engagement** exercises the whole pipeline end to end
