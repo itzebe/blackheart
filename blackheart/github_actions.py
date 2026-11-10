@@ -56,11 +56,24 @@ class Candidate:
 # --- workflow parsing -------------------------------------------------------
 
 def _iter_workflow_files(root: Path):
-    for d in (root / ".github" / "workflows", root / ".github" / "actions"):
-        if not d.exists():
-            continue
+    """Yield workflow files under `root`.
+
+    `root` may be a single repository (`.github/workflows` sits directly under it)
+    or a directory that *contains* repositories (as when a corpus of clones is
+    scanned at once); in the latter case every nested `.github/workflows` and
+    `.github/actions` is walked. Composite-action files are included because they
+    are executed by workflows.
+    """
+    direct = [root / ".github" / "workflows", root / ".github" / "actions"]
+    dirs = [d for d in direct if d.is_dir()]
+    if not dirs:
+        dirs = [p for p in root.rglob(".github")
+                if p.is_dir() for p in (p / "workflows", p / "actions") if p.is_dir()]
+    seen: set[Path] = set()
+    for d in dirs:
         for p in sorted(d.rglob("*")):
-            if p.is_file() and p.suffix in (".yml", ".yaml"):
+            if p.is_file() and p.suffix in (".yml", ".yaml") and p not in seen:
+                seen.add(p)
                 yield p
 
 

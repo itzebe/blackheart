@@ -240,6 +240,19 @@ def test_analyze_tree_finds_nested_workflows(tmp_path):
     assert len({c.file for c in cands}) == 2
 
 
+def test_analyze_tree_scans_a_corpus_of_repositories(tmp_path):
+    """A directory of *repositories* (each with its own .github/workflows) is walked."""
+    for repo, action in (("repo-a", "actions/checkout@v4"), ("repo-b", "actions/setup-node@v4")):
+        d = tmp_path / repo / ".github" / "workflows"
+        d.mkdir(parents=True)
+        (d / "ci.yml").write_text(
+            f"on: push\njobs: {{a: {{runs-on: ubuntu-latest, steps: [{{uses: {action}}}]}}}}\n"
+        )
+    files = {c.file for c in gh.analyze_tree(tmp_path)}
+    assert len(files) == 2
+    assert all("repo-" in f for f in files)
+
+
 def test_clean_workflow_produces_no_candidates(tmp_path):
     sha = "a" * 40
     p = _write(tmp_path, "x.yml", f"""
