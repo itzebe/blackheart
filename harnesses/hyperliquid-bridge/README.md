@@ -54,6 +54,7 @@ medusa.json              Medusa config (property testing, target = Bridge2Medusa
 test/MockUSDC.sol        minimal EIP-2612 USDC (only mock in the harness)
 test/Bridge2.t.sol       15 adversarial tests (forgery, replay, authz, dispute, permit)
 test/Bridge2Invariants.t.sol  Foundry stateful handler + 4 independent invariants
+test/Bridge2LifecycleInvariants.t.sol  validator-set lifecycle handler + 4 invariants + 5 targeted tests
 test/Bridge2Medusa.t.sol      Medusa harness (self-contained; same actions/properties)
 test/Bridge2Echidna.t.sol     Echidna harness (inherits the Medusa harness)
 test/echidna.yaml             Echidna config
@@ -63,7 +64,8 @@ test/echidna.yaml             Echidna config
 
 See `../../research/private/hyperliquid/RESEARCH_LEDGER.md` and
 `../../research/private/hyperliquid/evidence/BRIDGE_INVARIANTS_2026-11-10.md`. Current
-outcome: **FALSIFIED** — 15/15 adversarial tests pass and 4/4 stateful invariants hold
-across Foundry (80,000 calls), Medusa and Echidna, and each invariant is mutation-validated
-(proven to fail on a deliberately injected bug). No exploitable weakness was demonstrated in
-the audited revision.
+outcome: **FALSIFIED** — 22/22 tests pass and 8/8 stateful invariants hold across Foundry
+(180,000 calls over the withdrawal and lifecycle harnesses), Medusa and Echidna, and each
+invariant is mutation-validated (proven to fail on a deliberately injected bug). The
+privileged validator-set lifecycle (epoch monotonicity, authorization, dispute period) is
+also covered. No exploitable weakness was demonstrated in the audited revision.
