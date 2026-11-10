@@ -1,0 +1,14 @@
+{
+  "fuzzing": {
+    "workers": 2,
+    "testLimit": 50000,
+    "callSequenceLength": 50,
+    "targetContracts": ["StatefulVault"],
+    "testing": {
+      "stopOnFailedTest": true,
+      "propertyTesting": { "enabled": true, "testPrefixes": ["echidna_", "property_"] },
+      "assertionTesting": { "enabled": true }
+    }
+  },
+  "compilation": { "platform": "crytic-compile", "target": "." }
+}

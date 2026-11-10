@@ -1,0 +1,22 @@
+{
+  "name": "blackheart",
+  "version": "2.0.0",
+  "description": "Adversarial exploit engine for authorized security research: attacker objectives, attack chains, stateful invariant fuzzing, independent verification, and submission-ready reporting. Installs as specialist agents, skills, and a verified free toolchain.",
+  "author": {
+    "name": "itzebe",
+    "url": "https://github.com/itzebe"
+  },
+  "homepage": "https://github.com/itzebe/blackheart",
+  "repository": "https://github.com/itzebe/blackheart",
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "offensive-security",
+    "exploit",
+    "smart-contract",
+    "fuzzing",
+    "invariant",
+    "bug-bounty",
+    "adversarial"
+  ]
+}

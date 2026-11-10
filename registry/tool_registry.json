@@ -1,0 +1,599 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "forge",
+      "category": "smart-contract",
+      "binary": "forge",
+      "version_cmd": [
+        "forge",
+        "--version"
+      ],
+      "functional_cmd": [
+        "forge",
+        "--help"
+      ],
+      "install": "foundryup -i stable",
+      "homepage": "https://getfoundry.sh",
+      "pin": "1.9.0",
+      "requires": [],
+      "notes": "Foundry build/test runner."
+    },
+    {
+      "name": "cast",
+      "category": "smart-contract",
+      "binary": "cast",
+      "version_cmd": [
+        "cast",
+        "--version"
+      ],
+      "functional_cmd": [
+        "cast",
+        "--help"
+      ],
+      "install": "foundryup -i stable",
+      "homepage": "https://getfoundry.sh",
+      "pin": "1.9.0",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "anvil",
+      "category": "smart-contract",
+      "binary": "anvil",
+      "version_cmd": [
+        "anvil",
+        "--version"
+      ],
+      "functional_cmd": [
+        "anvil",
+        "--help"
+      ],
+      "install": "foundryup -i stable",
+      "homepage": "https://getfoundry.sh",
+      "pin": "1.9.0",
+      "requires": [],
+      "notes": "Local EVM node for forked, isolated testing."
+    },
+    {
+      "name": "solc",
+      "category": "smart-contract",
+      "binary": "solc",
+      "version_cmd": [
+        "solc",
+        "--version"
+      ],
+      "functional_cmd": [
+        "solc",
+        "--help"
+      ],
+      "install": "solc-select install 0.8.26 && solc-select use 0.8.26",
+      "homepage": "https://github.com/ethereum/solidity",
+      "pin": "0.8.26",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "solc-select",
+      "category": "smart-contract",
+      "binary": "solc-select",
+      "version_cmd": [
+        "solc-select",
+        "versions"
+      ],
+      "functional_cmd": [
+        "solc-select",
+        "versions"
+      ],
+      "install": "pipx install solc-select",
+      "homepage": "https://github.com/crytic/solc-select",
+      "pin": "",
+      "requires": [],
+      "notes": "Manages solc versions; has no --version flag, so `versions` is the probe."
+    },
+    {
+      "name": "slither",
+      "category": "smart-contract",
+      "binary": "slither",
+      "version_cmd": [
+        "slither",
+        "--version"
+      ],
+      "functional_cmd": [
+        "slither",
+        "--help"
+      ],
+      "install": "pipx install slither-analyzer",
+      "homepage": "https://github.com/crytic/slither",
+      "pin": "",
+      "requires": [],
+      "notes": "Static analyser; run on a Foundry project root."
+    },
+    {
+      "name": "echidna",
+      "category": "smart-contract",
+      "binary": "echidna",
+      "version_cmd": [
+        "echidna",
+        "--version"
+      ],
+      "functional_cmd": [
+        "echidna",
+        "--help"
+      ],
+      "install": "binary release (crytic/echidna) or 'cargo install echidna'",
+      "homepage": "https://github.com/crytic/echidna",
+      "pin": "",
+      "requires": [],
+      "notes": "Property-based stateful fuzzer."
+    },
+    {
+      "name": "medusa",
+      "category": "smart-contract",
+      "binary": "medusa",
+      "version_cmd": [
+        "medusa",
+        "--version"
+      ],
+      "functional_cmd": [
+        "medusa",
+        "--help"
+      ],
+      "install": "go install github.com/crytic/medusa@latest",
+      "homepage": "https://github.com/crytic/medusa",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": "Parallelised stateful fuzzer."
+    },
+    {
+      "name": "halmos",
+      "category": "smart-contract",
+      "binary": "halmos",
+      "version_cmd": [
+        "halmos",
+        "--version"
+      ],
+      "functional_cmd": [
+        "halmos",
+        "--help"
+      ],
+      "install": "pipx install halmos",
+      "homepage": "https://github.com/a16z/halmos",
+      "pin": "",
+      "requires": [],
+      "notes": "Symbolic execution for Foundry tests."
+    },
+    {
+      "name": "aderyn",
+      "category": "smart-contract",
+      "binary": "aderyn",
+      "version_cmd": [
+        "aderyn",
+        "--version"
+      ],
+      "functional_cmd": [
+        "aderyn",
+        "--help"
+      ],
+      "install": "cargo install aderyn",
+      "homepage": "https://github.com/Cyfrin/aderyn",
+      "pin": "",
+      "requires": [
+        "cargo"
+      ],
+      "notes": "Rust Solidity analyser; needs a Foundry project."
+    },
+    {
+      "name": "myth",
+      "category": "smart-contract",
+      "binary": "myth",
+      "version_cmd": [
+        "myth",
+        "version"
+      ],
+      "functional_cmd": [
+        "myth",
+        "--help"
+      ],
+      "install": "pipx install mythril && pip install 'setuptools<81'",
+      "homepage": "https://github.com/ConsenSys/mythril",
+      "pin": "",
+      "requires": [],
+      "notes": "Symbolic EVM analyser. Needs pkg_resources: setuptools>=81 removed it, so pin setuptools<81 in the same interpreter."
+    },
+    {
+      "name": "semgrep",
+      "category": "web-api",
+      "binary": "semgrep",
+      "version_cmd": [
+        "semgrep",
+        "--version"
+      ],
+      "functional_cmd": [
+        "semgrep",
+        "--help"
+      ],
+      "install": "pipx install semgrep",
+      "homepage": "https://semgrep.dev",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "nmap",
+      "category": "network",
+      "binary": "nmap",
+      "version_cmd": [
+        "nmap",
+        "--version"
+      ],
+      "functional_cmd": [
+        "nmap",
+        "--help"
+      ],
+      "install": "apt-get install -y nmap",
+      "homepage": "https://nmap.org",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "nuclei",
+      "category": "web-api",
+      "binary": "nuclei",
+      "version_cmd": [
+        "nuclei",
+        "-version"
+      ],
+      "functional_cmd": [
+        "nuclei",
+        "-h"
+      ],
+      "install": "go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest",
+      "homepage": "https://github.com/projectdiscovery/nuclei",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "httpx",
+      "category": "web-api",
+      "binary": "httpx-pd",
+      "version_cmd": [
+        "httpx-pd",
+        "-version"
+      ],
+      "functional_cmd": [
+        "httpx-pd",
+        "-h"
+      ],
+      "install": "go install github.com/projectdiscovery/httpx/cmd/httpx@latest && install -m755 $(go env GOPATH)/bin/httpx ~/.local/bin/httpx-pd",
+      "homepage": "https://github.com/projectdiscovery/httpx",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": "ProjectDiscovery HTTP prober, installed as httpx-pd to avoid the Python httpx library name collision."
+    },
+    {
+      "name": "subfinder",
+      "category": "web-api",
+      "binary": "subfinder",
+      "version_cmd": [
+        "subfinder",
+        "-version"
+      ],
+      "functional_cmd": [
+        "subfinder",
+        "-h"
+      ],
+      "install": "go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest",
+      "homepage": "https://github.com/projectdiscovery/subfinder",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "katana",
+      "category": "web-api",
+      "binary": "katana",
+      "version_cmd": [
+        "katana",
+        "-version"
+      ],
+      "functional_cmd": [
+        "katana",
+        "-h"
+      ],
+      "install": "go install github.com/projectdiscovery/katana/cmd/katana@latest",
+      "homepage": "https://github.com/projectdiscovery/katana",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "ffuf",
+      "category": "web-api",
+      "binary": "ffuf",
+      "version_cmd": [
+        "ffuf",
+        "-V"
+      ],
+      "functional_cmd": [
+        "ffuf",
+        "-h"
+      ],
+      "install": "go install github.com/ffuf/ffuf/v2@latest",
+      "homepage": "https://github.com/ffuf/ffuf",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "zap",
+      "category": "web-api",
+      "binary": "zap.sh",
+      "version_cmd": [
+        "zap.sh",
+        "-version"
+      ],
+      "functional_cmd": [
+        "zap.sh",
+        "-h"
+      ],
+      "install": "ZAP release tarball to ~/.local/opt + symlink zap.sh (needs a JVM; apt-get install default-jre-headless)",
+      "homepage": "https://www.zaproxy.org",
+      "pin": "",
+      "requires": [],
+      "notes": "OWASP ZAP. Optional and JVM-heavy; kept for authorized web-app testing."
+    },
+    {
+      "name": "gitleaks",
+      "category": "supply-chain",
+      "binary": "gitleaks",
+      "version_cmd": [
+        "gitleaks",
+        "version"
+      ],
+      "functional_cmd": [
+        "gitleaks",
+        "--help"
+      ],
+      "install": "go install github.com/gitleaks/gitleaks/v8@latest",
+      "homepage": "https://github.com/gitleaks/gitleaks",
+      "pin": "",
+      "requires": [
+        "go"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "trivy",
+      "category": "supply-chain",
+      "binary": "trivy",
+      "version_cmd": [
+        "trivy",
+        "--version"
+      ],
+      "functional_cmd": [
+        "trivy",
+        "--help"
+      ],
+      "install": "binary release (aquasecurity/trivy)",
+      "homepage": "https://github.com/aquasecurity/trivy",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "checkov",
+      "category": "infra",
+      "binary": "checkov",
+      "version_cmd": [
+        "checkov",
+        "--version"
+      ],
+      "functional_cmd": [
+        "checkov",
+        "--help"
+      ],
+      "install": "pipx install checkov",
+      "homepage": "https://github.com/bridgecrewio/checkov",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "rizin",
+      "category": "reverse-engineer",
+      "binary": "rizin",
+      "version_cmd": [
+        "rizin",
+        "-v"
+      ],
+      "functional_cmd": [
+        "rizin",
+        "-h"
+      ],
+      "install": "apt-get install -y rizin (Debian 13: not packaged; build from source or use the rizin release tarball)",
+      "homepage": "https://rizin.re",
+      "pin": "",
+      "requires": [],
+      "notes": "Reverse engineering. Optional: no Debian 13 package, and the release ships source only."
+    },
+    {
+      "name": "python3",
+      "category": "base",
+      "binary": "python3",
+      "version_cmd": [
+        "python3",
+        "--version"
+      ],
+      "functional_cmd": [
+        "python3",
+        "-c",
+        "print(1)"
+      ],
+      "install": "system",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "pipx",
+      "category": "base",
+      "binary": "pipx",
+      "version_cmd": [
+        "pipx",
+        "--version"
+      ],
+      "functional_cmd": [
+        "pipx",
+        "--help"
+      ],
+      "install": "apt-get install -y pipx",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "git",
+      "category": "base",
+      "binary": "git",
+      "version_cmd": [
+        "git",
+        "--version"
+      ],
+      "functional_cmd": [
+        "git",
+        "--version"
+      ],
+      "install": "system",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "curl",
+      "category": "base",
+      "binary": "curl",
+      "version_cmd": [
+        "curl",
+        "--version"
+      ],
+      "functional_cmd": [
+        "curl",
+        "--help"
+      ],
+      "install": "system",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "jq",
+      "category": "base",
+      "binary": "jq",
+      "version_cmd": [
+        "jq",
+        "--version"
+      ],
+      "functional_cmd": [
+        "jq",
+        "--help"
+      ],
+      "install": "system",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "uv",
+      "category": "base",
+      "binary": "uv",
+      "version_cmd": [
+        "uv",
+        "--version"
+      ],
+      "functional_cmd": [
+        "uv",
+        "--help"
+      ],
+      "install": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "go",
+      "category": "base",
+      "binary": "go",
+      "version_cmd": [
+        "go",
+        "version"
+      ],
+      "functional_cmd": [
+        "go",
+        "version"
+      ],
+      "install": "apt-get install -y golang-go or binary release",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "cargo",
+      "category": "base",
+      "binary": "cargo",
+      "version_cmd": [
+        "cargo",
+        "--version"
+      ],
+      "functional_cmd": [
+        "cargo",
+        "--help"
+      ],
+      "install": "curl https://sh.rustup.rs -sSf | sh",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    },
+    {
+      "name": "node",
+      "category": "base",
+      "binary": "node",
+      "version_cmd": [
+        "node",
+        "--version"
+      ],
+      "functional_cmd": [
+        "node",
+        "-e",
+        "process.exit(0)"
+      ],
+      "install": "system",
+      "homepage": "",
+      "pin": "",
+      "requires": [],
+      "notes": ""
+    }
+  ]
+}

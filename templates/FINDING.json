@@ -1,0 +1,27 @@
+{
+  "id": "F-001",
+  "title": "<short vulnerability title>",
+  "asset": "<asset identifier>",
+  "component": "<contract/function/endpoint>",
+  "classification": "NEEDS_MORE_EVIDENCE",
+  "severity": "",
+  "objective_id": "OBJ-00",
+  "chain_id": "",
+  "root_cause": "",
+  "impact": "",
+  "reproduction": [],
+  "poc": "",
+  "evidence_paths": [],
+  "gates": [
+    {"key": "reachability", "question": "Can an attacker actually reach the vulnerable operation?", "passed": false, "evidence": ""},
+    {"key": "control", "question": "Can the attacker control the required input, state, role, or sequence?", "passed": false, "evidence": ""},
+    {"key": "defense_bypass", "question": "Why do existing protections fail to prevent the attack?", "passed": false, "evidence": ""},
+    {"key": "reproduction", "question": "Can the behaviour be reproduced with a minimal PoC?", "passed": false, "evidence": ""},
+    {"key": "impact", "question": "What concrete security property is violated, and with what measurable consequence?", "passed": false, "evidence": ""},
+    {"key": "independent_verification", "question": "Can a separate agent reproduce the same result?", "passed": false, "evidence": ""},
+    {"key": "scope", "question": "Is the affected asset and vulnerability type eligible under current rules?", "passed": false, "evidence": ""}
+  ],
+  "verified_by": "",
+  "notes": "",
+  "scope_ref": ""
+}

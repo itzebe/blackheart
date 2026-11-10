@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""BLACKHEART CLI entry point."""
+import os
+import sys
+
+# Resolve the repository root so the CLI works from a checkout or an installed copy.
+_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _root not in sys.path:
+    sys.path.insert(0, _root)
+
+from blackheart.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

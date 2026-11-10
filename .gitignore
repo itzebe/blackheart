@@ -15,6 +15,34 @@ __pycache__/
 .venv/
 venv/
 
+# BLACKHEART local runtime state (install logs, caches, run artifacts).
+.blackheart-state/
+
+# Private engagement evidence MUST NOT be committed. The public repo holds only the
+# framework; private evidence lives outside it.
+engagements/**
+!engagements/.gitkeep
+evidence/
+private/
+
+# Recorded authorization programs are per-session state, not framework code.
+registry/programs/*.json
+!registry/programs/.gitkeep
+
+# Foundry fixture build state and vendored test libraries (re-fetched on demand by
+# selftest/functional_verify.sh).
+selftest/fixtures/*/lib/
+selftest/fixtures/*/out/
+selftest/fixtures/*/cache/
+selftest/fixtures/*/crytic-export/
+
+# Secrets
+*.key
+*.pem
+.env
+.env.*
+secrets/
+
 # OS / editor
 .DS_Store
 .idea/

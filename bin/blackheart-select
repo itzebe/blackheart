@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""blackheart-select — pick tools for a described target.
+
+Infers the target domain from a free-text description and prints the subset of the
+verified registry that is relevant, so an agent does not have to guess.
+"""
+import argparse
+import os
+import sys
+
+_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _root not in sys.path:
+    sys.path.insert(0, _root)
+
+from blackheart import toolchain  # noqa: E402
+
+DOMAIN_KEYWORDS = {
+    "smart-contract": ["solidity", "evm", "contract", "defi", "token", "erc20", "erc721",
+                        "erc4626", "vault", "amm", "lending", "bridge", "proxy", "stake"],
+    "web-api": ["web", "http", "api", "rest", "graphql", "endpoint", "domain", "website",
+                 "application", "xss", "sqli", "ssrf"],
+    "network": ["network", "host", "port", "service", "infrastructure", "cloud", "server"],
+    "supply-chain": ["repository", "supply", "dependency", "secret", "image", "container"],
+    "infra": ["terraform", "kubernetes", "iam", "cloud-config", "infrastructure-as-code"],
+    "reverse-engineer": ["binary", "firmware", "reverse", "malware", "native"],
+}
+
+
+def infer(description: str) -> list[str]:
+    text = description.lower()
+    domains = []
+    for domain, kws in DOMAIN_KEYWORDS.items():
+        if any(k in text for k in kws):
+            domains.append(domain)
+    return domains or ["smart-contract", "web-api"]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="blackheart-select")
+    ap.add_argument("--describe", required=True, help="free-text target description")
+    args = ap.parse_args()
+
+    domains = infer(args.describe)
+    tools = toolchain.load_registry()
+    chosen = [t for t in tools if t.category in domains and t.category != "base"]
+    base = [t for t in tools if t.category == "base"]
+
+    print(f"domains inferred: {', '.join(domains)}")
+    print()
+    for t in chosen:
+        print(f"  {t.name:<14} {t.category:<17} {t.install}")
+    print()
+    print("base tooling required:")
+    for t in base:
+        print(f"  {t.name:<14} {t.category:<17} {t.install}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
