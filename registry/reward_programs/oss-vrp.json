@@ -1,0 +1,45 @@
+{
+  "id": "oss-vrp",
+  "name": "Google Open Source Software Vulnerability Reward Program (OSS VRP)",
+  "platform": "bughunters.google.com",
+  "rules_url": "https://bughunters.google.com/about/rules/6521337925468160/google-open-source-software-vulnerability-reward-program-rules",
+  "rules_retrieved_at": "2026-11-10",
+  "rules_sha256": "ff39fde3cfeaa894fdb39b26e851d95f04fdecaa5001a35a577fe9746bc03c2d",
+  "tiers": [
+    "OT0",
+    "OT1",
+    "OT2",
+    "OT3"
+  ],
+  "categories": {
+    "supply_chain": {
+      "OT0": {
+        "min": 3133.7,
+        "max": 31337
+      },
+      "OT1": {
+        "min": 1337,
+        "max": 13337
+      },
+      "OT2": {
+        "min": 500,
+        "max": 3133.7
+      },
+      "OT3": 0
+    },
+    "other_security": {
+      "OT0": 1000,
+      "OT1": 500,
+      "OT2": 0,
+      "OT3": 0
+    },
+    "product_vuln": {
+      "OT0": 0,
+      "OT1": 0,
+      "OT2": 0,
+      "OT3": 0
+    }
+  },
+  "quality_model": null,
+  "notes": "IMPORTANT: as of 2026-10-01 the OSS VRP no longer accepts product vulnerabilities (product_vuln = 0 for all tiers). Rewardable: supply-chain compromises (OT0/OT1/OT2) and 'other security issues' (OT0/OT1). The OSS VRP publishes no report-quality multiplier, so none is applied. USD; panel has final discretion."
+}

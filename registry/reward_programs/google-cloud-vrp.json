@@ -1,0 +1,171 @@
+{
+  "id": "google-cloud-vrp",
+  "name": "Google Cloud Vulnerability Reward Program",
+  "platform": "bughunters.google.com",
+  "rules_url": "https://bughunters.google.com/about/rules/4849867320328192/cloud-vulnerability-reward-program-rules",
+  "rules_retrieved_at": "2026-11-10",
+  "rules_sha256": "a3c0f16a213cfd6fadf50d10314edac031cd54a2adb7cba66ced0ad42a64be1c",
+  "tiers": [
+    "IT1",
+    "IT2",
+    "IT3",
+    "IT3a",
+    "IT3b"
+  ],
+  "categories": {
+    "root_in_cloud": {
+      "IT1": 250000,
+      "IT2": 250000,
+      "IT3": 250000,
+      "IT3a": 250000,
+      "IT3b": 250000
+    },
+    "S0a": {
+      "IT1": {
+        "min": 50000,
+        "max": 101010
+      },
+      "IT2": {
+        "min": 50000,
+        "max": 101010
+      },
+      "IT3": {
+        "min": 50000,
+        "max": 101010
+      },
+      "IT3a": {
+        "min": 2500,
+        "max": 20000
+      },
+      "IT3b": {
+        "min": 2500,
+        "max": 20000
+      }
+    },
+    "S0b": {
+      "IT1": 75000,
+      "IT2": 50000,
+      "IT3": 31337,
+      "IT3a": 25000,
+      "IT3b": 20000
+    },
+    "S0c": {
+      "IT1": 50000,
+      "IT2": 31337,
+      "IT3": 25000,
+      "IT3a": 20000,
+      "IT3b": 13337
+    },
+    "S0d": {
+      "IT1": 31337,
+      "IT2": 25000,
+      "IT3": 20000,
+      "IT3a": 13337,
+      "IT3b": 10000
+    },
+    "S0e": {
+      "IT1": 25000,
+      "IT2": 20000,
+      "IT3": 13337,
+      "IT3a": 10000,
+      "IT3b": 7500
+    },
+    "S0f": {
+      "IT1": 20000,
+      "IT2": 13337,
+      "IT3": 10000,
+      "IT3a": 7500,
+      "IT3b": 5000
+    },
+    "S1a": {
+      "IT1": 20000,
+      "IT2": 13337,
+      "IT3": 10000,
+      "IT3a": 7500,
+      "IT3b": 5000
+    },
+    "S1b": {
+      "IT1": 13337,
+      "IT2": 10000,
+      "IT3": 7500,
+      "IT3a": 5000,
+      "IT3b": 3133.7
+    },
+    "S1c": {
+      "IT1": 10000,
+      "IT2": 7500,
+      "IT3": 5000,
+      "IT3a": 3133.7,
+      "IT3b": 1337
+    },
+    "S1d": {
+      "IT1": 7500,
+      "IT2": 5000,
+      "IT3": 3133.7,
+      "IT3a": 1337,
+      "IT3b": 500
+    },
+    "S1e": {
+      "IT1": 5000,
+      "IT2": 3133.7,
+      "IT3": 1337,
+      "IT3a": 500,
+      "IT3b": 200
+    },
+    "S2a": {
+      "IT1": 3133.7,
+      "IT2": 1337,
+      "IT3": 500,
+      "IT3a": 200,
+      "IT3b": 100
+    },
+    "S2d": {
+      "IT1": 1337,
+      "IT2": 500,
+      "IT3": 200,
+      "IT3a": 100,
+      "IT3b": 0
+    },
+    "S2f": {
+      "IT1": 500,
+      "IT2": 500,
+      "IT3": 500,
+      "IT3a": 200,
+      "IT3b": 200
+    },
+    "C0": {
+      "IT1": 20000,
+      "IT2": 15000,
+      "IT3": 10000,
+      "IT3a": 500,
+      "IT3b": 200
+    },
+    "C1": {
+      "IT1": {
+        "min": 5000,
+        "max": 15000
+      },
+      "IT2": {
+        "min": 5000,
+        "max": 15000
+      },
+      "IT3": {
+        "min": 1337,
+        "max": 10000
+      },
+      "IT3a": 500,
+      "IT3b": 200
+    }
+  },
+  "quality_model": {
+    "low": 0.8,
+    "good": 1.0,
+    "exceptional": 1.2,
+    "exceptional_bonus_rate": 0.2,
+    "exceptional_bonus_cap": 5000.0,
+    "effective_from": "2026-11-05",
+    "effective_from_verified": false,
+    "effective_from_note": "No official announcement dated 2026-11-05 was found on 2026-11-10; the reward table is labelled 'Applicable to reports submitted on or after October 1, 2025' and the 1.2x/capped-$5,000 quality model is current."
+  },
+  "notes": "Impact tiers IT1..IT3b. Reward tier follows the product where the flaw originates. Open-source Google Cloud repos are at most IT3b. USD; panel has final discretion."
+}

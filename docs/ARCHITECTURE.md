@@ -14,6 +14,8 @@ blackheart/             standard-library Python package
   invariants.py         stateful invariant-breaking harness (find/minimise/reproduce)
   findings.py           7 quality gates + classification
   report.py             submission-report renderer (refuses non-CONFIRMED findings)
+  rewards.py            reward estimation from a program's published quality model
+  github_actions.py     GitHub Actions supply-chain analyzer (5 rules)
   ledger.py             engagement ledger, hypothesis DB, evidence index
   toolchain.py          verified free-tool registry + functional checks
   doctor.py             environment readiness report

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import __version__, paths, toolchain, doctor as _doctor
 from . import objectives as _objectives
@@ -16,6 +17,8 @@ from . import authz as _authz
 from . import ledger as _ledger
 from . import findings as _findings
 from . import report as _report
+from . import rewards as _rewards
+from . import github_actions as _gha
 
 
 def cmd_doctor(args) -> int:
@@ -179,6 +182,48 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_reward_programs(args) -> int:
+    ids = _rewards.list_programs()
+    if args.json:
+        print(json.dumps(ids, indent=2))
+    else:
+        for pid in ids:
+            p = _rewards.load_program(pid)
+            print(f"{pid:<20} {p.name}")
+    return 0
+
+
+def cmd_reward_estimate(args) -> int:
+    p = _rewards.load_program(args.program)
+    if p is None:
+        print(f"no reward program record '{args.program}'", file=sys.stderr)
+        return 2
+    r = _rewards.estimate(p, args.category, args.tier,
+                          quality=args.quality, submitted_on=args.submitted_on)
+    if args.json:
+        print(json.dumps(r, indent=2))
+    else:
+        print(_rewards.render_estimate(r))
+    return 0 if r["total"] != _rewards.UNKNOWN else 1
+
+
+def cmd_gha_analyze(args) -> int:
+    root = Path(args.path)
+    if root.is_file():
+        cands = _gha.analyze_file(root)
+    else:
+        cands = _gha.analyze_tree(root)
+    if args.min_severity:
+        order = ["informational", "low", "medium", "high", "critical"]
+        floor = order.index(args.min_severity)
+        cands = [c for c in cands if order.index(c.severity) >= floor]
+    if args.json:
+        print(_gha.to_json(cands))
+    else:
+        print(_gha.render(cands))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart",
                                 description="BLACKHEART — adversarial exploit engine")
@@ -254,6 +299,27 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("report", help="render a submission report from a finding JSON")
     r.add_argument("engagement"); r.add_argument("finding")
     r.set_defaults(func=cmd_report)
+
+    rw = sub.add_parser("reward", help="reward estimation (never a guarantee)")
+    rwsub = rw.add_subparsers(dest="reward_cmd", required=True)
+    rwp = rwsub.add_parser("programs", help="list registered reward programs")
+    rwp.add_argument("--json", action="store_true")
+    rwp.set_defaults(func=cmd_reward_programs)
+    rwe = rwsub.add_parser("estimate", help="estimate a reward for a category/tier/quality")
+    rwe.add_argument("program"); rwe.add_argument("category"); rwe.add_argument("tier")
+    rwe.add_argument("--quality", default="good", choices=["low", "good", "exceptional"])
+    rwe.add_argument("--submitted-on", dest="submitted_on", default=None)
+    rwe.add_argument("--json", action="store_true")
+    rwe.set_defaults(func=cmd_reward_estimate)
+
+    g = sub.add_parser("gh-actions", help="GitHub Actions supply-chain analysis")
+    gsub = g.add_subparsers(dest="gha_cmd", required=True)
+    ga = gsub.add_parser("analyze", help="analyse a workflow file or a repository tree")
+    ga.add_argument("path")
+    ga.add_argument("--min-severity", dest="min_severity", default=None,
+                    choices=["informational", "low", "medium", "high", "critical"])
+    ga.add_argument("--json", action="store_true")
+    ga.set_defaults(func=cmd_gha_analyze)
 
     return p
 

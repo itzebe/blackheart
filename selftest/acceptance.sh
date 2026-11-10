@@ -141,7 +141,54 @@ if ! $BH report accept-eng "$WORK/f.json" >/dev/null 2>&1; then
   ok "report: refuses a finding that is not CONFIRMED"
 else bad "report: refuses non-confirmed finding"; fi
 
-# 14. live discovery through the agent-server API (authoritative)
+# 14. reward engine: exceptional bonus is 20% capped at $5,000, and it fails closed
+if BLACKHEART_HOME="$ROOT" $PY -c "
+import sys; sys.path.insert(0,'$ROOT')
+from blackheart import rewards as R
+p=R.load_program('google-vrp')
+assert p is not None
+r=R.estimate(p,'S0','T0',quality='exceptional')
+assert r['base']==101010 and r['bonus']==5000 and r['total']==106010, r
+assert R.estimate(None,'S0','T0',quality='exceptional')['total']==R.UNKNOWN
+assert R.estimate(p,'NOPE','T0')['total']==R.UNKNOWN
+assert R.estimate(p,'S0','T0',quality='exceptional')['is_estimate'] is True
+"; then ok "rewards: 1.2x model caps bonus at \$5,000 and fails closed on unknowns"; else bad "rewards engine"; fi
+
+# 15. GitHub Actions supply-chain analyzer detects a planted injection
+PLANT="$WORK/.github/workflows/x.yml"; mkdir -p "$(dirname "$PLANT")"
+cat > "$PLANT" <<'YML'
+on: issue_comment
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.issue.title }}"
+YML
+if $BH gh-actions analyze "$PLANT" --min-severity high --json 2>/dev/null | \
+   $PY -c "import sys,json; d=json.load(sys.stdin); assert any(c['rule_id']=='GH-SCRIPT-INJECTION' for c in d), d"; then
+  ok "gh-actions: detects untrusted interpolation into a run step"
+else bad "gh-actions: detection"; fi
+# and does not flag a commit SHA (no false positive)
+cat > "$PLANT" <<'YML'
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ github.event.pull_request.head.sha }}
+YML
+if $BH gh-actions analyze "$PLANT" --json 2>/dev/null | \
+   $PY -c "import sys,json; d=json.load(sys.stdin); assert not any(c['rule_id']=='GH-SCRIPT-INJECTION' for c in d), d"; then
+  ok "gh-actions: commit SHA is not a false-positive injection"
+else bad "gh-actions: false-positive check"; fi
+
+# 16. Google live-testing programs stay fail-closed (no eligibility/payout claimed)
+if ! $ROOTBH authz check google-vrp "*.google.com" >/dev/null 2>&1 && \
+   ! $ROOTBH authz check google-cloud-vrp google-cloud-production >/dev/null 2>&1; then
+  ok "authz: Google live-testing programs remain fail-closed (unverified eligibility)"
+else bad "authz: Google programs must stay fail-closed"; fi
+
+# 17. live discovery through the agent-server API (authoritative)
 if $PY "$ROOT/selftest/discovery.py" >/dev/null 2>&1; then
   ok "discovery: 6 skills + 12 agents visible to the agent-server"
 else
