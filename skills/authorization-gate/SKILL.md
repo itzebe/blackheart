@@ -1,0 +1,93 @@
+---
+name: authorization-gate
+description: >
+  Verify bounty authorization, scope, exclusions, safe harbor, program status,
+  PoC requirements, and researcher eligibility BEFORE any active testing. Use
+  whenever a campaign is about to touch a target, or when deciding whether an
+  asset may be actively exploited.
+triggers:
+  - authorization
+  - scope
+  - safe harbor
+  - in scope
+  - out of scope
+  - bounty program
+---
+
+# Authorization gate
+
+No active testing without verified authorization. This is the first and last
+check of every campaign. The gate **fails closed**: anything not explicitly
+`AUTHORIZED` stays out of active exploitation.
+
+## Procedure (in order)
+
+1. **Locate the official program.** Use the platform's own page (Immunefi,
+   HackerOne, Bugcrowd, or the vendor's own program page). A third-party tracker,
+   a GitHub repo, or a deployed app is **not** an authorization source.
+2. **Verify it is currently active.** Programs pause, close, and expire. Record
+   the status you observed and when.
+3. **Retrieve the current official scope.** Copy the exact asset list, not a
+   summary. Note the program URL and retrieval timestamp.
+4. **Identify exact authorized assets.** Map each asset you intend to touch to the
+   scope list. Anything not on the list is `OUT_OF_SCOPE` or `UNKNOWN`.
+5. **Verify testing restrictions and safe harbor.** Read the rules: what is
+   prohibited (DoS, automated scanning, social engineering), and whether safe
+   harbor is granted.
+6. **Verify whether PoCs are required.**
+7. **Verify researcher eligibility** for the user's jurisdiction.
+8. **Verify practical payout availability** for the user (e.g. a Nigerian
+   individual): supported payout rails, KYC requirements, and whether a payout can
+   actually reach them.
+9. **Confirm zero cost.** Participation and testing must be completable without
+   spending money.
+10. **Save dated evidence** for every check: the URL, the exact quote, the
+    timestamp. Store it via the evidence store; record the authorization record in
+    the registry.
+
+## Asset classification
+
+| Status | Meaning | Active testing? |
+|---|---|---|
+| `AUTHORIZED` | testing permitted under verified rules | yes |
+| `PASSIVE_ONLY` | passive analysis permitted, active not established | no |
+| `UNKNOWN` | authorization unresolved | no |
+| `OUT_OF_SCOPE` | prohibited or excluded | no |
+
+## Using the gate from code
+
+```python
+from blackheart.authz import new_record, authorize_active_testing, AuthorizationError
+from blackheart.authz.registry import AuthorizationRegistry
+
+rec = new_record(
+    program="<program>", platform="immunefi",
+    target_url="https://...", scope_url="https://...",
+    program_active=True, safe_harbor=True, poc_required=True,
+    nigerian_eligible=True, payout_feasible=True, zero_cost=True,
+)
+rec.assets = {"<asset>": "AUTHORIZED"}
+rec.evidence = ["<evidence-id>"]   # required
+rec.verified = True
+AuthorizationRegistry("research/private/authz.jsonl").add(rec)
+
+decision = authorize_active_testing(rec, "<asset>")
+assert decision.allowed, decision.blockers
+```
+
+`authorize_active_testing` raises/denies unless **all** program checks pass
+(`program_active`, `safe_harbor`, `zero_cost`, `nigerian_eligible`,
+`payout_feasible`, `verified`, evidence present, scope URL present).
+
+## Gotchas
+
+- **Ownership is not permission.** A company owning an in-scope asset does not
+  authorize testing its other assets. `reject_inferred_authorization` blocks the
+  common mistakes (`public-repository`, `deployed-application`,
+  `third-party-tracker`, `company-ownership`, `assumption`).
+- **Scope changes.** Re-verify scope before *every* campaign; a previous
+  engagement's scope is not evidence of current scope.
+- **Re-check before pivoting.** When moving to a new target, the gate runs again
+  from scratch.
+- If a check cannot be completed, the asset is `UNKNOWN` — and `UNKNOWN` blocks
+  active testing. Say so; do not guess.
