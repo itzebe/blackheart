@@ -37,6 +37,13 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | `blackheart/ledger/` | Append-only engagement ledger + hypothesis database (never re-runs disproven hypotheses). |
 | `blackheart/report/` | Report renderer that refuses to present a hypothesis as a vulnerability. |
 | `blackheart/tools/` | Tool registry: install/version/functional verification states kept distinct. |
+| `blackheart/research/` | Persistent, searchable research memory: one `ResearchRecord` per investigation, four strictly-separated buckets, confirmed-only attack knowledge, lessons retrieval, tamper-evident log. |
+| `blackheart/research/queue.py` | Resumable research queue: bounded, crash-safe, and re-checks the authorization gate on every dequeue. |
+| `blackheart/hypothesis/` | Autonomous hypothesis engine: generate, score (exploitability/impact/novelty/evidence/feasibility), rank, select, and explain the next investigation. |
+| `blackheart/hypothesis/surface.py` | Target-surface applicability model: damp classes whose required surface (oracle/signature/proxy/callback/shares/access-control/bridge) is absent; negation- and CamelCase-aware. |
+| `blackheart/exploit/toolselect.py` | Class -> tool plan: which tools can demonstrate a vulnerability class, with a secure control and rationale. |
+| `blackheart/learning/` | Self-improvement engine: extract lessons, propose a strategy improvement, demonstrate the old weakness, benchmark against historical + negative corpora, adopt only on non-regression, freeze the lesson as a regression test. |
+| `blackheart/learning/benchmark.py` | Ranking benchmark: historical + negative (anti-overfitting) corpora; top-1, MRR, and surface-suppression metrics. |
 | `blackheart/campaign/` | The continuous attack loop, authorization-gated. |
 | `blackheart/reference_engagement.py` | End-to-end reference run used as an acceptance test. |
 | `blackheart/cli.py` | `blackheart` CLI. |

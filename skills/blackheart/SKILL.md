@@ -172,6 +172,32 @@ engagement's authorization record via the registry.
 - **Evidence is append-only and content-addressed.** Never edit an artefact; add a
   new one. Private evidence stays under `research/private/` (gitignored).
 
+## The evolving research engine
+
+Beyond a single campaign, BLACKHEART keeps a persistent memory and improves its
+own search strategy. Use these when the task is *research continuity*, not a
+one-shot scan:
+
+- `blackheart research summary|search|export|integrity|record` — the persistent,
+  searchable research memory. One record per investigation, four buckets
+  (CONFIRMED / UNCONFIRMED / DISPROVEN / INCOMPLETE). Only CONFIRMED records are
+  attack knowledge; never read an unverified record as a vulnerability.
+- `blackheart hypothesis --profile p.json [--surface] [--memory DIR]` — generate,
+  score, rank, and **explain** the next investigation. The engine skips a
+  (target, class) the memory has disproven unless you pass `--new-evidence`.
+- `blackheart learn bench` / `blackheart learn demo` — benchmark the ranking
+  strategy on the historical + negative corpora, and run the full learning loop.
+  An improvement is adopted only if it does not regress either corpus, and it may
+  never target `blackheart/authz` or `blackheart/verify`.
+- `blackheart queue plan` — the resumable queue. It re-checks the authorization
+  gate on every dequeue, so a stale or closed scope is BLOCKED, never run.
+
+**Record what you learn.** After any investigation, write a `ResearchRecord`
+(target, class, hypothesis, tools, commands, expected vs actual, lessons, status)
+and set the status honestly: `DISPROVEN` with the reason, or `CONFIRMED` only when
+the independent verifier reproduced it. A lesson that is never recorded is a
+lesson the next session has to relearn.
+
 ## Output format
 
 When reporting progress, use this shape:

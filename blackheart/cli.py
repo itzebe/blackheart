@@ -247,7 +247,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     agents = sorted(p.stem for p in (root / "agents").glob("*.md")) if (root / "agents").is_dir() else []
     skills = sorted(p.parent.name for p in (root / "skills").glob("*/SKILL.md")) if (root / "skills").is_dir() else []
-    checks.append(("agents>=12", len(agents) >= 12, f"{len(agents)} agents"))
+    checks.append(("agents>=14", len(agents) >= 14, f"{len(agents)} agents"))
     checks.append(("skills>=5", len(skills) >= 5, f"{len(skills)} skills"))
 
     checks.append(("targets>=10", len(TARGET_SPECS) >= 10, f"{len(TARGET_SPECS)} executable targets"))
@@ -675,6 +675,125 @@ def cmd_agents(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# Research memory / hypothesis / learning (evolving research engine)
+# --------------------------------------------------------------------------- #
+
+def cmd_research(args: argparse.Namespace) -> int:
+    """Persistent, searchable research memory."""
+    from .models import ResearchRecord
+    from .research import ResearchMemory
+
+    mem = ResearchMemory(args.dir, args.engagement)
+    if args.sub == "summary":
+        print(json.dumps(mem.summary(), indent=2))
+        return 0
+    if args.sub == "search":
+        hits = mem.search(target=args.target, vulnerability_class=args.vclass,
+                          text=args.text, status=args.status)
+        print(json.dumps([r.to_dict() for r in hits], indent=2, default=str))
+        return 0
+    if args.sub == "export":
+        md = mem.export_markdown()
+        if args.out:
+            Path(args.out).write_text(md, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(md)
+        return 0
+    if args.sub == "integrity":
+        print(json.dumps(mem.verify_integrity(), indent=2))
+        return 0
+    if args.sub == "record":
+        record = ResearchRecord.from_dict(json.loads(Path(args.file).read_text(encoding="utf-8")))
+        mem.save(record)
+        print(f"recorded {record.record_id} status={record.status}")
+        return 0
+    print("unknown research subcommand", file=sys.stderr)
+    return 2
+
+
+def cmd_hypothesis(args: argparse.Namespace) -> int:
+    """Rank and select the next investigation, with an explanation."""
+    from .hypothesis import BASELINE_STRATEGY, HypothesisEngine, Strategy
+    from .research import ResearchMemory
+
+    profile = _load_profile(args.profile)
+    mem = ResearchMemory(args.memory, args.engagement) if args.memory else None
+    strategy = Strategy("surface-aware", use_surface=True) if args.surface else BASELINE_STRATEGY
+    engine = HypothesisEngine(profile, mem, strategy=strategy)
+    hyps = engine.generate(new_evidence=args.new_evidence)
+    if args.out:
+        Path(args.out).write_text(json.dumps([h.to_dict() for h in hyps], indent=2), encoding="utf-8")
+    print(engine.explain_selection(new_evidence=args.new_evidence))
+    return 0
+
+
+def cmd_learn(args: argparse.Namespace) -> int:
+    """Self-improvement: benchmark a strategy, or demonstrate the learning loop."""
+    from .hypothesis import BASELINE_STRATEGY, HypothesisEngine, Strategy
+    from .learning import LearningEngine
+    from .learning.benchmark import HISTORICAL, RankingBenchmark
+
+    bench = RankingBenchmark()
+    engine = LearningEngine(benchmark=bench)
+
+    if args.sub == "bench":
+        baseline = bench.evaluate_all(
+            lambda p, m: HypothesisEngine(p, m, strategy=BASELINE_STRATEGY)
+        )
+        candidate = bench.evaluate_all(
+            lambda p, m: HypothesisEngine(p, m, strategy=Strategy("surface-aware", use_surface=True))
+        )
+        payload = {"baseline": baseline, "surface_aware": candidate}
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.sub == "propose":
+        print(json.dumps(engine.propose_surface_awareness().to_dict(), indent=2))
+        return 0
+
+    if args.sub == "demo":
+        improvement = engine.propose_surface_awareness()
+        demo = engine.demonstrate_weakness(HISTORICAL[0])
+        verdict = engine.evaluate(improvement)
+        print("OLD WEAKNESS (baseline mis-ranking):")
+        print(json.dumps(demo, indent=2))
+        print("\nIMPROVEMENT VERDICT:")
+        print(json.dumps({k: v for k, v in verdict.to_dict().items() if k != "failing_test"}, indent=2))
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "test_learned_ranking.py").write_text(verdict.failing_test, encoding="utf-8")
+            print(f"\nwrote regression test -> {out / 'test_learned_ranking.py'}")
+        return 0 if verdict.accepted else 1
+
+    print("unknown learn subcommand", file=sys.stderr)
+    return 2
+
+
+def cmd_queue(args: argparse.Namespace) -> int:
+    """Inspect the resumable research queue."""
+    from .research.queue import ResumableResearchQueue
+
+    queue = ResumableResearchQueue(args.dir, args.name)
+    if args.sub == "summary":
+        print(json.dumps(queue.summary(), indent=2))
+        return 0
+    if args.sub == "plan":
+        plan = queue.resume_plan()
+        print(json.dumps(plan, indent=2))
+        return 0
+    if args.sub == "next":
+        entry = queue.next()
+        print(json.dumps(entry.to_dict() if entry else None, indent=2, default=str))
+        return 0 if entry else 2
+    print("unknown queue subcommand", file=sys.stderr)
+    return 2
+
+
+# --------------------------------------------------------------------------- #
 # Parser
 # --------------------------------------------------------------------------- #
 
@@ -862,6 +981,54 @@ def build_parser() -> argparse.ArgumentParser:
     gb.add_argument("--corpus", help="optional real repository/corpus to scan too")
     gb.add_argument("--json", action="store_true")
     gb.set_defaults(func=cmd_gha_bench)
+
+    # -- evolving research engine --------------------------------------- #
+    rs = sub.add_parser("research", help="persistent searchable research memory")
+    rs.add_argument("--dir", default="research/private/memory")
+    rs.add_argument("--engagement", default="research")
+    rss = rs.add_subparsers(dest="sub", required=True)
+    rss.add_parser("summary", help="bucket counts").set_defaults(func=cmd_research)
+    rsearch = rss.add_parser("search", help="retrieve relevant records")
+    rsearch.add_argument("--target", default="")
+    rsearch.add_argument("--vclass", default="")
+    rsearch.add_argument("--text", default="")
+    rsearch.add_argument("--status", default=None)
+    rsearch.set_defaults(func=cmd_research)
+    rexp = rss.add_parser("export", help="markdown dump by bucket")
+    rexp.add_argument("--out")
+    rexp.set_defaults(func=cmd_research)
+    rss.add_parser("integrity", help="re-hash stored records").set_defaults(func=cmd_research)
+    rrec = rss.add_parser("record", help="append a research record from JSON")
+    rrec.add_argument("--file", required=True)
+    rrec.set_defaults(func=cmd_research)
+
+    hy = sub.add_parser("hypothesis", help="rank and select the next investigation")
+    hy.add_argument("--profile", required=True)
+    hy.add_argument("--memory", help="research-memory dir to consult")
+    hy.add_argument("--engagement", default="research")
+    hy.add_argument("--surface", action="store_true", help="use the surface-aware strategy")
+    hy.add_argument("--new-evidence", action="store_true",
+                    help="allow revisiting a disproven hypothesis")
+    hy.add_argument("--out")
+    hy.set_defaults(func=cmd_hypothesis)
+
+    ln = sub.add_parser("learn", help="self-improvement: benchmark and adopt a strategy")
+    lns = ln.add_subparsers(dest="sub", required=True)
+    lb = lns.add_parser("bench", help="baseline vs surface-aware benchmark")
+    lb.add_argument("--out")
+    lb.set_defaults(func=cmd_learn)
+    lns.add_parser("propose", help="show the proposed improvement").set_defaults(func=cmd_learn)
+    ld = lns.add_parser("demo", help="demonstrate the full learning loop")
+    ld.add_argument("--out", help="directory to write the emitted regression test")
+    ld.set_defaults(func=cmd_learn)
+
+    qq = sub.add_parser("queue", help="resumable research queue")
+    qqs = qq.add_subparsers(dest="sub", required=True)
+    qq.add_argument("--dir", default="research/private/queue")
+    qq.add_argument("--name", default="queue")
+    qqs.add_parser("summary", help="queue state counts").set_defaults(func=cmd_queue)
+    qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
+    qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
 
     return p
 

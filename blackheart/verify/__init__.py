@@ -35,6 +35,12 @@ CHALLENGES = [
     ("duplicate-known", "Is this a duplicate of a previously known/disclosed issue?"),
     ("out-of-scope", "Is the target or affected component outside the current program scope?"),
     ("attacker-control", "Does the attacker actually control the required input/state/sequence?"),
+    # Mission Phase 5 additions -- each is opt-in (only applied when the verifier
+    # supplies the corresponding fact) so existing verdicts are unchanged.
+    ("root-cause", "Is the stated root cause the real vulnerable mechanism, not a symptom?"),
+    ("reproduction-integrity", "Does the secure control also 'reproduce', i.e. is the PoC actually discriminating?"),
+    ("authorization-boundary", "Is the asset explicitly AUTHORIZED by the gate, not merely in scope?"),
+    ("false-positive-explanation", "Is there a benign explanation for the observed behaviour?"),
 ]
 
 
@@ -66,6 +72,12 @@ class VerificationContext:
 
     ``reproduce`` is a zero-argument callable that re-runs the minimal PoC and
     returns True if the vulnerability is reproduced independently.
+
+    The ``root_cause_established`` / ``control_reproduces`` /
+    ``authorization_gate_passed`` / ``benign_explanation`` fields are the mission
+    Phase 5 additions. They are opt-in: leaving them ``None`` preserves the
+    original verdict exactly, so a caller that supplies them only tightens the
+    verifier, never loosens it.
     """
 
     in_scope: Optional[bool] = None
@@ -78,6 +90,15 @@ class VerificationContext:
     measurable_impact: Optional[bool] = None
     reproduce: Optional[Callable[[], bool]] = None
     evidence_ids: list[str] = field(default_factory=list)
+    # -- Phase 5 additions (opt-in) ------------------------------------- #
+    root_cause_established: Optional[bool] = None
+    # True when the *secure control* ALSO "reproduces" the attack, meaning the
+    # PoC does not discriminate a real vulnerability from a benign behaviour.
+    control_reproduces: Optional[bool] = None
+    # True only when the authorization gate classifies the asset AUTHORIZED.
+    authorization_gate_passed: Optional[bool] = None
+    # True when a benign, non-security explanation accounts for the observation.
+    benign_explanation: Optional[bool] = None
 
 
 # --------------------------------------------------------------------------- #
@@ -175,6 +196,34 @@ class IndependentVerifier:
             else "a precondition may be unobtainable"
         )
 
+        # ---- Phase 5 challenges (opt-in: only recorded when the caller supplies
+        # the corresponding fact, so existing verdicts are unchanged).
+        if ctx.root_cause_established is not None:
+            challenges["root-cause"] = (
+                "the stated root cause is the real vulnerable mechanism"
+                if ctx.root_cause_established
+                else "NOT established: the root cause may be a symptom, not the mechanism"
+            )
+        if ctx.control_reproduces is not None:
+            challenges["reproduction-integrity"] = (
+                "FAILED: the secure control ALSO reproduces, so the PoC does not "
+                "discriminate a vulnerability from benign behaviour"
+                if ctx.control_reproduces
+                else "the secure control does not reproduce; the PoC discriminates"
+            )
+        if ctx.authorization_gate_passed is not None:
+            challenges["authorization-boundary"] = (
+                "the asset is explicitly AUTHORIZED by the gate"
+                if ctx.authorization_gate_passed
+                else "the asset is NOT authorized by the gate; active testing must not proceed"
+            )
+        if ctx.benign_explanation is not None:
+            challenges["false-positive-explanation"] = (
+                "a benign explanation accounts for the observation"
+                if ctx.benign_explanation
+                else "no benign explanation found"
+            )
+
         gates = [g1, g2, g3, g4, g5, g6, g7]
 
         # ---- Classification
@@ -198,11 +247,20 @@ class IndependentVerifier:
     def _classify(ctx: VerificationContext, gates: list[GateResult]) -> Classification:
         if ctx.in_scope is False:
             return Classification.OUT_OF_SCOPE
+        # Phase 5 guards: an explicit authorization failure, a non-discriminating
+        # PoC, or a benign explanation each downgrade -- these are hard facts that
+        # no amount of gate-passing may override.
+        if ctx.authorization_gate_passed is False:
+            return Classification.OUT_OF_SCOPE
+        if ctx.control_reproduces is True or ctx.benign_explanation is True:
+            return Classification.FALSE_POSITIVE
         if ctx.duplicate_known is True:
             return Classification.DUPLICATE_OR_KNOWN
         if ctx.behavior_intentional is True:
             return Classification.INFORMATIONAL
         if ctx.reproduce is None and ctx.reachable is None:
+            return Classification.NEEDS_MORE_EVIDENCE
+        if ctx.root_cause_established is False:
             return Classification.NEEDS_MORE_EVIDENCE
         if all(g.status == GateStatus.PASS for g in gates):
             return Classification.CONFIRMED
