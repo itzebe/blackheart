@@ -68,14 +68,26 @@ def classify_asset(record: AuthorizationRecord, asset: str) -> AssetStatus:
     """Return the recorded status of ``asset``, defaulting to UNKNOWN.
 
     A status that is not explicitly present is UNKNOWN -- never AUTHORIZED.
+    The structured ``asset_classes`` map takes precedence over the legacy
+    ``assets`` map when both are present.
     """
-    raw = record.assets.get(asset)
+    raw = record.asset_classes.get(asset, record.assets.get(asset))
     if raw is None:
         return AssetStatus.UNKNOWN
     try:
         return AssetStatus(raw)
     except ValueError:
         return AssetStatus.UNKNOWN
+
+
+def asset_classification_report(record: AuthorizationRecord) -> dict[str, str]:
+    """Return every recorded asset with its classification, for audit output.
+
+    Any asset named in either map is reported; the value is normalised to a
+    valid ``AssetStatus`` (an unparsable value becomes UNKNOWN).
+    """
+    names = set(record.assets) | set(record.asset_classes)
+    return {name: classify_asset(record, name).value for name in sorted(names)}
 
 
 def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:

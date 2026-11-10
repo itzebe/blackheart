@@ -85,3 +85,101 @@ def test_no_paid_service_required(repo_root: Path):
     """The whole engine imports and runs with only the standard library."""
     pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
     assert 'dependencies = []' in pyproject
+
+
+def test_cli_chain_list_and_run(capsys):
+    """Every executable chain runs and demonstrates the vulnerable/guarded contrast."""
+    from blackheart.attackdb import all_chains
+
+    assert main(["chain", "--list"]) == 0
+    listing = capsys.readouterr().out
+    for chain in all_chains():
+        assert chain.chain_id in listing
+    for chain in all_chains():
+        assert main(["chain", "--run", chain.chain_id]) == 0, chain.chain_id
+        capsys.readouterr()
+
+
+def test_cli_regress_emits_runnable_test(tmp_path: Path, capsys):
+    rc = main([
+        "regress", "--target", "permit-replay", "--runs", "200",
+        "--out", str(tmp_path / "reg"),
+    ])
+    assert rc == 0
+    capsys.readouterr()
+    emitted = sorted((tmp_path / "reg").glob("test_regression_*.py"))
+    assert emitted, "a failing target must emit at least one regression test"
+    for path in emitted:
+        compile(path.read_text(), str(path), "exec")
+
+
+def test_cli_forge_gen_writes_a_test(tmp_path: Path, capsys):
+    out = tmp_path / "Generated.t.sol"
+    assert main(["forge-gen", "--chain", "erc4626-first-depositor-inflation",
+                 "--out", str(out)]) == 0
+    capsys.readouterr()
+    assert "contract GeneratedPoC" in out.read_text()
+
+
+def test_cli_scope_records_and_gates(tmp_path: Path, capsys):
+    """A verified record with captured scope authorizes exactly the AUTHORIZED asset."""
+    import json
+
+    from blackheart.authz import new_record
+    from blackheart.models import AssetStatus
+
+    rec = new_record(
+        program="Example", platform="immunefi",
+        target_url="https://example.test/p", scope_url="https://example.test/s",
+        program_active=True, safe_harbor=True, poc_required=True,
+        nigerian_eligible=True, payout_feasible=True, zero_cost=True,
+    )
+    rec.asset_classes = {"vault": AssetStatus.AUTHORIZED.value,
+                         "bridge": AssetStatus.OUT_OF_SCOPE.value}
+    rec.retrieved_scope = {"source_url": "https://example.test/s", "text": "vault in scope"}
+    rec.verified = True
+    rec_path = tmp_path / "rec.json"
+    rec_path.write_text(json.dumps(rec.to_dict()), encoding="utf-8")
+
+    rc = main(["scope", "--file", str(rec_path),
+               "--registry", str(tmp_path / "reg.jsonl"),
+               "--evidence", str(tmp_path / "ev")])
+    assert rc == 0
+    summary = json.loads(capsys.readouterr().out.split("\n\n")[0])
+    assert summary["authorized_assets"] == ["vault"]
+
+    # Recording captured the scope as evidence; persist the updated record (with
+    # the evidence id the CLI assigned) so the gate can see it.
+    rec.evidence = summary["evidence_ids"]
+    rec_path.write_text(json.dumps(rec.to_dict()), encoding="utf-8")
+    assert main(["scope", "--check", str(rec_path), "--asset", "vault"]) == 0
+    capsys.readouterr()
+    assert main(["scope", "--check", str(rec_path), "--asset", "bridge"]) == 2
+    capsys.readouterr()
+
+
+def test_cli_provision_and_agents_verify(repo_root: Path, tmp_path: Path, capsys):
+    """provision creates the discovery layout; agents-verify is honest either way."""
+    import shutil
+
+    root = tmp_path / "proj"
+    shutil.copytree(repo_root / "skills", root / "skills")
+    shutil.copytree(repo_root / "agents", root / "agents")
+    assert main(["provision", "--root", str(root)]) == 0
+    capsys.readouterr()
+    assert (root / ".openhands" / "skills").exists()
+    assert (root / ".openhands" / "agents").exists()
+
+    # agents-verify exits 0 (all found), 1 (missing), or 2 (server unavailable);
+    # never a false success.
+    rc = main(["agents-verify", "--out", str(tmp_path / "av.json")])
+    capsys.readouterr()
+    assert rc in (0, 1, 2)
+
+
+def test_new_attack_class_pairs_are_registered():
+    from blackheart.invariants import DIFFERENTIAL_PAIRS
+
+    pairs = {v for v, _g, _h in DIFFERENTIAL_PAIRS}
+    assert "callback-reentrancy" in pairs
+    assert "access-control" in pairs
