@@ -34,7 +34,13 @@ verified-authorization check.
 | Live-protocol toolchain (web/API/recon/secrets/infra) | `blackheart/tools/__init__.py` (`LIVE_TOOLCHAIN`), `install.sh` | `blackheart tools verify` |
 | GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection) | `blackheart/gha.py` | `tests/test_gha.py` |
 | GitHub Actions analyzer benchmark (precision/recall/safe-accuracy gates) | `blackheart/gha_bench.py` | `tests/test_gha_bench.py` |
-| 12 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+| Persistent research memory (confirmed/unconfirmed/disproven/incomplete; confirmed-only attack knowledge) | `blackheart/research/` | `tests/test_research_engine.py` |
+| Autonomous hypothesis engine (score/rank/select/explain; skip-disproven) | `blackheart/hypothesis/` | `tests/test_research_engine.py` |
+| Target-surface applicability model (negation/CamelCase-aware) | `blackheart/hypothesis/surface.py` | `tests/test_research_engine.py` |
+| Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
+| Self-improvement engine + ranking benchmark (historical + negative corpora) | `blackheart/learning/` | `tests/test_research_engine.py` |
+| Resumable research queue (re-checks the authorization gate on every dequeue) | `blackheart/research/queue.py` | `tests/test_research_engine.py` |
+| 14 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
 
 A **reference engagement** exercises the whole pipeline end to end
 (`blackheart engagement`) and produces a CONFIRMED finding against a local,
@@ -129,6 +135,7 @@ it. A failed test alone is **not** a vulnerability.
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
+- [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
@@ -136,10 +143,29 @@ it. A failed test alone is **not** a vulnerability.
 - [harnesses/erc4626/README.md](harnesses/erc4626/README.md) — the Foundry harness
 - [harnesses/twyne-aave-wrapper/README.md](harnesses/twyne-aave-wrapper/README.md) — real-target fork harness (Twyne, local mainnet fork)
 
+## The evolving research engine
+
+Beyond the one-shot pipeline, BLACKHEART keeps a **persistent research memory**
+and *improves its own search strategy* — measured, not asserted:
+
+```bash
+blackheart research summary                    # confirmed/unconfirmed/disproven/incomplete buckets
+blackheart hypothesis --profile p.json --surface   # ranked next investigation, with a reason
+blackheart learn bench                         # baseline vs surface-aware ranking
+blackheart learn demo --out research/private/learning  # full learning loop + emitted regression test
+blackheart queue plan                          # resumable queue: what runs next, and why
+```
+
+The learning loop proposes a strategy improvement, demonstrates the *old*
+weakness with a failing case, benchmarks it against a historical corpus **and** a
+negative (anti-overfitting) corpus, and adopts it only if neither regresses. It
+may never modify the authorization or verification modules. See
+[docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md).
+
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 82 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, cli, acceptance
+python3 -m pytest tests/            # 219 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine, cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```

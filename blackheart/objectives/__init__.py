@@ -145,6 +145,20 @@ _OBJECTIVE_CATALOG: dict[str, dict] = {
         "preconditions": ["two contracts share state or trust assumptions"],
         "invariant": "composed interactions preserve each contract's invariants",
     },
+    "callback-reentrancy": {
+        "title": "Re-enter through a callback before state is finalised",
+        "description": "Exploit an external call/callback that runs before state updates commit.",
+        "capabilities": ["supply a hostile callback target", "reenter the calling contract"],
+        "preconditions": ["an external call happens before effects are written"],
+        "invariant": "an external callback cannot observe or act on partially-updated state",
+    },
+    "access-control": {
+        "title": "Call a privileged operation without the required role",
+        "description": "Reach an owner/admin-gated operation as an unprivileged caller.",
+        "capabilities": ["call public functions", "supply arbitrary calldata"],
+        "preconditions": ["a privileged operation exists with weak or missing gating"],
+        "invariant": "privileged state changes only through an authorized caller",
+    },
 }
 
 # Keyword -> objective categories, used to select relevant objectives per target.
@@ -153,7 +167,7 @@ _KIND_DEFAULTS: dict[str, list[str]] = {
         "asset-theft", "unbacked-debt", "auth-bypass", "accounting-manipulation",
         "replay-forgery", "signature-bypass", "state-inconsistency", "oracle-manipulation",
         "rounding-precision", "liquidation-bypass", "cross-protocol-trust",
-        "ordering-timing", "cross-contract",
+        "ordering-timing", "cross-contract", "callback-reentrancy", "access-control",
     ],
     "web": ["auth-bypass", "privilege-escalation", "info-disclosure", "state-inconsistency", "ordering-timing"],
     "api": ["auth-bypass", "privilege-escalation", "info-disclosure", "replay-forgery", "ordering-timing"],
@@ -185,6 +199,14 @@ def _categories_for(profile: TargetProfile) -> list[str]:
         "collateral": "unbacked-debt",
         "upgrade": "privilege-escalation",
         "proxy": "privilege-escalation",
+        "callback": "callback-reentrancy",
+        "hook": "callback-reentrancy",
+        "reentran": "callback-reentrancy",
+        "flashloan": "callback-reentrancy",
+        "owner": "access-control",
+        "admin": "access-control",
+        "role": "access-control",
+        "privileg": "access-control",
     }
     for kw, cat in keyword_map.items():
         if kw.lower() in text and cat not in cats:
@@ -195,7 +217,8 @@ def _categories_for(profile: TargetProfile) -> list[str]:
 def _priority_for(category: str, profile: TargetProfile) -> int:
     """Rank objectives by potential impact and attacker accessibility."""
     high_impact = {"asset-theft", "unbacked-debt", "accounting-manipulation", "signature-bypass"}
-    medium = {"oracle-manipulation", "cross-protocol-trust", "privilege-escalation", "liquidation-bypass"}
+    medium = {"oracle-manipulation", "cross-protocol-trust", "privilege-escalation",
+              "liquidation-bypass", "callback-reentrancy", "access-control"}
     base = 90 if category in high_impact else 70 if category in medium else 50
     # Assets mentioning funds push the priority up.
     if any(a.lower() in {"funds", "collateral", "shares", "tokens", "eth"} for a in profile.assets):

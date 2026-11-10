@@ -15,7 +15,7 @@ def test_doctor_reports_healthy(repo_root, tmp_path, capsys):
     rc = main(["doctor", "--registry", str(reg)])
     out = capsys.readouterr().out
     assert "targets>=10" in out
-    assert "agents>=12" in out
+    assert "agents>=14" in out
     assert rc == 0
 
 

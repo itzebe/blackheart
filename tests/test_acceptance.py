@@ -16,9 +16,10 @@ def test_skills_and_agents_are_discoverable(repo_root: Path):
     agents = sorted(p.stem for p in (repo_root / "agents").glob("*.md"))
     assert "blackheart" in skills
     assert len(skills) >= 5
-    assert len(agents) >= 12
+    assert len(agents) >= 14
     for name in ["attacker-strategy-agent", "independent-verification-agent",
-                 "evidence-and-bounty-report-agent"]:
+                 "evidence-and-bounty-report-agent", "cryptographic-protocol-agent",
+                 "supply-chain-agent"]:
         assert name in agents
 
 
