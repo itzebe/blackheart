@@ -609,6 +609,26 @@ def cmd_fork_ledger(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gha_analyze(args: argparse.Namespace) -> int:
+    """Detect the reachable workflow_run artifact-checkout vulnerability class."""
+    from .gha import analyze_file, analyze_tree, render, to_json
+
+    root = Path(args.path)
+    if not root.exists():
+        print(f"path not found: {root}", file=sys.stderr)
+        return 2
+    try:
+        cands = analyze_file(root) if root.is_file() else analyze_tree(root)
+    except RuntimeError as exc:  # PyYAML missing
+        print(f"UNSUPPORTED: {exc}", file=sys.stderr)
+        return 3
+    if args.json:
+        print(to_json(cands))
+    else:
+        print(render(cands))
+    return 1 if cands else 0
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     root = Path(__file__).resolve().parent.parent
     agents_dir = root / "agents"
@@ -790,6 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("--ledger-dir", default="research/private/fork/ledger")
     fl.add_argument("--out")
     fl.set_defaults(func=cmd_fork_ledger)
+
+    ga = sub.add_parser("gha-analyze", help="detect GitHub Actions workflow_run artifact-checkout flows")
+    ga.add_argument("path", help="a workflow file, a repository, or a directory of repositories")
+    ga.add_argument("--json", action="store_true", help="emit JSON instead of text")
+    ga.set_defaults(func=cmd_gha_analyze)
 
     return p
 

@@ -11,6 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+gha = ["pyyaml>=6"]
 
 [project.scripts]
 blackheart = "blackheart.cli:main"
