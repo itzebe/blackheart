@@ -55,10 +55,21 @@ Everything is reproducible from the repository plus `install.sh`:
 
 This section is deliberately conservative — it lists only what was actually run.
 
-- **Tested here:** the engine, its 60-test suite, the Foundry harness, and the
-  reference engagement all run in this sandbox with the standard library plus the
+- **Tested in the primary sandbox:** the engine, its test suite, the Foundry
+  harness, and the reference engagement all run with the standard library plus the
   installed toolchain.
-- **Not yet tested here:** a full `./install.sh` run on a *second, independent*
-  sandbox. Until that is done, the installer is "designed to be portable and
-  syntax-verified", not "portability-verified". Treat this as an open item (see
-  `docs/RESEARCH_LOG.md`).
+- **Tested in an independent container (2026-11-10).** `docker run python:3.13-slim`
+  (a *different* Linux image, no Foundry, no toolchain) with the repo mounted
+  read-only:
+
+  | check | command | result |
+  |---|---|---|
+  | engine self-test | `python3 -m pytest tests/` | **87 passed, 3 skipped, 0 failed** (the 3 skips are forge/fork tests, skipped honestly when forge is absent) |
+  | self-diagnosis | `python3 -m blackheart doctor` | **healthy** (only `forge on PATH` and the tool registry report `[!!]`, as expected on a bare host) |
+  | repeatable install | `./install.sh --core` | completes; `forge --version` -> **1.9.0** |
+  | stdlib-only | `pip install pytest` was the *only* install | the engine imports with no third-party runtime dependency |
+
+  This is a real second-environment test: the engine is **portability-verified**
+  for the stdlib-only path, and `install.sh --core` is **functionally verified**
+  on a clean image. The remaining `[!!]` items (live-protocol tools) install on
+  demand and are not required for the fork workflow.

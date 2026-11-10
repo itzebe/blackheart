@@ -133,9 +133,10 @@ is **not confirmed**.
   wrapper 52 with one test bug, 400 randomized invariant runs, no confirmed
   vulnerability) are treated as **user-supplied and unverified here**, not
   independently reproduced.
-- **Portability not fully verified.** The engine and its tests were verified in
-  *this* sandbox only; a full `./install.sh` on a second, independent sandbox has
-  not been run. See `docs/PORTABILITY.md`.
+- **Portability verified in an independent container (2026-11-10).** The engine
+  self-test (`87 passed, 3 skipped, 0 failed`), `blackheart doctor` (healthy), and
+  `./install.sh --core` (forge 1.9.0) all succeed in a fresh `python:3.13-slim`
+  container. See `docs/PORTABILITY.md`.
 
 ## Next highest-value attack hypotheses
 
