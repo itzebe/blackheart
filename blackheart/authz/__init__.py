@@ -1,0 +1,180 @@
+"""Authorization gate (mission section 5).
+
+The gate is the single choke point that decides whether any *active* testing may
+run against an asset. It fails closed: an asset is only promoted to
+``AUTHORIZED`` when every required verification is affirmatively recorded.
+
+Design rules:
+  * Pure logic lives here and is unit-testable without network or I/O.
+  * ``AuthorizationRecord`` is the durable, dated artefact.
+  * ``authorize_active_testing`` raises ``AuthorizationError`` unless the asset
+    is AUTHORIZED *and* the program-level checks all pass.
+
+Nothing here infers authorization from a public repository, a deployed app, or a
+third-party tracker -- those are explicitly rejected inputs.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+from ..models import AssetStatus, AuthorizationRecord, utcnow
+
+
+class AuthorizationError(RuntimeError):
+    """Raised when active testing is attempted without verified authorization."""
+
+
+# Asset kinds that may NEVER be treated as authorized purely because the owning
+# company also owns an in-scope asset. Ownership != permission.
+NON_INFERABLE_SOURCES = frozenset(
+    {
+        "public-repository",
+        "deployed-application",
+        "third-party-tracker",
+        "company-ownership",
+        "assumption",
+    }
+)
+
+# Program-level checks that must all be True before ANY active testing.
+REQUIRED_PROGRAM_CHECKS = (
+    "program_active",
+    "safe_harbor",
+    "zero_cost",
+)
+
+
+@dataclass
+class GateDecision:
+    allowed: bool
+    asset: str
+    status: AssetStatus
+    reasons: list[str] = field(default_factory=list)
+    blockers: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "allowed": self.allowed,
+            "asset": self.asset,
+            "status": self.status.value,
+            "reasons": self.reasons,
+            "blockers": self.blockers,
+        }
+
+
+def classify_asset(record: AuthorizationRecord, asset: str) -> AssetStatus:
+    """Return the recorded status of ``asset``, defaulting to UNKNOWN.
+
+    A status that is not explicitly present is UNKNOWN -- never AUTHORIZED.
+    """
+    raw = record.assets.get(asset)
+    if raw is None:
+        return AssetStatus.UNKNOWN
+    try:
+        return AssetStatus(raw)
+    except ValueError:
+        return AssetStatus.UNKNOWN
+
+
+def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:
+    """Verify the program-level conditions required for active testing."""
+    blockers: list[str] = []
+    for name in REQUIRED_PROGRAM_CHECKS:
+        value = getattr(record, name, None)
+        if value is not True:
+            blockers.append(f"program check failed: {name}={value!r} (must be True)")
+    if record.nigerian_eligible is not True:
+        blockers.append(
+            f"researcher eligibility not established: nigerian_eligible={record.nigerian_eligible!r}"
+        )
+    if record.payout_feasible is not True:
+        blockers.append(
+            f"payout feasibility not established: payout_feasible={record.payout_feasible!r}"
+        )
+    if not record.verified:
+        blockers.append("authorization record is not marked verified")
+    if not record.evidence:
+        blockers.append("no dated authorization evidence recorded")
+    if not record.scope_url:
+        blockers.append("no official scope URL recorded")
+    return (not blockers), blockers
+
+
+def authorize_active_testing(record: AuthorizationRecord, asset: str) -> GateDecision:
+    """Decide whether *active* testing may proceed against ``asset``.
+
+    Active testing requires:
+      1. the asset is explicitly AUTHORIZED (not inferred), and
+      2. every program-level check passes.
+    """
+    status = classify_asset(record, asset)
+    reasons: list[str] = [f"asset '{asset}' classified {status.value}"]
+    blockers: list[str] = []
+
+    if status != AssetStatus.AUTHORIZED:
+        blockers.append(
+            f"asset '{asset}' is {status.value}; only AUTHORIZED assets may be actively tested"
+        )
+        return GateDecision(False, asset, status, reasons, blockers)
+
+    ok, program_blockers = program_checks_pass(record)
+    blockers.extend(program_blockers)
+    if ok:
+        reasons.append("all program checks passed")
+    return GateDecision(ok, asset, status, reasons, blockers)
+
+
+def assert_authorized(record: AuthorizationRecord, asset: str) -> None:
+    """Raise ``AuthorizationError`` unless active testing is permitted."""
+    decision = authorize_active_testing(record, asset)
+    if not decision.allowed:
+        raise AuthorizationError(
+            f"active testing blocked for '{asset}': " + "; ".join(decision.blockers)
+        )
+
+
+def reject_inferred_authorization(source: str, asset: str) -> None:
+    """Guard against inferring authorization from non-authorizing sources.
+
+    Called by discovery code whenever it is tempted to treat an asset as in-scope
+    because it *looks* related to an authorized program.
+    """
+    if source in NON_INFERABLE_SOURCES:
+        raise AuthorizationError(
+            f"cannot infer authorization for '{asset}' from source '{source}'; "
+            "authorization must be recorded from the official program scope"
+        )
+
+
+def new_record(
+    program: str,
+    platform: str,
+    target_url: str,
+    scope_url: str,
+    **checks: Optional[bool],
+) -> AuthorizationRecord:
+    """Build an (initially unverified) authorization record.
+
+    ``checks`` accepts the program-level booleans by keyword; anything omitted
+    stays ``None`` and therefore blocks active testing.
+    """
+    rec = AuthorizationRecord(
+        program=program,
+        platform=platform,
+        target_url=target_url,
+        scope_url=scope_url,
+        checked_at=utcnow(),
+    )
+    for name in (
+        "program_active",
+        "safe_harbor",
+        "poc_required",
+        "nigerian_eligible",
+        "payout_feasible",
+        "zero_cost",
+    ):
+        if name in checks:
+            setattr(rec, name, checks[name])
+    return rec

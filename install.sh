@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# BLACKHEART portable installer.
+#
+# Installs a free, open-source exploit-research toolchain into a per-user prefix
+# (~/.blackheart) plus standard locations, and then *functionally verifies* every
+# tool. It never installs paid software and never requires an API key.
+#
+# Usage:
+#   ./install.sh              # install + verify everything
+#   ./install.sh --core       # Python package + Foundry only (fast path)
+#   ./install.sh --verify     # verify the toolchain only (no installs)
+#   ./install.sh --project    # also write local config under ./.openhands
+#
+# Design notes:
+#   * Idempotent: re-running skips anything already present.
+#   * Non-fatal per tool: a tool that cannot be installed in this environment is
+#     reported as MISSING/UNSUPPORTED, never silently substituted.
+#   * Everything installs into the user's home; `sudo` is only used when needed
+#     for a system package (apt) and is skipped if unavailable.
+
+set -uo pipefail
+
+BLACKHEART_HOME="${BLACKHEART_HOME:-$HOME/.blackheart}"
+BIN_DIR="$BLACKHEART_HOME/bin"
+VENV_DIR="$BLACKHEART_HOME/venvs"
+LOG_PREFIX="[blackheart-install]"
+
+CORE_ONLY=0
+VERIFY_ONLY=0
+WRITE_PROJECT=0
+for arg in "$@"; do
+  case "$arg" in
+    --core) CORE_ONLY=1 ;;
+    --verify) VERIFY_ONLY=1 ;;
+    --project) WRITE_PROJECT=1 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+  esac
+done
+
+mkdir -p "$BIN_DIR" "$VENV_DIR"
+say() { printf '%s %s\n' "$LOG_PREFIX" "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# --------------------------------------------------------------------------- #
+# PATH: make the installed toolchain visible for this run and future shells.
+# --------------------------------------------------------------------------- #
+export PATH="$PATH:$BIN_DIR:$HOME/.foundry/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin"
+add_path_line() {
+  local line="$1" rc="$2"
+  [ -f "$rc" ] || touch "$rc"
+  grep -qF "$line" "$rc" 2>/dev/null || echo "$line" >> "$rc"
+}
+add_path_line 'export PATH="$PATH:$HOME/.blackheart/bin:$HOME/.foundry/bin:$HOME/.local/bin:$HOME/go/bin"' "$HOME/.bashrc"
+
+# --------------------------------------------------------------------------- #
+# OS / arch detection
+# --------------------------------------------------------------------------- #
+OS="$(uname -s)"; ARCH="$(uname -m)"
+say "host: $OS $ARCH"
+case "$ARCH" in
+  x86_64|amd64) GOARCH=amd64 ;;
+  aarch64|arm64) GOARCH=arm64 ;;
+  *) GOARCH=unknown ;;
+esac
+
+# --------------------------------------------------------------------------- #
+# Python package + venvs
+# --------------------------------------------------------------------------- #
+install_python_pkg() {
+  say "installing blackheart python package (editable)"
+  python3 -m pip install -e "$(dirname "$0")" --quiet --disable-pip-version-check 2>&1 | tail -2 || \
+    say "WARN: editable install failed; you can still run 'python3 -m blackheart' from the repo root"
+}
+
+install_python_tools() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  say "installing python security tools (slither, solc-select, semgrep, halmos)"
+  python3 -m pip install --quiet --disable-pip-version-check \
+    slither-analyzer solc-select semgrep halmos 2>&1 | tail -3 || \
+    say "WARN: some python tools failed to install"
+
+  # Mythril needs an isolated venv (it pins old eth-* versions that conflict).
+  if [ ! -x "$VENV_DIR/mythril/bin/myth" ]; then
+    say "installing mythril in an isolated venv"
+    python3 -m venv "$VENV_DIR/mythril" 2>/dev/null && \
+      "$VENV_DIR/mythril/bin/pip" install --quiet mythril 'setuptools<81' 2>&1 | tail -2 || \
+      say "WARN: mythril install failed (optional)"
+  fi
+
+  # A default solc so slither/forge can compile without network per-run.
+  if have solc-select; then
+    solc-select install 0.8.23 >/dev/null 2>&1 || true
+    solc-select use 0.8.23 >/dev/null 2>&1 || true
+  fi
+}
+
+# --------------------------------------------------------------------------- #
+# Foundry
+# --------------------------------------------------------------------------- #
+install_foundry() {
+  if have forge; then say "foundry already present: $(forge --version | head -1)"; return 0; fi
+  say "installing foundry (forge/cast/anvil) via foundryup"
+  curl -sL https://foundry.paradigm.xyz | bash >/dev/null 2>&1 || { say "WARN: foundry bootstrap failed"; return 0; }
+  export PATH="$PATH:$HOME/.foundry/bin"
+  foundryup >/dev/null 2>&1 || say "WARN: foundryup failed"
+  have forge && say "foundry installed: $(forge --version | head -1)"
+}
+
+# --------------------------------------------------------------------------- #
+# Prebuilt binaries (echidna, medusa, aderyn)
+# --------------------------------------------------------------------------- #
+download_release() {
+  local name="$1" url="$2" extract="$3" target="$4"
+  if [ -x "$BIN_DIR/$name" ]; then say "$name already present"; return 0; fi
+  [ "$ARCH" = "x86_64" ] || { say "$name: no prebuilt for $ARCH -> MISSING"; return 0; }
+  say "downloading $name"
+  local tmp; tmp="$(mktemp -d)"
+  curl -sL -o "$tmp/pkg" "$url" || { say "WARN: $name download failed"; rm -rf "$tmp"; return 0; }
+  ( cd "$tmp" && $extract pkg >/dev/null 2>&1 ) || { say "WARN: $name extract failed"; rm -rf "$tmp"; return 0; }
+  local found; found="$(find "$tmp" -type f -name "$target" | head -1)"
+  if [ -n "$found" ]; then cp "$found" "$BIN_DIR/$name" && chmod +x "$BIN_DIR/$name"; fi
+  rm -rf "$tmp"
+}
+
+install_binaries() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  download_release echidna \
+    "https://github.com/crytic/echidna/releases/download/v2.4.0/echidna-2.4.0-x86_64-linux.tar.gz" \
+    "tar xzf" echidna
+  download_release medusa \
+    "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" \
+    "tar xzf" medusa
+  download_release aderyn \
+    "https://github.com/Cyfrin/aderyn/releases/download/aderyn-v0.6.8/aderyn-x86_64-unknown-linux-gnu.tar.xz" \
+    "tar xJf" aderyn
+}
+
+# --------------------------------------------------------------------------- #
+# Go tools (nuclei, httpx, subfinder, katana)
+# --------------------------------------------------------------------------- #
+install_go_tools() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  if ! have go; then
+    say "go not found; skipping go-based recon tools (nuclei/httpx/subfinder/katana)"
+    return 0
+  fi
+  export GOBIN="$HOME/go/bin"
+  for spec in \
+    "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.7" \
+    "github.com/projectdiscovery/httpx/cmd/httpx@v1.6.10" \
+    "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.7" \
+    "github.com/projectdiscovery/katana/cmd/katana@v1.1.2"; do
+    name="$(basename "${spec%@*}")"
+    if [ -x "$GOBIN/$name" ]; then say "$name already present"; continue; fi
+    say "installing $name via go"
+    go install "$spec" >/dev/null 2>&1 || say "WARN: $name install failed"
+  done
+}
+
+install_system_pkgs() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  if have nmap; then say "nmap already present"; return 0; fi
+  if have apt-get && sudo -n true 2>/dev/null; then
+    say "installing nmap via apt"
+    sudo apt-get update -qq >/dev/null 2>&1 && sudo apt-get install -y -qq nmap >/dev/null 2>&1 || \
+      say "WARN: nmap install failed"
+  else
+    say "nmap: no passwordless apt -> MISSING"
+  fi
+}
+
+# --------------------------------------------------------------------------- #
+# Verify
+# --------------------------------------------------------------------------- #
+verify_tools() {
+  say "functionally verifying the toolchain"
+  local repo_root; repo_root="$(cd "$(dirname "$0")" && pwd)"
+  ( cd "$repo_root" && python3 -m blackheart tools verify --out "$BLACKHEART_HOME/tools/registry.json" ) || \
+    say "WARN: tool registry verification could not run"
+}
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+if [ "$VERIFY_ONLY" = 0 ]; then
+  install_foundry
+  install_binaries
+  install_python_tools
+  install_go_tools
+  install_system_pkgs
+  install_python_pkg
+fi
+verify_tools
+
+if [ "$WRITE_PROJECT" = 1 ]; then
+  say "writing project-local config under ./.openhands"
+  mkdir -p .openhands
+  cat > .openhands/blackheart.env <<EOF
+# Generated by install.sh --project
+export BLACKHEART_HOME="$BLACKHEART_HOME"
+export PATH="\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin"
+EOF
+  say "wrote .openhands/blackheart.env (source it to use the toolchain)"
+fi
+
+say "done. Add to PATH for future shells:"
+say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin\""
