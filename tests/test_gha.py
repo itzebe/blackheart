@@ -113,7 +113,82 @@ def test_render_and_json(tmp_path):
     cands = _analyze(tmp_path, VULN)
     assert "GH-WORKFLOW-RUN-ARTIFACT-CHECKOUT" in gha.render(cands)
     assert gha.to_json(cands).startswith("[")
-    assert gha.render([]).startswith("no workflow_run")
+    assert "no reachable" in gha.render([])
+
+
+# --- Rule 2: pull_request_target untrusted checkout ---------------------------
+
+PRT_VULN = """\
+name: pwn request
+on: pull_request_target
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+      - run: npm ci && npm test
+"""
+
+
+def test_flags_pull_request_target_untrusted_checkout(tmp_path):
+    (c,) = _analyze(tmp_path, PRT_VULN)
+    assert c.rule_id == gha.RULE_PR_TARGET_UNTRUSTED_CHECKOUT
+    assert c.severity == "high"
+    assert c.source and c.trust_transition and c.impact
+
+
+def test_pr_target_without_privilege_not_flagged(tmp_path):
+    text = PRT_VULN.replace("permissions:\n  contents: write\n", "")
+    assert _analyze(tmp_path, text) == []
+
+
+def test_pr_target_checkout_of_base_repo_not_flagged(tmp_path):
+    text = PRT_VULN.replace(
+        "          ref: ${{ github.event.pull_request.head.sha }}\n"
+        "          repository: ${{ github.event.pull_request.head.repo.full_name }}\n",
+        "          ref: ${{ github.sha }}\n")
+    assert _analyze(tmp_path, text) == []
+
+
+# --- Rule 3: untrusted script injection ---------------------------------------
+
+INJECT_VULN = """\
+name: triage
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.comment.body }}" >> out.txt
+"""
+
+
+def test_flags_untrusted_script_injection(tmp_path):
+    (c,) = _analyze(tmp_path, INJECT_VULN)
+    assert c.rule_id == gha.RULE_UNTRUSTED_SCRIPT_INJECTION
+    assert "github.event.comment.body" in c.message
+
+
+def test_script_injection_via_env_not_flagged(tmp_path):
+    text = INJECT_VULN.replace(
+        '      - run: echo "${{ github.event.comment.body }}" >> out.txt\n',
+        "      - env:\n          BODY: ${{ github.event.comment.body }}\n"
+        '        run: echo "$BODY" >> out.txt\n')
+    assert _analyze(tmp_path, text) == []
+
+
+def test_trusted_trigger_not_flagged_for_injection(tmp_path):
+    text = INJECT_VULN.replace("  issue_comment:\n    types: [created]\n", "  push:\n")
+    assert _analyze(tmp_path, text) == []
 
 
 def test_real_oss001_workflow_is_detected():

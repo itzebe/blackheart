@@ -629,6 +629,18 @@ def cmd_gha_analyze(args: argparse.Namespace) -> int:
     return 1 if cands else 0
 
 
+def cmd_gha_bench(args: argparse.Namespace) -> int:
+    """Run the GitHub Actions analyzer benchmark."""
+    from .gha_bench import main as bench_main
+
+    argv = []
+    if args.corpus:
+        argv += ["--corpus", args.corpus]
+    if args.json:
+        argv += ["--json"]
+    return bench_main(argv)
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     root = Path(__file__).resolve().parent.parent
     agents_dir = root / "agents"
@@ -811,10 +823,15 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("--out")
     fl.set_defaults(func=cmd_fork_ledger)
 
-    ga = sub.add_parser("gha-analyze", help="detect GitHub Actions workflow_run artifact-checkout flows")
+    ga = sub.add_parser("gha-analyze", help="detect reachable GitHub Actions attack chains")
     ga.add_argument("path", help="a workflow file, a repository, or a directory of repositories")
     ga.add_argument("--json", action="store_true", help="emit JSON instead of text")
     ga.set_defaults(func=cmd_gha_analyze)
+
+    gb = sub.add_parser("gha-bench", help="benchmark the GitHub Actions analyzer")
+    gb.add_argument("--corpus", help="optional real repository/corpus to scan too")
+    gb.add_argument("--json", action="store_true")
+    gb.set_defaults(func=cmd_gha_bench)
 
     return p
 
