@@ -99,3 +99,20 @@ def get_spec(name: str) -> TargetSpec:
 def make_target(name: str):
     """Instantiate a target by name."""
     return get_spec(name).cls()
+
+
+def registry_name_of(target) -> str:
+    """The registry name for a target *instance* (or its class).
+
+    The fuzzer only sees an instance, but a reproduction command must name the
+    target the way the CLI does. Matching by class keeps the two in sync without
+    every target having to carry a registry field.
+    """
+    cls = target if isinstance(target, type) else type(target)
+    for spec in TARGET_SPECS:
+        if spec.cls is cls:
+            return spec.name
+    raise KeyError(
+        f"target class {cls.__name__} is not registered "
+        f"(known: {', '.join(available_targets())})"
+    )
