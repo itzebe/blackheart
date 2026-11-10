@@ -103,6 +103,27 @@ def verify_agents(repo_root: str | os.PathLike, timeout: float = 10.0) -> AgentV
     )
     agents_expected = sorted(p.stem for p in (root / "agents").glob("*.md"))
 
+    # OpenHands discovers *project* skills/agents through the provisioned layout
+    # (``.openhands/skills``, ``.openhands/agents``). On a fresh clone that
+    # layout does not exist yet, so the server is reachable but loads nothing --
+    # it returns HTTP 200 with an empty list. That is a misconfigured project,
+    # not a working discovery, and must be reported as unavailable rather than
+    # as ``available: true`` with zero skills (which the API can otherwise be
+    # mistaken for a passing check).
+    if not (root / ".openhands" / "skills").exists() or not (
+        root / ".openhands" / "agents"
+    ).exists():
+        return AgentVerification(
+            available=False,
+            reason=(
+                "OpenHands discovery layout missing "
+                f"({root}/.openhands/skills, {root}/.openhands/agents) -- "
+                "run: blackheart provision"
+            ),
+            skills_expected=skills_expected,
+            agents_expected=agents_expected,
+        )
+
     try:
         skills_resp = _post(
             "/api/skills",

@@ -62,6 +62,28 @@ def test_verify_agents_never_fabricates(repo_root: Path):
         assert result.ok() is False
 
 
+def test_verify_agents_fails_closed_without_discovery_layout(tmp_path: Path):
+    """A reachable server that loads nothing is a misconfigured project, not a pass.
+
+    Reproduces the fresh-clone state: the canonical ``skills/`` and ``agents/``
+    trees exist, but the provisioned ``.openhands/`` discovery layout does not.
+    The verifier must report ``available: false`` (with a fix-it reason) rather
+    than ``available: true`` with an empty skills list.
+    """
+    (tmp_path / "skills" / "some-skill").mkdir(parents=True)
+    (tmp_path / "skills" / "some-skill" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "some-agent.md").write_text("# a\n", encoding="utf-8")
+
+    result = verify_agents(tmp_path, timeout=1.0)
+    assert result.available is False
+    assert result.ok() is False
+    assert "provision" in result.reason
+    # It still reports what it *would* have expected, honestly.
+    assert result.skills_expected == ["some-skill"]
+    assert result.agents_expected == ["some-agent"]
+
+
 def test_expected_agents_match_repository(repo_root: Path):
     result = verify_agents(repo_root, timeout=5.0)
     on_disk = sorted(p.stem for p in (repo_root / "agents").glob("*.md"))
