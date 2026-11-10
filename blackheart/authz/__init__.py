@@ -17,9 +17,17 @@ third-party tracker -- those are explicitly rejected inputs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from ..models import AssetStatus, AuthorizationRecord, utcnow
+
+# Authorization evidence goes stale. A record whose dated verification is older
+# than this window must be re-verified before it can authorize active testing
+# (mission section 5: "Retrieve its current official scope" before every
+# campaign). The daily monitoring job re-checks the live scope and refreshes the
+# record, so a healthy pipeline never trips this gate.
+MAX_EVIDENCE_AGE = timedelta(days=7)
 
 
 class AuthorizationError(RuntimeError):
@@ -90,6 +98,24 @@ def asset_classification_report(record: AuthorizationRecord) -> dict[str, str]:
     return {name: classify_asset(record, name).value for name in sorted(names)}
 
 
+def evidence_age(record: AuthorizationRecord, now: Optional[datetime] = None) -> Optional[timedelta]:
+    """Return how old the record's dated verification is, or ``None`` if unusable.
+
+    An unparsable or missing ``checked_at`` returns ``None`` so callers treat the
+    evidence as unusable rather than assuming it is fresh.
+    """
+    if not record.checked_at:
+        return None
+    try:
+        checked = datetime.fromisoformat(record.checked_at)
+    except ValueError:
+        return None
+    if checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return now - checked
+
+
 def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:
     """Verify the program-level conditions required for active testing."""
     blockers: list[str] = []
@@ -111,6 +137,14 @@ def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:
         blockers.append("no dated authorization evidence recorded")
     if not record.scope_url:
         blockers.append("no official scope URL recorded")
+    age = evidence_age(record)
+    if age is None:
+        blockers.append("authorization evidence has no parsable checked_at timestamp")
+    elif age > MAX_EVIDENCE_AGE:
+        blockers.append(
+            f"authorization evidence is stale ({age.days} days old > "
+            f"{MAX_EVIDENCE_AGE.days}-day limit); re-verify the current official scope"
+        )
     return (not blockers), blockers
 
 
