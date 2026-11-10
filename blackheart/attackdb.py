@@ -186,6 +186,64 @@ _CHAINS: list[AttackChainSpec] = [
             ChainStep("attacker", "set_fee", {"value": 9999}),
         ),
     ),
+    AttackChainSpec(
+        chain_id="hl-pm-withdraw-lent-supply",
+        title="Borrow against collateral, then let a supplier withdraw the lent-out USDC",
+        category="accounting-settlement",
+        target="hl-pm-supply",
+        guarded_target="hl-pm-supply-guarded",
+        invariant="pm-pool-solvent",
+        hypothesis=(
+            "Portfolio margin lets a supplier withdraw funds that are currently lent "
+            "out (the FAQ says they must not be able to), leaving outstanding borrows "
+            "unbacked -- the first-withdrawer advantage of a bank run."
+        ),
+        severity_if_broken="critical",
+        steps=(
+            ChainStep("attacker", "borrow", {"amount": 100 * 10**6}),
+            ChainStep("victim", "withdraw_supply", {"amount": 100 * 10**6}),
+        ),
+    ),
+    AttackChainSpec(
+        chain_id="hl-pm-liquidate-healthy-position",
+        title="Liquidate a position that is healthy under the documented 0.5 + 0.5*LTV bar",
+        category="liquidation-risk",
+        target="hl-pm-liquidation",
+        guarded_target="hl-pm-liquidation-guarded",
+        invariant="pm-liquidation-only-past-threshold",
+        hypothesis=(
+            "Gating liquidation on the borrow LTV (0.65/0.50) instead of the "
+            "documented threshold 0.5 + 0.5*LTV seizes collateral while the position "
+            "is still solvent, harming a user who never crossed the liquidation bar."
+        ),
+        severity_if_broken="high",
+        steps=(
+            ChainStep("attacker", "borrow", {"amount": 2500 * 10**6}),
+            ChainStep("attacker", "price_move", {"pct": 95}),
+            ChainStep("attacker", "liquidate", {}),
+        ),
+    ),
+    AttackChainSpec(
+        chain_id="hl-outcome-merge-unmatched-shares",
+        title="Merge unmatched Yes/No shares to mint quote that was never locked",
+        category="rounding-precision",
+        target="hl-outcome",
+        guarded_target="hl-outcome-guarded",
+        invariant="outcome-shares-collateralized",
+        hypothesis=(
+            "An outcome merge that clamps Yes and No independently refunds quote for "
+            "shares the actor does not hold, breaking the 1:1 collateral backing of "
+            "the Yes and No supplies and extracting value from the pool."
+        ),
+        severity_if_broken="critical",
+        steps=(
+            ChainStep("attacker", "split", {"amount": 100 * 10**6}),
+            ChainStep("attacker", "transfer",
+                      {"amount": 100 * 10**6, "to": "attacker2", "side": "yes"}),
+            ChainStep("attacker", "merge", {"amount": 100 * 10**6}),
+            ChainStep("attacker2", "merge", {"amount": 100 * 10**6}),
+        ),
+    ),
 ]
 
 _BY_ID = {c.chain_id: c for c in _CHAINS}

@@ -35,6 +35,14 @@ from .class_targets import (
     GuardedAccessRegistry,
     GuardedCallbackVault,
 )
+from .hyperliquid_targets import (
+    GuardedOutcomeMarket,
+    GuardedPortfolioMarginLiquidation,
+    GuardedPortfolioMarginSupply,
+    OutcomeMarket,
+    PortfolioMarginLiquidation,
+    PortfolioMarginSupply,
+)
 from .reference_targets import SafeVault, VulnerableVault
 from .wrapper_targets import GuardedWrapper, WrapperTarget
 
@@ -63,6 +71,14 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
     TargetSpec("access-control", "access-control", AccessRegistry),
     TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
+    TargetSpec("hl-pm-supply", "portfolio-margin", PortfolioMarginSupply),
+    TargetSpec("hl-pm-supply-guarded", "portfolio-margin",
+               GuardedPortfolioMarginSupply, guarded=True),
+    TargetSpec("hl-pm-liquidation", "portfolio-margin", PortfolioMarginLiquidation),
+    TargetSpec("hl-pm-liquidation-guarded", "portfolio-margin",
+               GuardedPortfolioMarginLiquidation, guarded=True),
+    TargetSpec("hl-outcome", "outcome", OutcomeMarket),
+    TargetSpec("hl-outcome-guarded", "outcome", GuardedOutcomeMarket, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -81,6 +97,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "reentrant withdrawal drains the vault before state is updated"),
     ("access-control", "access-guarded",
      "ungated privileged setter lets a non-owner overwrite protected state"),
+    ("hl-pm-supply", "hl-pm-supply-guarded",
+     "portfolio-margin supplier withdraws lent-out funds, leaving debt unbacked"),
+    ("hl-pm-liquidation", "hl-pm-liquidation-guarded",
+     "liquidation uses the borrow LTV instead of 0.5 + 0.5*LTV, seizing healthy positions"),
+    ("hl-outcome", "hl-outcome-guarded",
+     "HIP-4 outcome merge refunds quote for unmatched Yes/No shares, minting value"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
