@@ -19,3 +19,9 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+
+# Foundry harness: vendored dependencies are re-fetched by the harness README,
+# not committed (keeps the repo small and avoids vendoring a third-party tree).
+harnesses/*/lib/
+harnesses/*/out/
+harnesses/*/cache/
