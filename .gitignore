@@ -39,3 +39,7 @@ harnesses/aave-wrapper/src/
 harnesses/aave-wrapper/lib/
 harnesses/aave-wrapper/out/
 harnesses/aave-wrapper/cache/
+
+# Generated Foundry PoCs (blackheart forge-gen) -- regenerate, do not commit
+harnesses/*/test/Generated_*.t.sol
+

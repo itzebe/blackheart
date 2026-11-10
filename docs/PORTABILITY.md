@@ -55,10 +55,33 @@ Everything is reproducible from the repository plus `install.sh`:
 
 This section is deliberately conservative — it lists only what was actually run.
 
-- **Tested here:** the engine, its 60-test suite, the Foundry harness, and the
+- **Tested here:** the engine, its **115-test** suite, the Foundry harness, and the
   reference engagement all run in this sandbox with the standard library plus the
   installed toolchain.
+- **Tested in a second, independent workspace:** the working tree was copied to
+  `/tmp/bh-portable` (excluding `.openhands/` and the vendored `forge-std`).
+  `python3 -m blackheart provision` created the discovery layout; `pytest tests/`
+  then reported **115 passed**, and `python3 -m blackheart agents-verify` loaded
+  all **7 skills and 12 agents** from the fresh workspace. The only setup step
+  needed was fetching `forge-std` for the Foundry harness (`install.sh` does this).
 - **Not yet tested here:** a full `./install.sh` run on a *second, independent*
-  sandbox. Until that is done, the installer is "designed to be portable and
-  syntax-verified", not "portability-verified". Treat this as an open item (see
+  sandbox with network access to install the non-Foundry tools. Until that is
+  done, the installer is "designed to be portable and syntax-verified", not
+  "fully portability-verified". Treat this as an open item (see
   `docs/RESEARCH_LOG.md`).
+
+## Making skills and agents discoverable
+
+OpenHands loads **project** skills from `{workspace}/.openhands/skills/` and project
+agents from `{workspace}/.openhands/agents/`. BLACKHEART keeps them at `skills/`
+and `agents/` (the layout its own tooling and tests use), so run:
+
+```bash
+python3 -m blackheart provision          # create the discovery layout (idempotent)
+python3 -m blackheart agents-verify      # confirm the agent-server sees them all
+```
+
+`provision` creates relative symlinks (falling back to a copy on filesystems that
+reject symlinks). `agents-verify` talks to the real agent-server and exits non-zero
+if anything is missing or the server is unreachable — it never reports a
+fabricated success. `install.sh` runs `provision` automatically at the end.
