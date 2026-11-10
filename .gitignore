@@ -29,6 +29,11 @@ private/
 registry/programs/*.json
 !registry/programs/.gitkeep
 
+# Tool-run artefacts produced by selftest/functional_verify.sh (non-deterministic).
+selftest/fixtures/**/slither_results.json
+selftest/fixtures/**/.medusa-artifact-hash
+selftest/fixtures/**/report.md
+
 # Foundry fixture build state and vendored test libraries (re-fetched on demand by
 # selftest/functional_verify.sh).
 selftest/fixtures/*/lib/
