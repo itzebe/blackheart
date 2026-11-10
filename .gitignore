@@ -31,6 +31,10 @@ harnesses/*/vendor/
 harnesses/*/remappings.txt
 harnesses/*/.gitmodules
 harnesses/*/foundry.lock
+# Fuzzing artifacts (Medusa corpus/coverage, crytic-compile exports).
+harnesses/*/medusa-corpus/
+harnesses/*/crytic-export/
+harnesses/*/crytic-artifacts/
 
 # Aave aToken wrapper harness: the target source is BUSL-1.1 (target-confidential)
 # and the dependencies are large third-party trees. Both are re-fetched at pinned
