@@ -44,9 +44,20 @@ def test_real_bridge_resists_attack_suite_and_holds_invariants():
     # The adversarial suite and the stateful invariants must both be present and green.
     assert "Bridge2Test" in out
     assert "Bridge2Invariants" in out
+    assert "Bridge2LifecycleInvariants" in out
     assert "0 failed" in out, out
     assert "15 passed" in out, out  # the adversarial Bridge2Test suite
     # The fork-mapping test skips offline; a skip is not a pass, so require the
     # offline suite to have run its 15 adversarial tests.
-    assert "invariant_solvency" in out
-    assert "invariant_no_unbacked_payout" in out
+    # Withdrawal invariants (Bridge2Invariants) + lifecycle invariants
+    # (Bridge2LifecycleInvariants) must all be present and green.
+    for inv in (
+        "invariant_funds_conserved",
+        "invariant_broken_quorum_never_registered",
+        "invariant_no_double_payout",
+        "invariant_invalidated_never_finalized",
+        "invariant_epoch_matches_expected",
+        "invariant_pending_epoch_ahead",
+        "invariant_attacker_never_set_pending",
+    ):
+        assert inv in out, f"missing invariant in forge output: {inv}"
