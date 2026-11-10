@@ -252,6 +252,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     checks.append(("targets>=10", len(TARGET_SPECS) >= 10, f"{len(TARGET_SPECS)} executable targets"))
 
+    from .attackdb import verify_all_chains
+
+    chain_report = verify_all_chains()
+    checks.append((
+        "executable chains verify",
+        chain_report["passed"] == chain_report["total"],
+        f"{chain_report['passed']}/{chain_report['total']} chains break vuln, hold guarded",
+    ))
+
+    # The .openhands discovery layout must exist for OpenHands to load the
+    # project's own skills and agents.
+    discovery_ok = (root / ".openhands" / "skills").exists() and (root / ".openhands" / "agents").exists()
+    checks.append((
+        "openhands discovery layout",
+        discovery_ok,
+        "present" if discovery_ok else "missing (run: blackheart provision)",
+    ))
     from .targets import FORK_TARGETS, is_fetched
 
     checks.append(("fork targets>=1", len(FORK_TARGETS) >= 1,
@@ -304,6 +321,120 @@ def cmd_demonstrate(args: argparse.Namespace) -> int:
         print(f"  report={summary['report_path']}")
     else:
         print("  no attacker-reachable counterexample on this model")
+    return 0
+
+
+def cmd_chain(args: argparse.Namespace) -> int:
+    """List or execute the executable attack-chain database."""
+    from .attackdb import all_chains, get_chain, run_chain, run_chain_control
+
+    if args.list or not args.run:
+        for c in all_chains():
+            print(f"  {c.chain_id:38} {c.target:20} -> {c.invariant}")
+        print(f"\n{len(all_chains())} executable chains (run one with --run <id>)")
+        return 0
+
+    spec = get_chain(args.run)
+    vuln = run_chain(args.run)
+    control = run_chain_control(args.run)
+    payload = {
+        "chain_id": spec.chain_id,
+        "title": spec.title,
+        "hypothesis": spec.hypothesis,
+        "invariant": spec.invariant,
+        "vulnerable": vuln.to_dict(),
+        "guarded": control.to_dict(),
+        "verified": vuln.targeted_invariant_broke and not control.broke,
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    print(f"chain={spec.chain_id}  invariant={spec.invariant}")
+    print(f"  vulnerable[{spec.target}]: broke={vuln.broke} "
+          f"targeted={vuln.targeted_invariant_broke} reachable={vuln.attacker_reachable}")
+    print(f"  guarded[{spec.guarded_target}]: broke={control.broke}")
+    print(f"  verified={payload['verified']}")
+    return 0 if payload["verified"] else 1
+
+
+def cmd_regress(args: argparse.Namespace) -> int:
+    """Run the fuzzer and emit a deterministic regression test per failure."""
+    from .regress import emit_from_fuzz_report
+
+    target = _make_target(args.target)
+    cfg = FuzzConfig(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
+    report = StatefulFuzzer(target, cfg).run()
+    paths = emit_from_fuzz_report(report, args.target, args.out)
+    print(f"target={args.target} runs={report.runs} failures={len(report.failures)}")
+    if not paths:
+        print("no invariant failures found; no regression test emitted")
+        return 0
+    for p in paths:
+        print(f"  wrote {p}")
+    return 0
+
+
+def cmd_forge_gen(args: argparse.Namespace) -> int:
+    """Render a runnable Foundry test from an executable chain."""
+    from .foundry import default_out_path, write_foundry_test
+
+    harness = Path(args.harness)
+    out = Path(args.out) if args.out else default_out_path(args.chain, harness)
+    path = write_foundry_test(args.chain, out)
+    print(f"wrote {path}")
+    print("run with: cd harnesses/erc4626 && forge test --match-contract GeneratedPoC -vv")
+    return 0
+
+
+def cmd_scope(args: argparse.Namespace) -> int:
+    """Record and inspect dated engagement-authorization evidence."""
+    from .scope import check_asset, load_record, record_authorization
+
+    if args.check:
+        rec = load_record(args.check)
+        decision = check_asset(rec, args.asset)
+        print(json.dumps(decision.to_dict(), indent=2))
+        return 0 if decision.allowed else 2
+
+    rec = load_record(args.file)
+    summary = record_authorization(
+        rec, registry_path=args.registry, evidence_root=args.evidence
+    )
+    print(json.dumps(summary, indent=2, default=str))
+    print(f"\nauthorized assets: {summary['authorized_assets'] or 'NONE'}")
+    return 0
+
+
+def cmd_agents_verify(args: argparse.Namespace) -> int:
+    """Verify skills/agents are discoverable through the real agent-server."""
+    from .agentverify import verify_agents
+
+    root = Path(__file__).resolve().parent.parent
+    result = verify_agents(root)
+    if args.out:
+        Path(args.out).write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+    print(json.dumps(result.to_dict(), indent=2))
+    if not result.available:
+        print(f"\nUNAVAILABLE: {result.reason}", file=sys.stderr)
+        return 2
+    if not result.ok():
+        print(f"\nMISSING skills={result.skills_missing} agents={result.agents_missing}",
+              file=sys.stderr)
+        return 1
+    print(f"\nok: {len(result.skills_loaded)} skills and {len(result.agents_loaded)} agents "
+          "loaded from the workspace")
+    return 0
+
+
+def cmd_provision(args: argparse.Namespace) -> int:
+    """Create the .openhands discovery layout (skills/agents) for OpenHands."""
+    from .provision import provision_project
+
+    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
+    result = provision_project(root)
+    print(json.dumps(result.to_dict(), indent=2))
+    print(f"\nmethod={result.method}: OpenHands will now discover "
+          f"{len(list((root / 'skills').glob('*/SKILL.md')))} skills and "
+          f"{len(list((root / 'agents').glob('*.md')))} agents from {root}")
     return 0
 
 
@@ -535,6 +666,41 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--workdir", default="research/private/demonstration")
     dm.set_defaults(func=cmd_demonstrate)
 
+    ch = sub.add_parser("chain", help="list or execute the executable attack-chain database")
+    ch.add_argument("--list", action="store_true", help="list every executable chain")
+    ch.add_argument("--run", help="chain id to execute (see --list)")
+    ch.add_argument("--out")
+    ch.set_defaults(func=cmd_chain)
+
+    rg = sub.add_parser("regress", help="emit a deterministic regression test for a counterexample")
+    rg.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    rg.add_argument("--runs", type=int, default=300)
+    rg.add_argument("--steps", type=int, default=10)
+    rg.add_argument("--seed", type=int, default=0)
+    rg.add_argument("--out", default="research/private/regressions")
+    rg.set_defaults(func=cmd_regress)
+
+    fg = sub.add_parser("forge-gen", help="render a runnable Foundry test from an executable chain")
+    fg.add_argument("--chain", default="erc4626-first-depositor-inflation")
+    fg.add_argument("--harness", default="harnesses/erc4626")
+    fg.add_argument("--out")
+    fg.set_defaults(func=cmd_forge_gen)
+
+    sc = sub.add_parser("scope", help="record / check dated engagement-authorization evidence")
+    sc.add_argument("--file", help="authorization record JSON to record")
+    sc.add_argument("--check", help="existing record JSON to evaluate")
+    sc.add_argument("--asset", help="asset to check (with --check)")
+    sc.add_argument("--registry", default="research/private/authz/registry.jsonl")
+    sc.add_argument("--evidence", default="research/private/authz/evidence")
+    sc.set_defaults(func=cmd_scope)
+
+    av = sub.add_parser("agents-verify", help="verify skills/agents are discoverable via the agent-server")
+    av.add_argument("--out")
+    av.set_defaults(func=cmd_agents_verify)
+
+    pv = sub.add_parser("provision", help="create the .openhands skills/agents discovery layout")
+    pv.add_argument("--root", help="repository root (default: the installed package's root)")
+    pv.set_defaults(func=cmd_provision)
     fk = sub.add_parser("fork", help="real-target fork harnesses (in-scope source on a local fork)")
     fsub = fk.add_subparsers(dest="sub", required=True)
 
