@@ -97,6 +97,16 @@ class AuthorizationRecord:
     payout_feasible: Optional[bool] = None
     zero_cost: Optional[bool] = None
     assets: dict[str, str] = field(default_factory=dict)  # asset -> AssetStatus
+    # Asset -> AssetStatus classification (AUTHORIZED / PASSIVE_ONLY / UNKNOWN /
+    # OUT_OF_SCOPE). Kept as an explicit map so a reviewer can see *why* each
+    # asset is or is not testable. ``assets`` is the legacy field; this is the
+    # structured form and takes precedence when both are present.
+    asset_classes: dict[str, str] = field(default_factory=dict)
+    # The scope text as retrieved from the official program page, preserved
+    # verbatim so a later reviewer can audit the authorization decision against
+    # the exact words that were read (mission section 5: "retrieve its current
+    # official scope").
+    retrieved_scope: dict[str, Any] = field(default_factory=dict)
     evidence: list[str] = field(default_factory=list)
     notes: str = ""
     verified: bool = False

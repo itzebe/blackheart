@@ -59,22 +59,42 @@ python3 -m blackheart tools verify
 # 2. Generate attacker objectives for a target profile (JSON)
 python3 -m blackheart objectives --profile examples/profile.example.json
 
-# 3. Generate multi-operation attack chains
+# 3. Generate multi-operation attack chains (hypotheses)
 python3 -m blackheart chains --profile examples/profile.example.json
+
+# 3b. Executable attack-chain database: concrete, runnable sequences bound to a
+#     target + invariant, each with a guarded control (non-vacuity).
+python3 -m blackheart chain --list
+python3 -m blackheart chain --run permit-sign-once-spend-twice
 
 # 4. Run the stateful invariant engine (fuzz -> minimise -> reproduce)
 python3 -m blackheart fuzz --target vulnerable --runs 300
 python3 -m blackheart reproduce --invariant no-material-attacker-profit
 
+# 4b. Emit a deterministic regression test for each counterexample found
+python3 -m blackheart regress --target permit-replay --runs 300
+
+# 4c. Render a runnable Foundry PoC from an executable chain
+python3 -m blackheart forge-gen --chain erc4626-first-depositor-inflation
+
 # 5. Run the authorization-gated attack loop
 python3 -m blackheart campaign --engagement twyne \
     --profile examples/profile.example.json --authz authz.json --asset <asset>
+
+# 5b. Record / check dated engagement-authorization evidence (fails closed)
+python3 -m blackheart scope --file authz.json
+python3 -m blackheart scope --check authz.json --asset <asset>
 
 # 6. Independent verification of a candidate finding (challenges + 7 gates)
 python3 -m blackheart verify --finding finding.json --ctx ctx.json
 
 # 7. Render a submission-ready report (private output only)
 python3 -m blackheart report --finding finding.json --out research/private/reports
+
+# 8. Verify the specialist agents + skills are discoverable through the real
+#    agent-server, and provision the .openhands discovery layout
+python3 -m blackheart provision
+python3 -m blackheart agents-verify
 ```
 
 `python3 -m blackheart.reference_engagement` runs the full pipeline end-to-end
