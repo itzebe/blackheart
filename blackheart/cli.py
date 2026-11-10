@@ -269,6 +269,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         discovery_ok,
         "present" if discovery_ok else "missing (run: blackheart provision)",
     ))
+    from .targets import FORK_TARGETS, is_fetched
+
+    checks.append(("fork targets>=1", len(FORK_TARGETS) >= 1,
+                   f"{len(FORK_TARGETS)} real-target harness(es)"))
+    fetched = sum(1 for t in FORK_TARGETS if is_fetched(t))
+    checks.append(("fork source fetched", fetched == len(FORK_TARGETS),
+                   f"{fetched}/{len(FORK_TARGETS)} (run: blackheart fork fetch)"))
 
     forge = shutil.which("forge")
     checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
@@ -293,7 +300,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
     for name, ok, detail in checks:
         print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
-    hard = [c for c, ok, _ in checks if not ok and c not in {"forge on PATH", "toolchain registry present"}]
+    hard = [c for c, ok, _ in checks if not ok and c not in {"forge on PATH", "toolchain registry present", "fork source fetched"}]
     print(f"\n{'healthy' if not hard else 'issues: ' + ', '.join(hard)}")
     return 0 if not hard else 1
 
@@ -448,6 +455,113 @@ def cmd_engagement(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fork_targets(args: argparse.Namespace) -> int:
+    from .targets import FORK_TARGETS, is_fetched, rpc_url
+
+    payload = [
+        {
+            "name": t.name,
+            "program": t.program,
+            "scope_asset": t.scope_asset,
+            "upstream": t.upstream,
+            "pinned_commit": t.pinned_commit,
+            "harness": t.harness,
+            "fetched": is_fetched(t),
+            "rpc": rpc_url(t),
+        }
+        for t in FORK_TARGETS
+    ]
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    for t in payload:
+        print(f"  {t['name']:22} {t['program']:20} fetched={t['fetched']} {t['scope_asset']}")
+    print(f"\n{len(payload)} real-target fork harnesses")
+    return 0
+
+
+def cmd_fork_fetch(args: argparse.Namespace) -> int:
+    from .targets import fetch, get_fork_target, is_fetched
+
+    target = get_fork_target(args.target)
+    rc, out = fetch(target)
+    print(out[-3000:])
+    print(f"fetched={is_fetched(target)} rc={rc}")
+    return 0 if rc == 0 and is_fetched(target) else 1
+
+
+def cmd_fork_run(args: argparse.Namespace) -> int:
+    from .fork import run_fork_campaign
+    from .targets import get_fork_target
+
+    target = get_fork_target(args.target)
+    summary = run_fork_campaign(
+        target, args.workdir, runs=args.runs, depth=args.depth, timeout=args.timeout
+    )
+    print(json.dumps(
+        {k: v for k, v in summary.items() if k not in ("stages",)}, indent=2, default=str
+    ))
+    for stage, res in summary.get("stages", {}).items():
+        if isinstance(res, dict) and "passed" in res:
+            print(f"  [{stage}] passed={res['passed']} failed={res['failed']} "
+                  f"skipped={res['skipped']}")
+    print(f"\nstatus: {summary.get('status')}")
+    return 0 if summary.get("status") == "COMPLETED" else 2
+
+
+def cmd_fork_verify(args: argparse.Namespace) -> int:
+    """Independent verification of the documented CV trust boundary (H5)."""
+    from .fork import build_trust_boundary_finding
+    from .targets import get_fork_target, runner
+
+    target = get_fork_target(args.target)
+    finding = build_trust_boundary_finding(target)
+
+    # Independent reproduction: re-run the H5 PoC itself in a fresh process. The
+    # verifier only treats `reproduce` as satisfied if the PoC actually passes.
+    def reproduce() -> bool:
+        res = runner(target).test(
+            target.test_contracts.get("adversarial"),
+            verbosity=2,
+            extra_args=["--match-test", "test_H5_cv_rebalance_is_unbounded_by_the_wrapper"],
+        )
+        return res.returncode == 0 and res.passed >= 1 and res.failed == 0
+
+    ctx = VerificationContext(
+        in_scope=True,
+        scope_reference=target.scope_asset,
+        protection_exists=False,
+        behavior_intentional=False,
+        duplicate_known=False,
+        # Attacker control is UNPROVEN, not disproven: no CV-side path that
+        # over-states collateral has been found, but none has been ruled out.
+        attacker_controls_input=None,
+        reachable=None,                  # not established
+        measurable_impact=None,          # impact not demonstrated
+        reproduce=reproduce,
+    )
+    result = IndependentVerifier().verify(finding, ctx)
+    print(json.dumps(result.to_dict(), indent=2))
+    print(f"\nclassification: {finding.classification.value}")
+    return 0
+
+
+def cmd_fork_ledger(args: argparse.Namespace) -> int:
+    from .ledger import EngagementLedger
+    from .targets import get_fork_target
+
+    target = get_fork_target(args.target)
+    ledger = EngagementLedger(args.ledger_dir, target.name)
+    view = ledger.view()
+    for hid, rec in view.items():
+        print(f"  [{rec['status']:20}] {hid}")
+        print(f"       {rec['title']}")
+    print(f"\n{len(view)} hypotheses; disproven={len(ledger.disproven_hypotheses())}; "
+          f"open={len(ledger.open_hypotheses())}")
+    if args.out:
+        Path(args.out).write_text(json.dumps(view, indent=2, default=str), encoding="utf-8")
+    return 0
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     root = Path(__file__).resolve().parent.parent
     agents_dir = root / "agents"
@@ -587,6 +701,36 @@ def build_parser() -> argparse.ArgumentParser:
     pv = sub.add_parser("provision", help="create the .openhands skills/agents discovery layout")
     pv.add_argument("--root", help="repository root (default: the installed package's root)")
     pv.set_defaults(func=cmd_provision)
+    fk = sub.add_parser("fork", help="real-target fork harnesses (in-scope source on a local fork)")
+    fsub = fk.add_subparsers(dest="sub", required=True)
+
+    ft = fsub.add_parser("targets", help="list real-target fork harnesses")
+    ft.add_argument("--out")
+    ft.set_defaults(func=cmd_fork_targets)
+
+    ff = fsub.add_parser("fetch", help="vendor the real in-scope source for a target")
+    ff.add_argument("--target", required=True)
+    ff.set_defaults(func=cmd_fork_fetch)
+
+    fr = fsub.add_parser("run", help="run smoke + adversarial + invariant fork tests")
+    fr.add_argument("--target", required=True)
+    fr.add_argument("--runs", type=int, default=48)
+    fr.add_argument("--depth", type=int, default=40)
+    fr.add_argument("--timeout", type=int, default=900)
+    fr.add_argument("--workdir", default="research/private/fork")
+    fr.set_defaults(func=cmd_fork_run)
+
+    fv = fsub.add_parser("verify", help="independent verification of the documented trust boundary")
+    fv.add_argument("--target", required=True)
+    fv.set_defaults(func=cmd_fork_verify)
+
+    fl = fsub.add_parser("ledger", help="show the engagement hypothesis ledger for a target")
+    fl.add_argument("--target", required=True)
+    # Must match where `fork run` writes: <workdir>/ledger, and workdir defaults
+    # to research/private/fork (see cmd_fork_run / --workdir).
+    fl.add_argument("--ledger-dir", default="research/private/fork/ledger")
+    fl.add_argument("--out")
+    fl.set_defaults(func=cmd_fork_ledger)
 
     return p
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -59,8 +60,17 @@ def test_campaign_is_blocked_for_unauthorized_asset(tmp_path):
     assert result.objectives == []
 
 
-def test_cli_engagement_end_to_end(tmp_path, repo_root: Path):
+@pytest.mark.skipif(
+    shutil.which("forge") is None,
+    reason="forge not on PATH; the reference engagement needs Foundry",
+)
+def test_cli_engagement_end_to_end(tmp_path, repo_root: Path, erc4626_harness_ready: bool):
     """The full engine must run from the CLI and produce a CONFIRMED finding."""
+    if not erc4626_harness_ready:
+        pytest.skip(
+            "erc4626 harness dependencies missing; run: "
+            "cd harnesses/erc4626 && forge install foundry-rs/forge-std"
+        )
     rc = main(["engagement", "--workdir", str(tmp_path / "eng")])
     assert rc == 0
     summary = json.loads((tmp_path / "eng" / "reference-engagement-summary.json").read_text())
