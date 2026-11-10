@@ -23,7 +23,14 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | `blackheart/invariants/reference_targets.py` | Vulnerable + safe ERC4626 vault models used to validate the engine (non-vacuity). |
 | `blackheart/invariants/wrapper_targets.py` | Aave aToken / wrapper-share accounting models (the priority research question). |
 | `blackheart/invariants/attack_targets.py` | Executable vulnerable/guarded models for the oracle-manipulation, permit-replay, and proxy-initializer classes (each with its guarded control). |
+| `blackheart/invariants/class_targets.py` | Executable models for the callback-reentrancy and access-control classes (each with its guarded control). |
 | `blackheart/invariants/registry.py` | Name -> target class map and the vulnerable/guarded differential pairs. |
+| `blackheart/attackdb.py` | **Executable** attack-chain database: concrete sequences bound to a target + invariant, run against both the vulnerable and guarded model. |
+| `blackheart/foundry.py` | Render a runnable Foundry PoC from an executable chain (concrete Solidity API, vuln + guarded assertions). |
+| `blackheart/regress.py` | Turn a recorded invariant counterexample into a deterministic, self-contained pytest regression test. |
+| `blackheart/scope.py` | Dated engagement-authorization evidence: capture verbatim scope, append to the registry, evaluate per-asset decisions. |
+| `blackheart/agentverify.py` | Load the project's skills and agents from the real OpenHands agent-server and report what is discoverable (never fabricates success). |
+| `blackheart/provision.py` | Create the `.openhands/{skills,agents}` discovery layout (relative symlinks, copy fallback). |
 | `blackheart/demonstrations.py` | Drive any registered pair through the full pipeline (fuzz -> finding -> verify -> report). |
 | `blackheart/verify/` | The independent verifier: seven quality gates + adversarial challenges. |
 | `blackheart/evidence/` | Content-addressed, immutable, tamper-evident evidence store. |

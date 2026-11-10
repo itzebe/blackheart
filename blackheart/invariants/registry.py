@@ -29,6 +29,12 @@ from .attack_targets import (
     ProxyVault,
     SafePermitToken,
 )
+from .class_targets import (
+    AccessRegistry,
+    CallbackVault,
+    GuardedAccessRegistry,
+    GuardedCallbackVault,
+)
 from .reference_targets import SafeVault, VulnerableVault
 from .wrapper_targets import GuardedWrapper, WrapperTarget
 
@@ -53,6 +59,10 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("permit-guarded", "permit", SafePermitToken, guarded=True),
     TargetSpec("proxy-initializer", "proxy", ProxyVault),
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
+    TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
+    TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
+    TargetSpec("access-control", "access-control", AccessRegistry),
+    TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -67,6 +77,10 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "replay of a signed authorization with no single-use binding"),
     ("proxy-initializer", "proxy-guarded",
      "re-callable initializer hands the owner role to an attacker"),
+    ("callback-reentrancy", "callback-guarded",
+     "reentrant withdrawal drains the vault before state is updated"),
+    ("access-control", "access-guarded",
+     "ungated privileged setter lets a non-owner overwrite protected state"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

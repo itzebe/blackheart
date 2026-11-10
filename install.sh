@@ -256,5 +256,13 @@ EOF
   say "wrote .openhands/blackheart.env (source it to use the toolchain)"
 fi
 
+# Make the project's own skills and agents discoverable by OpenHands. The engine
+# keeps them at skills/ and agents/; OpenHands looks under .openhands/. This is
+# idempotent and only touches the discovery layout (never the canonical trees).
+say "provisioning the .openhands skills/agents discovery layout"
+python3 -m blackheart provision >/dev/null 2>&1 && \
+  say "OpenHands can now discover this project's skills and agents" || \
+  say "WARN: could not provision the discovery layout; run 'python3 -m blackheart provision'"
+
 say "done. Add to PATH for future shells:"
 say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin:/usr/local/go/bin\""
