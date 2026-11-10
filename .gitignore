@@ -21,8 +21,13 @@ venv/
 .idea/
 .vscode/
 
-# Foundry harness: vendored dependencies are re-fetched by the harness README,
-# not committed (keeps the repo small and avoids vendoring a third-party tree).
+# Foundry harness: vendored dependencies and fetched real-target source are
+# re-created by harnesses/<name>/fetch.sh, not committed (keeps the repo small
+# and avoids vendoring a third-party tree).
 harnesses/*/lib/
 harnesses/*/out/
 harnesses/*/cache/
+harnesses/*/vendor/
+harnesses/*/remappings.txt
+harnesses/*/.gitmodules
+harnesses/*/foundry.lock

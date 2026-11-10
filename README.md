@@ -24,6 +24,7 @@ verified-authorization check.
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
+| Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
 | Content-addressed evidence store | `blackheart/evidence/` | `tests/test_evidence_report.py` |
@@ -86,7 +87,19 @@ python3 -m blackheart differential                  # assert every vuln/guarded 
 python3 -m blackheart demonstrate --pair permit-replay/permit-guarded \
     --workdir research/private/demo-permit
 python3 -m blackheart doctor                        # portability + health check
+
+# 9. Real-target fork harness: real in-scope source on a LOCAL mainnet fork
+python3 -m blackheart fork targets                  # list real-target harnesses
+python3 -m blackheart fork fetch --target twyne-aave-wrapper
+python3 -m blackheart fork run   --target twyne-aave-wrapper --runs 48 --depth 40
+python3 -m blackheart fork ledger --target twyne-aave-wrapper --ledger-dir research/private/fork/ledger
+python3 -m blackheart fork verify --target twyne-aave-wrapper   # independent verification
 ```
+
+The fork harness compiles the **real** in-scope source (pinned commit) against
+real dependencies and runs adversarial + stateful-invariant tests against a
+**local mainnet fork** (real Aave V3). Nothing is broadcast; no paid RPC key is
+needed. See [harnesses/twyne-aave-wrapper/README.md](harnesses/twyne-aave-wrapper/README.md).
 
 ## The authorization gate (read this first)
 
@@ -118,12 +131,14 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
 - [docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md) — what was actually tested, honestly
 - [harnesses/erc4626/README.md](harnesses/erc4626/README.md) — the Foundry harness
+- [harnesses/twyne-aave-wrapper/README.md](harnesses/twyne-aave-wrapper/README.md) — real-target fork harness (Twyne, local mainnet fork)
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 73 tests: authz, invariants, attack targets, verify, evidence, wrapper, cli, acceptance
+python3 -m pytest tests/            # 82 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
+cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```
 
 ## Safety
