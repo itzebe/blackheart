@@ -1,0 +1,7 @@
+# Private research area.
+#
+# Engagement directories here hold scope evidence, raw outputs, PoCs and reports.
+# Everything under research/private/ (except this file) is git-ignored: it must never
+# reach the public repository. Scaffold one with:
+#
+#   blackheart new <engagement>

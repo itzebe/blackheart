@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# blackheart — CLI for the BLACKHEART security research toolkit.
+#
+# Commands:
+#   blackheart doctor            environment, paths, skills/agents discoverability
+#   blackheart tools check       installed? + version for every registered tool
+#   blackheart tools verify      functional self-test of the core toolchain
+#   blackheart tools list        registry contents
+#   blackheart new <engagement>  scaffold a private engagement dir
+#   blackheart report <eng> <slug>   scaffold a 15-section report
+#   blackheart status            toolkit + ledger summary
+#   blackheart version
+set -uo pipefail
+
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+# Locate lib.sh: installed copy, then repo-relative.
+for cand in \
+  "${BLACKHEART_HOME:-$HOME/.blackheart}/scripts/lib.sh" \
+  "$(cd "$(dirname "$SELF")/.." && pwd)/scripts/lib.sh"; do
+  if [ -f "$cand" ]; then BH_LIB="$cand"; break; fi
+done
+if [ -z "${BH_LIB:-}" ]; then echo "blackheart: cannot find lib.sh" >&2; exit 1; fi
+# shellcheck source=lib.sh
+. "$BH_LIB"
+
+BH_REPO="${BH_REPO:-$(cd "$(dirname "$BH_LIB")/.." && pwd)}"
+export BH_REPO
+export PATH="$BH_BIN:$PATH"
+
+cmd="${1:-}"; shift || true
+
+case "$cmd" in
+  version|-v|--version)
+    echo "blackheart $(cat "$BH_REPO/VERSION" 2>/dev/null || echo 'dev')  (home=$BH_HOME)"
+    ;;
+
+  doctor)
+    bh_head "BLACKHEART doctor"
+    printf '%-22s %s\n' "os/arch" "$bh_os/$bh_arch"
+    printf '%-22s %s\n' "BLACKHEART_HOME" "$BH_HOME"
+    printf '%-22s %s\n' "repo" "$BH_REPO"
+    printf '%-22s %s\n' "registry" "$(bh_registry_file)"
+    printf '%-22s %s\n' "sudo" "$( (bh_have sudo && sudo -n true 2>/dev/null && echo yes) || ([ "$(id -u)" -eq 0 ] && echo root) || echo no)"
+    for c in jq python3 git curl tar; do
+      printf '%-22s %s\n' "cmd:$c" "$(bh_have "$c" && echo present || echo MISSING)"
+    done
+    bh_head "Skills discoverable"
+    for sd in "$BH_HOME"/skills/*/ ; do [ -f "$sd/SKILL.md" ] && printf '  - %s\n' "$(basename "$sd")"; done
+    bh_head "Agents discoverable"
+    for af in "$BH_HOME"/agents/*.md ; do [ -f "$af" ] && printf '  - %s\n' "$(basename "$af" .md)"; done
+    bh_head "OpenHands discovery dirs"
+    for d in "$HOME/.openhands/skills" "$HOME/.openhands/agents" "$HOME/.agents/agents"; do
+      printf '  %s : %s entries\n' "$d" "$(ls -1 "$d" 2>/dev/null | wc -l | tr -d ' ')"
+    done
+    if [ -n "${SESSION_API_KEY:-}" ] || [ -r /proc/1/environ ]; then
+      KEY="${SESSION_API_KEY:-$(cat /proc/1/environ 2>/dev/null | tr '\0' '\n' | grep '^SESSION_API_KEY=' | cut -d= -f2-)}"
+      if [ -n "$KEY" ]; then
+        n_sk="$(curl -sS --max-time 8 -X POST http://localhost:60000/api/skills -H "X-Session-API-Key: $KEY" -H 'Content-Type: application/json' -d '{"load_public":false,"load_user":true,"load_project":false,"load_org":false}' 2>/dev/null | jq -r '[.skills[]?|select(.name|test("blackheart|offensive-smart"))]|length' 2>/dev/null)"
+        n_ag="$(curl -sS --max-time 8 -X POST http://localhost:60000/api/sub-agents -H "X-Session-API-Key: $KEY" -H 'Content-Type: application/json' -d '{"load_user":true,"load_project":false,"load_builtin":false}' 2>/dev/null | jq -r '[.agents[]?|select(.name|test("^blackheart-"))]|length' 2>/dev/null)"
+        printf '  agent-server skills found : %s\n' "${n_sk:-?}"
+        printf '  agent-server agents found : %s\n' "${n_ag:-?}"
+      fi
+    fi
+    ;;
+
+  tools)
+    sub="${1:-check}"; shift || true
+    case "$sub" in
+      list)
+        bh_head "BLACKHEART tool registry"
+        printf '%-14s %-26s %-4s %-16s %s\n' NAME CATEGORY REQ VIA PIN
+        while IFS=$'\t' read -r name category required via pin vcmd; do
+          [ -z "$name" ] && continue
+          [ "$required" = "true" ] && req="yes" || req="no"
+          printf '%-14s %-26s %-4s %-16s %s\n' "$name" "$category" "$req" "$via" "${pin:--}"
+        done < <(bh_registry_rows)
+        ;;
+      check)
+        bh_head "Tool status"
+        printf '%-14s %-4s %-10s %s\n' TOOL REQ STATUS VERSION
+        fail=0; tot=0
+        while IFS=$'\t' read -r name category required via pin vcmd; do
+          [ -z "$name" ] && continue
+          tot=$((tot+1))
+          if bh_tool_present "$name"; then
+            v="$(bh_tool_version "$vcmd")"; st="installed"
+          else
+            v=""; st="MISSING"; fail=$((fail+1))
+          fi
+          [ "$required" = "true" ] && req="yes" || req="no"
+          printf '%-14s %-4s %-10s %s\n' "$name" "$req" "$st" "${v:--}"
+        done < <(bh_registry_rows)
+        echo
+        bh_log "$((tot-fail))/$tot tools present"
+        if [ "$fail" -gt 0 ]; then bh_warn "$fail missing — run ./install.sh --tools-only"; else bh_ok "all present"; fi
+        ;;
+      verify)
+        verifier="$BH_REPO/selftest/functional_verify.sh"
+        [ -f "$verifier" ] || verifier="$BH_HOME/selftest/functional_verify.sh"
+        if [ -f "$verifier" ]; then bash "$verifier"; else bh_err "functional_verify.sh not found"; exit 1; fi
+        ;;
+      *) bh_err "unknown: blackheart tools $sub"; exit 2 ;;
+    esac
+    ;;
+
+  new)
+    eng="${1:-}"; [ -z "$eng" ] && { bh_err "usage: blackheart new <engagement>"; exit 2; }
+    dir="$BH_REPO/research/private/$eng"; mkdir -p "$dir"
+    [ -f "$dir/README.md" ] || cat >"$dir/README.md" <<EOF
+# Engagement: $eng
+
+Private research directory. DO NOT commit target evidence to the public repository.
+
+- \`AUTHORIZATION.md\` — filled gate (policy/AUTHORIZATION_POLICY.md) + evidence + date
+- \`HYPOTHESES.md\` — one section per hypothesis, with status
+- \`evidence/\` — raw outputs, tests, artefacts (sanitized before any sharing)
+- \`reports/\` — submission-ready reports
+EOF
+    mkdir -p "$dir/evidence" "$dir/reports"
+    [ -f "$dir/AUTHORIZATION.md" ] || cat >"$dir/AUTHORIZATION.md" <<EOF
+# Authorization gate — $eng
+
+Fill every row from the official program brief. Do not test if any row is unknown.
+
+| # | Item | Value | Evidence URL | Quoted text | Verified (date) |
+|---|------|-------|--------------|-------------|-----------------|
+| 1 | Program identity | | | | |
+| 2 | Active | | | | |
+| 3 | Authorized asset(s) | | | | |
+| 4 | Eligible version/deployment | | | | |
+| 5 | Bounty eligible | | | | |
+| 6 | Permitted methods | | | | |
+| 7 | Rate limits | | | | |
+| 8 | Exclusions | | | | |
+| 9 | Safe harbour | | | | |
+| 10 | Jurisdiction (Nigeria) | | | | |
+| 11 | Payout feasibility | | | | |
+EOF
+    [ -f "$dir/HYPOTHESES.md" ] || printf '# Hypotheses — %s\n\n' "$eng" >"$dir/HYPOTHESES.md"
+    bh_ok "engagement scaffolded: $dir"
+    ;;
+
+  report)
+    eng="${1:-}"; slug="${2:-}"; [ -z "$eng" ] || [ -z "$slug" ] && { bh_err "usage: blackheart report <engagement> <slug>"; exit 2; }
+    dir="$BH_REPO/research/private/$eng/reports"; mkdir -p "$dir"
+    f="$dir/$slug.md"
+    [ -f "$f" ] && { bh_warn "exists: $f"; exit 0; }
+    cat >"$f" <<EOF
+# <Clear vulnerability title>
+
+## 1. Summary
+
+## 2. Affected asset
+
+## 3. Official scope reference
+
+## 4. Vulnerability category
+
+## 5. Severity and rationale
+
+## 6. Root cause
+
+## 7. Preconditions
+
+## 8. Reproduction instructions
+
+## 9. Minimal proof of concept
+
+## 10. Expected behaviour
+
+## 11. Actual behaviour
+
+## 12. Demonstrated security impact
+
+## 13. Evidence
+
+## 14. Remediation recommendation
+
+## 15. Limitations and uncertainty
+EOF
+    bh_ok "report scaffolded: $f"
+    ;;
+
+  status)
+    bh_head "BLACKHEART status"
+    printf '%-20s %s\n' "version" "$(cat "$BH_REPO/VERSION" 2>/dev/null || echo dev)"
+    printf '%-20s %s\n' "home" "$BH_HOME"
+    printf '%-20s %s\n' "skills" "$(ls -1 "$BH_HOME"/skills 2>/dev/null | wc -l | tr -d ' ')"
+    printf '%-20s %s\n' "agents" "$(ls -1 "$BH_HOME"/agents/*.md 2>/dev/null | wc -l | tr -d ' ')"
+    led="$BH_REPO/research/ledger/RESEARCH_LEDGER.md"
+    if [ -f "$led" ]; then
+      bh_head "Research ledger (last 20 lines)"
+      tail -n 20 "$led"
+    fi
+    ;;
+
+  ""|-h|--help|help)
+    sed -n '2,16p' "$SELF"
+    ;;
+
+  *) bh_err "unknown command: $cmd"; sed -n '2,16p' "$SELF"; exit 2 ;;
+esac
