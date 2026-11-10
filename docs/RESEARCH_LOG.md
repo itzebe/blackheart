@@ -6,13 +6,13 @@ output is quoted.
 
 ## Environment
 
-- Sandbox: Linux x86_64, Python 3.11+, Foundry `forge 1.9.0`.
-- Engine test suite: `python3 -m pytest tests/` -> **60 passed**.
+- Sandbox: Linux x86_64, Python 3.13, Foundry `forge 1.9.0`.
+- Engine test suite: `python3 -m pytest tests/` -> **82 passed**.
 - Foundry harness: `forge test` -> PoC 2 pass; vulnerable invariants break
   (expected); safe control invariants hold.
-- Toolchain: `python3 -m blackheart tools verify` -> **16 tools functional**
-  (forge, cast, anvil, slither, echidna, medusa, halmos, aderyn, semgrep, nmap,
-  nuclei, httpx, subfinder, katana, solc, mythril).
+- Toolchain: `python3 -m blackheart tools verify` -> see docs/TOOLCHAIN.md
+  (only Foundry is functionally verified in this fresh sandbox; the rest report
+  `missing` and are re-installed by `./install.sh`).
 
 ## Reference engagement (engine validation)
 
@@ -30,69 +30,115 @@ This validates the *pipeline*. It is **not** a real-world vulnerability.
 ## Priority research question — Aave aToken / wrapper-share accounting
 
 Mission section 6 asks whether a wrapper share can diverge from the underlying
-aToken balance so as to yield unauthorized value extraction. The real Twyne
-Aave-wrapper source is **not present in this repository**, so I built an explicit,
-documented **model** of the accounting (`blackheart/invariants/wrapper_targets.py`)
-and attacked it with a dedicated stateful invariant harness. The model includes:
-deposit/withdraw exchange-rate consistency, aToken rebase yield, unsolicited
-donations, share transfers between users, multiple actors entering/leaving in
-different orders, and zero/minimum-share boundaries.
+aToken balance so as to yield unauthorized value extraction.
 
-Two variants were run, differing only in the ERC4626 virtual-shares offset:
+### Phase 1 — against a documented *model* (engine validation)
+
+The real Twyne source was not initially present, so I first built an explicit
+model of the accounting (`blackheart/invariants/wrapper_targets.py`) and attacked
+it with a dedicated stateful invariant harness. Two variants, differing only in
+the ERC4626 virtual-shares offset:
 
 | Model | runs | steps | failures |
 |---|---|---|---|
 | `wrapper` (naive) | 2000 | 12 | **6** (material victim loss / attacker profit) |
 | `wrapper-guarded` (virtual shares) | 2000 | 12 | **0** |
 
-`python3 -m blackheart fuzz --target wrapper --runs 500` reproduces the naive
-failures; `python3 -m blackheart reproduce --target wrapper --invariant
-no-material-victim-loss` shows a minimal 3-step counterexample.
+### Phase 2 — against the *real* in-scope source, on a local mainnet fork
 
-**Interpretation (honest).** The naive failure is the well-known ERC4626
-share-inflation class, which the virtual-shares offset neutralises — the guarded
-model holds at 2000 runs. The initial invariant runs also flagged *legitimate*
-yield and *voluntary* donations/transfers; those were modelling errors in the
-invariants, not vulnerabilities, and were corrected (fair-yield/gift/voluntary-out
-attribution) until only genuine, attacker-caused breaks remained. **Conclusion:
-no wrapper-share accounting vulnerability is demonstrated.** The hypothesis is
-**not confirmed**. Reaching a real conclusion on Twyne requires the actual
-wrapper source (see blockers).
+The real Twyne `AaveV3 aToken wrapper` (`0xTwyne/aave-v3-aToken-wrapper`,
+pinned `797be33e…`) was fetched and compiled against real dependencies, and
+tested against **real Aave V3 on a local mainnet fork** (keyless RPC, nothing
+broadcast). Harness: `harnesses/twyne-aave-wrapper/`; driver:
+`python3 -m blackheart fork run --target twyne-aave-wrapper`.
+
+Real results (`forge test`, real fork block ~26,386,2xx):
+
+| Id | Hypothesis | Result |
+|---|---|---|
+| H1 | Donating aTokens moves the share price | **FALSE_POSITIVE** — price is from Aave's supply index, not the wrapper balance |
+| H2 | Rounding drift makes `totalSupply` exceed backed aTokens | **FALSE_POSITIVE** — backed balance is exactly `>= totalSupply` after 200 small deposits |
+| H3 | A CV accrues aTokens beyond its shares via rebalance rounding | **FALSE_POSITIVE** — 50 rebalances stay exact |
+| H4/H5 | A registered collateral vault can pull aTokens with zero shares | **NEEDS_MORE_EVIDENCE** — mechanism real and reproduced; no CV-side path that over-states collateral has been shown |
+| H6 | Six-decimal assets (USDC) round-trip losslessly | **FALSE_POSITIVE** — 1m USDC in → 999,999.999999 USDC out |
+| H7 | Wrapper shares rebase as Aave yield accrues | **FALSE_POSITIVE** — share count constant; same shares redeem ~1.4% more after a year (intended) |
+| H8 | Permissionless `skim()` is attacker profit | **FALSE_POSITIVE** — minted shares are worth `floor(assets/rate) <= assets`; 5 WETH in → 4.9999 WETH of shares |
+| H9 | `burnShares_CV` after external liquidation under-backs others | **FALSE_POSITIVE** — a victim's shares stay fully backed after the CV burns seized-collateral shares |
+
+Stateful invariants (honest handler: deposit/withdraw/donate/CV-rebalance/
+skim/external-liquidation-burn, 7 ops, 1920 calls, 0 reverts): five properties
+hold — the wrapper's aTokens always cover the shares held by non-CV holders, the
+victim's realised value never exceeds what it deposited, `totalAssets()` stays
+consistent with the supply, supply is fully backed by scaled aTokens held by
+wrapper+CV, and reported assets never exceed real aToken balances. **No
+invariant break.**
+
+### Phase 3 — CV-side source review (H4/H5 continuation)
+
+The full Twyne collateral-vault source (`0xTwyne/twyne-contracts-v1`) was read:
+`CollateralVaultBase.sol`, `AaveV3CollateralVault.sol`, `CollateralVaultFactory.sol`.
+
+- `CollateralVaultBase` (711 lines) and `AaveV3CollateralVault` (381 lines) were
+  read in full. `rebalanceATokens_CV` is called only from `_handleExcessCredit`
+  with `vaultAssets = totalAssetsDepositedOrReserved` (an EVC-authenticated,
+  internally-tracked value), and from `handleExternalLiquidation` with `0`.
+- The wrapper's `rebalanceATokens_CV(shares)` can **only move aTokens in the
+  CV→wrapper direction beyond the shares check** (a higher `shares` is clamped by
+  the CV's own aToken balance; a lower `shares` pulls aTokens back to the
+  wrapper). It never hands a CV another holder's aTokens, and it never mints
+  shares. So the "zero-share pull" in H4/H5 moves a CV's *own* aTokens.
+- Every CV operation that changes collateral ends with
+  `evc.requireAccountAndVaultStatusCheck`, and `checkVaultStatus` reverts if the
+  vault is liquidatable (`VaultStatusLiquidatable`), so an over-statement that
+  made the position unhealthy is rejected at the EVC boundary.
+- Factory: `isCollateralVault[vault] = true` is set only inside `_deployVault`,
+  reached solely through the `create*CollateralVault` functions, which require
+  `vaultManager.isIntermediateVault` / `isAllowedTargetVault` /
+  `isAllowedTargetAssets`. Registration is governance-gated, not self-service.
+
+**Conclusion.** H4/H5 is a genuine *trust boundary* — the wrapper relies on every
+registered CV passing a correct `shares` value — but no CV-side path that
+over-states collateral has been found, and the wrapper cannot be drained through
+it. Status remains **NEEDS_MORE_EVIDENCE**; it is **not** a demonstrated exploit.
+
+**Interpretation (honest).** The wrapper prices shares from Aave's
+`getReserveNormalizedIncome` index, not from its own aToken balance, and rejects
+zero-share deposits — so the donation/inflation class does not apply. **No
+wrapper-share accounting vulnerability is demonstrated.** The priority hypothesis
+is **not confirmed**.
 
 ## What was NOT done (and why)
 
-- **No active testing against Twyne, Lido, or any live program.** The
-  authorization gate blocks active testing without a verified, in-date scope
-  record, and no such record was produced in this environment. Fetching a live
-  scope and confirming Nigerian eligibility/payout feasibility is an action for
-  the operator with the program page open.
-- **No artifacts from the prior Twyne engagement exist in this repository.**
-  A search found no `blackheart-engagements/`, no `evidence/`, and no
-  `FINAL_REPORT.md` for Twyne. The historical results in the mission brief
-  (Euler 287 passed, Morpho 281, Aave 261, wrapper 52 with one test bug, 400
-  randomized invariant runs, no confirmed vulnerability) are therefore treated as
-  **user-supplied and unverified here**, not independently reproduced.
+- **No active testing against any live program.** The authorization gate blocks
+  active testing without a verified, in-date scope record. All Twyne work above
+  is *local fork* testing of published source — permitted by the program, and
+  never touching production state.
+- **No artifacts from the prior Twyne engagement exist in this repository.** The
+  historical results in the mission brief (Euler 287 passed, Morpho 281, Aave 261,
+  wrapper 52 with one test bug, 400 randomized invariant runs, no confirmed
+  vulnerability) are treated as **user-supplied and unverified here**, not
+  independently reproduced.
 - **Portability not fully verified.** The engine and its tests were verified in
   *this* sandbox only; a full `./install.sh` on a second, independent sandbox has
   not been run. See `docs/PORTABILITY.md`.
 
 ## Next highest-value attack hypotheses
 
-1. **Twyne wrapper vs real source.** Obtain the actual wrapper/aToken integration
-   source and re-run the harness against it. The model says the risk is the
-   virtual-shares offset; the real question is whether that offset is present and
-   correctly applied, and whether `totalAssets()` can be made to read a value that
-   diverges from redeemable aTokens (e.g. via a manipulable external call).
-2. **Rebasing-during-operation.** Model a yield accrual that lands *between* the
-   share computation and the transfer (a real Aave aToken can rebase at any
-   block). The current model accrues yield as a discrete op; interleaving it
-   inside deposit/withdraw is a distinct, higher-value hypothesis.
-3. **Decimal mismatch across the aToken / underlying / wrapper chain.** The
-   current model uses a single 18-decimal scale; a mixed-decimal aToken (e.g.
-   USDC 6-dp underlying) is a separate rounding surface.
-4. **Cross-protocol trust.** Wrapper -> lending market -> liquidation paths that
-   read the wrapper's reported collateral; attack the divergence between reported
-   collateral and redeemable assets.
+1. **CV-side collateral over-statement (H4/H5 continuation).** Read the full
+   Twyne collateral-vault source (`CollateralVaultBase`, `AaveV3CollateralVault`)
+   and search for a path where the CV passes a `shares` value to
+   `rebalanceATokens_CV`/`burnShares_CV` larger than its tracked collateral —
+   e.g. via `skim()`, teleport, or a re-entrant snapshot. This is the highest
+   value open question.
+2. **Rebasing-during-operation.** Interleave an Aave index change *inside* a
+   wrapper operation (the fork allows warp/roll mid-test). The current tests
+   accrue yield discretely.
+3. **Factory registration trust.** Verify `isAllowedTargetVault` /
+   `isAllowedTargetAssets` and who can register a CV for the wrapper's asset;
+   if an attacker can self-register, H4/H5 becomes reachable.
+4. **Cross-protocol trust.** Wrapper -> intermediate credit vault -> liquidation
+   paths that read the wrapper's reported collateral; attack the divergence
+   between reported collateral and redeemable assets.
 
 ---
 
