@@ -33,6 +33,12 @@ CONFIG = {
     "platform": "immunefi",
     "scope_url": "https://immunefi.com/bug-bounty/twyne/information/",
     "program_url": "https://immunefi.com/bug-bounty/twyne/",
+    "recorded_facts": {
+        "nigerian_eligible": True,
+        "payout_feasible": True,
+        "zero_cost": True,
+        "poc_required": True,
+    },
     "assets": {
         "0xTwyne/aave-v3-aToken-wrapper": "AUTHORIZED",
         "0xTwyne/twyne-contracts-v1": "PASSIVE_ONLY",
@@ -116,3 +122,21 @@ def test_load_save_state_local_roundtrip(tmp_path, monkeypatch):
     assert module.load_state("snapshot") is None
     module.save_state("snapshot", {"reward_cap": "50,000"})
     assert module.load_state("snapshot") == {"reward_cap": "50,000"}
+
+
+def test_refreshed_record_satisfies_the_real_gate(tmp_path, monkeypatch):
+    """The record the monitor writes must pass the actual authorization gate.
+
+    Regression guard: an earlier revision dropped the eligibility/payout facts
+    the gate requires, so every refresh would have produced a record that blocks
+    active testing.
+    """
+    module = _load(tmp_path, monkeypatch)
+    from blackheart.authz import program_checks_pass
+    from blackheart.models import AuthorizationRecord
+
+    pages = {CONFIG["scope_url"]: "<html>Twyne bug bounty</html>"}
+    record = module.refresh_authorization(CONFIG, ACTIVE_FACTS, pages, [])
+    ok, blockers = program_checks_pass(AuthorizationRecord(**record))
+    assert ok, blockers
+
