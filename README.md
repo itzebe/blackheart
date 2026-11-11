@@ -178,6 +178,11 @@ blackheart novelty --file novelty-review.json  # pre-submission gate: blocks on 
 blackheart learn bench                         # baseline vs surface-aware ranking
 blackheart learn demo --out research/private/learning  # full learning loop + emitted regression test
 blackheart queue plan                          # resumable queue: what runs next, and why
+blackheart models list                         # providers + verified free-tier notes (local-only by default)
+blackheart models health                       # probe each configured provider (local engine always healthy)
+blackheart models route --data-class CONFIDENTIAL  # shows it stays local; nothing private leaves the host
+blackheart models benchmark                    # score the adversarial role on the historical cases
+blackheart models usage                        # advisory per-provider call/token counts
 ```
 
 The learning loop proposes a strategy improvement, demonstrates the *old*

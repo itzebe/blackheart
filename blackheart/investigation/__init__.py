@@ -439,6 +439,35 @@ def classify_outcome(obs: Observation) -> str:
     return Outcome.INCONCLUSIVE
 
 
+def _integrity_blocks_confirmation(integrity: dict) -> tuple[bool, str]:
+    """Decide whether a log-integrity result forbids recording CONFIRMED.
+
+    Only ``VERIFIED`` is trustworthy enough to carry a CONFIRMED verdict. The
+    other three states are each blocking, and are reported distinctly so the
+    reason is honest:
+
+      * ``FAILED``      -- a concrete check failed (edit, deletion, bad HMAC).
+      * ``UNAVAILABLE`` -- verification could not run. ``docs/INTEGRITY.md``
+        states plainly that this must never be treated as success, so a
+        deployment that demands signatures but holds no key must not confirm.
+      * ``LEGACY``      -- records predate integrity protection. A verdict in an
+        unstamped log cannot be shown to be untampered.
+    """
+    status = integrity.get("status", "")
+    if status == "FAILED":
+        return True, ("not confirmed: the investigation log failed integrity "
+                      "verification (" + "; ".join(integrity.get("reasons", [])) + ")")
+    if status == "UNAVAILABLE":
+        return True, ("not confirmed: the investigation log could not be integrity-"
+                      "verified (" + (integrity.get("unavailable_reason")
+                                      or "verification unavailable") + ")")
+    if status == "LEGACY":
+        return True, ("not confirmed: the investigation log contains legacy records "
+                      "that predate integrity protection, so tampering cannot be "
+                      "excluded (" + "; ".join(integrity.get("unstamped", [])) + ")")
+    return False, ""
+
+
 # --------------------------------------------------------------------------- #
 # Test-plan construction from the tool selector
 # --------------------------------------------------------------------------- #
@@ -812,12 +841,10 @@ class InvestigationEngine:
                 verified, why = (True, "")
                 if self.verify is not None:
                     verified, why = self.verify(state)
-                if integrity["status"] == "FAILED":
+                blocked, integrity_reason = _integrity_blocks_confirmation(integrity)
+                if blocked:
                     status = InvestigationStatus.UNCONFIRMED.value
-                    gated_reason = (
-                        "not confirmed: the investigation log failed integrity "
-                        "verification (" + "; ".join(integrity.get("reasons", [])) + ")"
-                    )
+                    gated_reason = integrity_reason
                 elif not verified:
                     status = InvestigationStatus.UNCONFIRMED.value
                     gated_reason = f"not confirmed: independent verifier did not confirm: {why}"

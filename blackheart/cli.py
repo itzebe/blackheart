@@ -289,6 +289,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
 
     reg_path = Path(args.registry)
+    # `blackheart tools verify` without --out writes a repo-local registry, while
+    # the global install writes one under $BLACKHEART_HOME. Accept either so the
+    # documented setup step actually satisfies the doctor instead of reporting a
+    # false "setup incomplete".
+    if not reg_path.exists():
+        for alt in (root / "research/private/tools/registry.json",):
+            if alt.exists():
+                reg_path = alt
+                break
     if reg_path.exists():
         try:
             data = json.loads(reg_path.read_text(encoding="utf-8"))
@@ -1062,6 +1071,70 @@ def cmd_queue(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_models(args: argparse.Namespace) -> int:
+    """Multi-model provider layer: list, health, benchmark, route, usage."""
+    from .providers import BENCHMARK_CASES, DataClass, all_providers, benchmark_router
+    from .providers.router import build_router
+
+    router = build_router(quota_path=Path(args.quota) if getattr(args, "quota", None) else None)
+
+    if args.sub == "list":
+        specs = [{
+            "name": s.name,
+            "base_url": s.base_url,
+            "env_key": s.env_key,
+            "default_model": s.default_model,
+            "requires_key": s.requires_key,
+            "openai_compatible": s.openai_compatible,
+            "configured": s.name in router.available(),
+            "free_tier_note": s.free_tier_note,
+            "data_terms_url": s.data_terms_url,
+            "verified_on": s.verified_on,
+        } for s in all_providers()]
+        payload = {
+            "providers": specs,
+            "configured": router.available(),
+            "zero_provider_mode": not router.available(),
+            "note": (
+                "configured = key present (or explicitly opted in for keyless). "
+                "Free-tier facts are recorded per provider and dated; they change."
+            ),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.sub == "health":
+        results = [h.to_dict() for h in router.health()]
+        healthy = sum(1 for r in results if r["healthy"])
+        print(json.dumps({"healthy": healthy, "total": len(results),
+                          "results": results}, indent=2))
+        # Exit 0 when at least the local engine is healthy (always), so a
+        # zero-provider environment is not reported as a failure.
+        return 0 if healthy else 1
+
+    if args.sub == "benchmark":
+        report = benchmark_router(router).to_dict()
+        print(json.dumps(report, indent=2))
+        return 0
+
+    if args.sub == "route":
+        decision = router.route(
+            data_class=getattr(args, "data_class", DataClass.PUBLIC) or DataClass.PUBLIC,
+            role=getattr(args, "role", "") or "",
+        ).to_dict()
+        print(json.dumps(decision, indent=2))
+        return 0
+
+    if args.sub == "usage":
+        print(json.dumps({"usage": router.usage(),
+                          "note": "advisory: counts BLACKHEART's own calls, not the "
+                                  "provider's real remaining quota"}, indent=2))
+        return 0
+
+    print("unknown models subcommand", file=sys.stderr)
+    return 2
+
+
 def cmd_dvdf(args: argparse.Namespace) -> int:
     """Run the local Damn Vulnerable DeFi training harness (never touches a network)."""
     from .dvdf import DVDFHarness
@@ -1398,6 +1471,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="fail if records are not signed with a key")
     ig.add_argument("--checkpoint", help="a checkpoint file to detect tail truncation")
     ig.set_defaults(func=cmd_integrity)
+
+    md = sub.add_parser("models", help="multi-model research layer: providers, roles, routing")
+    md.add_argument("--quota", help="JSONL file to persist provider usage counts")
+    mds = md.add_subparsers(dest="sub", required=True)
+    mds.add_parser("list", help="list providers and their verified free-tier notes").set_defaults(func=cmd_models)
+    mds.add_parser("health", help="probe each configured provider (local engine always healthy)").set_defaults(func=cmd_models)
+    mds.add_parser("benchmark", help="score the adversarial role on the historical cases").set_defaults(func=cmd_models)
+    mr = mds.add_parser("route", help="show where a request of a given class would go")
+    mr.add_argument("--data-class", default="PUBLIC",
+                    choices=["PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET"])
+    mr.add_argument("--role", default="")
+    mr.set_defaults(func=cmd_models)
+    mds.add_parser("usage", help="show advisory per-provider call/token counts").set_defaults(func=cmd_models)
 
     dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
     dv.add_argument("challenge", help="test contract name, or 'build'")
