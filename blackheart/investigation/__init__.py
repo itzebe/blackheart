@@ -48,6 +48,16 @@ from typing import Callable, Optional, Protocol
 
 from ..authz import authorize_active_testing
 from ..exploit.toolselect import select_tools
+from ..integrity import (
+    GENESIS,
+    Checkpoint,
+    IntegrityKey,
+    VerificationResult,
+    chain_hash,
+    content_hash,
+    record_mac,
+    verify_chain,
+)
 from ..models import (
     AuthorizationRecord,
     InvestigationStatus,
@@ -249,12 +259,29 @@ class InvestigationState:
 # --------------------------------------------------------------------------- #
 
 class InvestigationStore:
-    """Append-only, replayable store of investigation events."""
+    """Append-only, replayable store of investigation events.
 
-    def __init__(self, root: str | os.PathLike, name: str = "investigations") -> None:
+    Persisted states are *hash-chained*: each carries its sequence number, the
+    previous record's chain hash, its own content hash, and its chain hash, plus
+    an HMAC-SHA256 signature when a signing key is configured. The chain is what
+    makes deletion, reordering, insertion, and truncation detectable -- a bare
+    per-record hash (the earlier design) detects only a careless edit.
+
+    The key is supplied by the caller and never stored in the log; without one the
+    log is still hash-chained (tamper-*evident* against an attacker who edits but
+    does not recompute the chain) and ``verify_integrity`` reports the signature
+    layer as unavailable rather than silently passing it. See
+    ``blackheart.integrity`` and ``docs/INTEGRITY.md``.
+    """
+
+    def __init__(
+        self, root: str | os.PathLike, name: str = "investigations",
+        *, key: Optional[IntegrityKey] = None,
+    ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / f"{name}.jsonl"
+        self.key = key
 
     def _append(self, event: dict) -> None:
         with self.path.open("a", encoding="utf-8") as fh:
@@ -284,9 +311,63 @@ class InvestigationStore:
         return {"skipped_lines": getattr(self, "_last_skipped", 0),
                 "ok": getattr(self, "_last_skipped", 0) == 0}
 
+    def verify_integrity(
+        self, *, key: Optional[IntegrityKey] = None,
+        require_signatures: bool = False,
+        checkpoint: Optional[Checkpoint] = None,
+    ) -> dict:
+        """Verify the whole hash chain and report the honest outcome.
+
+        Returns a dict whose ``status`` is one of VERIFIED / FAILED / LEGACY /
+        UNAVAILABLE and whose ``ok`` is true only for VERIFIED. Detection is
+        additive: replay (``all``/``get``) still returns the (now suspect) state,
+        so resumption is never blocked by a failed check -- but a caller that
+        trusts a *security verdict* must consult this result first.
+        """
+        result = verify_chain(self.path, key=key or self.key,
+                              require_signatures=require_signatures,
+                              checkpoint=checkpoint)
+        return result.to_dict()
+
+    def head(self) -> tuple[int, str]:
+        """Return the current ``(head_seq, head_chain)`` for a checkpoint."""
+        seq, prev = self._head()
+        return seq - 1, prev
+
     def save_state(self, state: InvestigationState) -> None:
-        self._append({"type": "state", "id": state.investigation_id,
-                      "content": state.to_dict()})
+        """Append a state snapshot, hash-chained to the previous one.
+
+        The record carries ``seq`` (position), ``prev`` (previous chain hash),
+        ``content_sha256``, ``chain_sha256`` (commits to position + prev +
+        content), and ``hmac`` (HMAC-SHA256 over the same tuple) when a signing
+        key is configured. The chain is what lets ``verify_integrity`` detect a
+        deleted, reordered, inserted, or truncated record -- a bare per-record
+        hash beside its payload cannot.
+        """
+        payload = state.to_dict()
+        seq, prev = self._head()
+        ch = content_hash(payload)
+        chain = chain_hash(seq, prev, ch)
+        event = {
+            "type": "state", "id": state.investigation_id, "content": payload,
+            "seq": seq, "prev": prev, "content_sha256": ch, "chain_sha256": chain,
+        }
+        if self.key is not None:
+            event["hmac"] = record_mac(self.key, seq, prev, ch)
+            event["key_id"] = self.key.key_id
+        self._append(event)
+
+    def _head(self) -> tuple[int, str]:
+        """Return ``(next_seq, prev_chain_hash)`` for the next state record."""
+        seq = 0
+        prev = GENESIS
+        for ev in self._events():
+            if ev.get("type") == "state" and ev.get("content"):
+                prev = ev.get("chain_sha256") or chain_hash(
+                    ev.get("seq", seq), prev, content_hash(ev["content"])
+                )
+                seq = ev.get("seq", seq) + 1
+        return seq, prev
 
     def append_history(self, investigation_id: str, line: str) -> None:
         self._append({"type": "history", "id": investigation_id, "line": line})
@@ -430,6 +511,7 @@ class InvestigationEngine:
         novelty_gate=None,
         verify: Optional[Callable[[InvestigationState], tuple[bool, str]]] = None,
         cwd: str = "",
+        require_signatures: bool = False,
     ) -> None:
         self.store = store
         self.authorization = authorization
@@ -439,6 +521,10 @@ class InvestigationEngine:
         self.novelty_gate = novelty_gate
         self.verify = verify
         self.cwd = cwd
+        # When true, a CONFIRMED verdict additionally requires that the log's
+        # HMAC chain verifies. Off by default so a keyless deployment still works,
+        # but a deployment that holds a signing key should turn it on.
+        self.require_signatures = require_signatures
 
     # ------------------------------------------------------------------ #
     # Lifecycle
@@ -715,12 +801,24 @@ class InvestigationEngine:
                     "result, so the finding is a lead, not a confirmed violation"
                 )
             else:
+                # The log itself must be intact before any verdict in it is
+                # trusted: a CONFIRMED recorded in a tampered log is exactly the
+                # fabrication the "no fabricated evidence" gate forbids.
+                integrity = self.store.verify_integrity(
+                    require_signatures=self.require_signatures,
+                )
                 # Optional independent verifier (blackheart.verify): when supplied,
                 # it must also confirm the finding before CONFIRMED is recorded.
                 verified, why = (True, "")
                 if self.verify is not None:
                     verified, why = self.verify(state)
-                if not verified:
+                if integrity["status"] == "FAILED":
+                    status = InvestigationStatus.UNCONFIRMED.value
+                    gated_reason = (
+                        "not confirmed: the investigation log failed integrity "
+                        "verification (" + "; ".join(integrity.get("reasons", [])) + ")"
+                    )
+                elif not verified:
                     status = InvestigationStatus.UNCONFIRMED.value
                     gated_reason = f"not confirmed: independent verifier did not confirm: {why}"
                 # Novelty gate (PR #26): a confirmed, in-scope finding may still be

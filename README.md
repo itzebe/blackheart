@@ -39,7 +39,8 @@ verified-authorization check.
 | Persistent research memory (confirmed/unconfirmed/disproven/incomplete; confirmed-only attack knowledge) | `blackheart/research/` | `tests/test_research_engine.py` |
 | Autonomous hypothesis engine (score/rank/select/explain; skip-disproven) | `blackheart/hypothesis/` | `tests/test_research_engine.py` |
 | Hypothesis generation engine (P2: falsifiable hypotheses from a threat model; explainable ranking; duplicates/rejections; alternatives) | `blackheart/hypothesis/generation.py` | `tests/test_hypothesis_generation.py` |
-| Investigation workflow engine (P3: resumable lifecycle, entry criteria, authz-gated reproduction, independent-challenge gate) | `blackheart/investigation/` | `tests/test_investigation.py` |
+| Investigation workflow engine (P3: resumable lifecycle, entry criteria, authz-gated reproduction, independent-challenge gate, hash-chained tamper-evident log) | `blackheart/investigation/` | `tests/test_investigation.py`, `tests/test_investigation_integrity.py` |
+| Log integrity (hash chain + optional HMAC-SHA256 + checkpoints; honest threat model) | `blackheart/integrity.py` | `tests/test_investigation_integrity.py` |
 | End-to-end P2+P3 demonstration (threat model -> hypotheses -> reproduce -> verdict -> learn) | `blackheart/demo_p2p3.py` | `tests/test_demo_p2p3.py` |
 | Target-surface applicability model (negation/CamelCase-aware) | `blackheart/hypothesis/surface.py` | `tests/test_research_engine.py` |
 | Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
@@ -148,6 +149,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
+- [docs/INTEGRITY.md](docs/INTEGRITY.md) — log integrity: threat model, hash chain, HMAC, checkpoints
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
 - [docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md) — what was actually tested, honestly
 - [harnesses/erc4626/README.md](harnesses/erc4626/README.md) — the Foundry harness
@@ -166,6 +168,10 @@ blackheart hypothesis --profile p.json --threat-model model.json  # gated + impa
 blackheart hypothesize --profile p.json --threat-model model.json --store research/private/hypotheses
 blackheart investigate --dir research/private/investigations list
 blackheart investigate --dir research/private/investigations run --hypothesis hyp.json --authz authz.json
+blackheart investigate --dir research/private/investigations verify   # hash-chain tamper check (exit 1 if edited)
+blackheart investigate --dir research/private/investigations keygen   # HMAC key OUTSIDE the log (0600)
+blackheart investigate --dir research/private/investigations checkpoint --key-path <key>  # detect tail truncation
+blackheart integrity <log.jsonl> --require-signatures   # verify any append-only log
 python3 -m blackheart.demo_p2p3          # full P2->P3 cycle against the DVDF fixture
 blackheart learn bench                         # baseline vs surface-aware ranking
 blackheart learn demo --out research/private/learning  # full learning loop + emitted regression test

@@ -185,6 +185,19 @@ properties the mission requires are enforced in code:
   replay, so an interrupted investigation resumes with nothing lost — including
   after the sandbox that started it is gone. A crash-truncated final line is
   skipped and *reported*, not hidden.
+- **Tamper-evident.** Every persisted state is *hash-chained*: it carries its
+  sequence number, the previous record's chain hash, its own content hash, and its
+  chain hash — plus an HMAC-SHA256 signature when a signing key is configured.
+  `InvestigationStore.verify_integrity()` re-walks the chain and reports a single
+  honest status (`VERIFIED` / `FAILED` / `LEGACY` / `UNAVAILABLE`). A verdict
+  fabricated by editing the log — or by deleting, reordering, inserting, or
+  truncating records — no longer matches the chain and is reported
+  (`blackheart investigate verify`, exit 1) instead of being trusted. Detection is
+  additive: replay still returns the (now suspect) state, but the engine refuses
+  to record a `CONFIRMED` verdict over a log that fails verification. The honest
+  limits — a keyless log can be fully rewritten by a capable attacker, and a
+  locally stored checkpoint does not stop an attacker who can rewrite both — are
+  documented in [INTEGRITY.md](INTEGRITY.md), not hidden.
 - **Every run is evidence.** A reproduction is captured in the content-addressed
   evidence store; a reproduction with no evidence reference is not evidence.
 
@@ -295,6 +308,10 @@ blackheart hypothesize --profile p.json --threat-model model.json --store resear
 blackheart investigate --dir research/private/investigations list
 blackheart investigate --dir research/private/investigations show INV-...
 blackheart investigate --dir research/private/investigations run --hypothesis hyp.json --authz authz.json
+blackheart investigate --dir research/private/investigations verify        # hash-chain tamper check (exit 1 if edited)
+blackheart investigate --dir research/private/investigations keygen        # HMAC key OUTSIDE the log (0600)
+blackheart investigate --dir research/private/investigations checkpoint --key-path <key>   # detect tail truncation
+blackheart integrity <log.jsonl> --require-signatures  # verify any append-only log (see docs/INTEGRITY.md)
 python3 -m blackheart.demo_p2p3             # P2->P3 cycle vs the DVDF fixture (--skip-forge to use the recorded result)
 blackheart learn bench                      # baseline vs surface-aware
 blackheart learn demo --out research/private/learning # full loop + regression test
