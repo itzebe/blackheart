@@ -47,7 +47,36 @@ reason; `lessons_for()` returns both confirmed lessons and the reasons a
 hypothesis was disproven; `disproven_signatures()` lets the engine skip a
 falsified idea unless new evidence arrives.
 
-## 2. Autonomous hypothesis engine (`blackheart/hypothesis/`)
+## 2. Protocol intelligence and threat modeling (`blackheart/threatmodel/`)
+
+Before the hypothesis engine may hunt, a **protocol-specific threat model** must
+exist (mission P1 / Phase 2). This is the step that keeps the AI from drifting
+into generic pattern-matching: the researcher writes down *what the protocol is,
+what it promises, and where it stops trusting*, and only then does automated
+hunting begin.
+
+A `ThreatModel` records the architecture, the critical assets, the trust
+boundaries (each with the **assumption** the trusted side makes about the
+untrusted side), the security assumptions (each with the invariant that breaks
+`if_false`), the security-relevant state transitions and their guards, and the
+invariants — at least one **per critical asset**. It also carries the selected
+**impacts** (Part 3.B), drawn from a canonical catalogue of thirteen, so effort
+flows to consequential bugs rather than coverage.
+
+Two enforcement points, both in code:
+
+- `ThreatModel.is_complete()` / `missing()` is a **gate**. It requires a summary,
+  architecture, critical assets, trust boundaries, assumptions, invariants,
+  selected impacts, and that *every* critical asset is covered by an invariant.
+  A `TargetProfile` is deliberately *not* a threat model — bootstrapping one with
+  `model_from_profile()` leaves the assumption and invariant fields empty, and the
+  gate reports them.
+- `HypothesisEngine(profile, threat_model=…)` **raises `ThreatModelIncomplete`**
+  rather than hunting against an incomplete model, and re-ranks the objectives so
+  the selected impacts are investigated first (`steer_objectives`). Objectives are
+  never dropped — only reordered — so nothing is silently hidden.
+
+## 3. Autonomous hypothesis engine (`blackheart/hypothesis/`)
 
 Given a target and the memory, the engine enumerates candidate hypotheses from the
 objective catalogue and the attack-chain templates, then scores each on:
@@ -79,7 +108,7 @@ The detector is negation-aware and CamelCase-aware: `VaultNoOracle` with notes
 mattered — naive substring matching inverted the ranking on the benchmark's
 negative corpus.
 
-## 3. Class-aware tool selection (`blackheart/exploit/toolselect.py`)
+## 4. Class-aware tool selection (`blackheart/exploit/toolselect.py`)
 
 Tools are selected **by vulnerability class**, not run indiscriminately. For each
 of fifteen classes the selector returns the primary tools that can actually
@@ -88,7 +117,7 @@ engine method to use (stateful fuzz, differential pair, malformed input, memory
 safety, workflow reachability), and a rationale. Tools missing from the current
 environment are named as missing, not pretended.
 
-## 4. Adversarial verification (`blackheart/verify/`)
+## 5. Adversarial verification (`blackheart/verify/`)
 
 The seven original gates are unchanged. Four opt-in challenges were added, each
 applied only when the verifier supplies the corresponding fact (so existing
@@ -101,7 +130,7 @@ verdicts are untouched, and supplying them can only tighten the verifier):
 - **false-positive-explanation** — does a benign explanation account for the
   observation?
 
-## 5. Self-improvement (`blackheart/learning/`)
+## 6. Self-improvement (`blackheart/learning/`)
 
 The engine closes the loop the mission describes:
 
@@ -140,7 +169,7 @@ The negative corpus is the anti-overfitting gate: the surface-aware strategy is
 exposes the surface a class needs") is the correct generalisation, not a
 memorisation of the historical cases.
 
-## 6. Resumable research queue (`blackheart/research/queue.py`)
+## 7. Resumable research queue (`blackheart/research/queue.py`)
 
 A persistent, crash-safe queue of research tasks. Each entry carries the
 authorized (target, asset), the profile and authorization record, priority,
@@ -155,7 +184,7 @@ requires:
 - **Recoverable.** State is an append-only log; a restart (or a new sandbox)
   loses nothing.
 
-## 7. Honest limits
+## 8. Honest limits
 
 - The benchmark corpora are small (four historical, four negative scenarios).
   They demonstrate a real, generalisable improvement; they do not establish
@@ -169,14 +198,19 @@ requires:
 - Continuous operation needs a scheduled runner; BLACKHEART provides the
   resumable state and the CLI, not the scheduler itself.
 
-## 8. Commands
+## 9. Commands
 
 ```bash
 blackheart research summary                 # bucket counts
 blackheart research search --target X --vclass oracle-manipulation
 blackheart research export --out memory.md  # markdown dump by bucket
 blackheart research integrity               # re-hash stored records
+blackheart threatmodel catalog                       # the 13 canonical impacts
+blackheart threatmodel scaffold --profile p.json --impact theft-or-freeze --out model.json
+blackheart threatmodel check --model model.json      # gate: exits non-zero until complete
+blackheart threatmodel steer --profile p.json --model model.json
 blackheart hypothesis --profile p.json --surface      # ranked next investigation
+blackheart hypothesis --profile p.json --threat-model model.json  # gated + impact-steered
 blackheart learn bench                      # baseline vs surface-aware
 blackheart learn demo --out research/private/learning # full loop + regression test
 blackheart queue plan                       # what would run next, and why
