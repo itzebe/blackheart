@@ -38,6 +38,9 @@ verified-authorization check.
 | Protocol intelligence + threat modeling (trust boundaries, assumptions, per-asset invariants; impact selection) | `blackheart/threatmodel/` | `tests/test_threatmodel.py` |
 | Persistent research memory (confirmed/unconfirmed/disproven/incomplete; confirmed-only attack knowledge) | `blackheart/research/` | `tests/test_research_engine.py` |
 | Autonomous hypothesis engine (score/rank/select/explain; skip-disproven) | `blackheart/hypothesis/` | `tests/test_research_engine.py` |
+| Hypothesis generation engine (P2: falsifiable hypotheses from a threat model; explainable ranking; duplicates/rejections; alternatives) | `blackheart/hypothesis/generation.py` | `tests/test_hypothesis_generation.py` |
+| Investigation workflow engine (P3: resumable lifecycle, entry criteria, authz-gated reproduction, independent-challenge gate) | `blackheart/investigation/` | `tests/test_investigation.py` |
+| End-to-end P2+P3 demonstration (threat model -> hypotheses -> reproduce -> verdict -> learn) | `blackheart/demo_p2p3.py` | `tests/test_demo_p2p3.py` |
 | Target-surface applicability model (negation/CamelCase-aware) | `blackheart/hypothesis/surface.py` | `tests/test_research_engine.py` |
 | Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
 | Self-improvement engine + ranking benchmark (historical + negative corpora) | `blackheart/learning/` | `tests/test_research_engine.py` |
@@ -160,6 +163,10 @@ blackheart research summary                    # confirmed/unconfirmed/disproven
 blackheart threatmodel scaffold --profile p.json --impact theft-or-freeze --out model.json
 blackheart threatmodel check --model model.json    # gate: exits non-zero until complete
 blackheart hypothesis --profile p.json --threat-model model.json  # gated + impact-steered
+blackheart hypothesize --profile p.json --threat-model model.json --store research/private/hypotheses
+blackheart investigate --dir research/private/investigations list
+blackheart investigate --dir research/private/investigations run --hypothesis hyp.json --authz authz.json
+python3 -m blackheart.demo_p2p3          # full P2->P3 cycle against the DVDF fixture
 blackheart learn bench                         # baseline vs surface-aware ranking
 blackheart learn demo --out research/private/learning  # full learning loop + emitted regression test
 blackheart queue plan                          # resumable queue: what runs next, and why
@@ -174,7 +181,7 @@ may never modify the authorization or verification modules. See
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 219 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine, cli, acceptance
+python3 -m pytest tests/            # 301 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```

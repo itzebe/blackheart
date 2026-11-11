@@ -736,6 +736,103 @@ def cmd_hypothesis(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hypothesize(args: argparse.Namespace) -> int:
+    """P2: generate falsifiable hypotheses from a validated threat model."""
+    from .hypothesis.generation import HypothesisGenerator, HypothesisStore
+    from .research import ResearchMemory
+    from .threatmodel import ThreatModel
+
+    profile = _load_profile(args.profile)
+    tm = ThreatModel.from_dict(json.loads(Path(args.threat_model).read_text(encoding="utf-8")))
+    mem = ResearchMemory(args.memory, args.engagement) if args.memory else None
+    tools = set(t for t in args.tools.split(",") if t) if args.tools else None
+
+    gen = HypothesisGenerator(tm, profile, memory=mem, tools_available=tools,
+                              scope_reference=args.scope_reference or "")
+    try:
+        result = gen.generate()
+    except Exception as exc:  # incomplete model, etc. -- report, never invent
+        print(json.dumps({"error": str(exc), "threat_model_missing": tm.missing()}, indent=2))
+        return 3
+
+    if args.store:
+        HypothesisStore(args.store).save(result)
+    payload = {
+        "summary": result.summary(),
+        "next": (result.select_next().to_dict() if result.select_next() else None),
+        "hypotheses": [h.to_dict() for h in result.active()],
+        "rejections": [r.to_dict() for r in result.rejections],
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.summary:
+        print(json.dumps(result.summary(), indent=2))
+        nxt = result.select_next()
+        print(f"\nnext: {nxt.hyp_id if nxt else 'none'}")
+    else:
+        print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_investigate(args: argparse.Namespace) -> int:
+    """P3: inspect or begin the investigation workflow for a hypothesis."""
+    from .hypothesis.generation import GeneratedHypothesis
+    from .investigation import (
+        InvestigationEngine,
+        InvestigationStore,
+        Triage,
+        plan_from_tools,
+    )
+
+    store = InvestigationStore(args.dir, args.name)
+
+    if args.sub == "list":
+        print(json.dumps([
+            {"id": s.investigation_id, "stage": s.stage, "status": s.status,
+             "hypothesis": s.hypothesis_id} for s in store.all()
+        ], indent=2))
+        return 0
+
+    if args.sub == "show":
+        state = store.get(args.investigation)
+        if state is None:
+            print(f"no investigation {args.investigation!r}", file=sys.stderr)
+            return 2
+        print(json.dumps(state.to_dict(), indent=2, default=str))
+        return 0
+
+    if args.sub == "run":
+        if not args.hypothesis:
+            print("--hypothesis FILE (a P2 hypothesis JSON) is required for run", file=sys.stderr)
+            return 2
+        data = json.loads(Path(args.hypothesis).read_text(encoding="utf-8"))
+        hyp = GeneratedHypothesis(**{
+            k: v for k, v in data.items()
+            if k in GeneratedHypothesis.__dataclass_fields__
+        })
+        authz = _load_authz(args.authz) if args.authz else None
+        from .evidence import EvidenceStore
+
+        engine = InvestigationEngine(
+            store, authorization=authz,
+            evidence=EvidenceStore(Path(args.dir) / "evidence"),
+        )
+        plan = plan_from_tools(hyp)
+        state = engine.start(hyp, scope_reference=args.scope_reference or "")
+        state = engine.triage(state, Triage.PURSUE, reason="selected by P2 ranking")
+        print(json.dumps({
+            "investigation": state.investigation_id,
+            "stage": state.stage,
+            "next_stage": state.next_stage(),
+            "test_plan": plan.to_dict(),
+            "blocking_entry_criteria": engine.entry_criteria(state, "TEST_DESIGN"),
+        }, indent=2))
+        return 0
+
+    print("unknown investigate subcommand", file=sys.stderr)
+    return 2
+
+
 def cmd_threatmodel(args: argparse.Namespace) -> int:
     """Protocol intelligence: scaffold, check, catalogue, or steer by a threat model."""
     from .threatmodel import (
@@ -1115,6 +1212,33 @@ def build_parser() -> argparse.ArgumentParser:
                     help="allow revisiting a disproven hypothesis")
     hy.add_argument("--out")
     hy.set_defaults(func=cmd_hypothesis)
+
+    hz = sub.add_parser("hypothesize", help="P2: generate falsifiable hypotheses from a threat model")
+    hz.add_argument("--profile", required=True)
+    hz.add_argument("--threat-model", required=True, help="validated threat-model JSON (P1)")
+    hz.add_argument("--memory", help="research-memory dir to consult for novelty/evidence")
+    hz.add_argument("--engagement", default="research")
+    hz.add_argument("--tools", help="comma-separated available tool names (feasibility scoring)")
+    hz.add_argument("--scope-reference", help="official scope reference recorded on each hypothesis")
+    hz.add_argument("--store", help="append-only dir to persist the generation (incl. rejections)")
+    hz.add_argument("--summary", action="store_true", help="print only the summary + next hypothesis")
+    hz.add_argument("--out")
+    hz.set_defaults(func=cmd_hypothesize)
+
+    iv = sub.add_parser("investigate", help="P3: resumable investigation workflow")
+    ivs = iv.add_subparsers(dest="sub", required=True)
+    iv.add_argument("--dir", default="research/private/investigations")
+    iv.add_argument("--name", default="investigations")
+    ivl = ivs.add_parser("list", help="list investigations and their stage/status")
+    ivl.set_defaults(func=cmd_investigate)
+    ivsh = ivs.add_parser("show", help="show one investigation's full state")
+    ivsh.add_argument("investigation")
+    ivsh.set_defaults(func=cmd_investigate)
+    ivr = ivs.add_parser("run", help="start (or resume) an investigation for a hypothesis")
+    ivr.add_argument("--hypothesis", required=True, help="P2 hypothesis JSON")
+    ivr.add_argument("--authz", help="dated authorization record JSON (required to reproduce)")
+    ivr.add_argument("--scope-reference")
+    ivr.set_defaults(func=cmd_investigate)
 
     tm = sub.add_parser("threatmodel", help="protocol intelligence: threat model + impact selection (P1)")
     tms = tm.add_subparsers(dest="sub", required=True)
