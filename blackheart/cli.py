@@ -261,14 +261,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"{chain_report['passed']}/{chain_report['total']} chains break vuln, hold guarded",
     ))
 
-    # The .openhands discovery layout must exist for OpenHands to load the
-    # project's own skills and agents.
-    discovery_ok = (root / ".openhands" / "skills").exists() and (root / ".openhands" / "agents").exists()
-    checks.append((
-        "openhands discovery layout",
-        discovery_ok,
-        "present" if discovery_ok else "missing (run: blackheart provision)",
-    ))
+    # The .openhands discovery layout must be *functional* for OpenHands to load
+    # the project's own skills and agents. Merely existing is not enough: a stale
+    # link, an empty directory, or a link that no longer resolves leaves OpenHands
+    # unable to discover anything, so we check the layout actually resolves to a
+    # non-empty skills/agents tree.
+    disc_skills = root / ".openhands" / "skills"
+    disc_agents = root / ".openhands" / "agents"
+    disc_ok = (disc_skills.is_dir() and any(disc_skills.iterdir())
+               and disc_agents.is_dir() and any(disc_agents.iterdir()))
+    if disc_ok:
+        disc_detail = "present and resolvable"
+    elif not (disc_skills.exists() or disc_agents.exists()):
+        disc_detail = "missing (run: blackheart provision)"
+    else:
+        disc_detail = "present but empty or broken (re-run: blackheart provision)"
+    checks.append(("openhands discovery layout", disc_ok, disc_detail))
     from .targets import FORK_TARGETS, is_fetched
 
     checks.append(("fork targets>=1", len(FORK_TARGETS) >= 1,
@@ -281,6 +289,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
 
     reg_path = Path(args.registry)
+    # `blackheart tools verify` without --out writes a repo-local registry, while
+    # the global install writes one under $BLACKHEART_HOME. Accept either so the
+    # documented setup step actually satisfies the doctor instead of reporting a
+    # false "setup incomplete".
+    if not reg_path.exists():
+        for alt in (root / "research/private/tools/registry.json",):
+            if alt.exists():
+                reg_path = alt
+                break
     if reg_path.exists():
         try:
             data = json.loads(reg_path.read_text(encoding="utf-8"))
@@ -300,9 +317,27 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
     for name, ok, detail in checks:
         print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
-    hard = [c for c, ok, _ in checks if not ok and c not in {"forge on PATH", "toolchain registry present", "fork source fetched"}]
-    print(f"\n{'healthy' if not hard else 'issues: ' + ', '.join(hard)}")
-    return 0 if not hard else 1
+    # Hard failures are things that make the *engine itself* unusable and cannot
+    # be explained by a setup step. The discovery layout is created by install.sh /
+    # `blackheart provision`, and forge/registry/fork source are post-install
+    # state, so those are reported as setup warnings rather than hard failures.
+    setup_checks = {
+        "openhands discovery layout", "forge on PATH",
+        "toolchain registry present", "fork source fetched",
+    }
+    hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
+    pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
+    if hard:
+        print(f"\nissues: {', '.join(hard)}")
+        return 1
+    if pending:
+        # Never print a bare "healthy" when setup steps are still outstanding --
+        # that would falsely report a ready installation.
+        print(f"\nengine healthy; setup incomplete: {', '.join(pending)}")
+        print("run `blackheart provision` and `install.sh --core` to finish setup")
+        return 0
+    print("\nhealthy")
+    return 0
 
 
 def cmd_demonstrate(args: argparse.Namespace) -> int:
@@ -714,18 +749,224 @@ def cmd_research(args: argparse.Namespace) -> int:
 
 def cmd_hypothesis(args: argparse.Namespace) -> int:
     """Rank and select the next investigation, with an explanation."""
-    from .hypothesis import BASELINE_STRATEGY, HypothesisEngine, Strategy
+    from .hypothesis import BASELINE_STRATEGY, HypothesisEngine, Strategy, ThreatModelIncomplete
     from .research import ResearchMemory
+    from .threatmodel import ThreatModel
 
     profile = _load_profile(args.profile)
     mem = ResearchMemory(args.memory, args.engagement) if args.memory else None
     strategy = Strategy("surface-aware", use_surface=True) if args.surface else BASELINE_STRATEGY
-    engine = HypothesisEngine(profile, mem, strategy=strategy)
-    hyps = engine.generate(new_evidence=args.new_evidence)
+    threat_model = None
+    if getattr(args, "threat_model", None):
+        threat_model = ThreatModel.from_dict(json.loads(Path(args.threat_model).read_text(encoding="utf-8")))
+    engine = HypothesisEngine(profile, mem, strategy=strategy, threat_model=threat_model)
+    try:
+        hyps = engine.generate(new_evidence=args.new_evidence)
+    except ThreatModelIncomplete as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     if args.out:
         Path(args.out).write_text(json.dumps([h.to_dict() for h in hyps], indent=2), encoding="utf-8")
     print(engine.explain_selection(new_evidence=args.new_evidence))
     return 0
+
+
+def cmd_hypothesize(args: argparse.Namespace) -> int:
+    """P2: generate falsifiable hypotheses from a validated threat model."""
+    from .hypothesis.generation import HypothesisGenerator, HypothesisStore
+    from .research import ResearchMemory
+    from .threatmodel import ThreatModel
+
+    profile = _load_profile(args.profile)
+    tm = ThreatModel.from_dict(json.loads(Path(args.threat_model).read_text(encoding="utf-8")))
+    mem = ResearchMemory(args.memory, args.engagement) if args.memory else None
+    tools = set(t for t in args.tools.split(",") if t) if args.tools else None
+
+    gen = HypothesisGenerator(tm, profile, memory=mem, tools_available=tools,
+                              scope_reference=args.scope_reference or "")
+    try:
+        result = gen.generate()
+    except Exception as exc:  # incomplete model, etc. -- report, never invent
+        print(json.dumps({"error": str(exc), "threat_model_missing": tm.missing()}, indent=2))
+        return 3
+
+    if args.store:
+        HypothesisStore(args.store).save(result)
+    payload = {
+        "summary": result.summary(),
+        "next": (result.select_next().to_dict() if result.select_next() else None),
+        "hypotheses": [h.to_dict() for h in result.active()],
+        "rejections": [r.to_dict() for r in result.rejections],
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.summary:
+        print(json.dumps(result.summary(), indent=2))
+        nxt = result.select_next()
+        print(f"\nnext: {nxt.hyp_id if nxt else 'none'}")
+    else:
+        print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_investigate(args: argparse.Namespace) -> int:
+    """P3: inspect or begin the investigation workflow for a hypothesis."""
+    from .hypothesis.generation import GeneratedHypothesis
+    from .investigation import (
+        InvestigationEngine,
+        InvestigationStore,
+        Triage,
+        plan_from_tools,
+    )
+
+    store = InvestigationStore(args.dir, args.name)
+
+    if args.sub == "list":
+        print(json.dumps([
+            {"id": s.investigation_id, "stage": s.stage, "status": s.status,
+             "hypothesis": s.hypothesis_id} for s in store.all()
+        ], indent=2))
+        return 0
+
+    if args.sub == "verify":
+        from .integrity import resolve_key
+
+        key = resolve_key(key_path=getattr(args, "key_path", None))
+        checkpoint = None
+        cp_path = getattr(args, "checkpoint", None)
+        if cp_path:
+            from .integrity import Checkpoint
+
+            cp_file = Path(cp_path)
+            if cp_file.exists():
+                checkpoint = Checkpoint.read(cp_file)
+        result = store.verify_integrity(
+            key=key, require_signatures=bool(getattr(args, "require_signatures", False)),
+            checkpoint=checkpoint,
+        )
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    if args.sub == "checkpoint":
+        from .integrity import Checkpoint, resolve_key
+
+        key = resolve_key(key_path=getattr(args, "key_path", None))
+        seq, chain = store.head()
+        if seq < 0:
+            print("no investigation records to checkpoint", file=sys.stderr)
+            return 2
+        cp = Checkpoint(log_path=str(store.path), head_seq=seq, head_chain=chain)
+        if key is not None:
+            cp.sign(key)
+        out = Path(args.out) if args.out else store.root / f"{args.name}.checkpoint.json"
+        cp.write(out)
+        print(json.dumps({"checkpoint": str(out), "head_seq": seq,
+                          "signed": key is not None}, indent=2))
+        return 0
+
+    if args.sub == "keygen":
+        from .integrity import generate_key, key_to_file
+
+        out = Path(args.out) if args.out else store.root / "integrity-key.json"
+        if out.exists():
+            print(f"refusing to overwrite existing key: {out}", file=sys.stderr)
+            return 2
+        key = generate_key()
+        key_to_file(key, out)
+        print(json.dumps({"key_id": key.key_id, "path": str(out),
+                          "note": "the key is NOT stored in the log; keep it out of git"},
+                         indent=2))
+        return 0
+
+    if args.sub == "show":
+        state = store.get(args.investigation)
+        if state is None:
+            print(f"no investigation {args.investigation!r}", file=sys.stderr)
+            return 2
+        print(json.dumps(state.to_dict(), indent=2, default=str))
+        return 0
+
+    if args.sub == "run":
+        if not args.hypothesis:
+            print("--hypothesis FILE (a P2 hypothesis JSON) is required for run", file=sys.stderr)
+            return 2
+        data = json.loads(Path(args.hypothesis).read_text(encoding="utf-8"))
+        hyp = GeneratedHypothesis(**{
+            k: v for k, v in data.items()
+            if k in GeneratedHypothesis.__dataclass_fields__
+        })
+        authz = _load_authz(args.authz) if args.authz else None
+        from .evidence import EvidenceStore
+
+        engine = InvestigationEngine(
+            store, authorization=authz,
+            evidence=EvidenceStore(Path(args.dir) / "evidence"),
+        )
+        plan = plan_from_tools(hyp)
+        state = engine.start(hyp, scope_reference=args.scope_reference or "")
+        state = engine.triage(state, Triage.PURSUE, reason="selected by P2 ranking")
+        print(json.dumps({
+            "investigation": state.investigation_id,
+            "stage": state.stage,
+            "next_stage": state.next_stage(),
+            "test_plan": plan.to_dict(),
+            "blocking_entry_criteria": engine.entry_criteria(state, "TEST_DESIGN"),
+        }, indent=2))
+        return 0
+
+    print("unknown investigate subcommand", file=sys.stderr)
+    return 2
+
+
+def cmd_threatmodel(args: argparse.Namespace) -> int:
+    """Protocol intelligence: scaffold, check, catalogue, or steer by a threat model."""
+    from .threatmodel import (
+        ThreatModel,
+        impact_catalog,
+        model_from_profile,
+        steer_objectives,
+    )
+
+    if args.sub == "catalog":
+        payload = {"impacts": impact_catalog()}
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.sub == "scaffold":
+        profile = _load_profile(args.profile)
+        impacts = args.impact or []
+        tm = model_from_profile(profile, revision=args.revision, selected_impacts=impacts)
+        payload = {"model": tm.to_dict(), "missing": tm.missing(), "complete": tm.is_complete()}
+        if args.out:
+            Path(args.out).write_text(tm.to_json(), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        # A scaffold is intentionally incomplete; exit non-zero so CI notices.
+        return 0 if tm.is_complete() else 3
+
+    if args.sub == "check":
+        tm = ThreatModel.from_dict(json.loads(Path(args.model).read_text(encoding="utf-8")))
+        gaps = tm.missing()
+        print(json.dumps({"complete": not gaps, "missing": gaps}, indent=2))
+        return 0 if not gaps else 3
+
+    if args.sub == "steer":
+        profile = _load_profile(args.profile)
+        tm = ThreatModel.from_dict(json.loads(Path(args.model).read_text(encoding="utf-8")))
+        objectives = generate_objectives(profile)
+        steered = steer_objectives(objectives, tm)
+        payload = {
+            "selected_impacts": tm.selected_impacts,
+            "order": [o.category for o in steered],
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print("unknown threatmodel subcommand", file=sys.stderr)
+    return 2
 
 
 def cmd_learn(args: argparse.Namespace) -> int:
@@ -773,6 +1014,43 @@ def cmd_learn(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_novelty(args: argparse.Namespace) -> int:
+    """Adjudicate a pre-submission novelty review (mission Phase 2/3)."""
+    from .models import NoveltyReview
+    from .novelty import NoveltyGate
+
+    gate = NoveltyGate()
+    review = NoveltyReview.from_dict(json.loads(Path(args.file).read_text(encoding="utf-8")))
+    review = gate.record(review)
+    payload = review.to_dict()
+    allowed, reason = gate.allows_submission(review.finding_id)
+    payload["submission_allowed"] = allowed
+    payload["gate_reason"] = reason
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    if getattr(args, "store", None):
+        gate.save(args.store)
+    print(json.dumps(payload, indent=2, default=str))
+    return 0 if allowed else 1
+
+
+def cmd_integrity(args: argparse.Namespace) -> int:
+    """Verify any append-only JSONL log produced by a stamping writer."""
+    from .integrity import Checkpoint, resolve_key, verify_chain
+
+    key = resolve_key(key_path=getattr(args, "key_path", None))
+    checkpoint = None
+    if getattr(args, "checkpoint", None) and Path(args.checkpoint).exists():
+        checkpoint = Checkpoint.read(args.checkpoint)
+    result = verify_chain(
+        args.file, key=key,
+        require_signatures=bool(getattr(args, "require_signatures", False)),
+        checkpoint=checkpoint,
+    )
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.ok else 1
+
+
 def cmd_queue(args: argparse.Namespace) -> int:
     """Inspect the resumable research queue."""
     from .research.queue import ResumableResearchQueue
@@ -791,6 +1069,30 @@ def cmd_queue(args: argparse.Namespace) -> int:
         return 0 if entry else 2
     print("unknown queue subcommand", file=sys.stderr)
     return 2
+
+
+def cmd_dvdf(args: argparse.Namespace) -> int:
+    """Run the local Damn Vulnerable DeFi training harness (never touches a network)."""
+    from .dvdf import DVDFHarness
+
+    ev = EvidenceStore(Path(args.workdir) / "evidence")
+    harness = DVDFHarness(evidence=ev)
+    if not harness.available():
+        print(f"DVDF harness not found at {harness.path}", file=sys.stderr)
+        return 2
+    if args.challenge == "build":
+        result = harness.build()
+    elif args.invariant:
+        result = harness.run_invariant(args.challenge)
+    else:
+        result = harness.run_challenge(args.challenge, verbosity=args.verbosity)
+    print(result.stdout[-4000:])
+    print(json.dumps(result.to_dict(), indent=2))
+    # An invariant challenge is expected to FAIL (it found the bug); everything
+    # else must pass.
+    if args.invariant:
+        return 0
+    return 0 if result.passed else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -1007,10 +1309,72 @@ def build_parser() -> argparse.ArgumentParser:
     hy.add_argument("--memory", help="research-memory dir to consult")
     hy.add_argument("--engagement", default="research")
     hy.add_argument("--surface", action="store_true", help="use the surface-aware strategy")
+    hy.add_argument("--threat-model", help="threat-model JSON; gates and steers hunting (P1)")
     hy.add_argument("--new-evidence", action="store_true",
                     help="allow revisiting a disproven hypothesis")
     hy.add_argument("--out")
     hy.set_defaults(func=cmd_hypothesis)
+
+    hz = sub.add_parser("hypothesize", help="P2: generate falsifiable hypotheses from a threat model")
+    hz.add_argument("--profile", required=True)
+    hz.add_argument("--threat-model", required=True, help="validated threat-model JSON (P1)")
+    hz.add_argument("--memory", help="research-memory dir to consult for novelty/evidence")
+    hz.add_argument("--engagement", default="research")
+    hz.add_argument("--tools", help="comma-separated available tool names (feasibility scoring)")
+    hz.add_argument("--scope-reference", help="official scope reference recorded on each hypothesis")
+    hz.add_argument("--store", help="append-only dir to persist the generation (incl. rejections)")
+    hz.add_argument("--summary", action="store_true", help="print only the summary + next hypothesis")
+    hz.add_argument("--out")
+    hz.set_defaults(func=cmd_hypothesize)
+
+    iv = sub.add_parser("investigate", help="P3: resumable investigation workflow")
+    ivs = iv.add_subparsers(dest="sub", required=True)
+    iv.add_argument("--dir", default="research/private/investigations")
+    iv.add_argument("--name", default="investigations")
+    ivl = ivs.add_parser("list", help="list investigations and their stage/status")
+    ivl.set_defaults(func=cmd_investigate)
+    ivsh = ivs.add_parser("show", help="show one investigation's full state")
+    ivsh.add_argument("investigation")
+    ivsh.set_defaults(func=cmd_investigate)
+    ivr = ivs.add_parser("run", help="start (or resume) an investigation for a hypothesis")
+    ivr.add_argument("--hypothesis", required=True, help="P2 hypothesis JSON")
+    ivr.add_argument("--authz", help="dated authorization record JSON (required to reproduce)")
+    ivr.add_argument("--scope-reference")
+    ivr.set_defaults(func=cmd_investigate)
+    ivv = ivs.add_parser("verify", help="verify the investigation log's hash chain (exit 1 on tamper)")
+    ivv.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ivv.add_argument("--require-signatures", action="store_true",
+                     help="fail if the log is not signed with a key")
+    ivv.add_argument("--checkpoint", help="a checkpoint file to detect tail truncation")
+    ivv.set_defaults(func=cmd_investigate)
+    ivc = ivs.add_parser("checkpoint", help="write a signed head checkpoint for the log")
+    ivc.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ivc.add_argument("--out", help="where to write the checkpoint (default: <dir>/<name>.checkpoint.json)")
+    ivc.set_defaults(func=cmd_investigate)
+    ivk = ivs.add_parser("keygen", help="generate an HMAC signing key outside the log")
+    ivk.add_argument("--out", help="where to write the key (default: <dir>/integrity-key.json)")
+    ivk.set_defaults(func=cmd_investigate)
+
+    tm = sub.add_parser("threatmodel", help="protocol intelligence: threat model + impact selection (P1)")
+    tms = tm.add_subparsers(dest="sub", required=True)
+    tmc = tms.add_parser("catalog", help="list the canonical impact catalogue")
+    tmc.add_argument("--out")
+    tmc.set_defaults(func=cmd_threatmodel)
+    tmsc = tms.add_parser("scaffold", help="bootstrap a threat model from a target profile")
+    tmsc.add_argument("--profile", required=True)
+    tmsc.add_argument("--revision", default="")
+    tmsc.add_argument("--impact", action="append",
+                      help="select an impact id (repeatable); see `threatmodel catalog`")
+    tmsc.add_argument("--out")
+    tmsc.set_defaults(func=cmd_threatmodel)
+    tmck = tms.add_parser("check", help="report a threat model's missing required elements")
+    tmck.add_argument("--model", required=True)
+    tmck.set_defaults(func=cmd_threatmodel)
+    tmst = tms.add_parser("steer", help="show the objective order selected impacts produce")
+    tmst.add_argument("--profile", required=True)
+    tmst.add_argument("--model", required=True)
+    tmst.add_argument("--out")
+    tmst.set_defaults(func=cmd_threatmodel)
 
     ln = sub.add_parser("learn", help="self-improvement: benchmark and adopt a strategy")
     lns = ln.add_subparsers(dest="sub", required=True)
@@ -1029,6 +1393,28 @@ def build_parser() -> argparse.ArgumentParser:
     qqs.add_parser("summary", help="queue state counts").set_defaults(func=cmd_queue)
     qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
     qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
+
+    nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
+    nv.add_argument("--file", required=True, help="novelty review JSON")
+    nv.add_argument("--out")
+    nv.add_argument("--store", help="append-only directory to persist the review")
+    nv.set_defaults(func=cmd_novelty)
+
+    ig = sub.add_parser("integrity", help="verify the hash chain of an append-only JSONL log")
+    ig.add_argument("file", help="the JSONL log to verify")
+    ig.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ig.add_argument("--require-signatures", action="store_true",
+                    help="fail if records are not signed with a key")
+    ig.add_argument("--checkpoint", help="a checkpoint file to detect tail truncation")
+    ig.set_defaults(func=cmd_integrity)
+
+    dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
+    dv.add_argument("challenge", help="test contract name, or 'build'")
+    dv.add_argument("--invariant", action="store_true",
+                    help="run as an invariant test (expected to FAIL = the finding)")
+    dv.add_argument("--verbosity", type=int, default=3)
+    dv.add_argument("--workdir", default="research/private/dvdf")
+    dv.set_defaults(func=cmd_dvdf)
 
     # -- multi-model intelligence (mission Parts 2-10) ------------------- #
     # `models ...` is a new top-level group; the evolving-research subcommands

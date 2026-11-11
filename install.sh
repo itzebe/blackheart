@@ -210,14 +210,21 @@ install_harness_deps() {
   [ "$CORE_ONLY" = 1 ] && return 0
   have forge || { say "forge not available; skipping harness deps"; return 0; }
   local repo_root; repo_root="$(cd "$(dirname "$0")" && pwd)"
-  local harness="$repo_root/harnesses/erc4626"
-  [ -d "$harness" ] || return 0
-  if [ -d "$harness/lib/forge-std" ]; then say "forge-std already present"; return 0; fi
-  say "fetching forge-std for the erc4626 harness"
-  ( cd "$harness" && git init -q 2>/dev/null; forge install foundry-rs/forge-std >/dev/null 2>&1 ) || \
-    say "WARN: forge-std fetch failed; run 'forge install foundry-rs/forge-std' in harnesses/erc4626"
-  rm -rf "$harness/.git" "$harness/.gitmodules" "$harness/foundry.lock" 2>/dev/null
-  [ -d "$harness/lib/forge-std" ] && say "forge-std installed"
+  # Each Foundry harness imports forge-std, which is gitignored (harnesses/*/lib/)
+  # and must be fetched per checkout. Provision every harness that needs it.
+  local harness
+  for harness in "$repo_root/harnesses/erc4626" "$repo_root/harnesses/dvdf"; do
+    [ -d "$harness" ] || continue
+    if [ -d "$harness/lib/forge-std" ]; then
+      say "forge-std already present ($(basename "$harness"))"
+      continue
+    fi
+    say "fetching forge-std for the $(basename "$harness") harness"
+    ( cd "$harness" && git init -q 2>/dev/null; forge install foundry-rs/forge-std >/dev/null 2>&1 ) || \
+      say "WARN: forge-std fetch failed; run 'forge install foundry-rs/forge-std' in $harness"
+    rm -rf "$harness/.git" "$harness/.gitmodules" "$harness/foundry.lock" 2>/dev/null
+    [ -d "$harness/lib/forge-std" ] && say "forge-std installed ($(basename "$harness"))"
+  done
 }
 
 # --------------------------------------------------------------------------- #
