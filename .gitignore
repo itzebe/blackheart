@@ -47,3 +47,7 @@ harnesses/aave-wrapper/cache/
 # Generated Foundry PoCs (blackheart forge-gen) -- regenerate, do not commit
 harnesses/*/test/Generated_*.t.sol
 
+# Local demonstration / research working dirs: private evidence, never committed.
+.blackheart-demo/
+.blackheart/
+
