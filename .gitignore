@@ -2,6 +2,11 @@
 research/private/*
 !research/private/.gitkeep
 
+# Per-finding submission packages (report/evidence/PoC). These are UNPUBLISHED
+# vulnerability research: the repository is public, so committing them would be a
+# disclosure. They live on disk for the operator to review and submit manually.
+artifacts/submissions/
+
 # Local install artifacts (created by install.sh --project) and agent working memory.
 .openhands/
 .agents/
@@ -51,3 +56,7 @@ harnesses/*/test/Generated_*.t.sol
 .blackheart-demo/
 .blackheart/
 
+
+# Build output
+build/
+dist/
