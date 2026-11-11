@@ -72,8 +72,12 @@ a caller must not collapse them:
 
 **`UNAVAILABLE` and `LEGACY` are never treated as success.** A tampered log still
 *replays* (resumption is not blocked), but the engine refuses to record a
-`CONFIRMED` verdict when the log fails verification: the confirmation gate calls
-`verify_integrity()` first and holds the finding as `UNCONFIRMED` otherwise.
+`CONFIRMED` verdict unless the log verifies `VERIFIED`: the confirmation gate
+(`InvestigationEngine.verdict`) calls `verify_integrity()` first and holds the
+finding as `UNCONFIRMED` on **any** other status — `FAILED`, `UNAVAILABLE`, or
+`LEGACY`. A deployment that requires signatures but holds no key therefore cannot
+confirm a finding (it gets `UNAVAILABLE`), and a log with a legacy prefix cannot
+confirm one either.
 
 ## Commands
 

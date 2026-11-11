@@ -534,3 +534,91 @@ def test_keygen_and_checkpoint_cli(tmp_path):
                    "--key-path", str(keyfile)])
     assert rc == 0
     assert (tmp_path / "investigations" / "investigations.checkpoint.json").exists()
+
+
+# --------------------------------------------------------------------------- #
+# 11. Confirmation gate: every non-VERIFIED state blocks CONFIRMED
+# --------------------------------------------------------------------------- #
+
+def _confirmed_state(tmp_path, *, require_signatures: bool, store_key=None):
+    """Drive a fully-authorized, independently-reproduced investigation to VERDICT."""
+    from blackheart.evidence import EvidenceStore
+    from blackheart.investigation import Observation, Triage, plan_from_tools
+    from tests.test_investigation import _authorized_record
+
+    store = InvestigationStore(tmp_path / "inv", key=store_key)
+    engine = InvestigationEngine(
+        store, authorization=_authorized_record(),
+        evidence=EvidenceStore(tmp_path / "ev"),
+        require_signatures=require_signatures,
+    )
+    hyp = _hypothesis()
+    state = engine.start(hyp, investigation_id="INV-gate")
+    state = engine.triage(state, Triage.PURSUE, reason="selected")
+    engine.add_source(state, "src/Vault.sol", function="flashLoan")
+    state = engine.design_test(state, plan_from_tools(hyp, tools_available={"forge"}))
+    state = engine.reproduce(state, reproduce=lambda: (True, "violated"))
+    state = engine.challenge(state, independent=True, reproduced=True)
+    return engine, state
+
+
+def test_unavailable_integrity_blocks_confirmation(tmp_path):
+    """Requiring signatures with no key must not yield CONFIRMED.
+
+    docs/INTEGRITY.md states UNAVAILABLE is never success. A deployment that
+    demands signatures but holds no key must hold the finding as UNCONFIRMED.
+    """
+    from blackheart.investigation import Observation
+
+    engine, state = _confirmed_state(tmp_path, require_signatures=True, store_key=None)
+    state = engine.verdict(state, Observation(reproduced=True, impact_demonstrated=True))
+    assert state.status != "CONFIRMED"
+    assert "integrity" in state.verdict["gated_reason"]
+    assert "unavailable" in state.verdict["gated_reason"].lower()
+
+
+def test_verified_integrity_allows_confirmation(tmp_path):
+    """The positive control: a keyed, VERIFIED log still confirms."""
+    from blackheart.investigation import Observation
+
+    key = generate_key("k-conf")
+    engine, state = _confirmed_state(tmp_path, require_signatures=True, store_key=key)
+    state = engine.verdict(state, Observation(reproduced=True, impact_demonstrated=True))
+    assert state.status == "CONFIRMED"
+    assert state.verdict["gated_reason"] == ""
+
+
+def test_legacy_records_block_confirmation(tmp_path):
+    """A verdict in a log with unstamped (legacy) records cannot be CONFIRMED.
+
+    A pre-PR#35 log (records with no integrity fields) that is then appended to
+    with stamped records verifies as LEGACY, not VERIFIED: tampering in the
+    legacy prefix cannot be excluded, so a CONFIRMED verdict in it is not
+    trustworthy.
+    """
+    from blackheart.evidence import EvidenceStore
+    from blackheart.investigation import Observation, Triage, plan_from_tools
+    from tests.test_investigation import _authorized_record
+
+    store = InvestigationStore(tmp_path / "inv")
+    # A legacy record from before integrity protection existed.
+    store._append({"type": "state", "id": "L1",
+                   "content": {"investigation_id": "L1", "hypothesis_id": "h",
+                               "target": "t", "asset": "vault-liquidity",
+                               "stage": "HYPOTHESIS", "status": "OPEN"}})
+    engine = InvestigationEngine(store, authorization=_authorized_record(),
+                                 evidence=EvidenceStore(tmp_path / "ev"))
+    hyp = _hypothesis()
+    state = engine.start(hyp, investigation_id="INV-legacy")
+    state = engine.triage(state, Triage.PURSUE, reason="selected")
+    engine.add_source(state, "src/Vault.sol", function="flashLoan")
+    state = engine.design_test(state, plan_from_tools(hyp, tools_available={"forge"}))
+    state = engine.reproduce(state, reproduce=lambda: (True, "violated"))
+    state = engine.challenge(state, independent=True, reproduced=True)
+    assert store.verify_integrity()["status"] == LEGACY
+
+    state = engine.verdict(state, Observation(reproduced=True, impact_demonstrated=True))
+    assert state.status != "CONFIRMED"
+    assert "legacy" in state.verdict["gated_reason"].lower()
+
+
