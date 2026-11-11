@@ -171,6 +171,30 @@ TEST_CASE("deserializer_malformed_input")
         }
     }
 
+    // MPC-001 regression: a well-formed key with a length prefix one byte short
+    // of the buffer. The internal parse succeeds (the key is still large
+    // enough), leaving only the trailing-byte assertion to catch the extra
+    // byte. Assert-enabled builds abort here; NDEBUG builds silently accept.
+    SECTION("MPC-001 length-prefix short by one")
+    {
+        for (auto& s : seeds)
+        {
+            std::vector<uint8_t> t = s;
+            t[0] -= 1; // decrement the 4-byte little-endian length prefix
+            feed(t);
+        }
+    }
+
+    SECTION("MPC-001 trailing byte after a valid key")
+    {
+        for (auto& s : seeds)
+        {
+            std::vector<uint8_t> t = s;
+            t.push_back(0xAB);
+            feed(t);
+        }
+    }
+
     SECTION("random garbage of varying length")
     {
         uint32_t state = 0x1234567u;
