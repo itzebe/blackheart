@@ -261,14 +261,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"{chain_report['passed']}/{chain_report['total']} chains break vuln, hold guarded",
     ))
 
-    # The .openhands discovery layout must exist for OpenHands to load the
-    # project's own skills and agents.
-    discovery_ok = (root / ".openhands" / "skills").exists() and (root / ".openhands" / "agents").exists()
-    checks.append((
-        "openhands discovery layout",
-        discovery_ok,
-        "present" if discovery_ok else "missing (run: blackheart provision)",
-    ))
+    # The .openhands discovery layout must be *functional* for OpenHands to load
+    # the project's own skills and agents. Merely existing is not enough: a stale
+    # link, an empty directory, or a link that no longer resolves leaves OpenHands
+    # unable to discover anything, so we check the layout actually resolves to a
+    # non-empty skills/agents tree.
+    disc_skills = root / ".openhands" / "skills"
+    disc_agents = root / ".openhands" / "agents"
+    disc_ok = (disc_skills.is_dir() and any(disc_skills.iterdir())
+               and disc_agents.is_dir() and any(disc_agents.iterdir()))
+    if disc_ok:
+        disc_detail = "present and resolvable"
+    elif not (disc_skills.exists() or disc_agents.exists()):
+        disc_detail = "missing (run: blackheart provision)"
+    else:
+        disc_detail = "present but empty or broken (re-run: blackheart provision)"
+    checks.append(("openhands discovery layout", disc_ok, disc_detail))
     from .targets import FORK_TARGETS, is_fetched
 
     checks.append(("fork targets>=1", len(FORK_TARGETS) >= 1,
@@ -300,9 +308,27 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
     for name, ok, detail in checks:
         print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
-    hard = [c for c, ok, _ in checks if not ok and c not in {"forge on PATH", "toolchain registry present", "fork source fetched"}]
-    print(f"\n{'healthy' if not hard else 'issues: ' + ', '.join(hard)}")
-    return 0 if not hard else 1
+    # Hard failures are things that make the *engine itself* unusable and cannot
+    # be explained by a setup step. The discovery layout is created by install.sh /
+    # `blackheart provision`, and forge/registry/fork source are post-install
+    # state, so those are reported as setup warnings rather than hard failures.
+    setup_checks = {
+        "openhands discovery layout", "forge on PATH",
+        "toolchain registry present", "fork source fetched",
+    }
+    hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
+    pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
+    if hard:
+        print(f"\nissues: {', '.join(hard)}")
+        return 1
+    if pending:
+        # Never print a bare "healthy" when setup steps are still outstanding --
+        # that would falsely report a ready installation.
+        print(f"\nengine healthy; setup incomplete: {', '.join(pending)}")
+        print("run `blackheart provision` and `install.sh --core` to finish setup")
+        return 0
+    print("\nhealthy")
+    return 0
 
 
 def cmd_demonstrate(args: argparse.Namespace) -> int:
