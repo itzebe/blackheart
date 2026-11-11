@@ -108,6 +108,86 @@ The detector is negation-aware and CamelCase-aware: `VaultNoOracle` with notes
 mattered — naive substring matching inverted the ranking on the benchmark's
 negative corpus.
 
+### 3a. Hypothesis generation engine — P2 (`blackheart/hypothesis/generation.py`)
+
+Section 3 ranks *candidate* hypotheses from the objective/chain catalogue. P2 is
+the next step: turn a **validated threat model** (section 2) into *specific,
+falsifiable* hypotheses, and refuse to do so from a model that has not stated what
+it protects.
+
+The distinction is the whole point. A generic idea ("there might be an
+access-control bug") is untestable, unfalsifiable, and indistinguishable from a
+thousand others. P2 emits a hypothesis only when all of these are present, or it
+records the draft as a **rejection with the missing fields named**:
+
+| Field | Meaning |
+|---|---|
+| component, entry_point | the exact target and call path attacked |
+| attacker_capability | the capability the attacker must already have |
+| trust_boundary | the boundary the attack crosses |
+| critical_asset | the asset endangered |
+| invariant | the property that must hold (from the model's stated invariants) |
+| expected_impact | the consequence, mapped to a *selected* impact |
+| strategy | how to attempt it (composed with the hypothesis's own specifics) |
+| reproduction_criteria | what a reproduction looks like |
+| falsification_criteria | what result would prove it **wrong** |
+| authorization_requirement | the gate that must pass before active testing |
+| novelty_requirement | the review that must pass before submission |
+
+Properties enforced in code:
+
+- **Incomplete model is refused.** `generate()` raises `ThreatModelIncomplete`
+  rather than inventing hypotheses against an unvalidated model.
+- **Explainable ranking.** Each hypothesis carries `score_parts` (impact,
+  exploitability, evidence, feasibility, cost-efficiency) and a written
+  `rationale`; the weights are a reviewable value, not a buried constant.
+- **Duplicates collapse by root cause.** Two hypotheses sharing
+  (component, class, invariant) are the same bug however exploited; the lower one
+  is kept as a rejection that names its duplicate. Overlaps (same component/class,
+  different invariant) are kept and linked.
+- **Negative results are kept.** `HypothesisStore` persists every generation,
+  hypothesis and rejection, so a later cycle can ask "was this already rejected?"
+  and get the reason.
+- **Alternatives on contradiction.** `alternatives()` produces replacement
+  hypotheses that keep the endangered asset but change the attack class, so a
+  falsified idea pivots instead of repeating.
+- **It learns across cycles.** A (component, class) the memory already records as
+  CONFIRMED is suppressed as "already known", so cycle 2 does not re-hunt a solved
+  bug.
+
+### 3b. Investigation workflow engine — P3 (`blackheart/investigation/`)
+
+P3 takes one hypothesis and drives it to an evidence-backed verdict, refusing to
+skip steps:
+
+```
+HYPOTHESIS -> TRIAGE -> SOURCE_ANALYSIS -> TEST_DESIGN
+           -> REPRODUCTION -> INDEPENDENT_CHALLENGE -> VERDICT
+```
+
+Every transition has **entry criteria** and **evidence requirements**; a
+transition whose criteria are unmet is refused, and a refused transition leaves
+the investigation exactly as it was (so a corrected retry is possible). The
+properties the mission requires are enforced in code:
+
+- **Authorization before execution.** REPRODUCTION re-checks the authorization
+  gate immediately before running; an UNKNOWN, OUT_OF_SCOPE or stale asset cannot
+  enter it, and the gate is re-checked even if scope closed since TEST_DESIGN.
+- **Independent challenge before confirmation.** A `GENUINE_VIOLATION` is only
+  recorded as CONFIRMED when an independent challenge actually reproduced it (and,
+  when supplied, the novelty gate and the independent verifier agree). Otherwise it
+  is held UNCONFIRMED — a lead, never promoted.
+- **Honest outcome classification.** Malformed-input rejection, self-DoS,
+  environmental failure, false positive, out-of-scope and a genuine violation are
+  distinct outcomes with distinct memory statuses. An environmental failure is
+  INCOMPLETE (retryable) — never "disproven".
+- **Persistent and resumable.** State is an append-only JSONL log rebuilt by
+  replay, so an interrupted investigation resumes with nothing lost — including
+  after the sandbox that started it is gone. A crash-truncated final line is
+  skipped and *reported*, not hidden.
+- **Every run is evidence.** A reproduction is captured in the content-addressed
+  evidence store; a reproduction with no evidence reference is not evidence.
+
 ## 4. Class-aware tool selection (`blackheart/exploit/toolselect.py`)
 
 Tools are selected **by vulnerability class**, not run indiscriminately. For each
@@ -211,6 +291,11 @@ blackheart threatmodel check --model model.json      # gate: exits non-zero unti
 blackheart threatmodel steer --profile p.json --model model.json
 blackheart hypothesis --profile p.json --surface      # ranked next investigation
 blackheart hypothesis --profile p.json --threat-model model.json  # gated + impact-steered
+blackheart hypothesize --profile p.json --threat-model model.json --store research/private/hypotheses
+blackheart investigate --dir research/private/investigations list
+blackheart investigate --dir research/private/investigations show INV-...
+blackheart investigate --dir research/private/investigations run --hypothesis hyp.json --authz authz.json
+python3 -m blackheart.demo_p2p3             # P2->P3 cycle vs the DVDF fixture (--skip-forge to use the recorded result)
 blackheart learn bench                      # baseline vs surface-aware
 blackheart learn demo --out research/private/learning # full loop + regression test
 blackheart queue plan                       # what would run next, and why
