@@ -300,7 +300,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
     for name, ok, detail in checks:
         print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
-    hard = [c for c, ok, _ in checks if not ok and c not in {"forge on PATH", "toolchain registry present", "fork source fetched"}]
+    # The discovery layout is created by install.sh / `blackheart provision`, so its
+    # absence on a fresh clone is a setup step, not a broken engine — report it as a
+    # warning (like the other install-dependent checks), not a hard failure.
+    hard = [c for c, ok, _ in checks if not ok and c not in {
+        "forge on PATH", "toolchain registry present", "fork source fetched",
+        "openhands discovery layout",
+    }]
     print(f"\n{'healthy' if not hard else 'issues: ' + ', '.join(hard)}")
     return 0 if not hard else 1
 
