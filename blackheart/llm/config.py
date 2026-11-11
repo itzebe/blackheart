@@ -87,9 +87,12 @@ class LLMConfig:
         return [m.model_id for m in spec.default_models]
 
     def ceiling_for(self, spec: ProviderSpec) -> str:
+        default = (
+            self.environ.get("BLACKHEART_LLM_DEFAULT_CEILING", "") or "internal"
+        ).strip().lower() or "internal"
         return self.privacy_ceiling.get(spec.name, (
-            self.environ.get(f"BLACKHEART_{spec.name.upper()}_PRIVACY", "") or "internal"
-        )).strip().lower() or "internal"
+            self.environ.get(f"BLACKHEART_{spec.name.upper()}_PRIVACY", "") or default
+        )).strip().lower() or default
 
     def external_providers_allowed(self) -> bool:
         return not self.local_only and self.mode != "local"

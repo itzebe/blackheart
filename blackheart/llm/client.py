@@ -80,10 +80,24 @@ class LLMClient:
         self.transport = transport
         self.ledger = ledger
         self.audit = audit
-        self.budgets = BudgetTracker(budgets)
+        # Budgets may come from the environment (conservative guards that sit
+        # *below* the provider's free tier) or be passed explicitly.
+        self.budgets = BudgetTracker(budgets or self._env_budgets())
         self.allow_simulation = allow_simulation
         self.simulator = simulated_provider or SimulatedProvider()
         self._adapters: dict[str, ProviderAdapter] = {}
+
+    def _env_budgets(self) -> dict[str, Budget]:
+        env = self.config.environ
+        max_req = env.get("BLACKHEART_MAX_REQUESTS_PER_PROVIDER", "").strip()
+        max_tok = env.get("BLACKHEART_MAX_TOKENS_PER_DAY", "").strip()
+        if not max_req and not max_tok:
+            return {}
+        budget = Budget(
+            max_requests=int(max_req) if max_req else Budget.max_requests,
+            max_tokens=int(max_tok) if max_tok else Budget.max_tokens,
+        )
+        return {spec.name: budget for spec in PROVIDERS if spec.name != "local"}
 
     # ------------------------------------------------------------------ #
     # Adapters / providers

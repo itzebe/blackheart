@@ -40,6 +40,13 @@ verified-authorization check.
 | Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
 | Self-improvement engine + ranking benchmark (historical + negative corpora) | `blackheart/learning/` | `tests/test_research_engine.py` |
 | Resumable research queue (re-checks the authorization gate on every dequeue) | `blackheart/research/queue.py` | `tests/test_research_engine.py` |
+| Provider-independent multi-model LLM layer (14 providers, OpenAI-compatible + provider-specific adapters) | `blackheart/llm/` | `tests/test_llm_layer.py` |
+| Intelligent model routing (measured performance, capability, context, quota, privacy; fallback + danger guard) | `blackheart/llm/routing.py` | `tests/test_llm_layer.py` |
+| Multi-model adversarial research (6 stages: discovery → independent analysis → challenge → reproduction → verification → verdict) | `blackheart/evolve/adversarial.py` | `tests/test_evolve.py` |
+| Evolving research memory with typed provenance (fact/hypothesis/observation/verified) | `blackheart/evolve/memory.py` | `tests/test_evolve.py` |
+| Continuous model benchmark + routing-regression gate | `blackheart/evolve/benchmark.py` | `tests/test_evolve.py` |
+| Self-improvement engine for routing (protected paths, branch plan, never auto-pushes) | `blackheart/evolve/improve.py` | `tests/test_evolve.py` |
+| Privacy layer (classification ceilings, redaction, audit log, secret-leak refusal) | `blackheart/llm/redaction.py` | `tests/test_llm_privacy.py` |
 | 14 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
 
 A **reference engagement** exercises the whole pipeline end to end
@@ -136,6 +143,7 @@ it. A failed test alone is **not** a vulnerability.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
+- [docs/MULTI_MODEL.md](docs/MULTI_MODEL.md) — the multi-model intelligence layer (providers, routing, adversarial research)
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
@@ -162,10 +170,58 @@ negative (anti-overfitting) corpus, and adopts it only if neither regresses. It
 may never modify the authorization or verification modules. See
 [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md).
 
+## The multi-model intelligence layer
+
+BLACKHEART can reason with **multiple independent AI models** and is **provider-
+independent**: it runs with zero external providers (deterministic local
+simulation) and gets stronger as free-tier credentials are added. The guiding
+rule is that **AI agreement never confirms a finding** — only local reproduction
+plus independent verification do.
+
+```bash
+blackheart models list                 # providers, models, configured/available, free-tier notes
+blackheart models health               # which providers are reachable, and why not
+blackheart models route                # the model chosen per research role, and why
+blackheart models route --role hypothesis-generator
+blackheart models benchmark            # identical-corpus comparison (labels simulated vs real)
+blackheart models usage                # token/request accounting and budgets
+
+blackheart research evaluate           # benchmark models + run one controlled research cycle
+blackheart research learn              # benchmark a routing improvement against the baseline
+blackheart research memory summary     # evolving memory: typed provenance, durable vs hypothesis
+blackheart research improve            # self-improvement loop -> non-pushed branch plan
+```
+
+No API key is required, and none is ever printed or committed. Add free-tier keys
+via environment variables (see below) to enable real providers; the layer degrades
+gracefully when they are absent. **Free-tier limits are the providers' own and may
+change — no quota here is treated as unlimited.** See
+[docs/MULTI_MODEL.md](docs/MULTI_MODEL.md).
+
+```bash
+# Configuration is entirely optional; each provider is independent.
+export BLACKHEART_LLM_MODE=multi          # local | single | multi  (default: local)
+export BLACKHEART_LLM_LOCAL_ONLY=false     # true forbids all egress
+export OPENROUTER_API_KEY=...              # and GROQ_API_KEY, GEMINI_API_KEY,
+                                           # NVIDIA_NIM_API_KEY, SAMBANOVA_API_KEY,
+                                           # ZAI_API_KEY, CLOUDFLARE_API_TOKEN,
+                                           # MISTRAL_API_KEY, COHERE_API_KEY,
+                                           # LLM7_API_KEY, CEREBRAS_API_KEY, ...
+```
+
+### Controlled demonstration
+
+```bash
+python3 -m blackheart.demo_multi_model    # the 13-item Part 11 checklist, 13/13
+```
+
+With no keys configured every model call is a deterministic **simulation**; the
+output says so on every line and never claims a real external model was tested.
+
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 219 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine, cli, acceptance
+python3 -m pytest tests/            # 318 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine, multi-model layer, evolve engine, privacy, cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```

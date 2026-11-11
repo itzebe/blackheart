@@ -293,3 +293,14 @@ def test_config_model_override_is_honoured():
     env = {"GROQ_API_KEY": "g", "BLACKHEART_GROQ_MODELS": "a/b, c/d"}
     cfg = load_config(environ=env)
     assert cfg.models_for(get_provider("groq")) == ["a/b", "c/d"]
+
+
+def test_config_default_ceiling_is_honoured():
+    cfg = load_config(environ={"BLACKHEART_LLM_DEFAULT_CEILING": "private"})
+    assert cfg.ceiling_for(get_provider("groq")) == "private"
+
+
+def test_env_budget_is_applied():
+    env = {"GROQ_API_KEY": "g", "BLACKHEART_MAX_REQUESTS_PER_PROVIDER": "3"}
+    client = LLMClient(load_config(environ=env))
+    assert client.budgets.budget_for("groq").max_requests == 3
