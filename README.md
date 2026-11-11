@@ -24,6 +24,7 @@ verified-authorization check.
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
+| Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
 | Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
@@ -104,6 +105,11 @@ python3 -m blackheart fork fetch --target twyne-aave-wrapper
 python3 -m blackheart fork run   --target twyne-aave-wrapper --runs 48 --depth 40
 python3 -m blackheart fork ledger --target twyne-aave-wrapper --ledger-dir research/private/fork/ledger
 python3 -m blackheart fork verify --target twyne-aave-wrapper   # independent verification
+
+# 10. Damn Vulnerable DeFi training harness (local-only, deterministic)
+python3 -m blackheart dvdf UnstoppablePoC          # exploit + control both pass
+python3 -m blackheart dvdf UnstoppableInvariants --invariant  # the violated invariant
+python3 -m blackheart dvdf UnstoppableRegression   # guarded remediation regression
 ```
 
 The fork harness compiles the **real** in-scope source (pinned commit) against
