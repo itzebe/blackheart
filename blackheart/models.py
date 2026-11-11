@@ -448,3 +448,118 @@ class ResearchRecord:
             self.lessons.append(note)
         self.updated_at = utcnow()
         return self
+
+
+# --------------------------------------------------------------------------- #
+# Pre-submission novelty (mission Phase 2/3)
+# --------------------------------------------------------------------------- #
+
+class NoveltyClass(str, Enum):
+    """How a candidate relates to what is already publicly known.
+
+    The default is deliberately NOT "novel": a candidate starts LIKELY_DUPLICATE
+    until a documented search says otherwise. Absence of a public result is
+    recorded as INSUFFICIENT_EVIDENCE, never as proof of novelty.
+    """
+
+    LIKELY_NEW = "LIKELY_NEW"
+    POSSIBLE_VARIANT = "POSSIBLE_VARIANT"
+    LIKELY_DUPLICATE = "LIKELY_DUPLICATE"
+    ALREADY_FIXED = "ALREADY_FIXED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+
+
+# Statuses that must not be promoted to a submission.
+_NON_SUBMITTABLE_NOVELTY = frozenset(
+    {
+        NoveltyClass.LIKELY_DUPLICATE.value,
+        NoveltyClass.ALREADY_FIXED.value,
+        NoveltyClass.INSUFFICIENT_EVIDENCE.value,
+    }
+)
+
+
+@dataclass
+class PublicDisclosure:
+    """One public artefact compared against a candidate (Phase 3 evidence).
+
+    Each field is stored so a reviewer can re-derive the comparison rather than
+    trust a one-word verdict.
+    """
+
+    source: str = ""              # CVE / GHSA / advisory / issue / PR / commit
+    identifier: str = ""          # e.g. CVE-2024-1234, GHSA-xxxx, issue #123
+    url: str = ""
+    summary: str = ""
+    root_cause: str = ""
+    affected_component: str = ""
+    trust_boundary: str = ""
+    exploit_path: str = ""
+    impact: str = ""
+    remediation: str = ""         # fix / patch / mitigation already applied
+    retrieved_at: str = field(default_factory=utcnow)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class NoveltyReview:
+    """A documented, auditable novelty review of one candidate finding.
+
+    A strong PoC does not establish originality, and a new exploit technique does
+    not establish a new vulnerability. This record is the gate that must be
+    satisfied *before* a finding is treated as submission-ready.
+    """
+
+    finding_id: str
+    target: str = ""
+    target_revision: str = ""
+    vulnerability_class: str = ""
+    # The candidate's own characteristics, used for the comparison.
+    root_cause: str = ""
+    affected_component: str = ""
+    trust_boundary: str = ""
+    exploit_path: str = ""
+    impact: str = ""
+    prerequisites: list[str] = field(default_factory=list)
+    technique: str = ""           # the exploit technique (novelty of *technique*
+                                  # does NOT imply novelty of *vulnerability*)
+    # The public search.
+    queries: list[str] = field(default_factory=list)
+    databases_searched: list[str] = field(default_factory=list)
+    disclosures: list[PublicDisclosure] = field(default_factory=list)
+    search_limitations: list[str] = field(default_factory=list)
+    classification: str = NoveltyClass.INSUFFICIENT_EVIDENCE.value
+    classification_reason: str = ""
+    reviewed_at: str = field(default_factory=utcnow)
+    reviewer: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            **{k: v for k, v in asdict(self).items() if k != "disclosures"},
+            "disclosures": [d.to_dict() for d in self.disclosures],
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "NoveltyReview":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        data = {k: v for k, v in d.items() if k in known}
+        data["disclosures"] = [PublicDisclosure(**x) for x in d.get("disclosures", [])]
+        return cls(**data)
+
+    def is_submittable(self) -> bool:
+        """Only a LIKELY_NEW or POSSIBLE_VARIANT finding may be submitted.
+
+        Everything else -- a duplicate, an already-fixed issue, or a search too
+        thin to support a claim -- is blocked from submission.
+        """
+        return self.classification not in _NON_SUBMITTABLE_NOVELTY
+
+    def blocking_reason(self) -> str:
+        if self.is_submittable():
+            return ""
+        return (
+            f"novelty classification is {self.classification}: "
+            f"{self.classification_reason or 'no reason recorded'}"
+        )

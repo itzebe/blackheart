@@ -773,6 +773,26 @@ def cmd_learn(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_novelty(args: argparse.Namespace) -> int:
+    """Adjudicate a pre-submission novelty review (mission Phase 2/3)."""
+    from .models import NoveltyReview
+    from .novelty import NoveltyGate
+
+    gate = NoveltyGate()
+    review = NoveltyReview.from_dict(json.loads(Path(args.file).read_text(encoding="utf-8")))
+    review = gate.record(review)
+    payload = review.to_dict()
+    allowed, reason = gate.allows_submission(review.finding_id)
+    payload["submission_allowed"] = allowed
+    payload["gate_reason"] = reason
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    if getattr(args, "store", None):
+        gate.save(args.store)
+    print(json.dumps(payload, indent=2, default=str))
+    return 0 if allowed else 1
+
+
 def cmd_queue(args: argparse.Namespace) -> int:
     """Inspect the resumable research queue."""
     from .research.queue import ResumableResearchQueue
@@ -1029,6 +1049,12 @@ def build_parser() -> argparse.ArgumentParser:
     qqs.add_parser("summary", help="queue state counts").set_defaults(func=cmd_queue)
     qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
     qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
+
+    nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
+    nv.add_argument("--file", required=True, help="novelty review JSON")
+    nv.add_argument("--out")
+    nv.add_argument("--store", help="append-only directory to persist the review")
+    nv.set_defaults(func=cmd_novelty)
 
     return p
 
