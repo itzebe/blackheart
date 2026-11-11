@@ -714,18 +714,77 @@ def cmd_research(args: argparse.Namespace) -> int:
 
 def cmd_hypothesis(args: argparse.Namespace) -> int:
     """Rank and select the next investigation, with an explanation."""
-    from .hypothesis import BASELINE_STRATEGY, HypothesisEngine, Strategy
+    from .hypothesis import BASELINE_STRATEGY, HypothesisEngine, Strategy, ThreatModelIncomplete
     from .research import ResearchMemory
+    from .threatmodel import ThreatModel
 
     profile = _load_profile(args.profile)
     mem = ResearchMemory(args.memory, args.engagement) if args.memory else None
     strategy = Strategy("surface-aware", use_surface=True) if args.surface else BASELINE_STRATEGY
-    engine = HypothesisEngine(profile, mem, strategy=strategy)
-    hyps = engine.generate(new_evidence=args.new_evidence)
+    threat_model = None
+    if getattr(args, "threat_model", None):
+        threat_model = ThreatModel.from_dict(json.loads(Path(args.threat_model).read_text(encoding="utf-8")))
+    engine = HypothesisEngine(profile, mem, strategy=strategy, threat_model=threat_model)
+    try:
+        hyps = engine.generate(new_evidence=args.new_evidence)
+    except ThreatModelIncomplete as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     if args.out:
         Path(args.out).write_text(json.dumps([h.to_dict() for h in hyps], indent=2), encoding="utf-8")
     print(engine.explain_selection(new_evidence=args.new_evidence))
     return 0
+
+
+def cmd_threatmodel(args: argparse.Namespace) -> int:
+    """Protocol intelligence: scaffold, check, catalogue, or steer by a threat model."""
+    from .threatmodel import (
+        ThreatModel,
+        impact_catalog,
+        model_from_profile,
+        steer_objectives,
+    )
+
+    if args.sub == "catalog":
+        payload = {"impacts": impact_catalog()}
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.sub == "scaffold":
+        profile = _load_profile(args.profile)
+        impacts = args.impact or []
+        tm = model_from_profile(profile, revision=args.revision, selected_impacts=impacts)
+        payload = {"model": tm.to_dict(), "missing": tm.missing(), "complete": tm.is_complete()}
+        if args.out:
+            Path(args.out).write_text(tm.to_json(), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        # A scaffold is intentionally incomplete; exit non-zero so CI notices.
+        return 0 if tm.is_complete() else 3
+
+    if args.sub == "check":
+        tm = ThreatModel.from_dict(json.loads(Path(args.model).read_text(encoding="utf-8")))
+        gaps = tm.missing()
+        print(json.dumps({"complete": not gaps, "missing": gaps}, indent=2))
+        return 0 if not gaps else 3
+
+    if args.sub == "steer":
+        profile = _load_profile(args.profile)
+        tm = ThreatModel.from_dict(json.loads(Path(args.model).read_text(encoding="utf-8")))
+        objectives = generate_objectives(profile)
+        steered = steer_objectives(objectives, tm)
+        payload = {
+            "selected_impacts": tm.selected_impacts,
+            "order": [o.category for o in steered],
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print("unknown threatmodel subcommand", file=sys.stderr)
+    return 2
 
 
 def cmd_learn(args: argparse.Namespace) -> int:
@@ -771,6 +830,26 @@ def cmd_learn(args: argparse.Namespace) -> int:
 
     print("unknown learn subcommand", file=sys.stderr)
     return 2
+
+
+def cmd_novelty(args: argparse.Namespace) -> int:
+    """Adjudicate a pre-submission novelty review (mission Phase 2/3)."""
+    from .models import NoveltyReview
+    from .novelty import NoveltyGate
+
+    gate = NoveltyGate()
+    review = NoveltyReview.from_dict(json.loads(Path(args.file).read_text(encoding="utf-8")))
+    review = gate.record(review)
+    payload = review.to_dict()
+    allowed, reason = gate.allows_submission(review.finding_id)
+    payload["submission_allowed"] = allowed
+    payload["gate_reason"] = reason
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    if getattr(args, "store", None):
+        gate.save(args.store)
+    print(json.dumps(payload, indent=2, default=str))
+    return 0 if allowed else 1
 
 
 def cmd_queue(args: argparse.Namespace) -> int:
@@ -1031,10 +1110,32 @@ def build_parser() -> argparse.ArgumentParser:
     hy.add_argument("--memory", help="research-memory dir to consult")
     hy.add_argument("--engagement", default="research")
     hy.add_argument("--surface", action="store_true", help="use the surface-aware strategy")
+    hy.add_argument("--threat-model", help="threat-model JSON; gates and steers hunting (P1)")
     hy.add_argument("--new-evidence", action="store_true",
                     help="allow revisiting a disproven hypothesis")
     hy.add_argument("--out")
     hy.set_defaults(func=cmd_hypothesis)
+
+    tm = sub.add_parser("threatmodel", help="protocol intelligence: threat model + impact selection (P1)")
+    tms = tm.add_subparsers(dest="sub", required=True)
+    tmc = tms.add_parser("catalog", help="list the canonical impact catalogue")
+    tmc.add_argument("--out")
+    tmc.set_defaults(func=cmd_threatmodel)
+    tmsc = tms.add_parser("scaffold", help="bootstrap a threat model from a target profile")
+    tmsc.add_argument("--profile", required=True)
+    tmsc.add_argument("--revision", default="")
+    tmsc.add_argument("--impact", action="append",
+                      help="select an impact id (repeatable); see `threatmodel catalog`")
+    tmsc.add_argument("--out")
+    tmsc.set_defaults(func=cmd_threatmodel)
+    tmck = tms.add_parser("check", help="report a threat model's missing required elements")
+    tmck.add_argument("--model", required=True)
+    tmck.set_defaults(func=cmd_threatmodel)
+    tmst = tms.add_parser("steer", help="show the objective order selected impacts produce")
+    tmst.add_argument("--profile", required=True)
+    tmst.add_argument("--model", required=True)
+    tmst.add_argument("--out")
+    tmst.set_defaults(func=cmd_threatmodel)
 
     ln = sub.add_parser("learn", help="self-improvement: benchmark and adopt a strategy")
     lns = ln.add_subparsers(dest="sub", required=True)
@@ -1053,6 +1154,12 @@ def build_parser() -> argparse.ArgumentParser:
     qqs.add_parser("summary", help="queue state counts").set_defaults(func=cmd_queue)
     qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
     qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
+
+    nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
+    nv.add_argument("--file", required=True, help="novelty review JSON")
+    nv.add_argument("--out")
+    nv.add_argument("--store", help="append-only directory to persist the review")
+    nv.set_defaults(func=cmd_novelty)
 
     dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
     dv.add_argument("challenge", help="test contract name, or 'build'")

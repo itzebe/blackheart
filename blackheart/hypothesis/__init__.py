@@ -30,7 +30,13 @@ from ..exploit.toolselect import select_tools
 from ..models import Objective
 from ..objectives import TargetProfile, generate_objectives
 from ..research import ResearchMemory
+from ..threatmodel import ThreatModel, steer_objectives
 from .surface import applicability, detect_surface
+
+
+class ThreatModelIncomplete(RuntimeError):
+    """Raised when hunting is attempted before the threat model is complete (P1)."""
+
 
 # --------------------------------------------------------------------------- #
 # Strategy
@@ -227,12 +233,16 @@ class HypothesisEngine:
         *,
         tools_available: Optional[set[str]] = None,
         strategy: Optional[Strategy] = None,
+        threat_model: "Optional[ThreatModel]" = None,
     ) -> None:
         self.profile = profile
         self.memory = memory
         self.tools_available = tools_available
         self.strategy = strategy or BASELINE_STRATEGY
         self.surface = detect_surface(profile)
+        # Protocol intelligence (P1): when a threat model is supplied, hunting is
+        # gated on it and objectives are steered toward the selected impacts.
+        self.threat_model = threat_model
 
     # ------------------------------------------------------------------ #
     def generate(self, *, new_evidence: bool = False) -> list[Hypothesis]:
@@ -240,8 +250,21 @@ class HypothesisEngine:
 
         A (target, class) pair already disproven is skipped unless
         ``new_evidence`` is True -- the one reason to revisit a falsified idea.
+
+        When a threat model is attached, hunting is *gated* on it (P1): an
+        incomplete model raises rather than silently proceeding with generic
+        pattern-matching, and the objectives are re-ranked so the selected impacts
+        are investigated first.
         """
         objectives = generate_objectives(self.profile)
+        if self.threat_model is not None:
+            gaps = self.threat_model.missing()
+            if gaps:
+                raise ThreatModelIncomplete(
+                    "threat model is incomplete; resolve before hunting: "
+                    + "; ".join(gaps)
+                )
+            objectives = steer_objectives(objectives, self.threat_model)
         disproven = self.memory.disproven_signatures() if self.memory else set()
         hyps: list[Hypothesis] = []
 

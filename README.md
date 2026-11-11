@@ -35,13 +35,14 @@ verified-authorization check.
 | Live-protocol toolchain (web/API/recon/secrets/infra) | `blackheart/tools/__init__.py` (`LIVE_TOOLCHAIN`), `install.sh` | `blackheart tools verify` |
 | GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection) | `blackheart/gha.py` | `tests/test_gha.py` |
 | GitHub Actions analyzer benchmark (precision/recall/safe-accuracy gates) | `blackheart/gha_bench.py` | `tests/test_gha_bench.py` |
+| Protocol intelligence + threat modeling (trust boundaries, assumptions, per-asset invariants; impact selection) | `blackheart/threatmodel/` | `tests/test_threatmodel.py` |
 | Persistent research memory (confirmed/unconfirmed/disproven/incomplete; confirmed-only attack knowledge) | `blackheart/research/` | `tests/test_research_engine.py` |
 | Autonomous hypothesis engine (score/rank/select/explain; skip-disproven) | `blackheart/hypothesis/` | `tests/test_research_engine.py` |
 | Target-surface applicability model (negation/CamelCase-aware) | `blackheart/hypothesis/surface.py` | `tests/test_research_engine.py` |
 | Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
 | Self-improvement engine + ranking benchmark (historical + negative corpora) | `blackheart/learning/` | `tests/test_research_engine.py` |
 | Resumable research queue (re-checks the authorization gate on every dequeue) | `blackheart/research/queue.py` | `tests/test_research_engine.py` |
-| 14 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+| 15 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
 
 A **reference engagement** exercises the whole pipeline end to end
 (`blackheart engagement`) and produces a CONFIRMED finding against a local,
@@ -156,7 +157,9 @@ and *improves its own search strategy* — measured, not asserted:
 
 ```bash
 blackheart research summary                    # confirmed/unconfirmed/disproven/incomplete buckets
-blackheart hypothesis --profile p.json --surface   # ranked next investigation, with a reason
+blackheart threatmodel scaffold --profile p.json --impact theft-or-freeze --out model.json
+blackheart threatmodel check --model model.json    # gate: exits non-zero until complete
+blackheart hypothesis --profile p.json --threat-model model.json  # gated + impact-steered
 blackheart learn bench                         # baseline vs surface-aware ranking
 blackheart learn demo --out research/private/learning  # full learning loop + emitted regression test
 blackheart queue plan                          # resumable queue: what runs next, and why
