@@ -29,6 +29,8 @@ counterexamples honestly.
 4. Run Foundry stateful invariants for real-EVM search:
    `forge test --match-contract InvariantsTest -vv`. Report runs and calls.
 5. Run Echidna/Medusa for deeper campaigns when the harness supports them.
+   `harnesses/adversarial/` ships ready property harnesses (`test/Echidna.sol`,
+   `test/Medusa.sol`) and a driver: `python -m blackheart.cli adversarial`.
 6. For every failure: save seed, save sequence, minimise, reproduce, and check
    attacker reachability. Then triage materiality (dust vs real extraction) and
    consent (a self-inflicted "loss" is not a bug).
