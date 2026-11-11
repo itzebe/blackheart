@@ -26,6 +26,22 @@ def test_doctor_flags_unreadable_registry(repo_root, tmp_path, capsys):
     assert rc == 1, "a corrupt registry must be reported as an issue"
 
 
+def test_doctor_never_claims_healthy_with_pending_setup(repo_root, tmp_path, capsys):
+    """An incomplete install must not print a bare 'healthy'.
+
+    The discovery layout is post-install setup, so a fresh clone is not a hard
+    failure -- but the doctor must not falsely report a ready installation either.
+    """
+    reg = tmp_path / "registry.json"
+    reg.write_text(json.dumps({"tools": [{"name": "forge", "status": "functional"}]}))
+    rc = main(["doctor", "--registry", str(reg)])
+    out = capsys.readouterr().out
+    if "[!!] openhands discovery layout" in out:
+        assert "\nhealthy\n" not in out
+        assert "setup incomplete" in out
+    assert rc == 0
+
+
 def test_demonstrate_produces_confirmed_finding(tmp_path, capsys):
     rc = main([
         "demonstrate", "--pair", "lending-oracle/lending-oracle-guarded",
