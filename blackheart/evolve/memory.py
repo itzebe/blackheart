@@ -333,9 +333,9 @@ class EvolvingMemory:
                 })
                 continue
             result.entries.append(e)
-        result.entries.sort(key=lambda e: (-KnowledgeKind.coerce(e.kind).rank, e.updated_at),
+        # Durable knowledge first, then most recent.
+        result.entries.sort(key=lambda e: (-KnowledgeKind.coerce(e.kind).rank, e.created_at),
                             reverse=False)
-        result.entries.sort(key=lambda e: (-KnowledgeKind.coerce(e.kind).rank, e.created_at))
         result.entries = result.entries[:limit]
         return result
 
