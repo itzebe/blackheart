@@ -359,6 +359,22 @@ def cmd_demonstrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_adversarial(args: argparse.Namespace) -> int:
+    """Run the multi-engine adversarial harness and print the verdicts."""
+    from .adversarial import run_adversarial_engagement
+
+    summary = run_adversarial_engagement(args.workdir, run_slow_engines=not args.fast)
+    for name, res in summary["engines"].items():
+        status = "missing" if not res["available"] else f"rc={res['returncode']}"
+        print(f"  {name:16} {status:8} {res['facts']}")
+    print("\nverdicts:")
+    for k, v in summary["verdicts"].items():
+        print(f"  [{'PASS' if v else 'FAIL'}] {k}")
+    print(f"\nverification={summary['verification'].get('classification')}")
+    print(f"summary={args.workdir}/adversarial-engagement-summary.json")
+    return 0
+
+
 def cmd_chain(args: argparse.Namespace) -> int:
     """List or execute the executable attack-chain database."""
     from .attackdb import all_chains, get_chain, run_chain, run_chain_control
@@ -1252,6 +1268,15 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--seed", type=int, default=0)
     dm.add_argument("--workdir", default="research/private/demonstration")
     dm.set_defaults(func=cmd_demonstrate)
+
+    ah = sub.add_parser(
+        "adversarial",
+        help="run the multi-engine adversarial harness (forge/invariants/echidna/medusa/halmos/mythril/slither)",
+    )
+    ah.add_argument("--workdir", default="research/private/adversarial-engagement")
+    ah.add_argument("--fast", action="store_true",
+                    help="run only forge PoC + invariants (skip symbolic/fuzzing engines)")
+    ah.set_defaults(func=cmd_adversarial)
 
     ch = sub.add_parser("chain", help="list or execute the executable attack-chain database")
     ch.add_argument("--list", action="store_true", help="list every executable chain")
