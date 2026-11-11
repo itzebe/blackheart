@@ -38,6 +38,7 @@ requires a paid key.
 | medusa | stateful contract fuzzer | prebuilt release |
 | halmos | symbolic EVM execution | pip |
 | aderyn | Rust Solidity analyzer | prebuilt release |
+| wake | Python Solidity framework (detectors + LSP) | pip (`eth-wake==4.22.2`) |
 | mythril | symbolic EVM (isolated venv — pins old `eth-*`) | pip in venv |
 | semgrep | multi-language SAST | pip |
 | nmap | network/service discovery | apt |
