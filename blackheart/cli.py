@@ -793,6 +793,30 @@ def cmd_queue(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_dvdf(args: argparse.Namespace) -> int:
+    """Run the local Damn Vulnerable DeFi training harness (never touches a network)."""
+    from .dvdf import DVDFHarness
+
+    ev = EvidenceStore(Path(args.workdir) / "evidence")
+    harness = DVDFHarness(evidence=ev)
+    if not harness.available():
+        print(f"DVDF harness not found at {harness.path}", file=sys.stderr)
+        return 2
+    if args.challenge == "build":
+        result = harness.build()
+    elif args.invariant:
+        result = harness.run_invariant(args.challenge)
+    else:
+        result = harness.run_challenge(args.challenge, verbosity=args.verbosity)
+    print(result.stdout[-4000:])
+    print(json.dumps(result.to_dict(), indent=2))
+    # An invariant challenge is expected to FAIL (it found the bug); everything
+    # else must pass.
+    if args.invariant:
+        return 0
+    return 0 if result.passed else 1
+
+
 # --------------------------------------------------------------------------- #
 # Parser
 # --------------------------------------------------------------------------- #
@@ -1029,6 +1053,14 @@ def build_parser() -> argparse.ArgumentParser:
     qqs.add_parser("summary", help="queue state counts").set_defaults(func=cmd_queue)
     qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
     qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
+
+    dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
+    dv.add_argument("challenge", help="test contract name, or 'build'")
+    dv.add_argument("--invariant", action="store_true",
+                    help="run as an invariant test (expected to FAIL = the finding)")
+    dv.add_argument("--verbosity", type=int, default=3)
+    dv.add_argument("--workdir", default="research/private/dvdf")
+    dv.set_defaults(func=cmd_dvdf)
 
     return p
 
