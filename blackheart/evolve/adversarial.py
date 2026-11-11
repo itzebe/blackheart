@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, Optional, Protocol
+from typing import Optional, Protocol
 
 from ..models import Classification, Finding, utcnow
 from ..verify import IndependentVerifier, VerificationContext
@@ -341,7 +341,10 @@ class AdversarialResearch:
 
     def _verdict(self, hypotheses, challenges, reproductions, verification_result):
         reasons: list[str] = []
-        # 1. Scope / authorization first: a hard stop.
+        reproduced = any(r.reproduced for r in reproductions)
+        benign = any(c.benign_explanations for c in challenges)
+
+        # 1. Scope / authorization first: a hard stop, no amount of evidence overrides.
         if verification_result.classification == Classification.OUT_OF_SCOPE:
             reasons.append("the independent verifier classified this OUT_OF_SCOPE "
                            "(scope or authorization gate failed)")
@@ -350,31 +353,28 @@ class AdversarialResearch:
             reasons.append("the independent verifier classified this as a known duplicate")
             return Verdict.DUPLICATE.value, reasons
 
-        reproduced = any(r.reproduced for r in reproductions)
-        challenged = [c for c in challenges if c.verdict == "CHALLENGED"]
-        benign = any(c.benign_explanations for c in challenges)
-
-        # 2. A benign explanation or a non-discriminating PoC downgrades to FP.
-        if verification_result.classification == Classification.FALSE_POSITIVE:
-            reasons.append("the independent verifier found a benign explanation or a "
-                           "non-discriminating reproduction")
+        # 2. A benign explanation from the challenger downgrades to a false positive.
+        if benign:
+            reasons.append("the adversarial challenger found a benign explanation for "
+                           "the observed behaviour")
             return Verdict.FALSE_POSITIVE.value, reasons
 
-        # 3. No local reproduction -> at best NEEDS_MORE_EVIDENCE (model agreement
-        #    alone never confirms).
+        # 3. No local reproduction -> at best NEEDS_MORE_EVIDENCE. Model agreement
+        #    alone never confirms (this is the mission's central rule).
         if not reproduced:
             reasons.append("the deterministic local harness did not reproduce the "
                            "claimed impact; model agreement alone cannot confirm")
             return Verdict.NEEDS_MORE_EVIDENCE.value, reasons
 
-        # 4. Reproduced: require the independent verifier to have CONFIRMED.
+        # 4. Reproduced: CONFIRMED only if the independent verifier agrees.
         if verification_result.classification == Classification.CONFIRMED:
             reasons.append("local reproduction succeeded AND the independent verifier "
                            "passed every gate")
-            if challenged and benign:
-                reasons.append("note: a challenge raised benign explanations but the "
-                               "verifier found the PoC discriminating")
             return Verdict.CONFIRMED.value, reasons
+        if verification_result.classification == Classification.FALSE_POSITIVE:
+            reasons.append("the independent verifier found a benign explanation or a "
+                           "non-discriminating reproduction")
+            return Verdict.FALSE_POSITIVE.value, reasons
 
         reasons.append(
             f"reproduced locally but the independent verifier returned "

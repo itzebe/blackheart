@@ -23,7 +23,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from ..models import sha256_of, utcnow
 
@@ -202,11 +202,12 @@ class EvolvingMemory:
                            summary: str, tool: str = "", command: str = "",
                            evidence_ids: Optional[list[str]] = None,
                            target_revision: str = "", vulnerability_class: str = "",
-                           invariant: str = "", confidence: str = "medium",
-                           detail: str = "") -> KnowledgeEntry:
+                           authorization_ref: str = "", invariant: str = "",
+                           confidence: str = "medium", detail: str = "") -> KnowledgeEntry:
         return self.record(KnowledgeEntry(
             entry_id=entry_id, kind=KnowledgeKind.EXPERIMENTAL_OBSERVATION.value,
             category=category, target=target, target_revision=target_revision,
+            authorization_ref=authorization_ref,
             vulnerability_class=vulnerability_class, summary=summary, detail=detail,
             invariant=invariant, confidence=confidence,
             provenance=KnowledgeProvenance(source="harness", tool=tool, command=command,
@@ -218,10 +219,12 @@ class EvolvingMemory:
                            summary: str, evidence_ids: Optional[list[str]] = None,
                            tool: str = "", command: str = "", invariant: str = "",
                            target_revision: str = "", vulnerability_class: str = "",
-                           confidence: str = "high", detail: str = "") -> KnowledgeEntry:
+                           authorization_ref: str = "", confidence: str = "high",
+                           detail: str = "") -> KnowledgeEntry:
         return self.record(KnowledgeEntry(
             entry_id=entry_id, kind=KnowledgeKind.PROVEN_FACT.value,
             category=category, target=target, target_revision=target_revision,
+            authorization_ref=authorization_ref,
             vulnerability_class=vulnerability_class, summary=summary, detail=detail,
             invariant=invariant, confidence=confidence,
             provenance=KnowledgeProvenance(source="harness", tool=tool, command=command,
@@ -233,10 +236,12 @@ class EvolvingMemory:
                         summary: str, verification_ref: str = "",
                         evidence_ids: Optional[list[str]] = None,
                         target_revision: str = "", vulnerability_class: str = "",
-                        confidence: str = "high", detail: str = "") -> KnowledgeEntry:
+                        authorization_ref: str = "", confidence: str = "high",
+                        detail: str = "") -> KnowledgeEntry:
         return self.record(KnowledgeEntry(
             entry_id=entry_id, kind=KnowledgeKind.INDEPENDENTLY_VERIFIED.value,
             category=category, target=target, target_revision=target_revision,
+            authorization_ref=authorization_ref,
             vulnerability_class=vulnerability_class, summary=summary, detail=detail,
             confidence=confidence,
             provenance=KnowledgeProvenance(source="verifier",

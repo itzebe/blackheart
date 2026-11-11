@@ -26,7 +26,6 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from ..models import utcnow
 from .accounting import AuditLog, Budget, BudgetTracker, UsageEvent, UsageLedger
 from .adapter import ProviderAdapter, build_adapter
 from .config import LLMConfig, load_config
@@ -165,11 +164,15 @@ class LLMClient:
         order: Optional[list[str]] = None,
     ) -> LLMResponse:
         """Run one completion with privacy, budget, retry, and fallback."""
-        # 1. Redact the outgoing payload and refuse to send a residual secret.
-        for msg in request.messages:
-            if msg.content:
-                msg.content = redact(msg.content, extra_secrets=self.config.extra_secrets,
-                                      environ=self.config.environ)
+        # 1. Redact the outgoing payload (on a copy) and refuse to send a residual
+        #    secret. The caller's request is never mutated.
+        from dataclasses import replace
+
+        request = replace(request, messages=[
+            replace(m, content=redact(m.content, extra_secrets=self.config.extra_secrets,
+                                      environ=self.config.environ))
+            for m in request.messages
+        ])
         joined = request.prompt_text()
         try:
             assert_no_secrets(joined, context="outgoing prompt", environ=self.config.environ)

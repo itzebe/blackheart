@@ -110,7 +110,9 @@ class LLMConfig:
             "1", "true", "yes", "on",
         ):
             return True
-        return self.mode == "local" or self.local_only
+        # Only an explicit local *mode* implies a server; local_only merely forbids
+        # egress and must not, on its own, assume a local server is running.
+        return self.mode == "local"
 
     # ------------------------------------------------------------------ #
     def redacted_summary(self) -> dict:
@@ -160,13 +162,12 @@ def validate_config(cfg: LLMConfig) -> list[str]:
     providers configured.
     """
     warnings: list[str] = []
-    if cfg.mode == "multi" and not any(cfg.is_configured(s) for s in PROVIDERS):
+    external = [s for s in PROVIDERS if s.env_key is not None]
+    if cfg.mode == "multi" and not any(cfg.is_configured(s) for s in external):
         warnings.append(
-            "mode=multi but no provider credentials are configured; the layer will "
-            "run in zero-provider mode (local fixtures only)."
+            "mode=multi but no external provider credentials are configured; the "
+            "layer will run in zero-provider mode (local fixtures only)."
         )
-    if cfg.mode == "local" and cfg.is_configured(PROVIDERS[0]) is False:
-        pass  # local mode intentionally ignores external keys
     if cfg.local_only:
         warnings.append("local_only=true: no request will be sent to any external provider.")
     for spec in PROVIDERS:

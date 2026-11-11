@@ -36,8 +36,8 @@ from pathlib import Path
 from typing import Optional
 
 from ..llm.routing import RouteWeights
-from .benchmark import ModelScore, RegressionVerdict
-from .memory import EvolvingMemory, KnowledgeKind
+from .benchmark import ModelScore
+from .memory import EvolvingMemory
 
 # Modules an improvement experiment may never modify or target. Learning must not
 # weaken a safety control (mission Part 7).

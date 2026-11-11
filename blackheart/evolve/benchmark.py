@@ -33,10 +33,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol
+from typing import Optional, Protocol
 
 from ..learning.benchmark import HISTORICAL, NEGATIVE, Scenario
-from ..objectives import TargetProfile
 
 
 # --------------------------------------------------------------------------- #

@@ -32,7 +32,7 @@ from typing import Callable, Optional
 from .accounting import BudgetTracker
 from .config import LLMConfig, load_config
 from .models import DataClassification, ModelInfo, Role
-from .providers import PROVIDERS, ProviderSpec, get_provider
+from .providers import PROVIDERS, ProviderSpec
 
 
 # --------------------------------------------------------------------------- #

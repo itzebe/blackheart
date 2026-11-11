@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable
 
-from .models import ChatMessage, LLMRequest, LLMResponse, Usage
+from .models import LLMRequest, LLMResponse, Usage
 
 Handler = Callable[[LLMRequest, str], str]
 

@@ -18,10 +18,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from ..llm import LLMClient, ModelRouter, load_config
-from ..llm.accounting import AuditLog, Budget, UsageLedger
+from ..llm.accounting import AuditLog, UsageLedger
 from .adversarial import AdversarialResearch, Reproducer, ResearchRun
 from .benchmark import ModelBenchmark, ModelScore, ModelRunner, compare
 from .memory import EvolvingMemory, KnowledgeKind

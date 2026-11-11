@@ -25,7 +25,6 @@ from .evolve import (
     RoutingBenchmark,
     SelfImprovementEngine,
     compare,
-    regression_check,
 )
 from .evolve.improve import (
     SPEED_VS_QUALITY_SCENARIO,
@@ -37,11 +36,9 @@ from .llm import (
     LLMClient,
     ModelRouter,
     PROVIDERS,
-    all_model_infos,
     load_config,
-    validate_config,
 )
-from .llm.accounting import AuditLog, Budget, UsageLedger
+from .llm.accounting import Budget, UsageLedger
 from .llm.models import DataClassification
 from .llm.routing import ROLE_REQUIREMENTS
 
