@@ -1518,6 +1518,11 @@ def build_parser() -> argparse.ArgumentParser:
     dv.add_argument("--workdir", default="research/private/dvdf")
     dv.set_defaults(func=cmd_dvdf)
 
+    # -- integrated web recon + deterministic verification -------------- #
+    from .cli_web import register_parsers as register_web_parsers
+
+    register_web_parsers(sub)
+
     return p
 
 

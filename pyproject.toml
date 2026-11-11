@@ -38,6 +38,7 @@ packages = [
   "blackheart.exploit",
   "blackheart.targets",
   "blackheart.providers",
+  "blackheart.webverify",
 ]
 
 [tool.pytest.ini_options]

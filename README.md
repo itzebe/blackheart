@@ -33,6 +33,9 @@ verified-authorization check.
 | Submission-ready report writer | `blackheart/report/` | `tests/test_evidence_report.py` |
 | Verified, portable toolchain registry | `blackheart/tools/`, `install.sh` | `blackheart tools verify` |
 | Live-protocol toolchain (web/API/recon/secrets/infra) | `blackheart/tools/__init__.py` (`LIVE_TOOLCHAIN`), `install.sh` | `blackheart tools verify` |
+| Deterministic web scope checker (anchored wildcards, CIDR, fail-closed, public-suffix guard) | `blackheart/webscope.py` | `tests/test_webscope.py`, `blackheart web scope` |
+| SSRF-safe, scope-gated, no-redirect HTTP fetch | `blackheart/safehttp.py` | `tests/test_safehttp.py` |
+| Deterministic web oracles (open-redirect, sensitive-file, auth-bypass, IDOR/BOLA, SQLi, OOB) + triage kill-signals | `blackheart/webverify/` | `tests/test_webverify.py`, `blackheart web verify` |
 | GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection) | `blackheart/gha.py` | `tests/test_gha.py` |
 | GitHub Actions analyzer benchmark (precision/recall/safe-accuracy gates) | `blackheart/gha_bench.py` | `tests/test_gha_bench.py` |
 | Protocol intelligence + threat modeling (trust boundaries, assumptions, per-asset invariants; impact selection) | `blackheart/threatmodel/` | `tests/test_threatmodel.py` |
@@ -190,6 +193,26 @@ weakness with a failing case, benchmarks it against a historical corpus **and** 
 negative (anti-overfitting) corpus, and adopts it only if neither regresses. It
 may never modify the authorization or verification modules. See
 [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md).
+
+## Web scope and deterministic verification
+
+For authorized web targets, BLACKHEART enforces scope per request and confirms a
+candidate with a **non-AI oracle**, so the agent that surfaces a bug never confirms
+it. Scope is decided by one canonical, fail-closed parser; an out-of-scope or
+malformed URL is refused before any socket is opened, and redirects are never
+followed (a target cannot 302 the tool into cloud metadata or a private address).
+
+```bash
+blackheart web scope https://api.target.com/v1 --allow '*.target.com' --explain
+blackheart web scope --input-file urls.txt --allow-file scope.txt --output in-scope.txt
+blackheart web classes                          # verifiable classes + their oracles
+blackheart web verify --finding finding.json --allow-file scope.txt --live
+blackheart web verify --finding finding.json --allow-file scope.txt   # offline replay of a recorded http_trace
+```
+
+A result is `validated_finding` only when a deterministic oracle fires AND no
+triage kill-signal applies; chain-required classes stay `needs_chain` until the
+chain to real impact is proven. See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 ## Tests
 
