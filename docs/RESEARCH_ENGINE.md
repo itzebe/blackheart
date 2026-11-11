@@ -277,12 +277,57 @@ requires:
 - **Recoverable.** State is an append-only log; a restart (or a new sandbox)
   loses nothing.
 
+## 7a. Pre-submission novelty gate (`blackheart/novelty.py`)
+
+A confirmed, in-scope, reproduced finding can still be a **duplicate**, and a
+"novel technique" for an already-known bug is not a new vulnerability. The gate
+adjudicates a `NoveltyReview` and fails **closed**: a finding cannot be promoted
+to submission-ready unless the review classifies it `LIKELY_NEW` or
+`POSSIBLE_VARIANT`. Every other classification blocks submission and states why.
+
+**How a review is scored.** The candidate is compared field by field against each
+recorded public disclosure — root cause, affected component, trust boundary,
+exploit path, impact, and vulnerability class — using token-set similarity,
+weighted toward *root cause* (0.35) and *affected component* (0.25). The score is
+normalised by the weight actually applicable, so a disclosure with few populated
+fields is not unfairly zeroed.
+
+**Classifications** (`NoveltyClass`):
+
+| Classification | Trigger | Submittable |
+|---|---|---|
+| `LIKELY_DUPLICATE` | best match ≥ 0.72, **or** same root cause + same component | no |
+| `ALREADY_FIXED` | best match ≥ 0.72 and the disclosure records a remediation | no |
+| `POSSIBLE_VARIANT` | best match ≥ 0.40 (but below duplicate) | yes |
+| `INSUFFICIENT_EVIDENCE` | no strong match **and** the search was under-powered | no |
+| `LIKELY_NEW` | no strong match after a documented, adequately powered search | yes |
+
+The decisive rule is the *same root cause in the same component* — a shared
+component plus a substantially-shared mechanism is the same defect, whatever the
+exploit path is called. This is the OSS-001 lesson: a Gemini CLI duplicate whose
+technique differed was still the same bug.
+
+**Novelty is not proven by absence of a result.** A search below
+`MIN_SOURCES_FOR_NOVELTY` sources or `MIN_QUERIES_FOR_NOVELTY` queries is
+`INSUFFICIENT_EVIDENCE`, never `LIKELY_NEW`. `LIKELY_NEW` means "no matching public
+disclosure identified", not a guarantee.
+
+**Relationship to the other gates.** The gate consumes a novelty review; it does
+not perform the search. Duplicate detection against *BLACKHEART's own* history
+(confirmed findings, disproven hypotheses, rejected leads) lives in the persistent
+research memory (§1) and the queue's duplicate suppression — those stop the engine
+re-investigating what it already knows, while the novelty gate stops it
+*submitting* what the world already knows. A confirmed finding must clear the
+integrity gate (§3b), the independent-challenge gate, and this novelty gate before
+it is submission-ready; **AI consensus or a clean static scan is never sufficient**
+on its own.
+
+`blackheart novelty --file review.json` prints the adjudicated review and exits
+non-zero when submission is blocked.
+
 ## 8. Honest limits
 
 - The benchmark corpora are small (four historical, four negative scenarios).
-  They demonstrate a real, generalisable improvement; they do not establish
-  general superiority, and the numbers above are exact and reproducible, not
-  projections.
 - The surface detector is keyword/surface-based. It is negation- and
   CamelCase-aware and validated against the negative corpus, but it is a model of
   the target, not a proof about it.
@@ -316,4 +361,5 @@ python3 -m blackheart.demo_p2p3             # P2->P3 cycle vs the DVDF fixture (
 blackheart learn bench                      # baseline vs surface-aware
 blackheart learn demo --out research/private/learning # full loop + regression test
 blackheart queue plan                       # what would run next, and why
+blackheart novelty --file novelty-review.json   # pre-submission gate (duplicate / already-fixed / under-powered search)
 ```
