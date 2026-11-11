@@ -793,6 +793,56 @@ def cmd_investigate(args: argparse.Namespace) -> int:
         ], indent=2))
         return 0
 
+    if args.sub == "verify":
+        from .integrity import resolve_key
+
+        key = resolve_key(key_path=getattr(args, "key_path", None))
+        checkpoint = None
+        cp_path = getattr(args, "checkpoint", None)
+        if cp_path:
+            from .integrity import Checkpoint
+
+            cp_file = Path(cp_path)
+            if cp_file.exists():
+                checkpoint = Checkpoint.read(cp_file)
+        result = store.verify_integrity(
+            key=key, require_signatures=bool(getattr(args, "require_signatures", False)),
+            checkpoint=checkpoint,
+        )
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    if args.sub == "checkpoint":
+        from .integrity import Checkpoint, resolve_key
+
+        key = resolve_key(key_path=getattr(args, "key_path", None))
+        seq, chain = store.head()
+        if seq < 0:
+            print("no investigation records to checkpoint", file=sys.stderr)
+            return 2
+        cp = Checkpoint(log_path=str(store.path), head_seq=seq, head_chain=chain)
+        if key is not None:
+            cp.sign(key)
+        out = Path(args.out) if args.out else store.root / f"{args.name}.checkpoint.json"
+        cp.write(out)
+        print(json.dumps({"checkpoint": str(out), "head_seq": seq,
+                          "signed": key is not None}, indent=2))
+        return 0
+
+    if args.sub == "keygen":
+        from .integrity import generate_key, key_to_file
+
+        out = Path(args.out) if args.out else store.root / "integrity-key.json"
+        if out.exists():
+            print(f"refusing to overwrite existing key: {out}", file=sys.stderr)
+            return 2
+        key = generate_key()
+        key_to_file(key, out)
+        print(json.dumps({"key_id": key.key_id, "path": str(out),
+                          "note": "the key is NOT stored in the log; keep it out of git"},
+                         indent=2))
+        return 0
+
     if args.sub == "show":
         state = store.get(args.investigation)
         if state is None:
@@ -947,6 +997,23 @@ def cmd_novelty(args: argparse.Namespace) -> int:
         gate.save(args.store)
     print(json.dumps(payload, indent=2, default=str))
     return 0 if allowed else 1
+
+
+def cmd_integrity(args: argparse.Namespace) -> int:
+    """Verify any append-only JSONL log produced by a stamping writer."""
+    from .integrity import Checkpoint, resolve_key, verify_chain
+
+    key = resolve_key(key_path=getattr(args, "key_path", None))
+    checkpoint = None
+    if getattr(args, "checkpoint", None) and Path(args.checkpoint).exists():
+        checkpoint = Checkpoint.read(args.checkpoint)
+    result = verify_chain(
+        args.file, key=key,
+        require_signatures=bool(getattr(args, "require_signatures", False)),
+        checkpoint=checkpoint,
+    )
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.ok else 1
 
 
 def cmd_queue(args: argparse.Namespace) -> int:
@@ -1239,6 +1306,19 @@ def build_parser() -> argparse.ArgumentParser:
     ivr.add_argument("--authz", help="dated authorization record JSON (required to reproduce)")
     ivr.add_argument("--scope-reference")
     ivr.set_defaults(func=cmd_investigate)
+    ivv = ivs.add_parser("verify", help="verify the investigation log's hash chain (exit 1 on tamper)")
+    ivv.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ivv.add_argument("--require-signatures", action="store_true",
+                     help="fail if the log is not signed with a key")
+    ivv.add_argument("--checkpoint", help="a checkpoint file to detect tail truncation")
+    ivv.set_defaults(func=cmd_investigate)
+    ivc = ivs.add_parser("checkpoint", help="write a signed head checkpoint for the log")
+    ivc.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ivc.add_argument("--out", help="where to write the checkpoint (default: <dir>/<name>.checkpoint.json)")
+    ivc.set_defaults(func=cmd_investigate)
+    ivk = ivs.add_parser("keygen", help="generate an HMAC signing key outside the log")
+    ivk.add_argument("--out", help="where to write the key (default: <dir>/integrity-key.json)")
+    ivk.set_defaults(func=cmd_investigate)
 
     tm = sub.add_parser("threatmodel", help="protocol intelligence: threat model + impact selection (P1)")
     tms = tm.add_subparsers(dest="sub", required=True)
@@ -1284,6 +1364,14 @@ def build_parser() -> argparse.ArgumentParser:
     nv.add_argument("--out")
     nv.add_argument("--store", help="append-only directory to persist the review")
     nv.set_defaults(func=cmd_novelty)
+
+    ig = sub.add_parser("integrity", help="verify the hash chain of an append-only JSONL log")
+    ig.add_argument("file", help="the JSONL log to verify")
+    ig.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ig.add_argument("--require-signatures", action="store_true",
+                    help="fail if records are not signed with a key")
+    ig.add_argument("--checkpoint", help="a checkpoint file to detect tail truncation")
+    ig.set_defaults(func=cmd_integrity)
 
     dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
     dv.add_argument("challenge", help="test contract name, or 'build'")
