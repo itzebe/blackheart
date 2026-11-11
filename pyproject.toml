@@ -37,7 +37,8 @@ packages = [
   "blackheart.learning",
   "blackheart.exploit",
   "blackheart.targets",
-  "blackheart.providers",
+  "blackheart.llm",
+  "blackheart.evolve",
 ]
 
 [tool.pytest.ini_options]
