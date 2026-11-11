@@ -60,6 +60,27 @@ def test_models_benchmark(capsys, tmp_path):
     assert (tmp_path / "bench.json").exists()
 
 
+def test_models_gate_a_partial_without_credentials(capsys, tmp_path):
+    rc = main(["models", "gate-a", "--dir", str(tmp_path / "gate-a")])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "GATE A - PARTIAL" in out
+    assert "live probes need both credentials" in out
+    assert "secret egress" in out
+
+
+def test_models_gate_a_json_writes_report(capsys, tmp_path):
+    out_file = tmp_path / "report.json"
+    rc = main(["models", "gate-a", "--dir", str(tmp_path / "gate-a"),
+               "--json", "--out", str(out_file)])
+    data = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert data["gate"] == "A"
+    assert data["status"] == "GATE A - PARTIAL"
+    assert data["credentials"] == {"gemini": False, "groq": False}
+    assert out_file.exists()
+
+
 def test_research_evaluate(capsys, tmp_path):
     rc = main(["research", "evaluate", "--dir", str(tmp_path / "ev"),
                "--runs", "120", "--steps", "6"])

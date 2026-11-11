@@ -156,6 +156,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
 - [docs/MULTI_MODEL.md](docs/MULTI_MODEL.md) — the multi-model intelligence layer (providers, routing, adversarial research)
+- [docs/GATE_A.md](docs/GATE_A.md) — Gate A: verifying two real providers, failure handling, and no secret egress
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/INTEGRITY.md](docs/INTEGRITY.md) — log integrity: threat model, hash chain, HMAC, checkpoints

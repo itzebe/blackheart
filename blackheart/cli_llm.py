@@ -6,7 +6,7 @@ it actually computed -- no secrets, no fabricated providers -- and clearly label
 simulated results as simulated.
 
 Commands:
-    models list / health / benchmark / route / usage
+    models list / health / benchmark / route / usage / gate-a
     research evaluate / learn / memory / improve
 """
 
@@ -168,6 +168,42 @@ def cmd_models_route(args: argparse.Namespace) -> int:
         print(f"  {role:32} {d.provider}/{d.model}{tag}")
     print(f"\nclassification={classification.value}; "
           "a role with no real provider falls back to the deterministic simulation.")
+    return 0
+
+
+def cmd_models_gate_a(args: argparse.Namespace) -> int:
+    from .llm.gate_a import run_gate_a
+
+    report = run_gate_a(workdir=str(Path(args.dir)))
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(report.to_dict(), indent=2))
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0
+
+    print(f"Gate A status: {report.status()}")
+    creds = ", ".join(f"{k}={'present' if v else 'absent'}"
+                      for k, v in report.credentials.items())
+    print(f"credentials: {creds}")
+    print(f"generated_at: {report.generated_at}")
+    for label, checks in (("live (REAL)", report.live),
+                          ("failure battery", report.failures),
+                          ("fallback battery", report.fallbacks),
+                          ("retry", report.retry),
+                          ("secret egress", report.secrets)):
+        if not checks:
+            print(f"\n{label}: (not run -- live probes need both credentials)")
+            continue
+        print(f"\n{label}:")
+        for c in checks:
+            print(f"  [{'PASS' if c.ok else 'FAIL'}] {c.name} [{c.evidence}] {c.detail}")
+    d = report.disagreement
+    print(f"\ndisagreement: {d['evidence']} tasks={d['tasks']} "
+          f"disagreements={d['disagreements']}")
+    print(f"  {d['note']}")
+    if args.out:
+        print(f"\nreport written to {args.out}")
     return 0
 
 
@@ -393,6 +429,12 @@ def register_parsers(sub) -> None:
     mu.add_argument("--ledger", default=str(Path(DEFAULT_EVOLVE_DIR) / "usage.jsonl"))
     mu.add_argument("--json", action="store_true")
     mu.set_defaults(func=cmd_models_usage)
+
+    ga = msub.add_parser("gate-a", help="Gate A: verify two real providers + safety")
+    ga.add_argument("--dir", default="research/private/gate-a")
+    ga.add_argument("--out")
+    ga.add_argument("--json", action="store_true")
+    ga.set_defaults(func=cmd_models_gate_a)
 
     # -- research additions (extend the existing `research` group in cli.py) -- #
     return None

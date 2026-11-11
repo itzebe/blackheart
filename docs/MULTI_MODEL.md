@@ -241,3 +241,18 @@ independent hypotheses, adversarial challenge, local reproduction, independent
 verification, memory persistence, memory retrieval, benchmark-influenced routing,
 negative-example rejection, provider-failure fallback, and zero-provider
 operation. Every line states whether it exercised a real or simulated provider.
+
+### Gate A — real-provider verification
+
+The 13-item demonstration runs without any credentials (everything simulated).
+**Gate A** is the separate, stricter proof that the layer works against two
+*genuine* external providers:
+
+```bash
+python3 -m blackheart.cli models gate-a
+```
+
+It runs live Gemini and Groq probes when both `GEMINI_API_KEY` and `GROQ_API_KEY`
+are present, and otherwise exercises (and labels) every failure, fallback,
+disagreement and secret-egress check without fabricating a real result. See
+[docs/GATE_A.md](GATE_A.md) for the exact checks and the current status.

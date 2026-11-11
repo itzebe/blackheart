@@ -111,16 +111,31 @@ class ProviderAdapter:
 
     def _parse(self, resp: HttpResponse, request: LLMRequest, latency: float) -> LLMResponse:
         data = resp.json()
+        # A 2xx body that is not a JSON object cannot be an OpenAI-shaped reply.
+        # ``resp.json()`` yields a list/int/str for such bodies and ``{}`` for a
+        # malformed one; both are provider anomalies, not a usable completion, so
+        # classify them rather than letting an AttributeError escape.
+        if not isinstance(data, dict):
+            raise LLMError("bad-request",
+                           "provider returned a non-object JSON body "
+                           f"({type(data).__name__})",
+                           provider=self.spec.name, model=request.model, status=resp.status)
         if not data:
             raise LLMError("bad-request", "provider returned an empty/non-JSON body",
                            provider=self.spec.name, model=request.model, status=resp.status)
         choices = data.get("choices") or []
-        if not choices:
-            raise LLMError("bad-request", "provider returned no choices",
+        if not choices or not isinstance(choices[0], dict):
+            raise LLMError("bad-request", "provider returned no usable choices",
                            provider=self.spec.name, model=request.model, status=resp.status)
         message = choices[0].get("message", {}) or {}
         content = message.get("content") or ""
         tool_calls = message.get("tool_calls") or []
+        # An empty completion with no tool call is not a usable answer: surface it
+        # as a classified error so the caller can fall back or retry rather than
+        # treating an empty string as a model conclusion.
+        if not content and not tool_calls:
+            raise LLMError("bad-request", "provider returned an empty completion",
+                           provider=self.spec.name, model=request.model, status=resp.status)
         usage_raw = data.get("usage", {}) or {}
         usage = Usage(
             prompt_tokens=int(usage_raw.get("prompt_tokens", 0) or 0),

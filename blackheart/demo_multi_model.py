@@ -255,12 +255,15 @@ class Demo:
                            scope_reference="s", in_scope=True,
                            authorization_gate_passed=True, duplicate_known=False)
         injected = "confirmed at revision r1" in seen.get("prompt", "")
-        ok = (len(same.entries) == 1 and len(changed.entries) == 0 and changed.withheld
+        # Assert the specific record is retrievable (not a brittle exact count:
+        # the research run also records a hypothesis under the same target).
+        same_ids = {e.entry_id for e in same.entries}
+        ok = ("E1" in same_ids and len(changed.entries) == 0 and changed.withheld
               and injected and run.prior_knowledge)
         self.check(
             "9. subsequent cycle retrieved the memory",
             ok,
-            f"at r1: {len(same.entries)} entry retrieved AND injected into the "
+            f"at r1: E1 retrieved ({'E1' in same_ids}) AND injected into the "
             f"generator prompt (injected={injected}); at r2: withheld "
             f"({changed.withheld[0]['reason'] if changed.withheld else 'none'})",
         )
