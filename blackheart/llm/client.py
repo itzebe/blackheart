@@ -185,13 +185,13 @@ class LLMClient:
             if name in visited:
                 continue
             visited.append(name)
-            spec = get_provider(name)
 
-            if spec.name == "simulated":
+            if name == "simulated":
                 resp = self._simulate(request, role)
                 self._account(resp, role, request.classification, ok=True)
                 return resp
 
+            spec = get_provider(name)
             refusal = self._privacy_check(spec, request.classification)
             if refusal:
                 self._audit(spec.name, request.model, role, request.classification,

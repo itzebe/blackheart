@@ -1030,6 +1030,15 @@ def build_parser() -> argparse.ArgumentParser:
     qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
     qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
 
+    # -- multi-model intelligence (mission Parts 2-10) ------------------- #
+    # `models ...` is a new top-level group; the evolving-research subcommands
+    # (evaluate/learn/memory/improve) extend the existing `research` group so the
+    # CLI stays consistent with its current shape.
+    from .cli_llm import register_parsers, register_research_subcommands
+
+    register_research_subcommands(rss)
+    register_parsers(sub)
+
     return p
 
 
