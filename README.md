@@ -36,6 +36,7 @@ verified-authorization check.
 | GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection) | `blackheart/gha.py` | `tests/test_gha.py` |
 | GitHub Actions analyzer benchmark (precision/recall/safe-accuracy gates) | `blackheart/gha_bench.py` | `tests/test_gha_bench.py` |
 | Protocol intelligence + threat modeling (trust boundaries, assumptions, per-asset invariants; impact selection) | `blackheart/threatmodel/` | `tests/test_threatmodel.py` |
+| Pre-submission novelty gate (mandatory documented search; fails closed on duplicate / already-fixed / under-powered search) | `blackheart/novelty.py` | `tests/test_novelty.py` |
 | Persistent research memory (confirmed/unconfirmed/disproven/incomplete; confirmed-only attack knowledge) | `blackheart/research/` | `tests/test_research_engine.py` |
 | Autonomous hypothesis engine (score/rank/select/explain; skip-disproven) | `blackheart/hypothesis/` | `tests/test_research_engine.py` |
 | Hypothesis generation engine (P2: falsifiable hypotheses from a threat model; explainable ranking; duplicates/rejections; alternatives) | `blackheart/hypothesis/generation.py` | `tests/test_hypothesis_generation.py` |
@@ -173,6 +174,7 @@ blackheart investigate --dir research/private/investigations keygen   # HMAC key
 blackheart investigate --dir research/private/investigations checkpoint --key-path <key>  # detect tail truncation
 blackheart integrity <log.jsonl> --require-signatures   # verify any append-only log
 python3 -m blackheart.demo_p2p3          # full P2->P3 cycle against the DVDF fixture
+blackheart novelty --file novelty-review.json  # pre-submission gate: blocks on duplicate / already-fixed / under-powered search
 blackheart learn bench                         # baseline vs surface-aware ranking
 blackheart learn demo --out research/private/learning  # full learning loop + emitted regression test
 blackheart queue plan                          # resumable queue: what runs next, and why

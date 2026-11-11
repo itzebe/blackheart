@@ -316,4 +316,5 @@ python3 -m blackheart.demo_p2p3             # P2->P3 cycle vs the DVDF fixture (
 blackheart learn bench                      # baseline vs surface-aware
 blackheart learn demo --out research/private/learning # full loop + regression test
 blackheart queue plan                       # what would run next, and why
+blackheart novelty --file novelty-review.json   # pre-submission gate (duplicate / already-fixed / under-powered search)
 ```
