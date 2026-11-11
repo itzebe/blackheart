@@ -158,6 +158,53 @@ class _AlwaysReproducer:
                                   command="pytest", evidence_ids=["ev-1"] if self._r else [])
 
 
+class _RecordingSim:
+    """A simulated provider that records the prompt it was given for a role."""
+
+    def __init__(self):
+        self.prompts: dict[str, str] = {}
+
+    def __call__(self, request, role):
+        self.prompts.setdefault(role, request.messages[-1].content)
+        if role == "hypothesis-generator":
+            return json.dumps({"hypotheses": [{
+                "id": "H1", "class": "accounting-manipulation", "component": "vault",
+                "statement": "s", "invariant": "i", "falsification_criteria": "f",
+                "impact": "x"}]})
+        if role == "false-positive-challenger":
+            return json.dumps({"verdict": "UPHELD", "reasons": ["r"],
+                               "missing_prerequisites": [], "benign_explanations": []})
+        return "notes"
+
+
+def test_prior_memory_is_injected_into_hypothesis_generation():
+    """Part 5: relevant prior findings must reach the generator, with provenance."""
+    sim = SimulatedProvider()
+    recorder = _RecordingSim()
+    sim.register("hypothesis-generator", lambda r, role: recorder(r, role))
+    sim.register("false-positive-challenger", lambda r, role: recorder(r, role))
+    sim.register("source-code-investigator", lambda r, role: "notes")
+    client = LLMClient(load_config(environ={}), simulated_provider=sim)
+
+    prior = [
+        {"entry_id": "E1", "kind": "PROVEN_FACT", "summary": "oracle-free vault",
+         "durable": True},
+        {"entry_id": "E2", "kind": "MODEL_HYPOTHESIS", "summary": "a stale lead",
+         "durable": False},
+    ]
+    research = AdversarialResearch(client, ModelRouter(load_config(environ={})))
+    run = research.run(target="T", target_context="ctx",
+                       scope_reference="s", in_scope=True,
+                       authorization_gate_passed=True, duplicate_known=False,
+                       prior_knowledge=prior)
+
+    # The generator actually saw the prior knowledge, with provenance preserved.
+    gen_prompt = recorder.prompts["hypothesis-generator"]
+    assert "oracle-free vault" in gen_prompt
+    assert "FACT" in gen_prompt and "LEAD (UNVERIFIED)" in gen_prompt
+    assert run.prior_knowledge == prior
+
+
 def test_adversarial_confirms_only_with_reproduction_and_verification():
     client = _scenario_client(verdict="UPHELD", benign=False)
     research = AdversarialResearch(client, ModelRouter(load_config(environ={})))

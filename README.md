@@ -250,7 +250,7 @@ output says so on every line and never claims a real external model was tested.
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 437 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine, multi-model layer, evolve engine, privacy, cli, acceptance
+python3 -m pytest tests/            # 438 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine, multi-model layer, evolve engine, privacy, cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```

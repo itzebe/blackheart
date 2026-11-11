@@ -124,6 +124,7 @@ class ResearchRun:
     reasons: list[str] = field(default_factory=list)
     simulated: bool = False
     independent_models: bool = False
+    prior_knowledge: list[dict] = field(default_factory=list)
     started_at: str = field(default_factory=utcnow)
     finished_at: str = ""
 
@@ -139,6 +140,7 @@ class ResearchRun:
             "verification": self.verification, "verdict": self.verdict,
             "reasons": self.reasons, "simulated": self.simulated,
             "independent_models": self.independent_models,
+            "prior_knowledge": self.prior_knowledge,
             "started_at": self.started_at, "finished_at": self.finished_at,
         }
 
@@ -174,14 +176,23 @@ class AdversarialResearch:
         reproducer: Optional[Reproducer] = None,
         classification: DataClassification = DataClassification.INTERNAL,
         max_hypotheses: int = 3,
+        prior_knowledge: Optional[list[dict]] = None,
     ) -> ResearchRun:
         run = ResearchRun(target=target, target_revision=target_revision,
                           authorization_ref=authorization_ref)
 
+        # Prior memory, honouring revision/authorization guards. Durable facts
+        # are labelled authoritative; model leads are labelled unverified, so a
+        # stale or unproven claim can never silently drive a new hypothesis.
+        run.prior_knowledge = self._recall(
+            target, target_revision, authorization_ref, prior_knowledge)
+        knowledge_block = _knowledge_block(run.prior_knowledge)
+
         # Stage A -- discovery (generator).
         gen = self._assign("hypothesis-generator", classification, target_context)
         run.generator = gen
-        hypotheses = self._stage_discovery(gen, target_context, max_hypotheses)
+        hypotheses = self._stage_discovery(gen, target_context, max_hypotheses,
+                                           knowledge_block)
         run.hypotheses = hypotheses
 
         # Stage B -- independent analysis (a different model, no leading answer).
@@ -238,6 +249,31 @@ class AdversarialResearch:
     # ------------------------------------------------------------------ #
     # Stage helpers
     # ------------------------------------------------------------------ #
+    def _recall(self, target: str, target_revision: str,
+                authorization_ref: str, prior_knowledge: Optional[list[dict]]) -> list[dict]:
+        """Prior memory for this target, honouring the same guards as the store.
+
+        If the caller supplied knowledge explicitly, it is trusted verbatim (the
+        caller owns the guard decision). Otherwise the attached memory store is
+        queried, and entries whose recorded revision/authorization differ from
+        the present context are withheld -- an old memory must not override
+        current source code or a revoked authorization.
+        """
+        if prior_knowledge is not None:
+            return prior_knowledge
+        if self.memory is None:
+            return []
+        result = self.memory.retrieve(
+            target=target,
+            current_revision=target_revision or None,
+            authorization_ref=authorization_ref or None,
+        )
+        return [
+            {"entry_id": e.entry_id, "kind": e.kind, "summary": e.summary,
+             "durable": bool(e.is_durable())}
+            for e in result.entries
+        ]
+
     def _assign(self, role: str, classification: DataClassification, context: str,
                 avoid: Optional[dict] = None) -> dict:
         decision = self.router.route(role, classification=classification,
@@ -259,14 +295,16 @@ class AdversarialResearch:
         return chosen
 
     def _stage_discovery(self, assignment: dict, context: str,
-                         max_hypotheses: int) -> list[CandidateHypothesis]:
+                         max_hypotheses: int, knowledge_block: str = "") -> list[CandidateHypothesis]:
         prompt = (
             "You are a security researcher. From the target description, propose up to "
             f"{max_hypotheses} SPECIFIC, FALSIFIABLE vulnerability hypotheses. Each must "
             "name a component, a vulnerability class, the invariant it would break, and "
             "explicit falsification criteria. Reply as JSON: "
             '{"hypotheses":[{"id","class","component","statement","invariant",'
-            '"falsification_criteria","impact"}]}.\n\nTARGET:\n' + context
+            '"falsification_criteria","impact"}]}.\n\n'
+            + (knowledge_block + "\n\n" if knowledge_block else "")
+            + "TARGET:\n" + context
         )
         resp = self.client.complete(
             LLMRequest(messages=[ChatMessage.user(prompt)], json_mode=True,
@@ -464,3 +502,23 @@ def _parse_challenge(resp, assignment: dict) -> Challenge:
 
 def _distinct(a: dict, b: dict) -> bool:
     return (a.get("provider"), a.get("model")) != (b.get("provider"), b.get("model"))
+
+
+def _knowledge_block(prior: list[dict]) -> str:
+    """Render prior memory for the generator, keeping provenance explicit.
+
+    Durable knowledge is stated as fact; model leads are stated as unverified
+    leads. The generator is told not to treat a lead as established.
+    """
+    if not prior:
+        return ""
+    durable = [p for p in prior if p.get("durable")]
+    leads = [p for p in prior if not p.get("durable")]
+    lines = ["PRIOR RESEARCH MEMORY (respect provenance; do not treat leads as fact):"]
+    for p in durable:
+        lines.append(f"  - FACT [{p.get('kind')}]: {p.get('summary')}")
+    for p in leads:
+        lines.append(f"  - LEAD (UNVERIFIED) [{p.get('kind')}]: {p.get('summary')}")
+    if not durable:
+        lines.append("  (no independently verified knowledge exists for this target)")
+    return "\n".join(lines)

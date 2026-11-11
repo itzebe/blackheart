@@ -113,6 +113,11 @@ class ResearchPipeline:
             current_revision=target_revision or None,
             authorization_ref=authorization_ref or None,
         )
+        prior_knowledge = [
+            {"entry_id": e.entry_id, "kind": e.kind, "summary": e.summary,
+             "durable": bool(e.is_durable())}
+            for e in retrieval.entries
+        ]
         report = CycleReport(
             target=target,
             memory_used=[{"entry_id": e.entry_id, "kind": e.kind, "summary": e.summary}
@@ -138,6 +143,7 @@ class ResearchPipeline:
             duplicate_known=duplicate_known, authorization_gate_passed=authorization_gate_passed,
             reproducer=reproducer, classification=classification,
             max_hypotheses=max_hypotheses,
+            prior_knowledge=prior_knowledge,
         )
         report.run = run.to_dict()
         report.verdict = run.verdict

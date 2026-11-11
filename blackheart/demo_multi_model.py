@@ -232,11 +232,36 @@ class Demo:
         same = mem.retrieve(target="T", current_revision="r1")
         # Different revision -> withheld (source may have changed).
         changed = mem.retrieve(target="T", current_revision="r2")
-        ok = len(same.entries) == 1 and len(changed.entries) == 0 and changed.withheld
+        # And the retrieved memory must actually reach the next cycle's generator.
+        seen: dict[str, str] = {}
+
+        def recording_hypothesis(request, role):
+            seen["prompt"] = request.messages[-1].content
+            return json.dumps({"hypotheses": [{
+                "id": "H1", "class": "accounting-manipulation", "component": "vault",
+                "statement": "s", "invariant": "i", "falsification_criteria": "f",
+                "impact": "x"}]})
+
+        sim = SimulatedProvider()
+        sim.register("hypothesis-generator", recording_hypothesis)
+        sim.register("false-positive-challenger", lambda r, role: json.dumps(
+            {"verdict": "UPHELD", "reasons": ["r"], "missing_prerequisites": [],
+             "benign_explanations": []}))
+        sim.register("source-code-investigator", lambda r, role: "notes")
+        cfg = load_config(environ={})
+        client = LLMClient(cfg, simulated_provider=sim)
+        research = AdversarialResearch(client, ModelRouter(cfg), memory=mem)
+        run = research.run(target="T", target_context="ctx", target_revision="r1",
+                           scope_reference="s", in_scope=True,
+                           authorization_gate_passed=True, duplicate_known=False)
+        injected = "confirmed at revision r1" in seen.get("prompt", "")
+        ok = (len(same.entries) == 1 and len(changed.entries) == 0 and changed.withheld
+              and injected and run.prior_knowledge)
         self.check(
             "9. subsequent cycle retrieved the memory",
             ok,
-            f"at r1: {len(same.entries)} entry retrieved; at r2: withheld "
+            f"at r1: {len(same.entries)} entry retrieved AND injected into the "
+            f"generator prompt (injected={injected}); at r2: withheld "
             f"({changed.withheld[0]['reason'] if changed.withheld else 'none'})",
         )
 

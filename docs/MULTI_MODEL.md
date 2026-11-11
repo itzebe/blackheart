@@ -170,6 +170,12 @@ reference** no longer matches the current source or scope is **withheld** rather
 than silently reused. Each entry is hash-chained so tampering is detectable
 (`blackheart research memory integrity`).
 
+Retrieval is not decorative: the retained entries are rendered into the
+**hypothesis-generator's prompt** at Stage A, with provenance kept explicit —
+durable knowledge is labelled `FACT`, model claims are labelled
+`LEAD (UNVERIFIED)`. A stale or unproven claim therefore cannot silently drive a
+new hypothesis, and a withheld entry never reaches the generator at all.
+
 ---
 
 ## 7. Benchmark and self-improvement
