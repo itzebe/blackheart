@@ -53,3 +53,13 @@ def test_verify_all_includes_live_toolchain() -> None:
     spec_names = {s.name for s in ToolRegistry.specs()}
     live_names = {s.name for s in LIVE_TOOLCHAIN}
     assert live_names <= spec_names
+
+
+def test_default_toolchain_covers_the_solidity_engines() -> None:
+    # The mission names these engines explicitly; each must be a registered,
+    # version-pinned spec so a fresh runtime verifies them honestly.
+    by_name = {s.name: s for s in DEFAULT_TOOLCHAIN}
+    for required in ("forge", "cast", "anvil", "echidna", "medusa",
+                     "halmos", "slither", "aderyn", "wake"):
+        assert required in by_name, f"{required} missing from DEFAULT_TOOLCHAIN"
+        assert by_name[required].pinned, f"{required} has no pinned version"

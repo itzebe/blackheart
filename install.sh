@@ -74,9 +74,9 @@ install_python_pkg() {
 
 install_python_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
-  say "installing python security tools (slither, solc-select, semgrep, halmos, sqlmap, wafw00f, arjun)"
+  say "installing python security tools (slither, solc-select, semgrep, halmos, wake, sqlmap, wafw00f, arjun)"
   python3 -m pip install --quiet --disable-pip-version-check \
-    slither-analyzer solc-select semgrep halmos sqlmap wafw00f arjun 2>&1 | tail -3 || \
+    slither-analyzer solc-select semgrep halmos 'eth-wake==4.22.2' sqlmap wafw00f arjun 2>&1 | tail -3 || \
     say "WARN: some python tools failed to install"
 
   # Mythril needs an isolated venv (it pins old eth-* versions that conflict).
