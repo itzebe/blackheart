@@ -60,3 +60,9 @@ harnesses/*/test/Generated_*.t.sol
 # Build output
 build/
 dist/
+
+# Adversarial harness: engine-generated reports, corpora, and compiler exports.
+harnesses/*/corpus/
+harnesses/*/report.md
+harnesses/*/slither_results.json
+harnesses/*/crytic-export/
