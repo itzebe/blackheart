@@ -18,15 +18,22 @@ drive the honest party with adversarially corrupted peer messages.
 - `cmp_deserializer_fuzz_test.cpp` — feeds byte-level corruption, truncation and
   random corpora to the peer-controlled Paillier / Ring-Pedersen /
   Damgard-Fujisaki public-key deserializers.
+- `eddsa_asymmetric_attacks_test.cpp` — drives the honest server of the
+  asymmetric (client/server) EdDSA path, which upstream has no attack cases for,
+  with corrupted client partial signatures (`broadcast_si`), including
+  `R = ∞`, `R = 0xFF…`, `s = 0`, `s = 0xFF…`, and the non-canonical
+  `s = L` (the ed25519 group order, a second valid encoding for the same value).
 
-To run, copy both files into `test/cosigner/` of an mpc-lib checkout, add them
+To run, copy the files into `test/cosigner/` of an mpc-lib checkout, add them
 to `test/cosigner/CMakeLists.txt`, and build `cosigner_test`:
 
 ```bash
 ./build/test/cosigner/cosigner_test cmp_ecdsa_attacks
 ./build/test/cosigner/cosigner_test deserializer_malformed_input
+./build/test/cosigner/cosigner_test eddsa_asymmetric_attacks
 # memory-safety pass:
 ASAN_OPTIONS=detect_leaks=1 ./build-asan/test/cosigner/cosigner_test cmp_ecdsa_attacks
+ASAN_OPTIONS=detect_leaks=1 ./build-asan/test/cosigner/cosigner_test eddsa_asymmetric_attacks
 ```
 
 ## Result (2026-11-10) — no confirmed vulnerability
@@ -34,6 +41,10 @@ ASAN_OPTIONS=detect_leaks=1 ./build-asan/test/cosigner/cosigner_test cmp_ecdsa_a
 - `cmp_ecdsa_attacks`: 54 assertions pass. All 17 malformed peer-response and
   all 10 malformed peer-request corruptions are cleanly rejected with a
   `cosigner_exception`. No crash, no hang.
+- `eddsa_asymmetric_attacks`: 35 assertions pass. All 9 corrupted client
+  partial-signature cases (including the non-canonical `s = L`) are cleanly
+  rejected by the honest server's `verify_client_s`. No crash, no silent
+  acceptance. Clean under ASAN/LSAN.
 - `deserializer_malformed_input`: 39 assertions pass. No out-of-bounds read and
   no leak across the corruption corpora.
 - ASAN/LSAN sweep across the full `cosigner_test` suite (`cmp_ecdsa`,
