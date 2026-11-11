@@ -47,14 +47,12 @@ ASAN_OPTIONS=detect_leaks=1 ./build-asan/test/cosigner/cosigner_test eddsa_asymm
   acceptance. Clean under ASAN/LSAN.
 - `deserializer_malformed_input`: 39 assertions pass. No out-of-bounds read and
   no leak across the corruption corpora.
-- ASAN/LSAN sweep across the full `cosigner_test` suite (`cmp_ecdsa`,
-  `cmp_offline_ecdsa`, `asymmetric_eddsa`, `eddsa`, `eddsa_threshold`,
-  `bam_ecdsa`, `bam_ecdsa_attacks`, `bam_ecdsa_correctness`,
-  `bam_ecdsa_nonce_uniqueness`, `frost_attacks`, `frost_nonce_uniqueness`,
-  `frost_tenant_id`, `setup`, `add_user`, `upgrade_key_to_cmp`): clean.
-- Only UBSan notes are benign misaligned loads/stores
-  (`ed25519_algebra.c:74-77`, `ring_pedersen.c:278,290`,
-  `damgard_fujisaki.c:692`); these are not findings without a behavioural PoC.
+- ASAN/LSAN sweep across the full `cosigner_test` suite: **56501 assertions in
+  20 test cases, zero ASAN or leak reports.** Only UBSan notes are benign
+  misaligned loads/stores in the primitive serializers
+  (`ed25519_algebra.c:74-77`, `ring_pedersen.c:248,278,290`,
+  `damgard_fujisaki.c:692`); these are not findings without a behavioural PoC
+  demonstrating unwanted behaviour on x86_64/aarch64.
 
 Why the CMP path resists these inputs: `mta_verify` checks
 `response.size() == sig_data.size()` and `ack_mta_request` checks
