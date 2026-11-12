@@ -47,7 +47,7 @@ forge test --match-contract TwyneWrapperAdversarialTest -vv
 | H1 | Donating aTokens moves the wrapper share price (inflation attack) | FALSE_POSITIVE — price comes from Aave's supply index, not the wrapper balance |
 | H2 | Rounding drift makes `totalSupply` exceed the backed aTokens | FALSE_POSITIVE — backed balance is exactly `>= totalSupply` after 200 small deposits |
 | H3 | A CV accrues aTokens beyond its shares via rebalance rounding | FALSE_POSITIVE — 50 rebalances stay exact |
-| H4/H5 | A registered collateral vault can pull aTokens while holding zero shares | NEEDS_MORE_EVIDENCE — mechanism real and reproduced, but no CV-side path that over-states collateral has been shown |
+| H4/H5 | A registered collateral vault can pull aTokens while holding zero shares | **FALSIFIED** — with the *real* `CollateralVaultFactory` only factory-deployed BeaconProxies are registered as CVs (`harnesses/twyne-protocol`), so a plain EOA can never call `rebalanceATokens_CV`, and a real CV cannot touch another vault's balance. The original reproduction used a mock factory. |
 | H6 | Six-decimal assets (USDC) round-trip losslessly | FALSE_POSITIVE — 1m USDC in → 999,999.999999 USDC out |
 | H7 | Wrapper shares rebase as Aave yield accrues | FALSE_POSITIVE — share count constant; same shares redeem more (intended design) |
 
@@ -55,6 +55,7 @@ The wrapper's `rebalanceATokens_CV` is **unbounded by the wrapper itself** — i
 moves exactly `convertToAssets(|shares - scaledBalanceOf(caller)|)` with no cap
 tied to the caller's wrapper-share balance. The bound that keeps this safe is
 enforced by the *caller* (the Twyne collateral vault, which passes its own
-tracked collateral). This is a real trust boundary and is recorded as
-`NEEDS_MORE_EVIDENCE`, **not** as a vulnerability: reaching a loss requires a
-registered CV to pass an over-stated value, and no such path has been shown.
+tracked collateral). With the **real** `CollateralVaultFactory` the only callers
+are factory-deployed collateral vaults, so this trust boundary is the protocol's
+own CV code — see `harnesses/twyne-protocol`, which falsifies H4/H5 as an
+exploit. It is recorded as a documented trust boundary, **not** a vulnerability.

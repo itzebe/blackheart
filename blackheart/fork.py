@@ -58,10 +58,11 @@ FORK_HYPOTHESES: dict[str, list[dict]] = {
         {
             "id": "twyne-H4-cv-pull-without-shares",
             "title": "A registered collateral vault can pull aTokens while holding zero shares",
-            "status": Classification.NEEDS_MORE_EVIDENCE.value,
-            "detail": "mechanism is real and reproduced (test_H4/H5): rebalanceATokens_CV is "
-                      "unbounded by the wrapper. Not exploitable without a CV-side path that "
-                      "over-states collateral; none shown.",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "FALSIFIED with the real CollateralVaultFactory (harnesses/twyne-protocol): "
+                      "isCollateralVault is set only for factory-deployed BeaconProxies, so a "
+                      "plain EOA can never become a CV and its rebalanceATokens_CV reverts. The "
+                      "earlier test_H4 used a mock factory that let an EOA self-register.",
         },
         {
             "id": "twyne-H6-multidecimal",
@@ -79,11 +80,13 @@ FORK_HYPOTHESES: dict[str, list[dict]] = {
         {
             "id": "twyne-H5-cv-rebalance-unbounded",
             "title": "rebalanceATokens_CV is not bounded by the wrapper to the CV's shares",
-            "status": Classification.NEEDS_MORE_EVIDENCE.value,
-            "detail": "the wrapper performs no shares check in rebalanceATokens_CV; a registered "
-                      "CV can pull up to its own aToken balance (test_H5). The wrapper only ever "
-                      "moves aTokens CV->wrapper, so other holders are not drained. Trust "
-                      "boundary, not a demonstrated exploit.",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "The wrapper performs no shares check in rebalanceATokens_CV, but with the "
+                      "real CollateralVaultFactory the only callers are factory-deployed CVs, and "
+                      "the wrapper only ever moves aTokens CV->wrapper against the CV's own "
+                      "tracked collateral. Falsified as an exploit by harnesses/twyne-protocol "
+                      "(test_H5: a real CV cannot touch another vault's balance). Trust boundary, "
+                      "not a demonstrated vulnerability.",
         },
         {
             "id": "twyne-H8-skim-no-value-creation",
@@ -245,11 +248,13 @@ def run_fork_campaign(
 def build_trust_boundary_finding(target: ForkTarget) -> Finding:
     """A Finding record for the documented CV trust boundary (H5).
 
-    This is deliberately classified NEEDS_MORE_EVIDENCE: the wrapper's
-    `rebalanceATokens_CV` is unbounded, but reaching a loss requires a registered
-    collateral vault to pass an over-stated value, and no CV-side path that does
-    so has been shown. The independent verifier is expected to leave gate 1
-    (reachability) FAIL/UNKNOWN and therefore refuse CONFIRMED.
+    Now that the real `CollateralVaultFactory` has been examined
+    (harnesses/twyne-protocol), this is **falsified as an exploit**: only
+    factory-deployed BeaconProxies are registered as collateral vaults, so a
+    plain EOA can never call `rebalanceATokens_CV`. The record is retained as a
+    documented trust boundary, not a vulnerability, and is still deliberately
+    classified NEEDS_MORE_EVIDENCE so the independent verifier never auto-confirms
+    it.
     """
     return Finding(
         finding_id=f"{target.name}-cv-rebalance-unbounded",
@@ -289,9 +294,13 @@ def build_trust_boundary_finding(target: ForkTarget) -> Finding:
         commands=["forge test --match-contract TwyneWrapperAdversarialTest -vv"],
         evidence_ids=[],
         limitations=[
-            "Not a confirmed vulnerability: reachability through the real Twyne "
-            "collateral-vault code has not been shown.",
-            "The wrapper is one contract in a larger trust system; the factory "
-            "registration is the real access-control gate.",
+            "FALSIFIED as an exploit by harnesses/twyne-protocol with the real "
+            "CollateralVaultFactory: only factory-deployed BeaconProxies are "
+            "registered as collateral vaults, so a plain EOA can never call "
+            "rebalanceATokens_CV, and a real CV cannot touch another vault's "
+            "balance. The earlier reproduction used a mock factory.",
+            "Retained only as a documented trust boundary: the wrapper delegates "
+            "the bound to its registered collateral vaults, which is the "
+            "protocol's own CV code, not an attacker-controlled caller.",
         ],
     )
