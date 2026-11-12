@@ -335,21 +335,21 @@ class Chromium:
 
     def run_probe(self, url: str, *, virtual_time_ms: int = 6000) -> ProbeRun:
         """Load ``url`` headlessly, dump the DOM, parse ``#result`` JSON."""
-        profile = tempfile.mkdtemp(prefix="bh-chrome-")
-        flags = self._base_flags(profile) + [
-            f"--virtual-time-budget={virtual_time_ms}",
-            "--dump-dom",
-            url,
-        ]
-        start = time.time()
-        try:
-            proc = subprocess.run(
-                flags, capture_output=True, text=True, timeout=self.timeout
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise ChromeError(f"probe {url} exceeded {self.timeout}s") from exc
-        duration = int((time.time() - start) * 1000)
-        dom = proc.stdout or ""
+        with tempfile.TemporaryDirectory(prefix="bh-chrome-") as profile:
+            flags = self._base_flags(profile) + [
+                f"--virtual-time-budget={virtual_time_ms}",
+                "--dump-dom",
+                url,
+            ]
+            start = time.time()
+            try:
+                proc = subprocess.run(
+                    flags, capture_output=True, text=True, timeout=self.timeout
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ChromeError(f"probe {url} exceeded {self.timeout}s") from exc
+            duration = int((time.time() - start) * 1000)
+            dom = proc.stdout or ""
         return ProbeRun(
             url=url, dom=dom, returncode=proc.returncode,
             stderr=proc.stderr or "", duration_ms=duration,
@@ -361,21 +361,23 @@ class Chromium:
     @contextmanager
     def _debug_browser(self):
         """Launch a debuggable browser; yield (proc, port); always terminate."""
-        profile = tempfile.mkdtemp(prefix="bh-chrome-cdp-")
-        port = _free_port()
-        flags = self._base_flags(profile) + [  # fresh throwaway profile each run
-            f"--remote-debugging-port={port}", "about:blank",
-        ]
-        proc = subprocess.Popen(flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            _wait_for_port(port, timeout=20)
-            yield proc, port
-        finally:
-            proc.terminate()
+        with tempfile.TemporaryDirectory(prefix="bh-chrome-cdp-") as profile:
+            port = _free_port()
+            flags = self._base_flags(profile) + [
+                f"--remote-debugging-port={port}", "about:blank",
+            ]
+            proc = subprocess.Popen(
+                flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
             try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                _wait_for_port(port, timeout=20)
+                yield proc, port
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
     def _cdp(self, port: int) -> "_WebSocket":
         with urllib.request.urlopen(
