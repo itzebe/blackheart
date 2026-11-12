@@ -306,6 +306,32 @@ def test_runner_creates_the_remote_directory():
     assert any(c.startswith("mkdir -p") for c in fake.exec_log)
 
 
+def test_cleanup_removes_remote_and_local_scratch(tmp_path):
+    fake = FakeInstaBox()
+    runner = CloudRunner(make_client(fake), fake.machines[0], "eng-clean",
+                         workdir_root=str(tmp_path))
+    runner.create()
+    assert runner.local_dir.is_dir()
+    runner.cleanup()
+    assert any(c.startswith("rm -rf") and runner.remote_dir in c
+               for c in fake.exec_log)
+    assert not runner.local_dir.exists()
+
+
+def test_cleanup_never_raises_when_the_machine_is_unreachable(tmp_path):
+    fake = FakeInstaBox()
+    runner = CloudRunner(make_client(fake), fake.machines[0], "eng-gone",
+                         workdir_root=str(tmp_path))
+    runner.create()
+
+    def boom(*_a, **_k):
+        raise CloudError("machine unreachable")
+
+    runner.client.exec = boom  # type: ignore[method-assign]
+    runner.cleanup()  # must not raise
+    assert not runner.local_dir.exists()
+
+
 def test_artifact_round_trip_is_verified(tmp_path):
     fake = FakeInstaBox()
     runner = CloudRunner(make_client(fake), fake.machines[0], "eng-art",

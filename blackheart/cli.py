@@ -1340,6 +1340,9 @@ def cmd_cloud_doctor(args: argparse.Namespace) -> int:
         checks.append(("remote exec", False, str(exc)))
     except CloudError as exc:
         checks.append(("remote exec", False, str(exc)))
+    finally:
+        # doctor is a self-check, not a workload: never leave scratch on the disk.
+        runner.cleanup()
 
     ok = _report_cloud_checks(checks)
     if args.json:
