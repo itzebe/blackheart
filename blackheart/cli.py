@@ -1297,9 +1297,12 @@ def cmd_cloud_doctor(args: argparse.Namespace) -> int:
     ))
 
     # 4. readiness + resources + persistent storage
+    from .cloud import machine_is_ready
+
     state = machine.get("state")
-    checks.append(("machine ready", state in ("running", "suspended", "paused"),
-                   f"state={state}"))
+    wake_note = "" if state == "running" else " (exec will wake it)"
+    checks.append(("machine ready", machine_is_ready(machine),
+                   f"state={state}{wake_note}"))
     spec = machine.get("spec") or {}
     checks.append((
         "resources reported", bool(spec.get("vcpus") and spec.get("memMiB")),

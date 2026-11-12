@@ -28,6 +28,7 @@ from blackheart.cloud import (
     MachineNotFound,
     MissingCredential,
     machine_summary,
+    machine_is_ready,
     resolve_machine,
 )
 from blackheart.cloud.run import CloudRunner, new_engagement_id
@@ -235,6 +236,51 @@ def test_resolve_refuses_when_none_running():
     fake = FakeInstaBox([FakeInstaBox._machine("m_1", "stopped", state="stopped")])
     with pytest.raises(MachineNotFound):
         resolve_machine(make_client(fake), None)
+
+
+def test_resolve_accepts_suspended_machine():
+    # A persistent box that idled into auto-suspend is usable: an exec wakes it.
+    # This is the normal state in a fresh conversation, so discovery must select
+    # it rather than report "no usable machine".
+    fake = FakeInstaBox([FakeInstaBox._machine("m_1", "idle", state="suspended")])
+    m = resolve_machine(make_client(fake), None)
+    assert m["name"] == "idle"
+    assert machine_is_ready(m)
+
+
+def test_resolve_accepts_paused_machine():
+    fake = FakeInstaBox([FakeInstaBox._machine("m_1", "paused", state="paused")])
+    assert resolve_machine(make_client(fake), None)["name"] == "paused"
+
+
+def test_resolve_counts_wakeable_states_together():
+    # One suspended and one running machine is still ambiguous: refuse to guess.
+    fake = FakeInstaBox([
+        FakeInstaBox._machine("m_1", "a", state="running"),
+        FakeInstaBox._machine("m_2", "b", state="suspended"),
+    ])
+    with pytest.raises(CloudError) as exc:
+        resolve_machine(make_client(fake), None)
+    assert "never guesses" in str(exc.value)
+
+
+def test_resolve_refuses_stopped_even_with_running_sibling():
+    # A stopped machine cannot be woken by an exec, so it is not selectable; the
+    # single running sibling is chosen.
+    fake = FakeInstaBox([
+        FakeInstaBox._machine("m_1", "live", state="running"),
+        FakeInstaBox._machine("m_2", "dead", state="stopped"),
+    ])
+    assert resolve_machine(make_client(fake), None)["name"] == "live"
+
+
+def test_machine_is_ready_states():
+    assert machine_is_ready({"state": "running"})
+    assert machine_is_ready({"state": "suspended"})
+    assert machine_is_ready({"state": "paused"})
+    assert not machine_is_ready({"state": "stopped"})
+    assert not machine_is_ready({"state": "deleted"})
+    assert not machine_is_ready({})
 
 
 def test_resolve_refuses_to_guess_between_several_running():
