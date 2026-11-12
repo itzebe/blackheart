@@ -110,6 +110,64 @@ FORK_HYPOTHESES: dict[str, list[dict]] = {
                       "extracts exactly its deposit; total paid out never exceeds the wrapper's "
                       "aToken backing (test_H10).",
         },
+        {
+            "id": "twyne-H11-vaultmanager-liquidation-math",
+            "title": "collateralForBorrower (the external-liquidation split) mispays the borrower",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "Differential fuzz (harnesses/twyne-protocol, "
+                      "BlackheartVaultManagerExploit.t.sol::testFuzz_differentialBorrowerClaim) compares "
+                      "the deployed collateralForBorrower against an independent model across the "
+                      "interpolation band 0.86*C<B<0.92*C. 400 runs match within rounding. A mutation "
+                      "dropping the (1e8-liqLTV_e) factor in the intermediate branch is detected "
+                      "(non-vacuous), so the deployed formula is correct.",
+        },
+        {
+            "id": "twyne-H12-external-liq-split-conservation",
+            "title": "The external-liquidation split creates or destroys collateral/value",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "test_e2e_externalLiquidation_splitAccounting and "
+                      "testFuzz_externalLiquidation_conservation measure every token flow "
+                      "(borrower, liquidator, CLP/intermediate vault, seized-by-Aave burn) across "
+                      "price/HF regimes. Value is conserved and the vault drains to zero "
+                      "(totalAssetsDepositedOrReserved resets). 400 runs, 0 failures.",
+        },
+        {
+            "id": "twyne-H13-liquidator-overpay",
+            "title": "A liquidator can net more than the authorized incentive",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "test_e2e_internalLiquidation_flowAccounting and the external path bound the "
+                      "liquidator's realized USD gain by the collateral value present at split start; "
+                      "net gain (363.96e6 base units) stays well below the vault's collateral value "
+                      "(1.22e9). No overpay in any fuzzed regime.",
+        },
+        {
+            "id": "twyne-H14-repeat-liquidation",
+            "title": "The same vault can be liquidated twice for extra collateral",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "test_repeatLiquidation_noSecondExtraction: after the liquidator repays, "
+                      "canLiquidate() is false and a second liquidate() from a different EOA reverts.",
+        },
+        {
+            "id": "twyne-H15-lifecycle-solvency-invariant",
+            "title": "A sequence of unprivileged ops can leave a position insolvent or liquidatable",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "Stateful invariant fuzz (BlackheartLifecycleInvariant.t.sol) drives deposit/"
+                      "withdraw/borrow/repay/setTwyneLiqLTV/rebalance/priceShock with an adversarial "
+                      "handler (withdraw-all, borrow up to 2x max) for 40 runs x 30 depth (1200 calls, "
+                      "166 safe reverts). INV_A (totalAssets>=maxRelease), INV_B "
+                      "(totalAssets<=aToken.scaledBalanceOf), INV_C (!isExternallyLiquidated) and "
+                      "INV_D (!canLiquidate) all hold. Non-vacuity confirmed: a mutant that "
+                      "under-tracks assets on rebalance is caught by INV_D.",
+        },
+        {
+            "id": "twyne-H16-checkVaultStatus-redundancy",
+            "title": "checkVaultStatus is the sole guard preventing a liquidatable end-state",
+            "status": Classification.FALSE_POSITIVE.value,
+            "detail": "Removing the `require(!liquidatable)` guard from checkVaultStatus produced the "
+                      "IDENTICAL revert count (166/1200) under the adversarial handler, showing the "
+                      "guard is redundant: maxBorrow/withdraw caps in the vault already prevent the "
+                      "liquidatable end-state. Defense-in-depth, not a single point of failure.",
+        },
     ]
 }
 

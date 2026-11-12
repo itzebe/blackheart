@@ -19,6 +19,9 @@ fi
 # inherit its real-fork test base (real CollateralVaultFactory, real Aave V3).
 cp "$HERE/test/BlackheartCVTrustBoundary.t.sol" "$TESTDIR/"
 cp "$HERE/test/BlackheartSequenceFuzz.t.sol" "$TESTDIR/"
+cp "$HERE/test/BlackheartVaultManagerExploit.t.sol" "$TESTDIR/"
+cp "$HERE/test/BlackheartLifecycleHandler.sol" "$TESTDIR/"
+cp "$HERE/test/BlackheartLifecycleInvariant.t.sol" "$TESTDIR/"
 
 export FOUNDRY_PROFILE=mainnet
 export ETH_RPC_URL="${BLACKHEART_ETH_RPC:-https://ethereum-rpc.publicnode.com}"
@@ -30,3 +33,10 @@ forge test --match-path "test/twyne/mainnet/aave/BlackheartCVTrustBoundary.t.sol
 
 echo "[twyne-protocol] running sequence-fuzz solvency search (${FUZZ_RUNS:-300} runs)"
 forge test --match-path "test/twyne/mainnet/aave/BlackheartSequenceFuzz.t.sol" --fuzz-runs "${FUZZ_RUNS:-300}"
+
+echo "[twyne-protocol] running VaultManager economic-exploit hunt (${FUZZ_RUNS:-300} runs)"
+forge test --match-path "test/twyne/mainnet/aave/BlackheartVaultManagerExploit.t.sol" --fuzz-runs "${FUZZ_RUNS:-300}" -vv
+
+echo "[twyne-protocol] running stateful lifecycle invariants"
+FOUNDRY_INVARIANT_RUNS="${INVARIANT_RUNS:-25}" FOUNDRY_INVARIANT_DEPTH="${INVARIANT_DEPTH:-25}" \
+  forge test --match-path "test/twyne/mainnet/aave/BlackheartLifecycleInvariant.t.sol"

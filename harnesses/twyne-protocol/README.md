@@ -34,6 +34,9 @@ H4/H5**.
 | `run.sh` | Copies the tests into the vendored tree and runs them under the `mainnet` fork profile. |
 | `test/BlackheartCVTrustBoundary.t.sol` | H4/H5 correction + borrow-LTV / redeem degradation guards. |
 | `test/BlackheartSequenceFuzz.t.sol` | Bounded-sequence fuzz over the CV lifecycle with solvency invariants. |
+| `test/BlackheartVaultManagerExploit.t.sol` | Liquidation-economic exploit hunt: differential `collateralForBorrower` vs an independent model, internal + external liquidation flow accounting, liquidator-overpay bound, repeat-liquidation probe. |
+| `test/BlackheartLifecycleHandler.sol` | Adversarial handler (withdraw-all, borrow up to 2× max) driving the real vault. |
+| `test/BlackheartLifecycleInvariant.t.sol` | Stateful invariant fuzz over the lifecycle (INV_A–INV_D), non-vacuity mutation-validated. |
 
 ## Usage
 
@@ -51,6 +54,12 @@ BLACKHEART_ETH_RPC=https://ethereum-rpc.publicnode.com ./run.sh
 | H5 | A real CV can pull a *foreign* vault's collateral | **FALSIFIED** — a real CV starts with zero aTokens and can only move value against its own tracked collateral; it cannot touch another vault's balance (`test_H5`). |
 | — | A borrower can degrade its position by withdrawing / redeeming collateral while keeping debt | **GUARDED** — `_checkBorrowLTV` / status checks revert (`test_borrowLTV_*`, `test_redeemUnderlying_*`), with a non-vacuity control. |
 | — | Any ordered CV lifecycle (borrow / repay / setTwyneLiqLTV / deposit / withdraw / rebalance / skim) breaks wrapper backing or lets a CV overstate its collateral | **NO COUNTEREXAMPLE** — 300 fuzzed 8-step sequences, two invariants, mutation-validated (a deliberately broken assertion fails). |
+| H11 | `collateralForBorrower` (external-liquidation split) mispays the borrower | **FALSIFIED** — differential fuzz matches an independent model across the interpolation band (`0.86·C < B < 0.92·C`); dropping the `(1e8 − liqLTV_e)` factor is detected. |
+| H12 | The external-liquidation split creates or destroys value | **FALSIFIED** — every token flow (borrower, liquidator, CLP, Aave-seized burn) conserves value; the vault drains to zero and resets. |
+| H13 | A liquidator can net more than the authorized incentive | **FALSIFIED** — realized USD gain stays below the collateral value present at split start. |
+| H14 | The same vault can be liquidated twice for extra collateral | **FALSIFIED** — a second `liquidate()` reverts after the debt is cleared. |
+| H15 | A sequence of unprivileged ops can leave a position insolvent / liquidatable | **FALSIFIED** — stateful invariants INV_A–INV_D hold over 1200 adversarial calls; under-tracking assets is detected. |
+| H16 | `checkVaultStatus` is the sole guard against a liquidatable end-state | **FALSIFIED** — removing it leaves the revert count unchanged; the guard is redundant (defense-in-depth). |
 
 The wrapper's `rebalanceATokens_CV` remains **unbounded by the wrapper itself** —
 that is by design; the bound is enforced by the CV passing its own tracked
