@@ -85,6 +85,24 @@ This section is deliberately conservative — it lists only what was actually ru
   "fully portability-verified". Treat this as an open item (see
   `docs/RESEARCH_LOG.md`).
 
+## Portable cloud execution (InstaBox)
+
+BLACKHEART can run work on a persistent InstaBox cloud machine, for the heavy
+jobs the local sandbox cannot do. The client (`blackheart/cloud/`) is **standard
+library only**, so no Node, no CLI install, and no extra dependency is needed —
+the same portability property as the rest of the engine. The credential is read
+from `INSTABOX_API_KEY` (an OpenHands secret) and is never committed or logged.
+
+```bash
+pip install -e .
+python3 -m blackheart cloud doctor    # auth -> machine -> remote run -> artifact
+```
+
+`cloud doctor` fails closed: no credential (`exit 3`), a rejected credential
+(`exit 4`), or an absent machine (`exit 5`) each abort, and there is no local
+fallback — the module has no local execution path. Full detail, the verified API
+contract, and the honest limits are in [CLOUD_EXECUTION.md](CLOUD_EXECUTION.md).
+
 ## Making skills and agents discoverable
 
 OpenHands loads **project** skills from `{workspace}/.openhands/skills/` and project

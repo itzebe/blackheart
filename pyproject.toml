@@ -38,6 +38,8 @@ packages = [
   "blackheart.exploit",
   "blackheart.targets",
   "blackheart.providers",
+  "blackheart.cloud",
+  "blackheart.chrome",
 ]
 
 [tool.pytest.ini_options]
