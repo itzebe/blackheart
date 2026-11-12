@@ -40,3 +40,26 @@ forge test --match-path "test/twyne/mainnet/aave/BlackheartVaultManagerExploit.t
 echo "[twyne-protocol] running stateful lifecycle invariants"
 FOUNDRY_INVARIANT_RUNS="${INVARIANT_RUNS:-25}" FOUNDRY_INVARIANT_DEPTH="${INVARIANT_DEPTH:-25}" \
   forge test --match-path "test/twyne/mainnet/aave/BlackheartLifecycleInvariant.t.sol"
+
+# Mission 03: cross-vault value extraction. These use the Euler integration on the
+# shared intermediate-vault credit pool, so they live in the euler test tree.
+EULERDIR="$SRC/test/twyne/mainnet/euler"
+cp "$HERE/test/BlackheartTwoBorrowerBase.t.sol" "$EULERDIR/"
+cp "$HERE/test/BlackheartTwoBorrowerHandler.sol" "$EULERDIR/"
+cp "$HERE/test/BlackheartTwoBorrowerInvariant.t.sol" "$EULERDIR/"
+cp "$HERE/test/BlackheartCrossVaultTest.t.sol" "$EULERDIR/"
+cp "$HERE/test/BlackheartCrossVaultExtLiq.t.sol" "$EULERDIR/"
+cp "$HERE/test/BlackheartCashManipTest.t.sol" "$EULERDIR/"
+
+echo "[twyne-protocol] running cross-borrower isolation tests"
+forge test --match-path "test/twyne/mainnet/euler/BlackheartCrossVaultTest.t.sol" -vv
+
+echo "[twyne-protocol] running cross-borrower external-liquidation / socialization test"
+forge test --match-path "test/twyne/mainnet/euler/BlackheartCrossVaultExtLiq.t.sol" -vv
+
+echo "[twyne-protocol] running shared-cash manipulation tests"
+forge test --match-path "test/twyne/mainnet/euler/BlackheartCashManipTest.t.sol" -vv
+
+echo "[twyne-protocol] running two-borrower cross-account invariants"
+FOUNDRY_INVARIANT_RUNS="${INVARIANT_RUNS:-25}" FOUNDRY_INVARIANT_DEPTH="${INVARIANT_DEPTH:-25}" \
+  forge test --match-path "test/twyne/mainnet/euler/BlackheartTwoBorrowerInvariant.t.sol"
