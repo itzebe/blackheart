@@ -29,6 +29,7 @@ the official docs and **verified live** (see "Verified" below).
 | Fails closed when the machine is absent | `MachineNotFound`; the CLI exits `5` |
 | **Never falls back to local execution** | The module has no local execution path at all; a network error aborts (`test_network_failure_never_falls_back_to_local`) |
 | Reuses the existing machine | The client exposes no create/stop/suspend/delete/resize route; `resolve_machine` only reads |
+| Idle-suspended machine is reused, not skipped | A persistent box that has idled into auto-suspend is the **normal** state; `resolve_machine` treats `running`, `suspended` and `paused` as usable (`WAKEABLE_STATES`) because an `exec` wakes them. Only a state an `exec` cannot wake (`stopped`, …) is refused |
 | Persistent storage preserved | Work is written under `/data/home/...` (the persistent disk); the client never touches the root disk |
 | Concurrent conversations do not corrupt state | Each engagement has a unique id and its own remote + local directory and audit log |
 | Artifact integrity | The machine's own `sha256sum` is compared to the received bytes; a mismatch is refused, not written |
@@ -105,7 +106,7 @@ before and after the subcommand.
 | `1` | a check failed, or the remote command failed (for `execute`, the command's own exit code) |
 | `3` | no `INSTABOX_API_KEY` (fails closed; never local) |
 | `4` | the credential was rejected (HTTP 401/403) |
-| `5` | no usable machine found |
+| `5` | no usable machine found (none running/suspended/paused) |
 
 ## Verified API contract
 
@@ -134,12 +135,17 @@ is capped at 600 seconds; a longer job must run detached.
 - **Genuine remote execution:** the doctor's remote self-test reports the machine's
   own hostname (`instabox-jonathan`) and kernel (`6.18.60-instabox`), which differ
   from the local sandbox's; the artifact is fetched back and its SHA-256 verified.
-- **Unit tests:** `tests/test_cloud.py` — 32 tests covering credential handling,
-  error mapping, machine resolution, engagement isolation, concurrent engagements,
-  artifact verification and tamper detection, audit redaction, and every
-  fail-closed path. The network is the only thing replaced (an injected
-  transport); the client logic runs unchanged.
-- **Full suite:** `python3 -m pytest tests/` — **384 passed, 20 skipped**.
+- **Auto-suspend wake (verified live):** a suspended machine was resolved and used
+  without any lifecycle command — an `exec` woke it (`state: suspended → running`,
+  stdout `HELLO_FROM_REMOTE`, host `instabox-jonathan`). This is the normal state
+  for a fresh conversation, and the reason `resolve_machine` accepts wakeable
+  states (regression-tested by `test_resolve_accepts_suspended_machine`).
+- **Unit tests:** `tests/test_cloud.py` — 39 tests covering credential handling,
+  error mapping, machine resolution (including wakeable states), engagement
+  isolation, concurrent engagements, artifact verification and tamper detection,
+  audit redaction, and every fail-closed path. The network is the only thing
+  replaced (an injected transport); the client logic runs unchanged.
+- **Full suite:** `python3 -m pytest` — **416 passed, 12 skipped**.
 
 ## Honest limits
 
