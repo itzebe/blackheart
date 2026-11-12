@@ -22,6 +22,7 @@ tells us where *not* to spend the next hour, and it is reproducible evidence.
 from __future__ import annotations
 
 import json
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -279,12 +280,15 @@ def run_engagement(
 def smoke_test(binary: Optional[str] = None) -> dict:
     """A single cheap sanity run: can we launch the browser and read one probe?"""
     chromium = Chromium(binary)
-    with serve_origins(Path("/tmp/bh-chrome-smoke")) as pair:
-        (pair.root / "sop.html").write_text(probes.SOP_READ, encoding="utf-8")
-        (pair.root / "child.html").write_text("<!doctype html><h1>child</h1>", encoding="utf-8")
-        run = chromium.run_probe(
-            f"{pair.url_a}/sop.html?cross={pair.url_b}/child.html"
-        )
+    with tempfile.TemporaryDirectory(prefix="bh-chrome-smoke-") as tmp:
+        with serve_origins(Path(tmp)) as pair:
+            (pair.root / "sop.html").write_text(probes.SOP_READ, encoding="utf-8")
+            (pair.root / "child.html").write_text(
+                "<!doctype html><h1>child</h1>", encoding="utf-8"
+            )
+            run = chromium.run_probe(
+                f"{pair.url_a}/sop.html?cross={pair.url_b}/child.html"
+            )
     return {"browser": chromium.version, "run": run.to_dict()}
 
 
@@ -299,11 +303,14 @@ def positive_control(binary: Optional[str] = None) -> dict:
     required part of the engagement, not an optional extra.
     """
     chromium = Chromium(binary)
-    with serve_origins(Path("/tmp/bh-chrome-control")) as pair:
-        (pair.root / "sop.html").write_text(probes.SOP_READ, encoding="utf-8")
-        (pair.root / "child.html").write_text("<!doctype html><h1>child</h1>", encoding="utf-8")
-        # Same origin for the child: the read succeeds, so the probe must flag it.
-        run = chromium.run_probe(f"{pair.url_a}/sop.html?cross={pair.url_a}/child.html")
+    with tempfile.TemporaryDirectory(prefix="bh-chrome-control-") as tmp:
+        with serve_origins(Path(tmp)) as pair:
+            (pair.root / "sop.html").write_text(probes.SOP_READ, encoding="utf-8")
+            (pair.root / "child.html").write_text(
+                "<!doctype html><h1>child</h1>", encoding="utf-8"
+            )
+            # Same origin for the child: the read succeeds, so the probe must flag it.
+            run = chromium.run_probe(f"{pair.url_a}/sop.html?cross={pair.url_a}/child.html")
     violations = list(run.result.get("violations", []))
     detected = any("contentDocument readable" in v for v in violations)
     return {
