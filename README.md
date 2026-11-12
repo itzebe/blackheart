@@ -71,6 +71,11 @@ The installer is idempotent and non-fatal per tool: anything it cannot install i
 reported `MISSING`/`UNSUPPORTED`, never silently substituted. See
 [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md).
 
+The engine and the cloud client use only the Python standard library, so no
+`install.sh` step is needed for either. Cloud execution additionally needs an
+`INSTABOX_API_KEY` secret in the environment; see
+[docs/CLOUD_EXECUTION.md](docs/CLOUD_EXECUTION.md).
+
 ## Quick start
 
 ```bash
@@ -152,6 +157,8 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/INTEGRITY.md](docs/INTEGRITY.md) — log integrity: threat model, hash chain, HMAC, checkpoints
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
+- [docs/CLOUD_EXECUTION.md](docs/CLOUD_EXECUTION.md) — portable cloud execution on the persistent InstaBox machine
+- [docs/CHROME_VRP.md](docs/CHROME_VRP.md) — the Chrome VRP engagement: boundary probes against a real Chromium
 - [docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md) — what was actually tested, honestly
 - [harnesses/erc4626/README.md](harnesses/erc4626/README.md) — the Foundry harness
 - [harnesses/twyne-aave-wrapper/README.md](harnesses/twyne-aave-wrapper/README.md) — real-target fork harness (Twyne, local mainnet fork)
