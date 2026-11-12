@@ -10,6 +10,7 @@ Subcommands:
     differential                      -> run every vulnerable/guarded pair and assert the contrast
     campaign --profile FILE --authz F -> run the authorization-gated attack loop
     verify --finding FILE --ctx FILE  -> run independent verification on a finding
+    cloud doctor|connect|status|execute|artifacts -> run work on the InstaBox machine
 
 The CLI never fabricates output: every value it prints comes from a real call.
 """
@@ -1176,6 +1177,411 @@ def cmd_dvdf(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# Portable cloud execution (InstaBox)
+# --------------------------------------------------------------------------- #
+
+# Exit codes for `cloud`, kept distinct so a caller can tell "no credential"
+# from "machine unavailable" from "something else failed". They mirror the
+# InstaBox CLI's own convention (3 = needs a sign-in).
+EXIT_CLOUD_OK = 0
+EXIT_CLOUD_FAILED = 1
+EXIT_CLOUD_NO_CREDENTIAL = 3
+EXIT_CLOUD_AUTH = 4
+EXIT_CLOUD_NO_MACHINE = 5
+
+
+def _cloud_config(args: argparse.Namespace):
+    from .cloud import CloudConfig
+
+    cfg = CloudConfig.from_env(workdir_root=getattr(args, "workdir", None))
+    if getattr(args, "server", None):
+        cfg.server = args.server.rstrip("/")
+    if getattr(args, "machine", None):
+        cfg.machine = args.machine
+    return cfg
+
+
+def _cloud_client(cfg):
+    """Build a client, or return (None, exit_code) so the caller can fail closed."""
+    from .cloud import AuthError, InstaBoxClient, MissingCredential
+
+    if not cfg.has_credential:
+        from .cloud import CREDENTIAL_ENV
+
+        print(
+            f"cloud: no InstaBox credential.\n"
+            f"  set {CREDENTIAL_ENV} in the environment (OpenHands secret "
+            f"injection), then retry.\n"
+            f"  BLACKHEART fails closed: it never falls back to local execution.",
+            file=sys.stderr,
+        )
+        return None, EXIT_CLOUD_NO_CREDENTIAL
+    try:
+        return InstaBoxClient(cfg.server, cfg.api_key), EXIT_CLOUD_OK
+    except MissingCredential as exc:  # pragma: no cover - guarded by has_credential
+        print(f"cloud: {exc}", file=sys.stderr)
+        return None, EXIT_CLOUD_NO_CREDENTIAL
+
+
+def _cloud_resolve(client, cfg):
+    """Resolve the machine, or return (None, exit_code) with a clear message."""
+    from .cloud import CloudError, MachineNotFound, resolve_machine
+
+    try:
+        return resolve_machine(client, cfg.machine), EXIT_CLOUD_OK
+    except MachineNotFound as exc:
+        print(f"cloud: {exc}", file=sys.stderr)
+        return None, EXIT_CLOUD_NO_MACHINE
+    except CloudError as exc:
+        print(f"cloud: {exc}", file=sys.stderr)
+        return None, EXIT_CLOUD_FAILED
+
+
+def _print_machine(machine: dict) -> None:
+    from .cloud import machine_summary
+
+    s = machine_summary(machine)
+    print(f"  machine        {s['name']} ({s['id']})")
+    print(f"  state          {s['state']}")
+    print(f"  resources      {s['vcpus']} vCPU / {s['mem_mib']} MiB")
+    print(f"  storage        {s['storage_mount']} "
+          f"{s['persistent_disk_gib']} GiB "
+          f"({'persistent' if s['storage_persistent'] else 'ephemeral'})")
+    print(f"  template       {s['template']}")
+
+
+def cmd_cloud_doctor(args: argparse.Namespace) -> int:
+    """End-to-end portability check: credential -> auth -> machine -> remote run -> artifact."""
+    from .cloud import AuthError, CloudError, RemoteExecutionError
+
+    cfg = _cloud_config(args)
+    checks: list[tuple[str, bool, str]] = []
+
+    checks.append((
+        "credential present",
+        cfg.has_credential,
+        f"{cfg.to_dict()['credential_env']} {'set' if cfg.has_credential else 'not set'}",
+    ))
+    if not cfg.has_credential:
+        _report_cloud_checks(checks)
+        print(f"\nset {cfg.to_dict()['credential_env']} and re-run; "
+              f"BLACKHEART never falls back to local execution", file=sys.stderr)
+        return EXIT_CLOUD_NO_CREDENTIAL
+
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+
+    # 2. authentication
+    try:
+        me = client.me()
+        checks.append(("authenticated", True, f"login={me.get('login', '?')}"))
+    except AuthError as exc:
+        checks.append(("authenticated", False, str(exc)))
+        _report_cloud_checks(checks)
+        return EXIT_CLOUD_AUTH
+    except CloudError as exc:
+        checks.append(("authenticated", False, str(exc)))
+        _report_cloud_checks(checks)
+        return EXIT_CLOUD_FAILED
+
+    # 3. machine discovery
+    machine, rc = _cloud_resolve(client, cfg)
+    if machine is None:
+        checks.append(("machine discovered", False, "no usable machine"))
+        _report_cloud_checks(checks)
+        return rc
+    checks.append((
+        "machine discovered", True,
+        f"{machine.get('name')} ({machine.get('id')})",
+    ))
+
+    # 4. readiness + resources + persistent storage
+    state = machine.get("state")
+    checks.append(("machine ready", state in ("running", "suspended", "paused"),
+                   f"state={state}"))
+    spec = machine.get("spec") or {}
+    checks.append((
+        "resources reported", bool(spec.get("vcpus") and spec.get("memMiB")),
+        f"{spec.get('vcpus')} vCPU / {spec.get('memMiB')} MiB",
+    ))
+    storage = machine.get("storage") or {}
+    checks.append((
+        "persistent storage", bool(storage.get("persistent")),
+        f"{storage.get('mountPath')} {storage.get('sizeGiB')} GiB",
+    ))
+
+    # 5. genuine remote execution + artifact round-trip
+    from .cloud.run import CloudRunner, new_engagement_id
+
+    runner = CloudRunner(
+        client, machine, new_engagement_id("doctor"), workdir_root=cfg.workdir_root
+    )
+    try:
+        runner.create()
+        probe = runner.execute("echo blackheart-remote-ok", timeout_seconds=30)
+        checks.append((
+            "remote exec", probe.ok and "blackheart-remote-ok" in probe.stdout,
+            probe.stdout.strip() or probe.stderr.strip(),
+        ))
+        selftest = runner.remote_self_test()
+        facts = selftest["remote_facts"]
+        checks.append((
+            "genuine remote (not local)", selftest["distinct_from_local"],
+            f"remote host {facts.get('hostname')} kernel {facts.get('kernel')} "
+            f"!= local {selftest['local_hostname']}",
+        ))
+        art = selftest["artifact"]
+        checks.append((
+            "artifact round-trip verified", art["verified"],
+            f"{art['name']} sha256={art['sha256'][:16]}...",
+        ))
+    except RemoteExecutionError as exc:
+        checks.append(("remote exec", False, str(exc)))
+    except CloudError as exc:
+        checks.append(("remote exec", False, str(exc)))
+
+    ok = _report_cloud_checks(checks)
+    if args.json:
+        from .cloud import machine_summary
+
+        payload = {
+            "config": cfg.to_dict(),
+            "machine": machine_summary(machine),
+            "checks": [{"check": c, "ok": o, "detail": d} for c, o, d in checks],
+            "healthy": ok,
+        }
+        print(json.dumps(payload, indent=2))
+    return EXIT_CLOUD_OK if ok else EXIT_CLOUD_FAILED
+
+
+def _report_cloud_checks(checks: list[tuple[str, bool, str]]) -> bool:
+    for name, ok, detail in checks:
+        print(f"  [{'ok' if ok else '!!'}] {name:28} {detail}")
+    return all(o for _, o, _ in checks)
+
+
+def cmd_cloud_connect(args: argparse.Namespace) -> int:
+    """Authenticate and confirm the machine is reachable; print its identity."""
+    from .cloud import AuthError, CloudError
+
+    cfg = _cloud_config(args)
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+    try:
+        me = client.me()
+    except AuthError as exc:
+        print(f"cloud: {exc}", file=sys.stderr)
+        return EXIT_CLOUD_AUTH
+    except CloudError as exc:
+        print(f"cloud: {exc}", file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+
+    machine, rc = _cloud_resolve(client, cfg)
+    if machine is None:
+        return rc
+    print(f"connected as {me.get('login', '?')} @ {cfg.server}")
+    _print_machine(machine)
+    if args.json:
+        from .cloud import machine_summary
+
+        print(json.dumps({"account": me.get("login"),
+                          "machine": machine_summary(machine)}, indent=2))
+    return EXIT_CLOUD_OK
+
+
+def cmd_cloud_status(args: argparse.Namespace) -> int:
+    """Report machine health, resources and persistent-storage usage (no workload)."""
+    from .cloud import AuthError, CloudError
+
+    cfg = _cloud_config(args)
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+    try:
+        machine, rc = _cloud_resolve(client, cfg)
+    except AuthError as exc:
+        print(f"cloud: {exc}", file=sys.stderr)
+        return EXIT_CLOUD_AUTH
+    if machine is None:
+        return rc
+    try:
+        disk = client.disk(machine["id"]) if machine.get("state") == "running" else {}
+    except CloudError:
+        disk = {}
+
+    from .cloud import machine_summary
+
+    summary = machine_summary(machine)
+    print(f"machine {summary['name']} ({summary['id']}) state={summary['state']}")
+    _print_machine(machine)
+    for fs in disk.get("filesystems", []) if isinstance(disk, dict) else []:
+        print(f"  fs {fs.get('mount'):8} used {fs.get('usedPct')}% "
+              f"({fs.get('level')})")
+    if args.json:
+        print(json.dumps({"machine": summary, "disk": disk}, indent=2))
+    return EXIT_CLOUD_OK
+
+
+def cmd_cloud_execute(args: argparse.Namespace) -> int:
+    """Run a command on the machine in an engagement; optionally fetch an artifact."""
+    from .cloud import CloudError, RemoteExecutionError
+    from .cloud.run import CloudRunner, new_engagement_id
+
+    cfg = _cloud_config(args)
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+    machine, rc = _cloud_resolve(client, cfg)
+    if machine is None:
+        return rc
+
+    engagement_id = args.engagement or new_engagement_id()
+    runner = CloudRunner(client, machine, engagement_id, workdir_root=cfg.workdir_root)
+    runner.create()
+
+    if not args.command:
+        print(f"engagement {engagement_id} created at {runner.remote_dir} "
+              f"(no command given)")
+        return EXIT_CLOUD_OK
+
+    # One argument is a shell string; several are joined into one (the API's
+    # `cmd` is a single string, and the remote shell parses it).
+    cmd = args.command[0] if len(args.command) == 1 else " ".join(args.command)
+    try:
+        res = runner.execute(cmd, timeout_seconds=args.timeout, check=False)
+    except CloudError as exc:
+        print(f"cloud: {exc}", file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+
+    print(f"# engagement {engagement_id} on {machine.get('name')} "
+          f"(exit {res.exit_code}, {res.duration_ms} ms)")
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+        if not res.stdout.endswith("\n"):
+            sys.stdout.write("\n")
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+
+    if args.artifact:
+        try:
+            art = runner.fetch_artifact(
+                args.artifact, name=args.artifact_name
+            )
+        except (RemoteExecutionError, CloudError) as exc:
+            print(f"cloud: artifact retrieval failed: {exc}", file=sys.stderr)
+            return EXIT_CLOUD_FAILED
+        print(f"artifact {art.name} -> {art.local_path} "
+              f"sha256={art.sha256} verified={art.verified}")
+    if args.json:
+        print(json.dumps({"engagement": engagement_id, "machine": machine.get("name"),
+                          "result": res.to_dict()}, indent=2))
+    return EXIT_CLOUD_OK if res.ok else res.exit_code
+
+
+def cmd_cloud_artifacts(args: argparse.Namespace) -> int:
+    """List and verify locally retrieved artifacts for an engagement."""
+    from .cloud import sha256_hex
+
+    cfg = _cloud_config(args)
+    root = cfg.workdir_root
+    if not root.exists():
+        print(f"no cloud workdir at {root} (nothing retrieved yet)")
+        return EXIT_CLOUD_OK
+
+    engagements = (
+        [root / args.engagement] if args.engagement
+        else sorted(p for p in root.iterdir() if p.is_dir())
+    )
+    found: list[dict] = []
+    for eng in engagements:
+        audit = eng / "audit.jsonl"
+        if not audit.exists():
+            continue
+        for line in audit.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if rec.get("event") != "fetch_artifact":
+                continue
+            local = eng / rec["name"]
+            actual = sha256_hex(local.read_bytes()) if local.exists() else ""
+            found.append({
+                "engagement": eng.name,
+                "name": rec["name"],
+                "local_path": str(local),
+                "recorded_sha256": rec.get("local_sha256", ""),
+                "actual_sha256": actual,
+                "intact": bool(actual) and actual == rec.get("local_sha256"),
+            })
+    for a in found:
+        print(f"  [{'ok' if a['intact'] else '!!'}] {a['engagement']}/{a['name']} "
+              f"sha256={a['actual_sha256'][:16] or '<missing>'}...")
+    if args.json:
+        print(json.dumps({"artifacts": found}, indent=2))
+    return EXIT_CLOUD_OK if all(a["intact"] for a in found) else EXIT_CLOUD_FAILED
+
+
+# --------------------------------------------------------------------------- #
+# Chrome VRP research engagement
+# --------------------------------------------------------------------------- #
+
+def cmd_chrome_doctor(args: argparse.Namespace) -> int:
+    """Locate a real Chromium build and confirm the harness can drive it."""
+    from .chrome import positive_control, smoke_test
+    from .chrome.harness import ChromeNotFound
+
+    binary = getattr(args, "binary", None)
+    try:
+        smoke = smoke_test(binary)
+    except ChromeNotFound as exc:
+        print(f"chrome: {exc}", file=sys.stderr)
+        print("  set BLACKHEART_CHROME to a Chromium/Chrome binary path", file=sys.stderr)
+        return 3
+    print(f"  browser        {smoke['browser']}")
+    run = smoke["run"]
+    ok = run["result"].get("probe") == "sop-read" and not run["result"].get("_parse_error")
+    print(f"  launch+probe   {'ok' if ok else 'FAILED'} ({run['duration_ms']} ms)")
+    print(f"  SOP observation {run['result'].get('details', {}).get('contentDocument')}")
+
+    control = positive_control(binary)
+    print(f"  positive control {'detected' if control['detected'] else 'MISSED'}"
+          f" -- the harness can see a boundary breach")
+    if args.json:
+        print(json.dumps({"smoke": smoke, "control": control}, indent=2))
+    return 0 if ok and control["detected"] else 1
+
+
+def cmd_chrome_run(args: argparse.Namespace) -> int:
+    """Run the Chrome VRP hypotheses and record evidence + ledger events."""
+    from .chrome import run_engagement
+    from .chrome.harness import ChromeNotFound
+
+    only = args.only.split(",") if args.only else None
+    workdir = getattr(args, "workdir", None) or "research/private/chrome-vrp"
+    try:
+        summary = run_engagement(workdir, binary=getattr(args, "binary", None), only=only)
+    except ChromeNotFound as exc:
+        print(f"chrome: {exc}", file=sys.stderr)
+        return 3
+    print(f"engagement {summary['engagement']} on {summary['browser']}")
+    for r in summary["results"]:
+        mark = "!!" if r["violations"] else "ok"
+        print(f"  [{mark}] {r['id']} {r['status']:18} {r['title']}")
+        for v in r["violations"]:
+            print(f"        VIOLATION: {v}")
+    print(f"\ndisproven: {summary['disproven'] or 'none'}")
+    print(f"candidates (need independent verification): {summary['candidates'] or 'none'}")
+    print(f"evidence integrity: {summary['evidence_integrity']}")
+    if args.json:
+        print(json.dumps(summary, indent=2, default=str))
+    # A candidate is not a finding: report success for the run, but make the
+    # exit code distinct so automation can tell "clean" from "needs review".
+    return 0 if not summary["candidates"] else 2
+
+
+# --------------------------------------------------------------------------- #
 # Parser
 # --------------------------------------------------------------------------- #
 
@@ -1517,6 +1923,87 @@ def build_parser() -> argparse.ArgumentParser:
     dv.add_argument("--verbosity", type=int, default=3)
     dv.add_argument("--workdir", default="research/private/dvdf")
     dv.set_defaults(func=cmd_dvdf)
+
+    # -- portable cloud execution (InstaBox) ---------------------------- #
+    # The connection flags are accepted both before and after the subcommand
+    # (`cloud --machine X doctor` and `cloud doctor --machine X`). They default
+    # to SUPPRESS so the level that does not set them does not clobber the other.
+    cloud_common = argparse.ArgumentParser(add_help=False)
+    cloud_common.add_argument("--server", default=argparse.SUPPRESS,
+                              help="InstaBox API base (default: api.instabox.sh)")
+    cloud_common.add_argument("--machine", default=argparse.SUPPRESS,
+                              help="machine id or name (default: the one running box)")
+    cloud_common.add_argument("--workdir", default=argparse.SUPPRESS,
+                              help="local engagement root (default: research/private/cloud)")
+
+    cl = sub.add_parser(
+        "cloud", parents=[cloud_common],
+        help="run work on the persistent InstaBox cloud machine",
+    )
+    csub = cl.add_subparsers(dest="sub", required=True)
+
+    cdoc = csub.add_parser(
+        "doctor", parents=[cloud_common],
+        help="end-to-end check: credential, auth, machine, remote run, artifact",
+    )
+    cdoc.add_argument("--json", action="store_true")
+    cdoc.set_defaults(func=cmd_cloud_doctor)
+
+    ccon = csub.add_parser("connect", parents=[cloud_common],
+                           help="authenticate and confirm the machine is reachable")
+    ccon.add_argument("--json", action="store_true")
+    ccon.set_defaults(func=cmd_cloud_connect)
+
+    cst = csub.add_parser("status", parents=[cloud_common],
+                          help="machine health, resources and storage usage")
+    cst.add_argument("--json", action="store_true")
+    cst.set_defaults(func=cmd_cloud_status)
+
+    cex = csub.add_parser("execute", parents=[cloud_common],
+                          help="run a command on the machine in an engagement")
+    cex.add_argument("--engagement", help="engagement id (default: generated, unique)")
+    cex.add_argument("--timeout", type=int, default=120,
+                     help="command timeout in seconds (API max 600)")
+    cex.add_argument("--artifact", help="remote path to fetch after the command")
+    cex.add_argument("--artifact-name", help="local filename for the fetched artifact")
+    cex.add_argument("--json", action="store_true")
+    cex.add_argument("command", nargs="*",
+                     help="the command (one arg = a shell string; several = an argv)")
+    cex.set_defaults(func=cmd_cloud_execute)
+
+    car = csub.add_parser("artifacts", parents=[cloud_common],
+                          help="list and verify retrieved artifacts")
+    car.add_argument("--engagement", help="engagement id (default: all)")
+    car.add_argument("--json", action="store_true")
+    car.set_defaults(func=cmd_cloud_artifacts)
+
+    # -- Chrome VRP research engagement --------------------------------- #
+    chrome_common = argparse.ArgumentParser(add_help=False)
+    chrome_common.add_argument("--binary", default=argparse.SUPPRESS,
+                               help="Chromium/Chrome binary (default: autodetect)")
+    chrome_common.add_argument("--workdir", default=argparse.SUPPRESS,
+                               help="engagement root (default: research/private/chrome-vrp)")
+
+    ch = sub.add_parser(
+        "chrome", parents=[chrome_common],
+        help="Chrome VRP engagement: boundary probes against a real Chromium",
+    )
+    chsub = ch.add_subparsers(dest="sub", required=True)
+
+    chdoc = chsub.add_parser(
+        "doctor", parents=[chrome_common],
+        help="locate Chromium, run one probe, and trip the positive control",
+    )
+    chdoc.add_argument("--json", action="store_true")
+    chdoc.set_defaults(func=cmd_chrome_doctor)
+
+    chrun = chsub.add_parser(
+        "run", parents=[chrome_common],
+        help="run the Chrome VRP hypotheses; record evidence + ledger",
+    )
+    chrun.add_argument("--only", help="comma-separated hypothesis ids (e.g. H1,H2)")
+    chrun.add_argument("--json", action="store_true")
+    chrun.set_defaults(func=cmd_chrome_run)
 
     return p
 
