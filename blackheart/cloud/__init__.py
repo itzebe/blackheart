@@ -60,6 +60,14 @@ MAX_EXEC_TIMEOUT = 600
 # (HOME is ``/data/home``), so work survives pause, stop and resume.
 REMOTE_ROOT = "/data/home/.blackheart/engagements"
 
+# A machine in one of these states can be used directly: an ``exec`` wakes a
+# suspended/paused machine. The InstaBox API exposes no separate resume route,
+# so discovery must treat these as usable -- a persistent box that has idled
+# into auto-suspend is the *normal* state, not a missing machine. A machine in
+# any other state (stopped, deleted, ...) cannot be woken by an exec and is
+# refused, and BLACKHEART never issues a lifecycle command to start it.
+WAKEABLE_STATES = ("running", "suspended", "paused")
+
 
 # --------------------------------------------------------------------------- #
 # Errors -- distinct classes so a caller (and the CLI) can act differently.
@@ -376,9 +384,13 @@ def resolve_machine(
 ) -> dict:
     """Return the machine to use, reusing the existing one.
 
-    ``selector`` (an id or a name) wins. Without it, the single *running* machine
-    is chosen; zero or several running machines is an error rather than a guess,
+    ``selector`` (an id or a name) wins. Without it, the single *usable* machine
+    is chosen; zero or several usable machines is an error rather than a guess,
     because creating or picking the wrong box would be a silent, costly action.
+
+    "Usable" means a state an ``exec`` can wake (running, suspended, paused) --
+    see ``WAKEABLE_STATES``. A persistent box that has idled into auto-suspend is
+    the normal case for a fresh conversation, so it must be selectable.
     """
     machines = client.list_machines()
     if selector:
@@ -389,24 +401,25 @@ def resolve_machine(
             f"no machine with id or name {selector!r} in this account; "
             f"known: {[m.get('name') for m in machines]}"
         )
-    running = [m for m in machines if m.get("state") == "running"]
-    if len(running) == 1:
-        return running[0]
-    if not running:
+    usable = [m for m in machines if m.get("state") in WAKEABLE_STATES]
+    if len(usable) == 1:
+        return usable[0]
+    if not usable:
         raise MachineNotFound(
-            "no running machine found; set BLACKHEART_CLOUD_MACHINE to an "
-            "existing machine (this module never creates one)"
+            "no usable machine found (none running, suspended or paused); set "
+            "BLACKHEART_CLOUD_MACHINE to an existing machine (this module never "
+            "creates or starts one)"
         )
-    names = [m.get("name") for m in running]
+    names = [m.get("name") for m in usable]
     raise CloudError(
-        f"{len(running)} running machines {names}; set BLACKHEART_CLOUD_MACHINE "
+        f"{len(usable)} usable machines {names}; set BLACKHEART_CLOUD_MACHINE "
         f"to choose one (this module never guesses)"
     )
 
 
 def machine_is_ready(machine: dict) -> bool:
-    """A machine is usable when it is running, or paused (an exec wakes it)."""
-    return machine.get("state") in ("running", "suspended", "paused")
+    """A machine is usable when an ``exec`` can wake it (running/suspended/paused)."""
+    return machine.get("state") in WAKEABLE_STATES
 
 
 def machine_summary(machine: dict) -> dict:
