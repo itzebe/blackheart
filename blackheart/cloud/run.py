@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -111,6 +112,21 @@ class CloudRunner:
         self._created = True
         self._audit({"event": "create", "remote_dir": self.remote_dir})
         return self
+
+    def cleanup(self) -> None:
+        """Remove this engagement's scratch directories (best effort).
+
+        Persistent storage is a feature for real work, so this is only called by
+        self-checks (``cloud doctor``) that create a throwaway engagement. It
+        never raises: a failed cleanup must not mask the check result.
+        """
+        try:
+            self.client.exec(
+                self.machine_id, f"rm -rf {_sh(self.remote_dir)}", timeout_seconds=30
+            )
+        except CloudError:
+            pass
+        shutil.rmtree(self.local_dir, ignore_errors=True)
 
     def _audit(self, record: dict) -> None:
         """Append one JSON line to the engagement audit log.
