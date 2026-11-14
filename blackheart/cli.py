@@ -986,6 +986,100 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return 0 if report["all_controls_pass"] else 1
 
 
+def cmd_intel(args: argparse.Namespace) -> int:
+    """External intelligence via You.com (search, contents, research, health, mcp)."""
+    from .intelligence import CostRefusal, YouComClient, YouComError, frame_question
+
+    sub = getattr(args, "sub", None)
+
+    if sub == "mcp":
+        from .intelligence.mcp import openhands_mcp_config
+        cfg = openhands_mcp_config(with_key=not args.no_key, docs=not args.no_docs)
+        print(json.dumps(cfg, indent=2))
+        return 0
+
+    client = YouComClient(
+        allow_paid=args.allow_paid,
+        max_paid_calls=args.max_paid_calls,
+        timeout=args.timeout,
+    )
+
+    if sub == "health":
+        if not client.key_present:
+            print("YDC_API_KEY is not set", file=sys.stderr)
+            return 2
+        r = client.health()
+        if args.json:
+            print(json.dumps(r.to_dict(), indent=2))
+        else:
+            print(f"you.com health: {'ok' if r.ok else 'FAILED'} "
+                  f"({r.raw_status}) in {r.latency_ms:.0f}ms")
+            if not r.ok:
+                print(f"  error: {r.error}", file=sys.stderr)
+        return 0 if r.ok else 1
+
+    if sub == "search":
+        if not args.query:
+            print("a query is required", file=sys.stderr)
+            return 2
+        try:
+            r = client.search(args.query, count=args.count,
+                              freshness=args.freshness, extract=args.extract)
+        except CostRefusal as exc:
+            print(f"cost refused: {exc}", file=sys.stderr)
+            return 3
+        except YouComError as exc:
+            print(f"you.com error: {exc}", file=sys.stderr)
+            return 1
+    elif sub == "contents":
+        if not args.urls:
+            print("at least one --url is required", file=sys.stderr)
+            return 2
+        try:
+            r = client.contents(args.urls, formats=["markdown"])
+        except CostRefusal as exc:
+            print(f"cost refused: {exc}", file=sys.stderr)
+            return 3
+        except YouComError as exc:
+            print(f"you.com error: {exc}", file=sys.stderr)
+            return 1
+    elif sub == "research":
+        if not args.question:
+            print("a question is required", file=sys.stderr)
+            return 2
+        try:
+            r = client.research(args.question, effort=args.effort)
+        except CostRefusal as exc:
+            print(f"cost refused: {exc}", file=sys.stderr)
+            return 3
+        except YouComError as exc:
+            print(f"you.com error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        print("unknown intel subcommand", file=sys.stderr)
+        return 2
+
+    if args.json:
+        payload = r.to_dict()
+        payload["attacker_lens"] = frame_question()
+        print(json.dumps(payload, indent=2))
+        return 0 if r.ok else 1
+    if not r.ok:
+        print(f"failed: {r.error}", file=sys.stderr)
+        return 1
+    print(f"[{r.operation}] {len(r.sources)} sources, {len(r.documents)} documents, "
+          f"paid={r.paid}, {r.latency_ms:.0f}ms")
+    for s in r.sources:
+        print(f"  {s.title[:70]}")
+        print(f"    {s.url}")
+    for d in r.documents:
+        print(f"  {d.url}  ({len(d.markdown)} chars markdown)")
+    if r.text:
+        print()
+        print(r.text)
+    return 0
+
+
 def cmd_findings(args: argparse.Namespace) -> int:
     """The persistent findings repository: document, search, verify, export."""
     from .doctrine import FINDING_SECTIONS
@@ -2084,6 +2178,49 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--seed", type=int, default=0)
     ev.add_argument("--workdir", default="", help="write the JSON report here")
     ev.set_defaults(func=cmd_evaluate)
+
+    it = sub.add_parser("intel", help="external intelligence via You.com (search, contents, research)")
+    itsub = it.add_subparsers(dest="sub", required=True)
+
+    ih = itsub.add_parser("health", help="probe You.com connectivity (unbilled)")
+    ih.add_argument("--json", action="store_true")
+    ih.add_argument("--timeout", type=int, default=30)
+    ih.set_defaults(func=cmd_intel, allow_paid=False, max_paid_calls=0)
+
+    isr = itsub.add_parser("search", help="web search (snippets by default)")
+    isr.add_argument("query")
+    isr.add_argument("--count", type=int, default=10)
+    isr.add_argument("--freshness", default="", help="day|week|month|year|YYYY-MM-DDtoYYYY-MM-DD")
+    isr.add_argument("--extract", default="", choices=["", "highlights", "full_page"],
+                     help="paid page extraction (requires --allow-paid)")
+    isr.add_argument("--allow-paid", action="store_true")
+    isr.add_argument("--max-paid-calls", type=int, default=0)
+    isr.add_argument("--timeout", type=int, default=30)
+    isr.add_argument("--json", action="store_true")
+    isr.set_defaults(func=cmd_intel)
+
+    ic = itsub.add_parser("contents", help="fetch page content (paid)")
+    ic.add_argument("--url", dest="urls", action="append", required=True)
+    ic.add_argument("--allow-paid", action="store_true")
+    ic.add_argument("--max-paid-calls", type=int, default=0)
+    ic.add_argument("--timeout", type=int, default=30)
+    ic.add_argument("--json", action="store_true")
+    ic.set_defaults(func=cmd_intel)
+
+    ir = itsub.add_parser("research", help="citation-backed research answer (paid)")
+    ir.add_argument("question")
+    ir.add_argument("--effort", default="standard",
+                    choices=["lite", "standard", "deep", "exhaustive"])
+    ir.add_argument("--allow-paid", action="store_true")
+    ir.add_argument("--max-paid-calls", type=int, default=0)
+    ir.add_argument("--timeout", type=int, default=180)
+    ir.add_argument("--json", action="store_true")
+    ir.set_defaults(func=cmd_intel)
+
+    im = itsub.add_parser("mcp", help="emit the You.com MCP server config for an agent host")
+    im.add_argument("--no-key", action="store_true", help="emit the keyless free profile")
+    im.add_argument("--no-docs", action="store_true", help="omit the docs MCP server")
+    im.set_defaults(func=cmd_intel)
 
     fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
     fnd.add_argument("--dir", default="research/private/findings", help="repository directory")
