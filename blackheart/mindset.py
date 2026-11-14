@@ -407,6 +407,30 @@ def prompt_block() -> str:
     )
 
 
+def agent_lens_block() -> str:
+    """The attacker lens every specialist agent must carry.
+
+    Agents under ``agents/*.md`` are what actually execute a mission, so each one
+    must hold the same question as the role prompts and the engines. This block is
+    injected into every agent definition (and asserted by the test suite) so the
+    question reaches the executor, not only the orchestrator.
+    """
+    return (
+        "## The question you hold\n\n"
+        "> " + ATTACKER_QUESTION + "\n\n"
+        "Every hypothesis, PoC, and finding you produce is an answer to that "
+        "question, asked as an ordinary, unprivileged outsider. You have no role, "
+        "no key, and no trusted-peer position; if an attack needs one, it is not "
+        "yours. Attack sequences, not functions; treat every input, timing choice, "
+        "account state, and market condition as attacker-chosen; ignore any loss "
+        "you inflict on yourself. Name which of the three outcomes you target "
+        "(more assets than entitled, a bypassed restriction, or a loss pushed onto "
+        "another user) and which levers you use. A chain is a hypothesis until it "
+        "runs, and a failing test is not a vulnerability. Never claim what you did "
+        "not prove.\n"
+    )
+
+
 def skill_document() -> str:
     """The full mindset as a Markdown document (used to generate the skill file)."""
     lines: list[str] = []
