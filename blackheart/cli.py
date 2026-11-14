@@ -2194,7 +2194,7 @@ def build_parser() -> argparse.ArgumentParser:
     isr.add_argument("--extract", default="", choices=["", "highlights", "full_page"],
                      help="paid page extraction (requires --allow-paid)")
     isr.add_argument("--allow-paid", action="store_true")
-    isr.add_argument("--max-paid-calls", type=int, default=0)
+    isr.add_argument("--max-paid-calls", type=int, default=1)
     isr.add_argument("--timeout", type=int, default=30)
     isr.add_argument("--json", action="store_true")
     isr.set_defaults(func=cmd_intel)
@@ -2202,7 +2202,7 @@ def build_parser() -> argparse.ArgumentParser:
     ic = itsub.add_parser("contents", help="fetch page content (paid)")
     ic.add_argument("--url", dest="urls", action="append", required=True)
     ic.add_argument("--allow-paid", action="store_true")
-    ic.add_argument("--max-paid-calls", type=int, default=0)
+    ic.add_argument("--max-paid-calls", type=int, default=1)
     ic.add_argument("--timeout", type=int, default=30)
     ic.add_argument("--json", action="store_true")
     ic.set_defaults(func=cmd_intel)
@@ -2212,7 +2212,7 @@ def build_parser() -> argparse.ArgumentParser:
     ir.add_argument("--effort", default="standard",
                     choices=["lite", "standard", "deep", "exhaustive"])
     ir.add_argument("--allow-paid", action="store_true")
-    ir.add_argument("--max-paid-calls", type=int, default=0)
+    ir.add_argument("--max-paid-calls", type=int, default=1)
     ir.add_argument("--timeout", type=int, default=180)
     ir.add_argument("--json", action="store_true")
     ir.set_defaults(func=cmd_intel)

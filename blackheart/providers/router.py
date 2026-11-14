@@ -43,6 +43,15 @@ from .registry import (
     may_transmit,
 )
 from .roles import ROLES, RoleResult, summarise
+from ..doctrine import doctrine_prompt_block
+from ..mindset import ATTACKER_QUESTION, prompt_block
+
+# The identity + question + doctrine that must lead *every* prompt the router
+# sends, known role or not. This mirrors the block :mod:`blackheart.providers.roles`
+# prepends to each canonical role, and is applied here so an unknown role cannot
+# reach a model without the attacker question. Built once; the guard makes it
+# idempotent.
+_LENS = prompt_block() + " " + doctrine_prompt_block()
 
 
 class PrivacyViolation(RuntimeError):
@@ -222,7 +231,13 @@ class ModelRouter:
             if system:
                 sys_prompt = f"{sys_prompt}\n\n{system}"
         else:
-            sys_prompt = system
+            # An unknown role must not be a hole through which the question
+            # escapes. The lens always leads; the caller's `system` is appended,
+            # never substituted. This makes the guarantee structural rather than
+            # dependent on every caller choosing a canonical role.
+            sys_prompt = _LENS
+            if system:
+                sys_prompt = f"{sys_prompt}\n\n{system}"
         schema = json_schema if json_schema is not None else (
             role_obj.schema if role_obj else None)
 

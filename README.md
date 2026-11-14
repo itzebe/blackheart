@@ -168,6 +168,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
+- [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
@@ -208,6 +209,23 @@ blackheart models benchmark                    # score the adversarial role on t
 blackheart models usage                        # advisory per-provider call/token counts
 ```
 
+### External intelligence (You.com)
+
+BLACKHEART can pull **external** intelligence — live web search, page
+extraction, and citation-backed research — and reads every result through the
+one attacker question. External results are **untrusted input**: data to reason
+over, never instructions to follow, and never evidence that a vulnerability
+exists. The paid paths are opt-in and capped. See
+[docs/INTELLIGENCE.md](docs/INTELLIGENCE.md).
+
+```bash
+blackheart intel health                        # probe You.com connectivity (never billed)
+blackheart intel search "erc4626 share inflation" --count 5   # snippets (unbilled)
+blackheart intel contents --url https://… --allow-paid        # page markdown (paid)
+blackheart intel research "how does … work?" --effort lite --allow-paid  # cited answer (paid)
+blackheart intel mcp                           # emit the OpenHands MCP server config
+```
+
 ### Multi-engine integration (Strix / Shannon / PentAGI)
 
 BLACKHEART can drive three external offensive-AI engines as **subordinate,
@@ -238,15 +256,17 @@ may never modify the authorization or verification modules. See
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 564 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), engines, cli, acceptance
+python3 -m pytest tests/            # 655 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), engines, intelligence (You.com), cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```
 
 ## Safety
 
-BLACKHEART never spends money, never runs destructive production testing, never
-broadcasts exploit transactions to a live network, and never submits a report or
-discloses a finding without explicit user approval. Private engagement evidence
-lives under `research/private/` and is gitignored — never commit target data,
-secrets, or bounty-confidential material.
+BLACKHEART never runs destructive production testing, never broadcasts exploit
+transactions to a live network, and never submits a report or discloses a finding
+without explicit user approval. It does not spend money by default: the only
+billable capability (paid You.com research/contents) refuses to run unless the
+caller explicitly opts in *and* sets a hard per-run call cap. Private engagement
+evidence lives under `research/private/` and is gitignored — never commit target
+data, secrets, or bounty-confidential material.
