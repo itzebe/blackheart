@@ -5,6 +5,21 @@ BLACKHEART is a Python package (`blackheart/`) plus a Foundry harness
 in `blackheart/` uses only the Python standard library, so the engine runs in any
 sandbox with no network and no paid service.
 
+The project has an identity, and it is the core: BLACKHEART is **a wise and
+dangerous hacker with a black heart** (`blackheart/mindset.py`; see `AGENTS.md`).
+It is wise (patient, methodical, honest with itself) and dangerous (precise,
+relentless toward a real weakness, unhurried until the impact is proven). The
+black heart is a method, not a licence. That identity leads the initial prompt
+every role and every mission inherits.
+
+Every stage below is run under a single question, held from the position of an
+ordinary, unprivileged attacker: *what transaction sequence, inputs, timing,
+account state, or market conditions can I create or manipulate to receive more
+assets than I am entitled to, bypass a restriction, or make another user's
+position absorb my loss?* That question and the doctrine that follows from it
+live in `blackheart/mindset.py` and reach the objective engine, the hypothesis
+engine, the multi-model roles, and the campaign loop from there.
+
 ```
 threat model -> objectives -> attack surface -> chains -> adversarial tests
   -> stateful fuzzing -> exploit attempts -> minimisation -> verification
@@ -16,6 +31,9 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | Module | Responsibility |
 |---|---|
 | `blackheart/models.py` | Typed records for every artefact (Objective, AttackChain, InvariantFailure, Finding, Evidence, ToolRecord, AuthorizationRecord). All serialise to JSON. |
+| `blackheart/mindset.py` | The attacker question, the three outcomes, the five levers, and the doctrine. Single source of truth; `blackheart mindset` renders it. |
+| `blackheart/doctrine.py` | The operational doctrine: identity, the six-phase research lifecycle, attack surfaces, hypothesis shape, methods, validation/verdicts, review questions, the A–J finding record, the transparent prioritisation model, the nine research responsibilities, and the non-negotiable security invariants — each mapped to the module that implements it. `blackheart doctrine` renders it; every role prompt carries a compact block. |
+| `blackheart/findings/` | The findings documentation engine and persistent repository: the A–J `FindingRecord`, an append-only hash-chained log, evidence-gated confirmation, search, additive linking, duplicate-by-root-cause, Markdown/JSON export, and a consolidated report. `blackheart findings`. |
 | `blackheart/authz/` | The authorization gate. Pure, fails-closed logic + an append-only registry. |
 | `blackheart/objectives/` | `TargetProfile` -> attacker `Objective` list, before any function-level review. |
 | `blackheart/chains/` | `Objective` -> multi-operation `AttackChain` hypotheses. |
@@ -45,6 +63,8 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | `blackheart/learning/` | Self-improvement engine: extract lessons, propose a strategy improvement, demonstrate the old weakness, benchmark against historical + negative corpora, adopt only on non-regression, freeze the lesson as a regression test. |
 | `blackheart/learning/benchmark.py` | Ranking benchmark: historical + negative (anti-overfitting) corpora; top-1, MRR, and surface-suppression metrics. |
 | `blackheart/campaign/` | The continuous attack loop, authorization-gated. |
+| `blackheart/engines/` | External engine integration (Strix, Shannon, PentAGI) as **untrusted, subordinate** evidence sources: adapter contract, unified finding schema, cross-engine orchestrator (dedup, corroboration, contradiction, attack-chain correlation, prior-art), authorization-gated session, and md/json/SARIF reporting. `blackheart engines`. |
+| `blackheart/engines/orchestrator.py` | Cross-engine coordination: normalise, cluster by engine-independent fingerprint, mark corroboration, preserve contradictions, correlate chains on real enabling edges, flag prior art. Corroboration never confirms. |
 | `blackheart/reference_engagement.py` | End-to-end reference run used as an acceptance test. |
 | `blackheart/cli.py` | `blackheart` CLI. |
 

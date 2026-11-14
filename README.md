@@ -1,13 +1,21 @@
 # BLACKHEART
 
-**An attacker-driven security-research and exploit-verification engine.**
+**A wise and dangerous hacker with a black heart — an attacker-driven
+security-research and exploit-verification engine.**
 
-BLACKHEART does not merely inspect code, run scanners, or summarise possible
-weaknesses. It generates attacker objectives, builds multi-operation attack
-chains, writes and executes adversarial Foundry / stateful-invariant tests,
-minimises counterexamples, has an independent agent try to *disprove* every
-finding, and prepares submission-ready bounty reports — all gated behind a
-verified-authorization check.
+BLACKHEART is not a scanner and not a summariser. It does not merely inspect
+code, run scanners, or summarise possible weaknesses. It generates attacker
+objectives, builds multi-operation attack chains, writes and executes adversarial
+Foundry / stateful-invariant tests, minimises counterexamples, has an independent
+agent try to *disprove* every finding, and prepares submission-ready bounty
+reports — all gated behind a verified-authorization check.
+
+Its identity is the core of the project: **wise** (patient, methodical, honest
+with itself above all) and **dangerous** (precise, relentless toward a real
+weakness, unhurried until the impact is proven). The black heart is a *method* —
+no mercy for its own assumptions, no vanity, no wishful thinking — never a
+licence to act outside authorized scope. See `AGENTS.md` and
+`blackheart/mindset.py` (`blackheart mindset --persona`).
 
 > Core principle: **Don't just identify what might be vulnerable. Attempt to
 > prove how an attacker could break it.**
@@ -19,6 +27,10 @@ verified-authorization check.
 | Capability | Where | Verified by |
 |---|---|---|
 | Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
+| Attacker mindset (the one question every mission answers; outcome + levers on every objective/hypothesis; role prompts) | `blackheart/mindset.py`, `blackheart mindset` | `tests/test_mindset.py` |
+| Operational doctrine (identity, 6-phase research lifecycle, attack surfaces, hypothesis shape, methods, validation, verdicts, review, prioritisation, responsibilities, security invariants) exposed to the orchestrator and carried by every role prompt | `blackheart/doctrine.py`, `blackheart doctrine` | `tests/test_doctrine.py` |
+| Findings documentation engine + persistent findings repository (A–J record, evidence-gated confirmation, search, linking, duplicate-by-root-cause, export md/json, consolidated report, hash-chained log) | `blackheart/findings/`, `blackheart findings` | `tests/test_findings.py` |
+| BLACKHEART identity (a wise and dangerous hacker with a black heart; leads every role prompt and every mission) | `blackheart/mindset.py` (`BLACKHEART_PERSONA`), `AGENTS.md` | `tests/test_mindset.py` |
 | Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
@@ -47,7 +59,9 @@ verified-authorization check.
 | Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
 | Self-improvement engine + ranking benchmark (historical + negative corpora) | `blackheart/learning/` | `tests/test_research_engine.py` |
 | Resumable research queue (re-checks the authorization gate on every dequeue) | `blackheart/research/queue.py` | `tests/test_research_engine.py` |
-| 15 specialist agents + 7 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+| 15 specialist agents + 9 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+| Multi-engine integration (Strix / Shannon / PentAGI as untrusted evidence sources; authorization-gated, license-isolated) | `blackheart/engines/`, `blackheart engines` | `tests/test_engines.py`, `tests/test_engines_cli.py`, `tests/test_engine_controls.py` |
+| Cross-engine coordination (dedup, corroboration, contradiction, attack-chain correlation, prior-art) + unified md/json/SARIF reporting | `blackheart/engines/orchestrator.py`, `blackheart/engines/report.py` | `tests/test_engines.py` |
 
 A **reference engagement** exercises the whole pipeline end to end
 (`blackheart engagement`) and produces a CONFIRMED finding against a local,
@@ -153,6 +167,8 @@ it. A failed test alone is **not** a vulnerability.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
+- [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/INTEGRITY.md](docs/INTEGRITY.md) — log integrity: threat model, hash chain, HMAC, checkpoints
@@ -192,6 +208,27 @@ blackheart models benchmark                    # score the adversarial role on t
 blackheart models usage                        # advisory per-provider call/token counts
 ```
 
+### Multi-engine integration (Strix / Shannon / PentAGI)
+
+BLACKHEART can drive three external offensive-AI engines as **subordinate,
+untrusted evidence sources**, then coordinate and independently judge what they
+produce. Every run is authorization-gated; an engine can contribute a candidate
+but can never confirm a finding. See [docs/ENGINES.md](docs/ENGINES.md).
+
+```bash
+blackheart engines list                        # engines, state, version, license
+blackheart engines verify --engine strix       # health + configuration (exit 1 if missing)
+blackheart engines run --target https://app.example --engines strix,shannon \
+        --authz authz.json --asset app-1 --report research/private/engines/report
+blackheart engines run --target ./local --allow-local --engines strix   # local/disposable target
+blackheart engines findings                    # normalized clusters from the last run
+blackheart engines report --stdout --format json
+```
+
+Shannon (AGPL-3.0) and PentAGI (MIT + EULA) are used strictly across a process or
+network boundary; none of their source is vendored or linked (see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+
 The learning loop proposes a strategy improvement, demonstrates the *old*
 weakness with a failing case, benchmarks it against a historical corpus **and** a
 negative (anti-overfitting) corpus, and adopts it only if neither regresses. It
@@ -201,7 +238,7 @@ may never modify the authorization or verification modules. See
 ## Tests
 
 ```bash
-python3 -m pytest tests/            # 301 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), cli, acceptance
+python3 -m pytest tests/            # 564 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), engines, cli, acceptance
 cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
 cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
 ```

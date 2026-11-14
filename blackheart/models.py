@@ -170,6 +170,12 @@ class Objective:
     safe_environment: str = ""
     priority: int = 0             # higher = attack first
     rationale: str = ""
+    # The attacker lens this objective answers (blackheart.mindset): the outcome
+    # it targets and the attacker-controlled levers it uses. Recorded per objective
+    # so the question is answered at the point the objective is created, not only
+    # at report time.
+    attacker_outcome: str = ""
+    attacker_levers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)

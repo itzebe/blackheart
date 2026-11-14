@@ -32,6 +32,7 @@ packages = [
   "blackheart.research",
   "blackheart.hypothesis",
   "blackheart.investigation",
+  "blackheart.findings",
   "blackheart.threatmodel",
   "blackheart.dvdf",
   "blackheart.learning",
@@ -40,6 +41,7 @@ packages = [
   "blackheart.providers",
   "blackheart.cloud",
   "blackheart.chrome",
+  "blackheart.engines",
 ]
 
 [tool.pytest.ini_options]

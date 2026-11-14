@@ -1,0 +1,731 @@
+"""The BLACKHEART operational doctrine -- the authoritative mission definition.
+
+This module is the machine-readable statement of *how BLACKHEART operates*. It
+does not replace any engine: it names the identity, the research lifecycle, the
+attack surfaces, the shape a hypothesis must take, the investigation methods, the
+validation requirements and verdict classes, the independent-review questions,
+the prioritisation model, the logical research responsibilities, and the
+non-negotiable security invariants -- and it maps each of them onto the module
+that already implements it.
+
+Why a doctrine module and not just prose in a docstring: the mission requires the
+orchestrator to *expose* its doctrine, and requires that every phase, gate, and
+rule is one value that the rest of the system reads rather than restates. Keeping
+it here means the lifecycle cannot drift between the document, the CLI, the role
+prompts, and the code -- the same reason the attacker mindset lives in
+``blackheart.mindset``.
+
+It builds on :mod:`blackheart.mindset` (the persona and the one question) and
+does not duplicate it: the mindset is *who we are and what we ask*; this is *how
+the operation is run*. Nothing here asserts a vulnerability; the invariant engine,
+the investigation workflow, and the independent verifier still decide what is real.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .mindset import ATTACKER_QUESTION, BLACKHEART_PERSONA, PERSONA_TRAITS
+
+# --------------------------------------------------------------------------- #
+# Operational identity
+# --------------------------------------------------------------------------- #
+
+# The authoritative mission definition (mission section 2). This is the sentence
+# every mission is measured against, and it is deliberately about *quality of
+# findings*, not count.
+OPERATIONAL_IDENTITY = (
+    "BLACKHEART is an intelligence-led offensive security research operation that "
+    "systematically investigates, challenges, reproduces, and validates weaknesses "
+    "in real-world technology. Its purpose is to uncover security failures that "
+    "conventional testing may overlook, establish their actual consequences, and "
+    "produce independently verifiable evidence. BLACKHEART thinks adversarially, "
+    "investigates scientifically, verifies independently, and documents "
+    "professionally. Its success is measured by the quality, reproducibility, "
+    "technical significance, and impact of its findings -- not the number of "
+    "vulnerabilities it claims to discover."
+)
+
+# The four dispositions (mission section 2) as behaviours.
+DISPOSITIONS: tuple[str, ...] = (
+    "Think adversarially: hold the attacker's position, not the auditor's.",
+    "Investigate scientifically: state the assumption, the test, and the "
+    "falsification condition before running anything.",
+    "Verify independently: a finding is not real until a separate agent fails to "
+    "break it.",
+    "Document professionally: every conclusion leaves a reproducible record.",
+)
+
+# The single success metric (mission section 2), stated so it can be quoted.
+SUCCESS_METRIC = (
+    "Success is the quality, reproducibility, technical significance, and impact "
+    "of findings -- never the number of vulnerabilities claimed."
+)
+
+
+# --------------------------------------------------------------------------- #
+# The research lifecycle (mission section 3)
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class Phase:
+    """One phase of the research lifecycle.
+
+    ``produces`` names the artefact the phase must emit; ``gate`` names the check
+    that must pass before the next phase; ``modules`` names the existing code that
+    implements it. The mapping is deliberate: the doctrine introduces no new
+    engine, it points at the ones already built and tested.
+    """
+
+    number: int
+    key: str
+    name: str
+    purpose: str
+    questions: tuple[str, ...]
+    produces: str
+    gate: str
+    modules: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {
+            "number": self.number,
+            "key": self.key,
+            "name": self.name,
+            "purpose": self.purpose,
+            "questions": list(self.questions),
+            "produces": self.produces,
+            "gate": self.gate,
+            "modules": list(self.modules),
+        }
+
+
+LIFECYCLE: tuple[Phase, ...] = (
+    Phase(
+        number=1,
+        key="TARGET_INTELLIGENCE",
+        name="Target intelligence",
+        purpose="Establish what the target is before attacking it.",
+        questions=(
+            "What is the target and what technology does it use?",
+            "What are its architecture and its security boundaries?",
+            "What do its public source, docs, dependencies, and deployment say?",
+            "Which authentication, authorization, cryptographic, infrastructure, "
+            "and trust boundaries exist?",
+            "Which security assumptions could fail?",
+            "What is the research objective?",
+        ),
+        produces="a target intelligence record (confirmed facts vs assumptions vs unknowns)",
+        gate="facts are distinguished from assumptions and unknowns",
+        modules=("blackheart.objectives.TargetProfile", "blackheart.threatmodel"),
+    ),
+    Phase(
+        number=2,
+        key="ATTACK_SURFACE_DISCOVERY",
+        name="Attack-surface discovery",
+        purpose="Identify the surfaces that are actually relevant to this target.",
+        questions=(
+            "Which attack surfaces does this target actually expose?",
+            "Which are most technically relevant and highest impact?",
+        ),
+        produces="a prioritised attack-surface list",
+        gate="surfaces are prioritised by relevance and impact, not enumerated blindly",
+        modules=("blackheart.hypothesis.surface", "blackheart.threatmodel"),
+    ),
+    Phase(
+        number=3,
+        key="ATTACK_HYPOTHESIS_DEVELOPMENT",
+        name="Attack-hypothesis development",
+        purpose="Turn each promising surface into an explicit, falsifiable hypothesis.",
+        questions=(
+            "What security assumption is being challenged?",
+            "What is the suspected weakness and the attack mechanism?",
+            "What evidence would confirm it, and what would disprove it?",
+            "What authorization and testing boundaries apply?",
+        ),
+        produces="falsifiable hypotheses, each with a falsification condition",
+        gate="every hypothesis carries the six required fields",
+        modules=("blackheart.hypothesis.generation", "blackheart.chains"),
+    ),
+    Phase(
+        number=4,
+        key="ADVERSARIAL_INVESTIGATION",
+        name="Adversarial investigation",
+        purpose="Test the hypothesis with the most appropriate method.",
+        questions=(
+            "Which method can actually demonstrate (or refute) this?",
+            "Is the test authorized, and is it reproducible locally?",
+        ),
+        produces="a reproduction (or a documented, honest non-reproduction)",
+        gate="the authorization gate classifies the asset AUTHORIZED before any active test",
+        modules=(
+            "blackheart.investigation",
+            "blackheart.invariants.engine",
+            "blackheart.authz",
+        ),
+    ),
+    Phase(
+        number=5,
+        key="EXPLOIT_VALIDATION",
+        name="Exploit validation",
+        purpose="Decide, on evidence, whether a suspicion is a real vulnerability.",
+        questions=(
+            "Is the weakness reproduced, with the precise root cause identified?",
+            "Does the evidence show the violated security property?",
+            "What are the realistic attack prerequisites?",
+            "What alternative explanations exist?",
+        ),
+        produces="a verdict from the finding-verdict set, with evidence",
+        gate="missing or invalid evidence cannot produce a confirmed vulnerability",
+        modules=("blackheart.investigation", "blackheart.evidence", "blackheart.verify"),
+    ),
+    Phase(
+        number=6,
+        key="INDEPENDENT_ADVERSARIAL_REVIEW",
+        name="Independent adversarial review",
+        purpose="Have a separate agent try to break the conclusion, not approve it.",
+        questions=(
+            "Does the PoC actually demonstrate the claimed vulnerability?",
+            "Is the issue exploitable under realistic conditions?",
+            "Is the root cause correctly identified?",
+            "Could the behaviour be intentional?",
+            "Are there controls that invalidate the attack?",
+            "Is the claimed impact exaggerated?",
+            "Can an independent researcher reproduce the result?",
+        ),
+        produces="an independent verification result",
+        gate="an unverified finding is never promoted to confirmed, however many agents agree",
+        modules=("blackheart.verify", "blackheart.novelty", "blackheart.findings"),
+    ),
+)
+
+PHASE_BY_KEY: dict[str, Phase] = {p.key: p for p in LIFECYCLE}
+
+
+# --------------------------------------------------------------------------- #
+# Attack surfaces (mission section 3, Phase 2)
+# --------------------------------------------------------------------------- #
+
+# The canonical surface catalogue. The mission is explicit that not every category
+# applies to every target, so this is a *checklist to consider*, never a checklist
+# to report. Each entry names what to look for.
+ATTACK_SURFACES: tuple[str, ...] = (
+    "authentication and identity management",
+    "authorization and privilege boundaries",
+    "session management",
+    "API endpoints and integrations",
+    "cryptographic implementations",
+    "key management and signing operations",
+    "data storage and encryption",
+    "infrastructure and deployment configuration",
+    "supply-chain dependencies",
+    "smart contracts and blockchain integrations",
+    "AI agents, tool permissions, and model-provider integrations",
+    "recovery and migration mechanisms",
+    "inter-service trust relationships",
+)
+
+
+# --------------------------------------------------------------------------- #
+# Hypothesis shape (mission section 3, Phase 3)
+# --------------------------------------------------------------------------- #
+
+# Every hypothesis must contain these six elements or it is not a hypothesis.
+HYPOTHESIS_REQUIRED_FIELDS: tuple[str, ...] = (
+    "the security assumption being challenged",
+    "the suspected weakness",
+    "the proposed attack mechanism",
+    "the expected evidence if the hypothesis is correct",
+    "the conditions that would disprove it",
+    "the required authorization and testing boundaries",
+)
+
+# The canonical example hypotheses the mission gives, kept as prompts so the
+# engine always asks at least these.
+HYPOTHESIS_PROMPTS: tuple[str, ...] = (
+    "Can an attacker bypass an authorization boundary?",
+    "Can an untrusted identity substitute a trusted identity?",
+    "Can cryptographic key substitution undermine confidentiality?",
+    "Can a recovery mechanism restore unauthorized privileges?",
+    "Can malformed input violate a security invariant?",
+    "Can a compromised component manipulate downstream trust?",
+    "Can an agent execute operations beyond its granted permissions?",
+)
+
+
+# --------------------------------------------------------------------------- #
+# Investigation methods (mission section 3, Phase 4)
+# --------------------------------------------------------------------------- #
+
+INVESTIGATION_METHODS: tuple[str, ...] = (
+    "source-code analysis",
+    "static analysis",
+    "dependency analysis",
+    "protocol analysis",
+    "cryptographic review",
+    "local adversarial testing",
+    "controlled fault injection",
+    "malicious-input testing",
+    "boundary-condition testing",
+    "property-based testing",
+    "differential testing",
+    "regression testing",
+    "reproducible proof-of-concept development",
+)
+
+# The operations that are out of bounds, stated so they cannot be quietly added.
+FORBIDDEN_OPERATIONS: tuple[str, ...] = (
+    "destructive operations against live systems",
+    "persistence",
+    "credential theft",
+    "data exfiltration",
+    "unauthorized access",
+)
+
+
+# --------------------------------------------------------------------------- #
+# Validation (mission section 3, Phase 5) and verdicts
+# --------------------------------------------------------------------------- #
+
+# What must be true before a suspicion may be called a confirmed vulnerability.
+VALIDATION_REQUIREMENTS: tuple[str, ...] = (
+    "reproduction of the suspected weakness",
+    "identification of the precise root cause",
+    "evidence demonstrating the violated security property",
+    "confirmation of attacker capabilities",
+    "analysis of realistic attack prerequisites",
+    "examination of alternative explanations",
+    "independent reproduction where feasible",
+    "assessment of real-world security consequences",
+)
+
+# The verdict set. These are kept deliberately distinct; the mission forbids
+# conflating them. A finding is always in exactly one of these states.
+FINDING_VERDICTS: tuple[str, ...] = (
+    "CONFIRMED",            # reproduced, root cause identified, independently verified
+    "STRONGLY_SUPPORTED",   # strong evidence, not yet independently reproduced
+    "UNCONFIRMED",          # a live suspicion without sufficient evidence
+    "FALSE_POSITIVE",       # explained by benign behaviour or a non-discriminating PoC
+    "INFORMATIONAL",        # real but not a vulnerability (intentional/documented)
+    "NOT_REPRODUCIBLE",     # could not be reproduced on retry
+    "OUT_OF_SCOPE",         # outside the authorized program scope
+)
+
+# The verdicts that may never be read back as "this is a real vulnerability".
+NON_CONFIRMED_VERDICTS: tuple[str, ...] = tuple(
+    v for v in FINDING_VERDICTS if v != "CONFIRMED"
+)
+
+
+# --------------------------------------------------------------------------- #
+# Independent review (mission section 3, Phase 6)
+# --------------------------------------------------------------------------- #
+
+# The questions an independent reviewer must answer. These mirror the opt-in
+# challenges in ``blackheart.verify``; the reviewer answers them from evidence.
+REVIEW_QUESTIONS: tuple[str, ...] = (
+    "Does the PoC actually demonstrate the claimed vulnerability?",
+    "Is the issue exploitable under realistic conditions?",
+    "Is the root cause correctly identified?",
+    "Could the observed behaviour be intentional?",
+    "Are there additional security controls that invalidate the attack?",
+    "Is the claimed impact exaggerated?",
+    "Can an independent researcher reproduce the result?",
+)
+
+
+# --------------------------------------------------------------------------- #
+# Finding record sections (mission section 4)
+# --------------------------------------------------------------------------- #
+
+# The ten sections every finding must document. ``blackheart.findings``
+# implements exactly these; this list is the contract the repository enforces.
+@dataclass(frozen=True)
+class FindingSection:
+    letter: str
+    name: str
+    fields: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {"letter": self.letter, "name": self.name, "fields": list(self.fields)}
+
+
+FINDING_SECTIONS: tuple[FindingSection, ...] = (
+    FindingSection("A", "Identification", (
+        "finding_id", "title", "target", "component", "affected_version",
+        "discovery_date", "researcher", "status",
+    )),
+    FindingSection("B", "Technical classification", (
+        "category", "cwe", "cvss_score", "cvss_vector", "severity",
+        "security_boundary", "attack_prerequisites",
+    )),
+    FindingSection("C", "Root cause", (
+        "root_cause_file", "root_cause_location", "vulnerable_implementation",
+        "design_mistake", "why_controls_failed",
+    )),
+    FindingSection("D", "Attack analysis", (
+        "hypothesis", "attacker_assumptions", "attack_preconditions",
+        "attack_sequence", "required_permissions", "exploitability",
+        "consequences", "attack_scenarios",
+    )),
+    FindingSection("E", "Proof of concept", (
+        "repro_environment", "repro_steps", "repro_commands", "poc_code",
+        "expected_behavior", "observed_behavior", "execution_result",
+        "repro_success_rate",
+    )),
+    FindingSection("F", "Evidence", (
+        "evidence_ids", "logs", "source_refs", "traces", "before_after",
+        "evidence_hashes",
+    )),
+    FindingSection("G", "Independent verification", (
+        "verification_methodology", "reviewer", "verification_result",
+        "alternative_explanations", "false_positive_analysis", "remaining_uncertainty",
+    )),
+    FindingSection("H", "Impact", (
+        "confidentiality_impact", "integrity_impact", "availability_impact",
+        "privilege_escalation", "affected_scope", "exploit_prerequisites",
+        "severity_justification",
+    )),
+    FindingSection("I", "Remediation", (
+        "recommended_fix", "affected_implementation", "invariants_to_restore",
+        "regression_tests", "retest_result",
+    )),
+    FindingSection("J", "Disclosure", (
+        "disclosure_policy", "reporting_channel", "report_status",
+        "submission_status", "submission_reference", "org_response",
+    )),
+)
+
+# The fields whose presence is *required* before a finding may be CONFIRMED: it
+# must carry evidence and an independent verification result.
+CONFIRMATION_REQUIRED_FIELDS: tuple[str, ...] = (
+    "evidence_ids",
+    "verification_result",
+    "reviewer",
+)
+
+
+# --------------------------------------------------------------------------- #
+# Prioritisation (mission section 7)
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class PriorityFactor:
+    """One factor in the transparent prioritisation model.
+
+    Each factor is scored 0.0..1.0 by the caller; the score is the weighted sum.
+    The weights are a reviewable value, not a buried constant.
+    """
+
+    key: str
+    weight: float
+    description: str
+
+    def to_dict(self) -> dict:
+        return {"key": self.key, "weight": self.weight, "description": self.description}
+
+
+PRIORITY_FACTORS: tuple[PriorityFactor, ...] = (
+    PriorityFactor("security_impact", 0.28, "how serious the consequence is"),
+    PriorityFactor("technical_plausibility", 0.18, "how likely the weakness is real"),
+    PriorityFactor("novelty", 0.12, "how new the suspected weakness is"),
+    PriorityFactor("exposure", 0.14, "how exposed the affected component is"),
+    PriorityFactor("exploitability", 0.14, "how readily an attacker reaches it"),
+    PriorityFactor("feasibility", 0.08, "whether the research can actually be done here"),
+    PriorityFactor("reproducible_evidence", 0.06, "whether reproducible evidence is available"),
+)
+
+# Reward size is deliberately NOT a factor: the mission forbids prioritising a
+# target merely because it advertises a large bounty.
+PRIORITISATION_NON_FACTORS: tuple[str, ...] = (
+    "advertised bounty size",
+    "program popularity",
+    "ease of report submission",
+)
+
+
+def priority_score(factors: dict[str, float]) -> float:
+    """Transparent weighted score for one candidate, in ``[0.0, 1.0]``.
+
+    Unknown factors contribute nothing (they are neither assumed good nor bad);
+    the score is the weighted sum of the factors actually supplied. This keeps the
+    model honest: a candidate is not penalised for an unmeasured dimension, and is
+    never rewarded for a bounty size.
+    """
+    total = 0.0
+    for f in PRIORITY_FACTORS:
+        v = factors.get(f.key)
+        if v is None:
+            continue
+        total += f.weight * max(0.0, min(1.0, float(v)))
+    return round(total, 4)
+
+
+def prioritize(candidates: list[dict], *, key: str = "factors") -> list[dict]:
+    """Rank candidates by :func:`priority_score`, highest first.
+
+    Each candidate is a dict carrying at least ``key`` -> {factor: value}. The
+    original dicts are returned, each annotated with ``priority_score``, so a
+    caller can show *why* an order was chosen.
+    """
+    ranked = []
+    for c in candidates:
+        item = dict(c)
+        item["priority_score"] = priority_score(c.get(key, {}))
+        ranked.append(item)
+    ranked.sort(key=lambda c: c["priority_score"], reverse=True)
+    return ranked
+
+
+# --------------------------------------------------------------------------- #
+# Logical research responsibilities (mission section 6)
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class Responsibility:
+    """One logical research responsibility and the existing agent that fills it.
+
+    These are *responsibilities*, not new agents: the mission is explicit that
+    they are logical and must reuse existing agents wherever possible.
+    """
+
+    key: str
+    name: str
+    duty: str
+    agents: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {"key": self.key, "name": self.name, "duty": self.duty,
+                "agents": list(self.agents)}
+
+
+RESPONSIBILITIES: tuple[Responsibility, ...] = (
+    Responsibility("intelligence_analyst", "Intelligence Analyst",
+                   "gathers target intelligence (phase 1)",
+                   ("protocol-intelligence-agent",)),
+    Responsibility("attack_surface_analyst", "Attack Surface Analyst",
+                   "maps relevant security boundaries (phase 2)",
+                   ("attack-surface-agent",)),
+    Responsibility("hypothesis_researcher", "Hypothesis Researcher",
+                   "develops falsifiable attack hypotheses (phase 3)",
+                   ("attacker-strategy-agent",)),
+    Responsibility("offensive_researcher", "Offensive Researcher",
+                   "investigates weaknesses and develops PoCs (phase 4)",
+                   ("smart-contract-exploit-agent", "web-exploit-agent",
+                    "api-exploit-agent", "infrastructure-exploit-agent",
+                    "cryptographic-protocol-agent", "supply-chain-agent",
+                    "mobile-security-agent", "economic-attack-agent",
+                    "exploit-chain-agent", "stateful-fuzzing-agent")),
+    Responsibility("verification_researcher", "Verification Researcher",
+                   "independently reproduces findings (phase 6)",
+                   ("independent-verification-agent",)),
+    Responsibility("adversarial_reviewer", "Adversarial Reviewer",
+                   "challenges claims and finds false positives (phase 6)",
+                   ("independent-verification-agent",)),
+    Responsibility("impact_analyst", "Impact Analyst",
+                   "establishes realistic security consequences (phase 5)",
+                   ("economic-attack-agent", "protocol-intelligence-agent")),
+    Responsibility("documentation_analyst", "Documentation Analyst",
+                   "maintains complete research records (all phases)",
+                   ("evidence-and-bounty-report-agent",)),
+    Responsibility("disclosure_analyst", "Disclosure Analyst",
+                   "prepares responsible disclosure material (post-verdict)",
+                   ("evidence-and-bounty-report-agent",)),
+)
+
+
+# --------------------------------------------------------------------------- #
+# Security invariants (mission section 9) -- non-negotiable
+# --------------------------------------------------------------------------- #
+
+# Each invariant is a rule the code enforces, named so a reviewer can check it.
+SECURITY_INVARIANTS: tuple[str, ...] = (
+    "authorization is fail-closed: an asset that is not AUTHORIZED cannot be tested",
+    "target scope is enforced before any live testing",
+    "every active action is written to an audit trail",
+    "evidence provenance is preserved (content-addressed, hash-chained)",
+    "simulated and real execution are kept separate and labelled",
+    "findings and execution results are never fabricated",
+    "a hypothesis is never promoted to a confirmed vulnerability without evidence",
+    "reports are never submitted without explicit operator authorization",
+    "sensitive findings are never disclosed publicly without authorization",
+    "secrets are never written to logs or documentation",
+    "security gates are never weakened to improve apparent autonomy",
+    "human approval boundaries are explicit",
+)
+
+
+# --------------------------------------------------------------------------- #
+# Rendering
+# --------------------------------------------------------------------------- #
+
+def doctrine_dict() -> dict:
+    """The whole doctrine as a machine-readable dict (what the orchestrator exposes)."""
+    return {
+        "identity": OPERATIONAL_IDENTITY,
+        "dispositions": list(DISPOSITIONS),
+        "success_metric": SUCCESS_METRIC,
+        "question": ATTACKER_QUESTION,
+        "lifecycle": [p.to_dict() for p in LIFECYCLE],
+        "attack_surfaces": list(ATTACK_SURFACES),
+        "hypothesis_required_fields": list(HYPOTHESIS_REQUIRED_FIELDS),
+        "hypothesis_prompts": list(HYPOTHESIS_PROMPTS),
+        "investigation_methods": list(INVESTIGATION_METHODS),
+        "forbidden_operations": list(FORBIDDEN_OPERATIONS),
+        "validation_requirements": list(VALIDATION_REQUIREMENTS),
+        "finding_verdicts": list(FINDING_VERDICTS),
+        "review_questions": list(REVIEW_QUESTIONS),
+        "finding_sections": [s.to_dict() for s in FINDING_SECTIONS],
+        "confirmation_required_fields": list(CONFIRMATION_REQUIRED_FIELDS),
+        "priority_factors": [f.to_dict() for f in PRIORITY_FACTORS],
+        "prioritisation_non_factors": list(PRIORITISATION_NON_FACTORS),
+        "responsibilities": [r.to_dict() for r in RESPONSIBILITIES],
+        "security_invariants": list(SECURITY_INVARIANTS),
+    }
+
+
+def phase(key: str) -> Phase:
+    """Look up a lifecycle phase by key (raises ``KeyError`` if unknown)."""
+    return PHASE_BY_KEY[key]
+
+
+def doctrine_prompt_block() -> str:
+    """A compact doctrine block for an LLM system prompt.
+
+    Kept short on purpose: the identity, the lifecycle phase names, and the hard
+    rules. The full doctrine is available through ``blackheart doctrine``; this is
+    what every role carries so the operation is run the same way everywhere.
+    """
+    phases = " -> ".join(p.name for p in LIFECYCLE)
+    rules = "; ".join(SECURITY_INVARIANTS[:5])
+    return (
+        f"{OPERATIONAL_IDENTITY} "
+        f"Run every mission through the lifecycle: {phases}. "
+        "Never fabricate a finding or an execution result; never promote a "
+        "hypothesis to a confirmed vulnerability without evidence and independent "
+        "verification; never run an active test without a fail-closed "
+        f"authorization. Non-negotiable: {rules}."
+    )
+
+
+def doctrine_document() -> str:
+    """The full doctrine as a Markdown document."""
+    lines: list[str] = []
+    lines.append("# BLACKHEART operational doctrine")
+    lines.append("")
+    lines.append("> " + BLACKHEART_PERSONA)
+    lines.append("")
+    lines.append("## Operational identity")
+    lines.append("")
+    lines.append(OPERATIONAL_IDENTITY)
+    lines.append("")
+    lines.append("### Dispositions")
+    lines.append("")
+    for d in DISPOSITIONS:
+        lines.append(f"- {d}")
+    lines.append("")
+    lines.append("### Success metric")
+    lines.append("")
+    lines.append(SUCCESS_METRIC)
+    lines.append("")
+    lines.append("### The question every mission answers")
+    lines.append("")
+    lines.append("> " + ATTACKER_QUESTION)
+    lines.append("")
+    lines.append("### The temperament")
+    lines.append("")
+    for t in PERSONA_TRAITS:
+        lines.append(f"- {t}")
+    lines.append("")
+    lines.append("## The research lifecycle")
+    lines.append("")
+    for p in LIFECYCLE:
+        lines.append(f"### Phase {p.number} -- {p.name}")
+        lines.append("")
+        lines.append(p.purpose)
+        lines.append("")
+        for q in p.questions:
+            lines.append(f"- {q}")
+        lines.append("")
+        lines.append(f"- **Produces:** {p.produces}")
+        lines.append(f"- **Gate:** {p.gate}")
+        lines.append(f"- **Implemented by:** {', '.join('`' + m + '`' for m in p.modules)}")
+        lines.append("")
+    lines.append("## Attack surfaces to consider")
+    lines.append("")
+    for s in ATTACK_SURFACES:
+        lines.append(f"- {s}")
+    lines.append("")
+    lines.append("## Hypothesis shape (all six are required)")
+    lines.append("")
+    for h in HYPOTHESIS_REQUIRED_FIELDS:
+        lines.append(f"- {h}")
+    lines.append("")
+    lines.append("## Investigation methods")
+    lines.append("")
+    for m in INVESTIGATION_METHODS:
+        lines.append(f"- {m}")
+    lines.append("")
+    lines.append("### Forbidden operations")
+    lines.append("")
+    for f in FORBIDDEN_OPERATIONS:
+        lines.append(f"- {f}")
+    lines.append("")
+    lines.append("## Validation and verdicts")
+    lines.append("")
+    lines.append("A suspicion is a confirmed vulnerability only when all of these hold:")
+    lines.append("")
+    for v in VALIDATION_REQUIREMENTS:
+        lines.append(f"- {v}")
+    lines.append("")
+    lines.append("The verdict set (kept distinct):")
+    lines.append("")
+    for v in FINDING_VERDICTS:
+        lines.append(f"- `{v}`")
+    lines.append("")
+    lines.append("## Independent adversarial review")
+    lines.append("")
+    for q in REVIEW_QUESTIONS:
+        lines.append(f"- {q}")
+    lines.append("")
+    lines.append("## Finding record sections")
+    lines.append("")
+    for s in FINDING_SECTIONS:
+        lines.append(f"- **{s.letter}. {s.name}** -- {', '.join(s.fields)}")
+    lines.append("")
+    lines.append("## Prioritisation model")
+    lines.append("")
+    lines.append("| Factor | Weight | Meaning |")
+    lines.append("|---|---|---|")
+    for f in PRIORITY_FACTORS:
+        lines.append(f"| {f.key} | {f.weight} | {f.description} |")
+    lines.append("")
+    lines.append("Deliberately not factors: " + ", ".join(PRIORITISATION_NON_FACTORS) + ".")
+    lines.append("")
+    lines.append("## Research responsibilities")
+    lines.append("")
+    for r in RESPONSIBILITIES:
+        lines.append(f"- **{r.name}** -- {r.duty} ({', '.join(r.agents)})")
+    lines.append("")
+    lines.append("## Security invariants (non-negotiable)")
+    lines.append("")
+    for i in SECURITY_INVARIANTS:
+        lines.append(f"- {i}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "OPERATIONAL_IDENTITY", "DISPOSITIONS", "SUCCESS_METRIC",
+    "Phase", "LIFECYCLE", "PHASE_BY_KEY", "phase",
+    "ATTACK_SURFACES",
+    "HYPOTHESIS_REQUIRED_FIELDS", "HYPOTHESIS_PROMPTS",
+    "INVESTIGATION_METHODS", "FORBIDDEN_OPERATIONS",
+    "VALIDATION_REQUIREMENTS", "FINDING_VERDICTS", "NON_CONFIRMED_VERDICTS",
+    "REVIEW_QUESTIONS",
+    "FindingSection", "FINDING_SECTIONS", "CONFIRMATION_REQUIRED_FIELDS",
+    "PriorityFactor", "PRIORITY_FACTORS", "PRIORITISATION_NON_FACTORS",
+    "priority_score", "prioritize",
+    "Responsibility", "RESPONSIBILITIES",
+    "SECURITY_INVARIANTS",
+    "doctrine_dict", "doctrine_prompt_block", "doctrine_document",
+]

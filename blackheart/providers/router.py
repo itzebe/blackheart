@@ -206,11 +206,23 @@ class ModelRouter:
     ) -> RoleResult:
         """Run one role completion, enforcing the privacy gate before any send.
 
-        A role's system prompt is used when ``system`` is not given. The result is
-        always a :class:`RoleResult`; a failure is ``ok=False`` with the reason.
+        A known role always uses its canonical system prompt; ``system`` is
+        *appended* to it, never substituted for it, so the attacker question
+        cannot be dropped. For an unknown role ``system`` is used as given. The
+        result is always a :class:`RoleResult`; a failure is ``ok=False`` with the
+        reason.
         """
         role_obj = ROLES.get(role)
-        sys_prompt = system or (role_obj.system if role_obj else "")
+        # A known role ALWAYS carries its canonical system prompt (persona +
+        # attacker question + doctrine + the role's own question). A caller may
+        # add instructions after it but may never replace it: `system=` is an
+        # *addition*, not an override, so no path can silently drop the question.
+        if role_obj is not None:
+            sys_prompt = role_obj.system
+            if system:
+                sys_prompt = f"{sys_prompt}\n\n{system}"
+        else:
+            sys_prompt = system
         schema = json_schema if json_schema is not None else (
             role_obj.schema if role_obj else None)
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..models import Objective
+from ..mindset import apply_lens, frame_rationale
 
 # --------------------------------------------------------------------------- #
 # Target profile
@@ -231,6 +232,9 @@ def generate_objectives(profile: TargetProfile) -> list[Objective]:
     objectives: list[Objective] = []
     for i, cat in enumerate(_categories_for(profile)):
         spec = _OBJECTIVE_CATALOG[cat]
+        lens = apply_lens(cat, texts=(spec["title"], spec["description"],
+                                      spec["invariant"], *spec["capabilities"],
+                                      *profile.assets, *profile.trust_boundaries))
         obj = Objective(
             obj_id=f"{profile.name}:{cat}",
             title=spec["title"],
@@ -247,10 +251,16 @@ def generate_objectives(profile: TargetProfile) -> list[Objective]:
                 "local fork / anvil / isolated test deployment; never production"
             ),
             priority=_priority_for(cat, profile),
-            rationale=(
+            rationale=frame_rationale(
                 f"Category '{cat}' is applicable to a {profile.kind} target with "
-                f"assets {profile.assets or '[unspecified]'}."
+                f"assets {profile.assets or '[unspecified]'}.",
+                cat,
+                texts=(spec["title"], spec["description"], spec["invariant"],
+                       *spec["capabilities"], *profile.assets,
+                       *profile.trust_boundaries),
             ),
+            attacker_outcome=lens.outcome,
+            attacker_levers=list(lens.levers),
         )
         objectives.append(obj)
     objectives.sort(key=lambda o: (-o.priority, o.category))

@@ -24,8 +24,10 @@ from typing import Optional
 
 from ..authz import AuthorizationError, assert_authorized
 from ..chains import generate_chains
+from ..doctrine import LIFECYCLE as _LIFECYCLE
 from ..evidence import EvidenceStore
 from ..ledger import EngagementLedger
+from ..mindset import ATTACKER_QUESTION
 from ..models import (
     AssetStatus,
     AttackChain,
@@ -38,6 +40,10 @@ from ..models import (
 from ..objectives import TargetProfile, generate_objectives
 from ..verify import IndependentVerifier, VerificationContext
 
+# The lifecycle names the campaign follows, taken from the doctrine so the
+# artefact cannot drift from the operation's doctrine.
+DOCTRINE_LIFECYCLE: tuple[str, ...] = tuple(p.name for p in _LIFECYCLE)
+
 
 @dataclass
 class CampaignResult:
@@ -49,6 +55,13 @@ class CampaignResult:
     findings: list[Finding] = field(default_factory=list)
     next_hypotheses: list[str] = field(default_factory=list)
     blocked_reason: str = ""
+    # The single question this campaign answers, recorded verbatim so the
+    # engagement's own artefact states the mindset it was run under.
+    question: str = ATTACKER_QUESTION
+    # The doctrine the campaign was run under: the lifecycle it follows and the
+    # hard rules it holds. Recorded on the artefact so an engagement is
+    # self-describing and cannot drift from the operation's doctrine.
+    doctrine_lifecycle: tuple[str, ...] = DOCTRINE_LIFECYCLE
 
     def to_dict(self) -> dict:
         return {
@@ -56,6 +69,8 @@ class CampaignResult:
             "target": self.target,
             "allowed": self.allowed,
             "blocked_reason": self.blocked_reason,
+            "question": self.question,
+            "doctrine_lifecycle": list(self.doctrine_lifecycle),
             "objectives": [o.to_dict() for o in self.objectives],
             "chains": [c.to_dict() for c in self.chains],
             "findings": [f.to_dict() for f in self.findings],

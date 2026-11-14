@@ -27,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ..doctrine import doctrine_prompt_block
+from ..mindset import prompt_block
 from .adapters import ModelResponse
 from .registry import DataClass
 
@@ -186,6 +188,18 @@ ROLES: dict[str, Role] = {
         }, "required": ["verdict", "reasoning"]},
     ),
 }
+
+
+# Every role holds the attacker question (BLACKHEART's mindset) and the
+# operational doctrine. Both are prepended to each role's own instructions so
+# they are never restated -- and cannot drift -- across the pipeline. The prompts
+# stay distinct because each role appends a different question of its own. The
+# guard makes this idempotent, so re-importing the module cannot prepend the
+# block twice. The persona still leads, so a role prompt always starts with it.
+_LENS = prompt_block() + " " + doctrine_prompt_block()
+for _role in ROLES.values():
+    if not _role.system.startswith(_LENS):
+        object.__setattr__(_role, "system", _LENS + " " + _role.system)
 
 
 @dataclass
