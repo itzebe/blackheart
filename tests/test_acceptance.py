@@ -88,6 +88,34 @@ def test_no_paid_service_required(repo_root: Path):
     assert 'dependencies = []' in pyproject
 
 
+def test_packaging_discovers_every_subpackage(repo_root: Path):
+    """`pip install .` on a fresh machine must include every subpackage.
+
+    A hand-maintained package list silently drops a new package (e.g. the
+    intelligence layer) from the wheel, so the CLI fails only after install on
+    another sandbox. Auto-discovery with include=["blackheart*"] structurally
+    covers every ``blackheart*`` package; this test guards against the list being
+    reinstated by hand and drifting from the real tree.
+    """
+    import fnmatch
+    import tomllib
+
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    find = pyproject["tool"]["setuptools"]["packages"]["find"]
+    include = find["include"]
+    assert include == ["blackheart*"], "packages must be auto-discovered, not listed"
+
+    real = {"blackheart"}
+    for p in repo_root.glob("blackheart/**/__init__.py"):
+        rel = p.parent.relative_to(repo_root)
+        real.add(".".join(rel.parts))
+    for pkg in sorted(real):
+        assert any(fnmatch.fnmatch(pkg, pat) for pat in include), (
+            f"discovery pattern {include} would omit package {pkg}")
+    assert "blackheart.intelligence" in real
+    assert any(fnmatch.fnmatch("blackheart.intelligence", pat) for pat in include)
+
+
 def test_cli_chain_list_and_run(capsys):
     """Every executable chain runs and demonstrates the vulnerable/guarded contrast."""
     from blackheart.attackdb import all_chains

@@ -16,33 +16,8 @@ gha = ["pyyaml>=6"]
 [project.scripts]
 blackheart = "blackheart.cli:main"
 
-[tool.setuptools]
-packages = [
-  "blackheart",
-  "blackheart.authz",
-  "blackheart.objectives",
-  "blackheart.chains",
-  "blackheart.invariants",
-  "blackheart.verify",
-  "blackheart.evidence",
-  "blackheart.ledger",
-  "blackheart.report",
-  "blackheart.tools",
-  "blackheart.campaign",
-  "blackheart.research",
-  "blackheart.hypothesis",
-  "blackheart.investigation",
-  "blackheart.findings",
-  "blackheart.threatmodel",
-  "blackheart.dvdf",
-  "blackheart.learning",
-  "blackheart.exploit",
-  "blackheart.targets",
-  "blackheart.providers",
-  "blackheart.cloud",
-  "blackheart.chrome",
-  "blackheart.engines",
-]
+[tool.setuptools.packages.find]
+include = ["blackheart*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
