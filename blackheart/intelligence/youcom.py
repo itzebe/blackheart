@@ -52,7 +52,6 @@ USER_AGENT = "blackheart-intelligence/1.0"
 
 #: Research effort levels, cheapest first. ``frontier`` is background-only.
 RESEARCH_EFFORTS = ("lite", "standard", "deep", "exhaustive", "frontier")
-_SYNC_EFFORTS = ("lite", "standard", "deep", "exhaustive")
 
 MAX_INPUT_CHARS = 40_000
 
