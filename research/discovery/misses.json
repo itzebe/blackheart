@@ -1,0 +1,34 @@
+{
+  "missed_count": 2,
+  "by_stage": {
+    "exploration": 2
+  },
+  "misses": [
+    {
+      "case_id": "H07-fee-base",
+      "root_cause": "fee-accounting",
+      "invariant": "the fee is never larger than the transfer",
+      "stage": "exploration",
+      "detail": "no explored sequence reached the vulnerable state; the search budget/ordering did not cover the required operation shape",
+      "model_has_op": true,
+      "invariant_present": true,
+      "hypothesis_generated": true,
+      "explorer_tried_reaching": true,
+      "execution_reaches_state": false,
+      "recovered_by_baseline": false
+    },
+    {
+      "case_id": "H08-share-inflation",
+      "root_cause": "share-inflation",
+      "invariant": "a depositor always receives a non-zero share for a non-zero deposit",
+      "stage": "exploration",
+      "detail": "no explored sequence reached the vulnerable state; the search budget/ordering did not cover the required operation shape",
+      "model_has_op": true,
+      "invariant_present": true,
+      "hypothesis_generated": true,
+      "explorer_tried_reaching": true,
+      "execution_reaches_state": false,
+      "recovered_by_baseline": true
+    }
+  ]
+}

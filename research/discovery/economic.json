@@ -1,0 +1,522 @@
+{
+  "cases_analysed": 15,
+  "accounts": [
+    {
+      "case_id": "H01-reentrancy-dao",
+      "invariant_id": "solvency",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "victim",
+          "action": "withdraw",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 100,
+      "attacker_final_capital": 300,
+      "attacker_profit": 200,
+      "victim_loss": 0,
+      "protocol_loss": 201,
+      "per_step_profit": [
+        100,
+        100,
+        0
+      ],
+      "repeatable": true,
+      "max_extraction": 200,
+      "profitable": true,
+      "notes": []
+    },
+    {
+      "case_id": "H02-access-parity",
+      "invariant_id": "owner-immutable",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "set_owner",
+          "params": {
+            "new": "attacker"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": [
+        "no attacker-identifiable balance in snapshot; capital not tracked"
+      ]
+    },
+    {
+      "case_id": "H03-oracle-spot",
+      "invariant_id": "collateralization",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "manipulate_price",
+          "params": {
+            "to": 1000
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "borrow",
+          "params": {
+            "amount": 900
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 1010,
+      "attacker_final_capital": 1010,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [
+        0,
+        0
+      ],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": []
+    },
+    {
+      "case_id": "H04-permit-replay",
+      "invariant_id": "permit-single-use",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "use_permit",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "use_permit",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 101,
+      "attacker_profit": 101,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [
+        100,
+        1
+      ],
+      "repeatable": true,
+      "max_extraction": 101,
+      "profitable": true,
+      "notes": [
+        "attacker gain not matched by any tracked loss (unbacked value)"
+      ]
+    },
+    {
+      "case_id": "H05-init-reinit",
+      "invariant_id": "init-once",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "initialize",
+          "params": {
+            "new_owner": "attacker"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": [
+        "no attacker-identifiable balance in snapshot; capital not tracked"
+      ]
+    },
+    {
+      "case_id": "H06-rounding-up",
+      "invariant_id": "no-overpay",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "victim",
+          "action": "redeem",
+          "params": {
+            "shares": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 500,
+      "attacker_final_capital": 500,
+      "attacker_profit": 0,
+      "victim_loss": 1,
+      "protocol_loss": 3,
+      "per_step_profit": [
+        0
+      ],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": []
+    },
+    {
+      "case_id": "H07-fee-base",
+      "invariant_id": "fee-bounded",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 10000,
+      "attacker_final_capital": 10000,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [
+        0
+      ],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": []
+    },
+    {
+      "case_id": "H08-share-inflation",
+      "invariant_id": "deposit-not-lost",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "deposit",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "donate",
+          "params": {
+            "amount": 1000
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "victim",
+          "action": "deposit",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": [
+        "no attacker-identifiable balance in snapshot; capital not tracked"
+      ]
+    },
+    {
+      "case_id": "H09-callback-trust",
+      "invariant_id": "no-forged-claim",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "claim",
+          "params": {
+            "as": "victim"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": [
+        "no attacker-identifiable balance in snapshot; capital not tracked"
+      ]
+    },
+    {
+      "case_id": "H10-insolvent-withdraw",
+      "invariant_id": "reserve-solvent",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 800
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "victim",
+          "action": "withdraw",
+          "params": {
+            "amount": 800
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 800,
+      "attacker_final_capital": 0,
+      "attacker_profit": -800,
+      "victim_loss": 800,
+      "protocol_loss": 1600,
+      "per_step_profit": [
+        -800,
+        0
+      ],
+      "repeatable": false,
+      "max_extraction": -800,
+      "profitable": false,
+      "notes": []
+    },
+    {
+      "case_id": "H16-liquidation-threshold",
+      "invariant_id": "healthy-not-liquidated",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "liquidator",
+          "action": "liquidate",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 610,
+      "attacker_final_capital": 610,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [
+        0
+      ],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": []
+    },
+    {
+      "case_id": "H17-arithmetic-underflow",
+      "invariant_id": "no-inflation",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer",
+          "params": {
+            "to": "victim",
+            "amount": 150
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 100,
+      "attacker_final_capital": 115792089237316195423570985008687907853269984665640564039457584007913129639886,
+      "attacker_profit": 115792089237316195423570985008687907853269984665640564039457584007913129639786,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [
+        115792089237316195423570985008687907853269984665640564039457584007913129639786
+      ],
+      "repeatable": true,
+      "max_extraction": 115792089237316195423570985008687907853269984665640564039457584007913129639786,
+      "profitable": true,
+      "notes": [
+        "attacker gain not matched by any tracked loss (unbacked value)"
+      ]
+    },
+    {
+      "case_id": "H18-flash-price-manip",
+      "invariant_id": "fair-settlement",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "swap",
+          "params": {
+            "delta": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "settle",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 10,
+      "attacker_final_capital": 1020,
+      "attacker_profit": 1010,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [
+        0,
+        1010
+      ],
+      "repeatable": true,
+      "max_extraction": 1010,
+      "profitable": true,
+      "notes": [
+        "attacker gain not matched by any tracked loss (unbacked value)"
+      ]
+    },
+    {
+      "case_id": "H19-stale-cache",
+      "invariant_id": "withdraw-bounded",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "slash",
+          "params": {
+            "amount": 500
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "user",
+          "action": "withdraw",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": [
+        "no attacker-identifiable balance in snapshot; capital not tracked"
+      ]
+    },
+    {
+      "case_id": "H20-idor-object",
+      "invariant_id": "object-owner",
+      "sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "update_object",
+          "params": {
+            "owner": "attacker"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "attacker_initial_capital": 0,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
+      "victim_loss": 0,
+      "protocol_loss": 0,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "notes": [
+        "no attacker-identifiable balance in snapshot; capital not tracked"
+      ]
+    }
+  ]
+}

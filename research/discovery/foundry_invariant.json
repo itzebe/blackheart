@@ -1,0 +1,21 @@
+{
+  "vulnerable_invariant_failed_as_expected": true,
+  "patched_invariant_held": true,
+  "differential_established": true,
+  "vulnerable_run": {
+    "available": true,
+    "command": "/home/openhands/.foundry/bin/forge test -vv --match-contract BankInvariantTest",
+    "returncode": 1,
+    "passed": false,
+    "reason": "",
+    "stdout_tail": "Ran 1 test for test/BankInvariant.t.sol:BankInvariantTest\n[FAIL: bank cannot honour its deposits: 0 < 1000000000000000000]\n\t[Sequence] (original: 2, shrunk: 2)\n\t\tsender=0x0000000000000000000000000000000000005eed addr=[test/BankInvariant.t.sol:BankHandler]0x2e234DAe75C793f67A35089C9d99245E1C58470b calldata=deposit(uint256) args=[5000000000000000000 [5e18]]\n\t\tsender=0x442b4c89F55a86f8C7Ec1FD6287CdE5e621ab698 addr=[test/BankInvariant.t.sol:AttackerTarget]0xF62849F9A0B5Bf2913b396098F7c7019b51A820a calldata=fundAndAttack(uint256) args=[1000000000000000000 [1e18]]\n invariant_vulnerable_solvent() (runs: 1, calls: 2, reverts: 0)\nSuite result: FAILED. 0 passed; 1 failed; 0 skipped; finished in 2.91ms (1.25ms CPU time)\n\nRan 1 test for test/BankInvariant.t.sol:SafeBankInvariantTest\n[PASS] invariant_patched_solvent() (runs: 256, calls: 128000, reverts: 26803)\n\n\u256d----------------+---------------+-------+---------+----------\u256e\n| Contract       | Selector      | Calls | Reverts | Discards |\n+=============================================================+\n| AttackerTarget | fundAndAttack | 43162 | 26803   | 0        |\n|----------------+---------------+-------+---------+----------|\n| BankHandler    | deposit       | 42889 | 0       | 0        |\n|----------------+---------------+-------+---------+----------|\n| BankHandler    | withdraw      | 41949 | 0       | 0        |\n\u2570----------------+---------------+-------+---------+----------\u256f\n\nSuite result: ok. 1 passed; 0 failed; 0 skipped; finished in 4.72s (4.72s CPU time)\n\nRan 2 test suites in 4.72s (4.72s CPU time): 1 tests passed, 1 failed, 0 skipped (2 total tests)\n\nFailing tests:\nEncountered 1 failing test in test/BankInvariant.t.sol:BankInvariantTest\n[FAIL: bank cannot honour its deposits: 0 < 1000000000000000000]\n\t[Sequence] (original: 2, shrunk: 2)\n\t\tsender=0x0000000000000000000000000000000000005eed addr=[test/BankInvariant.t.sol:BankHandler]0x2e234DAe75C793f67A35089C9d99245E1C58470b calldata=deposit(uint256) args=[5000000000000000000 [5e18]]\n\t\tsender=0x442b4c89F55a86f8C7Ec1FD6287CdE5e621ab698 addr=[test/BankInvariant.t.sol:AttackerTarget]0xF62849F9A0B5Bf2913b396098F7c7019b51A820a calldata=fundAndAttack(uint256) args=[1000000000000000000 [1e18]]\n invariant_vulnerable_solvent() (runs: 1, calls: 2, reverts: 0)\n\nEncountered a total of 1 failing tests, 1 tests succeeded\n\nTip: Run `forge test --rerun` to retry only the 1 failed test\n\nFuzz seed: 0x424c41434b4845415254 (use `--fuzz-seed` to reproduce)\nWarning: Replayed invariant failure from persisted file. \nRun `forge clean` or remove file to ignore failure and to continue invariant test campaign."
+  },
+  "patched_run": {
+    "available": true,
+    "command": "/home/openhands/.foundry/bin/forge test -vv --match-contract SafeBankInvariantTest",
+    "returncode": 0,
+    "passed": true,
+    "reason": "",
+    "stdout_tail": "No files changed, compilation skipped\n\nRan 1 test for test/BankInvariant.t.sol:SafeBankInvariantTest\n[PASS] invariant_patched_solvent() (runs: 256, calls: 128000, reverts: 26803)\n\n\u256d----------------+---------------+-------+---------+----------\u256e\n| Contract       | Selector      | Calls | Reverts | Discards |\n+=============================================================+\n| AttackerTarget | fundAndAttack | 43162 | 26803   | 0        |\n|----------------+---------------+-------+---------+----------|\n| BankHandler    | deposit       | 42889 | 0       | 0        |\n|----------------+---------------+-------+---------+----------|\n| BankHandler    | withdraw      | 41949 | 0       | 0        |\n\u2570----------------+---------------+-------+---------+----------\u256f\n\nSuite result: ok. 1 passed; 0 failed; 0 skipped; finished in 4.82s (4.82s CPU time)\n\nRan 1 test suite in 4.82s (4.82s CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)"
+  }
+}

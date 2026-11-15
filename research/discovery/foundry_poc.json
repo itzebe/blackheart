@@ -1,0 +1,8 @@
+{
+  "available": true,
+  "command": "/home/openhands/.foundry/bin/forge test -vv --match-contract HistoricalCorpusPoC",
+  "returncode": 0,
+  "passed": true,
+  "reason": "",
+  "stdout_tail": "No files changed, compilation skipped\n\nRan 6 tests for test/HistoricalCorpusPoC.t.sol:HistoricalCorpusPoC\n[PASS] test_access_control_patched_control_reverts() (gas: 258013)\n[PASS] test_access_control_vulnerable() (gas: 222430)\n[PASS] test_permit_replay_patched_control_reverts() (gas: 302709)\n[PASS] test_permit_replay_vulnerable() (gas: 255771)\n[PASS] test_reentrancy_drains_vulnerable() (gas: 599650)\n[PASS] test_reentrancy_patched_control_holds() (gas: 578539)\nSuite result: ok. 6 passed; 0 failed; 0 skipped; finished in 1.11ms (1.58ms CPU time)\n\nRan 1 test suite in 13.90ms (1.11ms CPU time): 6 tests passed, 0 failed, 0 skipped (6 total tests)"
+}
