@@ -1610,9 +1610,105 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_discovery(args: argparse.Namespace) -> int:
+    """Historical-rediscovery discovery engine (mission 3.A/3.B/3.D/3.E/3.G/3.H/3.I).
+
+    Every number printed comes from a real run over the local corpus and the real
+    Foundry PoC suite. A "detection" is the engine finding a sequence that breaks a
+    case's stated invariant on a model of known vulnerable logic -- a rediscovery,
+    never a bounty finding. Nothing is fabricated; missing tooling is reported.
+    """
+    from .discovery import corpus as corpus_mod
+    from .discovery import economic as economic_mod
+    from .discovery import foundry_corpus
+    from .discovery import heldout as heldout_mod
+    from .discovery import missed as missed_mod
+    from .discovery.harness import benchmark, run_case
+
+    sub = args.sub
+
+    if sub == "corpus":
+        print(json.dumps(corpus_mod.summary(), indent=2))
+        return 0
+
+    if sub == "cases":
+        payload = [c.to_dict() for c in corpus_mod.corpus()]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "heldout":
+        payload = [c.to_dict() for c in heldout_mod.holdout_cases()]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "case":
+        case = next((c for c in corpus_mod.corpus() if c.case_id == args.case_id), None)
+        if case is None:
+            print(json.dumps({"error": f"unknown case: {args.case_id}"}, indent=2))
+            return 2
+        res = run_case(case)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0
+
+    if sub == "benchmark":
+        rep = benchmark()
+        payload = rep.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
+        return 0
+
+    if sub == "misses":
+        rep = benchmark().to_dict()
+        payload = missed_mod.missed_report(rep)
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "economic":
+        # Analyse the economic consequence of the guided engine's own findings.
+        from .discovery.search import discover
+        from .discovery.harness import ModelTarget
+        accounts = []
+        for case in corpus_mod.modelled_cases():
+            if case.vulnerable is None:
+                continue
+            mt = ModelTarget(case.vulnerable())
+            viols = discover(mt)
+            if not viols:
+                continue
+            v = viols[0]
+            acct = economic_mod.analyse(mt, v.minimal_sequence, v.invariant_id, case.case_id)
+            accounts.append(acct.to_dict())
+        payload = {"cases_analysed": len(accounts), "accounts": accounts}
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "economic-invariants":
+        print(json.dumps(economic_mod.ECONOMIC_INVARIANTS, indent=2))
+        return 0
+
+    if sub == "foundry":
+        payload = foundry_corpus.run_poc_suite().to_dict()
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "foundry-invariant":
+        payload = foundry_corpus.run_invariant_differential()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(json.dumps({"error": f"unknown discovery subcommand: {sub}"}, indent=2))
+    return 2
+
+
 def _cmd_statespace_runtime(args: argparse.Namespace) -> int:
     """Execute the engine against a real, controlled local application.
-
     This is the runtime half of the state-space engine: instead of driving an
     in-memory fixture, it loads an authorized local application, derives its
     runtime model, generates adversarial hypotheses without being told the
@@ -2760,6 +2856,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ssrb.add_argument("--out")
     ssrb.set_defaults(func=cmd_statespace)
+
+    disc = sub.add_parser(
+        "discovery",
+        help="historical-rediscovery engine: corpus -> benchmark -> misses -> economics -> Foundry PoC",
+    )
+    dsub = disc.add_subparsers(dest="sub", required=True)
+    dsub.add_parser("corpus", help="corpus summary (cases, root causes, repos)").set_defaults(func=cmd_discovery)
+    dsub.add_parser("cases", help="list every corpus case").set_defaults(func=cmd_discovery)
+    dsub.add_parser("heldout", help="list the blind holdout cases").set_defaults(func=cmd_discovery)
+    dc = dsub.add_parser("case", help="run one case through all three engines")
+    dc.add_argument("case_id")
+    dc.set_defaults(func=cmd_discovery)
+    db = dsub.add_parser("benchmark", help="run the three-configuration benchmark")
+    db.add_argument("--out")
+    db.set_defaults(func=cmd_discovery)
+    dm = dsub.add_parser("misses", help="classify every guided-engine miss by failing stage")
+    dm.add_argument("--out")
+    dm.set_defaults(func=cmd_discovery)
+    de = dsub.add_parser("economic", help="profit/capital account for each detected violation")
+    de.add_argument("--out")
+    de.set_defaults(func=cmd_discovery)
+    dsub.add_parser("economic-invariants", help="the economic-invariant catalogue").set_defaults(func=cmd_discovery)
+    dsub.add_parser("foundry", help="run the real Foundry PoC suite (mission 3.G)").set_defaults(func=cmd_discovery)
+    dfi = dsub.add_parser("foundry-invariant", help="run the Foundry invariant differential")
+    dfi.add_argument("--out")
+    dfi.set_defaults(func=cmd_discovery)
 
     fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
     fnd.add_argument("--dir", default="research/private/findings", help="repository directory")

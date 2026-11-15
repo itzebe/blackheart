@@ -4,6 +4,68 @@ Honest record of what was actually tested in this environment. Nothing here is
 invented: every result below was produced by a command that was run and whose
 output is quoted.
 
+## Historical-rediscovery discovery engine (mission 3.A/3.B/3.D/3.E/3.G/3.H/3.I)
+
+Branch `feat/blackheart-discovery-engine` (from PR #47 head `3ba5bcd`). New package
+`blackheart/discovery/`, CLI `blackheart discovery`, harness
+`harnesses/historical-corpus/`, tests `tests/test_discovery.py`.
+
+**Corpus (Capability A).** `discovery/corpus.py` — 20 real, publicly-disclosed
+vulnerability cases, each with a vulnerable/patched model pair that shares the same
+invariants. `python3 -m blackheart discovery corpus` -> `total_cases 20`,
+`modelled_cases 15`, `distinct_root_causes 15`, `distinct_repositories 9`. Pins are
+recorded only when independently verified (none are pinned here; references are
+public advisories/repos, never invented).
+
+**Three-engine benchmark (Capabilities B/H).** `python3 -m blackheart discovery
+benchmark` over 17 modelled cases (15 corpus + 2 blind holdout), deterministic seed
+0, baseline 300 runs × 10 steps:
+
+| metric | baseline | guided (PR #47) | enhanced |
+|---|---|---|---|
+| recall | 0.94 (16/17) | 0.88 (15/17) | **1.00 (17/17)** |
+| false positives on patched controls | 0 | 0 | **0** |
+| sequences tried | 5100 | 567 | 479 |
+| root-cause recall | 0.93 | 0.87 | **1.00** |
+
+Capability B is `harness.model_from_target`: the guided engine reads a `SystemModel`
+reconstructed from the target's own `ops()`/`invariants()`/actors
+(`source="derived:Target.ops()"`), not a hand-written model.
+
+**Parameter-aware search (Capability D).** `discovery/search.py`. The PR #47
+explorer fixes each step's parameters, so it misses the first-depositor inflation
+case (needs a 1-wei deposit then a large donation) — measured: guided 15/17. The
+enhanced search adds parameter-boundary enumeration and reaches 17/17, finding the
+inflation sequence at minimal length 3 with a small value present (asserted in
+`test_enhanced_search_finds_parameter_boundary_case`).
+
+**Economic accounting (Capability E).** `python3 -m blackheart discovery economic`
+-> 15 attacker P&L accounts read from each target's own snapshot, e.g.
+H01-reentrancy `profit=200, protocol_loss=201, repeatable=True`; H04-permit-replay
+`profit=101, repeatable=True`; H10-insolvent-withdraw `victim_loss=800,
+protocol_loss=1600`.
+
+**Missed-vulnerability analysis (Capability I).** `python3 -m blackheart discovery
+misses` -> the two guided misses are classified `exploration` (budget/ordering), and
+the analyser proves the case is otherwise reachable — the exact failures the
+enhanced search fixes.
+
+**Real EVM reproduction (Capability G).** `harnesses/historical-corpus/`.
+`python3 -m blackheart discovery foundry` -> PoC suite passes: the reentrancy,
+access-control and permit-replay exploits all run on the vulnerable contracts and
+their patched controls reject the same sequence (`forge test --match-contract
+HistoricalCorpusPoC` -> 6 passed). `python3 -m blackheart discovery
+foundry-invariant` -> `differential_established: true` (the stateful invariant
+FAILS on the vulnerable bank with a 2-call shrunk counterexample and HOLDS on the
+patched bank). In-process EVM only; no fork, no broadcast.
+
+**Regression bar.** `tests/test_discovery.py` -> 14 passed (2 full-benchmark tests
+marked `slow`). Full suite on this branch `python3 -m pytest tests/` -> **920
+passed, 16 skipped, 0 failed** (109.22s). This branch is built on PR #47's head, so
+the count includes PR #47's `tests/test_statespace.py` as well as the 14 new
+discovery tests; `main` measured **812 passed, 24 skipped** in the same
+environment. No test regressed.
+
 ## Environment
 
 - Sandbox: Linux x86_64, Python 3.13.15, Foundry `forge 1.9.0`.
