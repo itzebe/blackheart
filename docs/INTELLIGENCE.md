@@ -98,10 +98,24 @@ keyless free profile is `https://api.you.com/mcp?profile=free` (search + discove
 only). The MCP auth header is `Authorization: Bearer <key>` (a transport detail),
 not the REST `X-API-Key`.
 
+**Cloudflare User-Agent caveat (verified live 2026-11-15):** `api.you.com` sits
+behind Cloudflare, which answers a *default* User-Agent with `403` "Error 1010:
+Access denied". This is a bot/IP rule, not an auth failure — the key is fine. Any
+explicit User-Agent passes (`python-httpx/…`, `curl/…`, and BLACKHEART's own
+`blackheart-intelligence/1.0` all returned `200` in testing), so ordinary MCP
+clients (which set a UA) are unaffected; only a bare `urllib` request with no UA
+is blocked. Do not read a `403` 1010 as a bad key.
+
 ## 8. Verified vs. unverified
 
 - **Verified live (2026-11-13):** snippets search, a `lite` research call with
   sources, a contents fetch, and a raw MCP handshake listing the tools above.
+- **Re-verified live (2026-11-15):** `POST https://ydc-index.io/v1/search`
+  (`X-API-Key`) returned `200` with 5 results and real source URLs, provenance
+  `you.com`; an MCP `initialize` handshake against `https://api.you.com/mcp`
+  (`Authorization: Bearer`) returned `200` (`serverInfo: You.com 4.0.7`); and with
+  `YDC_API_KEY` unset the router fell back to a live keyless provider without
+  fabricating a result.
 - **Unverified here:** the `deep`/`exhaustive` research efforts, the `frontier`
   (background) mode (not implemented — it is refused), the finance MCP path, and
   `output_schema`-shaped research output. These are documented but were not
