@@ -58,6 +58,25 @@ RESEARCH_EFFORTS = ("lite", "standard", "deep", "exhaustive", "frontier")
 
 MAX_INPUT_CHARS = 40_000
 
+#: Generic shape of a You.com API key. Used to scrub a key from any message
+#: even when the exact value is not known to the redactor (e.g. a proxy or
+#: upstream that echoes the credential back in its error body).
+_KEY_PATTERN = re.compile(r"\bydc-[A-Za-z0-9_\-]{8,}\b")
+
+
+def redact_secrets(text: str, *, api_key: str = "") -> str:
+    """Scrub the API key (exact value if known, and any ``ydc-`` token) from text.
+
+    This is the single redactor for the whole module: the client uses it on every
+    message it builds, and :class:`YouComError` uses it on construction, so no
+    error can carry a key even if a caller forgets to scrub it first.
+    """
+    if not text:
+        return text
+    if api_key:
+        text = text.replace(api_key, "<redacted>")
+    return _KEY_PATTERN.sub("<redacted>", text)
+
 
 class ErrorKind:
     """Why a request failed, as a value a caller can branch on.
@@ -82,13 +101,17 @@ class ErrorKind:
 class YouComError(RuntimeError):
     """A You.com request failed. The message never contains the API key.
 
+    The redaction is enforced here, not left to callers: the message is scrubbed
+    on construction (exact key when supplied, and any ``ydc-`` token), so the
+    promise holds even for a caller that raises with an unscrubbed upstream body.
+
     ``kind`` is one of :class:`ErrorKind`; ``status`` is the HTTP status when the
     failure was an HTTP error, else ``0``.
     """
 
     def __init__(self, message: str, *, kind: str = ErrorKind.UNKNOWN,
-                 status: int = 0) -> None:
-        super().__init__(message)
+                 status: int = 0, api_key: str = "") -> None:
+        super().__init__(redact_secrets(message, api_key=api_key))
         self.kind = kind
         self.status = status
 
@@ -239,11 +262,7 @@ class YouComClient:
 
     def _redact(self, text: str) -> str:
         """Scrub the API key (and any ydc- token) from a string."""
-        if not text:
-            return text
-        if self._api_key:
-            text = text.replace(self._api_key, "<redacted>")
-        return re.sub(r"\bydc-[A-Za-z0-9_\-]{8,}\b", "<redacted>", text)
+        return redact_secrets(text, api_key=self._api_key)
 
     def _authorize_paid(self, operation: str) -> Optional[str]:
         """Return a refusal reason, or None when the paid call may proceed."""
@@ -297,7 +316,7 @@ class YouComClient:
                         time.sleep(self._backoff(attempt, retry_after))
                         continue
                 raise YouComError(last_error, kind=kind_for_status(status),
-                                  status=status)
+                                  status=status, api_key=self._api_key)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last_error = self._redact(f"{type(exc).__name__}: {exc}")
                 attempt += 1
@@ -305,9 +324,9 @@ class YouComClient:
                     time.sleep(self._backoff(attempt, None))
                     continue
                 raise YouComError(last_error or "unknown transport error",
-                                  kind=ErrorKind.NETWORK)
+                                  kind=ErrorKind.NETWORK, api_key=self._api_key)
         raise YouComError(last_error or "unknown transport error",
-                          kind=ErrorKind.NETWORK)
+                          kind=ErrorKind.NETWORK, api_key=self._api_key)
 
     @staticmethod
     def _backoff(attempt: int, retry_after: Optional[str]) -> float:

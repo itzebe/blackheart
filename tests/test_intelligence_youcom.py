@@ -249,6 +249,29 @@ def test_key_is_redacted_from_errors(monkeypatch):
     assert "<redacted>" in scrubbed
 
 
+def test_youcomerror_redacts_on_construction():
+    # The class docstring promises the message never contains the key. Enforce it
+    # in the constructor so a caller that raises with an unscrubbed upstream body
+    # (e.g. a proxy that echoes the key back) cannot leak it.
+    key = "ydc-proxyechoedvalue1234567890"
+    e = YouComError(f"HTTP 400: bad request (key={key})", kind="invalid_request",
+                    status=400)
+    assert key not in str(e)
+    assert "<redacted>" in str(e)
+
+
+def test_youcomerror_redacts_an_unknown_generic_token():
+    # Even without the exact key, any ydc- token is scrubbed.
+    e = YouComError("failure with ydc-abcdef1234567890 embedded")
+    assert "ydc-abcdef1234567890" not in str(e)
+
+
+def test_redact_secrets_is_the_single_redactor():
+    from blackheart.intelligence.youcom import redact_secrets
+    assert redact_secrets("x ydc-abcdef1234567890 y", api_key="") == "x <redacted> y"
+    assert redact_secrets("exact abc123 here", api_key="abc123") == "exact <redacted> here"
+
+
 # --------------------------------------------------------------------------- #
 # Health probe is unbilled
 # --------------------------------------------------------------------------- #
