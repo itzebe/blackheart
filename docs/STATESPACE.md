@@ -1,0 +1,173 @@
+# Adversarial state-machine discovery
+
+BLACKHEART already asks, of a single call, "is this function vulnerable?" and can
+fuzz a target's state with random operation sequences
+(`blackheart/invariants/engine.py`). The state-machine engine asks the harder,
+higher-value question the random fuzzer cannot answer well: **what can an attacker
+achieve by combining individually-legitimate operations** — by reordering them,
+acting across identities, exploiting a privilege or ownership change between two
+operations, leaving a partial state after a half-failure, or violating an
+invariant that no single call violates?
+
+The pipeline is a strict chain, and nothing downstream may claim more than the
+step before it established:
+
+```
+SystemModel  --(HypothesisGenerator)-->  hypotheses (falsifiable claims)
+             --(StateSpaceExplorer)-->   violations (minimal sequences)
+             --(IndependentSequenceVerifier)-->  dispositions
+```
+
+A **hypothesis** is a claim about intended behaviour. A **violation** is a
+sequence that broke a stated invariant — not a confirmed vulnerability. Only the
+independent verifier may return `INDEPENDENTLY_VERIFIED`, and even then the result
+is a claim about a *modelled* target unless it was run against a real, authorized
+one.
+
+## Reuse, not a parallel model
+
+The engine reuses BLACKHEART's existing invariant engine rather than introducing a
+second target abstraction. It consumes the `Target` protocol, `OpSpec` and
+`InvariantSpec` from `blackheart.invariants.engine`, and the delta-debugging
+minimiser shape. A `SystemModel` can be derived from an existing
+`blackheart.threatmodel.ThreatModel` via `model_from_threatmodel`, so a threat
+model that already lists assets, invariants and guard transitions feeds the
+engine without a hand-written model.
+
+## The model (`blackheart/statespace/model.py`)
+
+`SystemModel` is the minimum a state-machine search needs:
+
+- **actors** — each with roles and an `unprivileged` flag (the attacker is the
+  unprivileged actor);
+- **operations** — each with the roles allowed to invoke it, the asset it touches,
+  whether it is **sensitive** (an invariant is stated about it), a precondition, a
+  guard and the roles that guard admits;
+- **transitions** — a named guard change (e.g. "revoke") with the roles it admits;
+- **invariants** — a statement, the assets it applies to, and an expression;
+- **assets**, **trust boundaries**, **dependencies**, **intended behaviours**,
+  **evidence**.
+
+`is_complete()` is a gate: a model missing its summary, actors, a sensitive
+operation or an invariant cannot be searched, and `HypothesisGenerator` refuses it
+with `ModelIncomplete` rather than inventing a model.
+
+## The ten strategies (`blackheart/statespace/hypotheses.py`)
+
+Every generated hypothesis carries the **eight required fields** — capability,
+preconditions, asset, vulnerable sequence, expected secure behaviour, evidence
+needed, falsification, authorization boundary — and a strategy id. Duplicate
+sequence *shapes* are suppressed across strategies, and hypotheses are ranked
+deterministically.
+
+| Strategy | The question it encodes |
+|---|---|
+| `ordering` | Does reordering two sensitive operations break an invariant? |
+| `repetition` | Does doing a sensitive operation twice break it? |
+| `cross-user` | Does a second actor reach another actor's asset or a shared one? |
+| `privilege-change` | Does a sensitive operation between a grant and a revoke use the stale grant? |
+| `ownership-change` | Does ownership moving between the setup and the action matter? |
+| `partial-failure` | Does a failure part-way through leave a state a later operation abuses? |
+| `concurrency` | Do two actors' interleaved operations break atomicity? |
+| `stale-state` | Is a captured value (a session right, a cached price) used after it changed? |
+| `replay` | Is a one-time token/right reusable? |
+| `cross-component` | Does a dependency (an oracle, an external call) desynchronise two components? |
+
+## The explorer (`blackheart/statespace/explore.py`)
+
+The explorer searches an **ordered candidate list**: first the model's own
+predictions (short sequences over the *relevant* operation set — sensitive
+operations, transition operations, and the operations a hypothesis already
+names — ranked so cross-actor, sensitive-ending shapes come first), then the
+heuristic perturbations of the hypotheses. Each candidate is run against a fresh
+target; a sequence that breaks an invariant is recorded and **minimised** by delta
+debugging (drop steps, then shrink numeric values) to the shortest reproducing
+sequence. The explorer is deterministic given a seed, and it reports
+`sequences_tried` and `steps_evaluated` so its cost is auditable.
+
+The **relevant-operation filter is the model guidance**. On a target with many
+decoy operations, a pure brute force over the whole operation space is diluted by
+operations that cannot participate in any stated invariant; filtering to what the
+model says matters is what keeps the search tractable (see the benchmark).
+
+## The verifier (`blackheart/statespace/verify.py`)
+
+`IndependentSequenceVerifier` is the adversary of the explorer. It re-runs the
+sequence from a fresh target, then checks, in order:
+
+1. **scope and authorization** — was the sequence in scope and behind an
+   authorization gate?
+2. **independent reproduction** — does the minimal sequence still break the
+   invariant when re-run?
+3. **attacker reachability** — can an *unprivileged* actor run it, or is it
+   privileged-only?
+4. **control integrity** — does the invariant **hold** on the secure control? A
+   sequence that also "breaks" the control is not discriminating and is rejected.
+5. **precondition satisfiability** — is the precondition actually reachable?
+6. **not intended** — is the behaviour documented/intended rather than a defect?
+7. **not duplicate** — is the sequence already known?
+
+Any failed check ⇒ `REJECTED`. A sequence that does not reproduce ⇒
+`INSUFFICIENT_EVIDENCE`. Only a sequence that passes every check ⇒
+`INDEPENDENTLY_VERIFIED`.
+
+## The benchmark — an honest ablation
+
+`blackheart statespace benchmark` compares the guided engine against the existing
+random fuzzer (`StatefulFuzzer`) on the same fixtures and invariants, using the
+fuzzer's **own** sequence generator for the baseline so the comparison is
+apples-to-apples. It reports, per case and in aggregate:
+
+- detection rate and **false-positive rate** on the secure controls (a non-zero
+  false-positive rate is a failure and is reported, not hidden);
+- sequences tried, steps evaluated, seconds;
+- **sequences-to-first-detection**, the budget-controlled efficiency metric;
+- a separate **held-out** suite (fixtures not used during development) and a
+  **hard** suite of the same bugs embedded among eight decoy operations.
+
+The measured result: on the decoy-laden hard suite the guided engine's cost is
+essentially unchanged (it does not enumerate decoys) while the random baseline
+degrades sharply, and the guided engine reaches its first detection in far fewer
+sequences. On the small development fixtures both engines succeed; the engine's
+value there is not raw speed but *sequence-level, minimised, cross-actor discovery
+with a stated invariant and an independent verifier*.
+
+## Skills and portability
+
+`blackheart statespace skills --write skills/` renders ten adversarial research
+skills under `skills/adversarial-<id>/`, each of which drives one or more of the
+strategies above (for example `adversarial-business-logic` drives
+`partial-failure`; `adversarial-counterfactual-reasoning` drives `ordering`). The
+`adversarial-` prefix means they never collide with BLACKHEART's hand-written
+skills (for example the existing `skills/exploit-verification/`), and the writer
+refuses to overwrite a file that does not carry its generated marker. `blackheart provision` links the whole
+`skills/` tree into a project's `.openhands/skills/`, so a project provisioned
+through BLACKHEART — existing, recent, or new — inherits the adversarial skill
+library without any per-project change.
+
+## Using it
+
+```bash
+blackheart statespace strategies                       # the ten strategies
+blackheart statespace --fixture stale-authorization model
+blackheart statespace --fixture stale-authorization hypotheses
+blackheart statespace --fixture stale-authorization explore
+blackheart statespace --fixture stale-authorization discover   # explore + verify
+blackheart statespace benchmark                        # the ablation
+blackheart statespace --model threat-model.json model           # adapt a ThreatModel
+blackheart statespace --model threat-model.json hypotheses      # its hypotheses
+```
+
+`--model` accepts either a `SystemModel` JSON or a `ThreatModel` JSON (adapted via
+`model_from_threatmodel`). A model alone supports `model` and `hypotheses`;
+`explore` and `discover` need an *executable* target and therefore a `--fixture`,
+because a `SystemModel` carries no runtime semantics. The CLI says so and exits 2
+rather than pretending to search a model it cannot run.
+
+## Safety and authorization
+
+The engine is a **local, model-driven** search: it runs operation sequences against
+in-memory fixtures, never against a live target, and never sends network traffic.
+The verifier's first check is scope and authorization, and it fails closed. A
+violation is an input to the existing finding/verification pipeline; it is not a
+submitted report. Nothing in this package escalates to a real system.

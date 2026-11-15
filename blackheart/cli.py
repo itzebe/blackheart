@@ -1492,6 +1492,189 @@ def cmd_hypothesize(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_statespace(args: argparse.Namespace) -> int:
+    """Adversarial state-machine discovery: model -> hypotheses -> violations.
+
+    Every value printed comes from a real run against a local fixture or a model
+    loaded from disk. Nothing is fabricated; a violation is a sequence that broke a
+    stated invariant, not a confirmed vulnerability.
+    """
+    from .statespace import (
+        ExploreConfig,
+        HypothesisGenerator,
+        IndependentSequenceVerifier,
+        StateSpaceExplorer,
+        VerifyConfig,
+        strategy_ids,
+    )
+    from .statespace.benchmark import run_benchmark
+    from .statespace.skills import SKILLS, run_all, write_skill_files
+
+    sub = args.sub
+    if sub == "strategies":
+        print(json.dumps([s for s in strategy_ids()], indent=2))
+        return 0
+    if sub == "skills":
+        if args.write:
+            written = write_skill_files(args.write)
+            print(json.dumps({"written": written}, indent=2))
+            return 0
+        if args.run:
+            model = _load_statespace_model(args)
+            if model is None:
+                print(json.dumps({"error": "provide --fixture or --model"}, indent=2))
+                return 2
+            out = {k: [h.to_dict() for h in v] for k, v in run_all(model).items()}
+            print(json.dumps(out, indent=2))
+            return 0
+        print(json.dumps([s.to_dict() for s in SKILLS], indent=2))
+        return 0
+
+    if sub == "benchmark":
+        payload = run_benchmark(guided_runs=args.runs, baseline_runs=args.baseline_runs)
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload.to_dict(), indent=2), encoding="utf-8")
+        print(json.dumps({"all": payload.summary(), "heldout": payload.summary(heldout=True),
+                          "hard": payload.summary(hard=True)}, indent=2))
+        return 0
+
+    # A model alone supports `model` and `hypotheses`. `explore`/`discover` also
+    # need an *executable* target, which only a fixture provides: a SystemModel has
+    # no runtime semantics, so we do not pretend to search one.
+    if sub in ("model", "hypotheses"):
+        model = _load_statespace_model(args)
+        if model is None:
+            print(json.dumps({"error": "provide --fixture or --model"}, indent=2))
+            return 2
+        if sub == "model":
+            print(json.dumps(model.to_dict(), indent=2))
+            return 0
+        payload = HypothesisGenerator(model).generate().to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    target = _load_statespace_target(args)
+    if target is None:
+        print(json.dumps({
+            "error": "explore/discover need an executable target; provide --fixture",
+            "note": "--model alone supports only the model and hypotheses subcommands",
+        }, indent=2))
+        return 2
+    model = target.model()
+    hyps = HypothesisGenerator(model).generate()
+
+    cfg = ExploreConfig(seed=args.seed, max_steps=args.steps)
+    explorer = StateSpaceExplorer(target, cfg)
+    report = explorer.explore(hyps.hypotheses)
+    if args.out:
+        Path(args.out).write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+
+    if sub == "explore":
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0
+
+    if sub == "discover":
+        # verify each violation with a control when one is known for the fixture
+        control_factory = _statespace_control(args)
+        vcfg = VerifyConfig(control_factory=control_factory, in_scope=True,
+                            scope_reference=target.name, authorization_gate_passed=True)
+        verifier = IndependentSequenceVerifier(lambda: _load_statespace_target(args), vcfg)
+        results = [verifier.verify(v, model=model, preconditions_satisfiable=True)
+                   for v in report.violations]
+        payload = {
+            "target": target.name,
+            "sequences_tried": report.sequences_tried,
+            "violations": [v.to_dict() for v in report.violations],
+            "verdicts": [r.to_dict() for r in results],
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(json.dumps({"error": f"unknown statespace subcommand: {sub}"}, indent=2))
+    return 2
+
+
+def _load_statespace_model(args: argparse.Namespace):
+    if getattr(args, "fixture", None):
+        return _make_statespace_fixture(args.fixture).model()
+    if getattr(args, "model", None):
+        from .statespace import model_from_threatmodel
+        from .threatmodel import ThreatModel
+
+        raw = json.loads(Path(args.model).read_text(encoding="utf-8"))
+        # A SystemModel carries actors/operations; a ThreatModel does not, and
+        # instead carries critical_assets/architecture. Detect on the schema.
+        if "actors" in raw or "operations" in raw:
+            return _model_from_dict(raw)
+        return model_from_threatmodel(ThreatModel.from_dict(raw))
+    return None
+
+
+def _model_from_dict(d: dict):
+    from .statespace.model import Actor, ModelInvariant, Operation, SystemModel, TransitionRule
+
+    m = SystemModel(target=d["target"], summary=d.get("summary", ""),
+                    assets=list(d.get("assets", [])),
+                    trust_boundaries=list(d.get("trust_boundaries", [])),
+                    dependencies=list(d.get("dependencies", [])),
+                    intended_behaviours=list(d.get("intended_behaviours", [])),
+                    evidence=list(d.get("evidence", [])))
+    for a in d.get("actors", []):
+        m.actors.append(Actor(name=a["name"], roles=tuple(a.get("roles", [])),
+                              unprivileged=a.get("unprivileged", True)))
+    for o in d.get("operations", []):
+        m.operations.append(Operation(name=o["name"], actor_roles=tuple(o.get("actor_roles", [])),
+                                      asset=o.get("asset", ""), sensitive=o.get("sensitive", False),
+                                      precondition=o.get("precondition", ""), effect=o.get("effect", ""),
+                                      guard=o.get("guard", ""), guard_roles=tuple(o.get("guard_roles", [])),
+                                      source=o.get("source", "")))
+    for t in d.get("transitions", []):
+        m.transitions.append(TransitionRule(name=t["name"], guard=t.get("guard", ""),
+                                            guard_roles=tuple(t.get("guard_roles", [])),
+                                            operation=t.get("operation", "")))
+    for i in d.get("invariants", []):
+        m.invariants.append(ModelInvariant(inv_id=i["inv_id"], statement=i.get("statement", ""),
+                                           applies_to=tuple(i.get("applies_to", [])),
+                                           expression=i.get("expression", "")))
+    return m
+
+
+def _make_statespace_fixture(name: str):
+    from .statespace import make_fixture
+    from .statespace.hard import hard_names, make_hard
+    from .statespace.heldout import heldout_names, make_heldout
+
+    if name in hard_names():
+        return make_hard(name)
+    if name in heldout_names():
+        return make_heldout(name)
+    return make_fixture(name)
+
+
+def _load_statespace_target(args: argparse.Namespace):
+    if getattr(args, "fixture", None):
+        return _make_statespace_fixture(args.fixture)
+    # A model alone has no runtime semantics, so it cannot be explored; only a
+    # fixture provides an executable target.
+    return None
+
+
+def _statespace_control(args: argparse.Namespace):
+    name = getattr(args, "fixture", None)
+    if not name:
+        return None
+    guarded = name + "-guarded"
+    try:
+        _make_statespace_fixture(guarded)
+    except KeyError:
+        return None
+    return lambda: _make_statespace_fixture(guarded)
+
+
 def cmd_investigate(args: argparse.Namespace) -> int:
     """P3: inspect or begin the investigation workflow for a hypothesis."""
     from .hypothesis.generation import GeneratedHypothesis
@@ -2477,6 +2660,32 @@ def build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--force", action="store_true", help="overwrite an existing mcp.json")
     ib.add_argument("--json", action="store_true")
     ib.set_defaults(func=cmd_intel)
+
+    ss = sub.add_parser(
+        "statespace",
+        help="adversarial state-machine discovery: model -> hypotheses -> violations -> verdicts",
+    )
+    ss.add_argument("--fixture", help="a built-in local fixture (vulnerable or -guarded control)")
+    ss.add_argument("--model", help="a SystemModel JSON or a ThreatModel JSON to adapt")
+    ss.add_argument("--seed", type=int, default=0)
+    ss.add_argument("--steps", type=int, default=6, help="max sequence length")
+    ss.add_argument("--out")
+    sssub = ss.add_subparsers(dest="sub", required=True)
+    sssub.add_parser("strategies", help="list the hypothesis strategies").set_defaults(func=cmd_statespace)
+    sssub.add_parser("model", help="print the target's security model").set_defaults(func=cmd_statespace)
+    sssub.add_parser("hypotheses", help="generate falsifiable hypotheses").set_defaults(func=cmd_statespace)
+    sssub.add_parser("explore", help="search for invariant-violating sequences").set_defaults(func=cmd_statespace)
+    sssub.add_parser("discover", help="explore then independently verify each violation").set_defaults(func=cmd_statespace)
+
+    ssk = sssub.add_parser("skills", help="list / run / write the adversarial skill library")
+    ssk.add_argument("--run", metavar="SKILL_ID", help="run one skill against --fixture/--model")
+    ssk.add_argument("--write", metavar="DIR", help="write the skills as Markdown into DIR")
+    ssk.set_defaults(func=cmd_statespace)
+
+    ssb = sssub.add_parser("benchmark", help="run the reproducible discovery benchmark")
+    ssb.add_argument("--runs", type=int, default=200)
+    ssb.add_argument("--baseline-runs", type=int, default=400)
+    ssb.set_defaults(func=cmd_statespace)
 
     fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
     fnd.add_argument("--dir", default="research/private/findings", help="repository directory")
