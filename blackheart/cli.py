@@ -1492,6 +1492,388 @@ def cmd_hypothesize(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_statespace(args: argparse.Namespace) -> int:
+    """Adversarial state-machine discovery: model -> hypotheses -> violations.
+
+    Every value printed comes from a real run against a local fixture or a model
+    loaded from disk. Nothing is fabricated; a violation is a sequence that broke a
+    stated invariant, not a confirmed vulnerability.
+    """
+    from .statespace import (
+        ExploreConfig,
+        HypothesisGenerator,
+        IndependentSequenceVerifier,
+        StateSpaceExplorer,
+        VerifyConfig,
+        strategy_ids,
+    )
+    from .statespace.benchmark import run_benchmark
+    from .statespace.skills import SKILLS, run_all, write_skill_files
+
+    sub = args.sub
+    if sub == "strategies":
+        print(json.dumps([s for s in strategy_ids()], indent=2))
+        return 0
+    if sub == "skills":
+        if args.write:
+            written = write_skill_files(args.write)
+            print(json.dumps({"written": written}, indent=2))
+            return 0
+        if args.run:
+            model = _load_statespace_model(args)
+            if model is None:
+                print(json.dumps({"error": "provide --fixture or --model"}, indent=2))
+                return 2
+            out = {k: [h.to_dict() for h in v] for k, v in run_all(model).items()}
+            print(json.dumps(out, indent=2))
+            return 0
+        print(json.dumps([s.to_dict() for s in SKILLS], indent=2))
+        return 0
+
+    if sub == "runtime":
+        return _cmd_statespace_runtime(args)
+
+    if sub == "evm":
+        return _cmd_statespace_evm(args)
+
+    if sub == "runtime-bench":
+        from .statespace.runtime.benchmark import run_runtime_benchmark
+
+        payload = run_runtime_benchmark().to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
+        return 0
+
+    if sub == "benchmark":
+        payload = run_benchmark(guided_runs=args.runs, baseline_runs=args.baseline_runs)
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload.to_dict(), indent=2), encoding="utf-8")
+        print(json.dumps({"all": payload.summary(), "heldout": payload.summary(heldout=True),
+                          "hard": payload.summary(hard=True)}, indent=2))
+        return 0
+
+    # A model alone supports `model` and `hypotheses`. `explore`/`discover` also
+    # need an *executable* target, which only a fixture provides: a SystemModel has
+    # no runtime semantics, so we do not pretend to search one.
+    if sub in ("model", "hypotheses"):
+        model = _load_statespace_model(args)
+        if model is None:
+            print(json.dumps({"error": "provide --fixture or --model"}, indent=2))
+            return 2
+        if sub == "model":
+            print(json.dumps(model.to_dict(), indent=2))
+            return 0
+        payload = HypothesisGenerator(model).generate().to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    target = _load_statespace_target(args)
+    if target is None:
+        print(json.dumps({
+            "error": "explore/discover need an executable target; provide --fixture",
+            "note": "--model alone supports only the model and hypotheses subcommands",
+        }, indent=2))
+        return 2
+    model = target.model()
+    hyps = HypothesisGenerator(model).generate()
+
+    cfg = ExploreConfig(seed=args.seed, max_steps=args.steps)
+    explorer = StateSpaceExplorer(target, cfg)
+    report = explorer.explore(hyps.hypotheses)
+    if args.out:
+        Path(args.out).write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+
+    if sub == "explore":
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0
+
+    if sub == "discover":
+        # verify each violation with a control when one is known for the fixture
+        control_factory = _statespace_control(args)
+        vcfg = VerifyConfig(control_factory=control_factory, in_scope=True,
+                            scope_reference=target.name, authorization_gate_passed=True)
+        verifier = IndependentSequenceVerifier(lambda: _load_statespace_target(args), vcfg)
+        results = [verifier.verify(v, model=model, preconditions_satisfiable=True)
+                   for v in report.violations]
+        payload = {
+            "target": target.name,
+            "sequences_tried": report.sequences_tried,
+            "violations": [v.to_dict() for v in report.violations],
+            "verdicts": [r.to_dict() for r in results],
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(json.dumps({"error": f"unknown statespace subcommand: {sub}"}, indent=2))
+    return 2
+
+
+def cmd_discovery(args: argparse.Namespace) -> int:
+    """Historical-rediscovery discovery engine (mission 3.A/3.B/3.D/3.E/3.G/3.H/3.I).
+
+    Every number printed comes from a real run over the local corpus and the real
+    Foundry PoC suite. A "detection" is the engine finding a sequence that breaks a
+    case's stated invariant on a model of known vulnerable logic -- a rediscovery,
+    never a bounty finding. Nothing is fabricated; missing tooling is reported.
+    """
+    from .discovery import corpus as corpus_mod
+    from .discovery import economic as economic_mod
+    from .discovery import foundry_corpus
+    from .discovery import heldout as heldout_mod
+    from .discovery import missed as missed_mod
+    from .discovery.harness import benchmark, run_case
+
+    sub = args.sub
+
+    if sub == "corpus":
+        print(json.dumps(corpus_mod.summary(), indent=2))
+        return 0
+
+    if sub == "cases":
+        payload = [c.to_dict() for c in corpus_mod.corpus()]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "heldout":
+        payload = [c.to_dict() for c in heldout_mod.holdout_cases()]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "case":
+        case = next((c for c in corpus_mod.corpus() if c.case_id == args.case_id), None)
+        if case is None:
+            print(json.dumps({"error": f"unknown case: {args.case_id}"}, indent=2))
+            return 2
+        res = run_case(case)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0
+
+    if sub == "benchmark":
+        rep = benchmark()
+        payload = rep.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
+        return 0
+
+    if sub == "misses":
+        rep = benchmark().to_dict()
+        payload = missed_mod.missed_report(rep)
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "economic":
+        # Analyse the economic consequence of the guided engine's own findings.
+        from .discovery.search import discover
+        from .discovery.harness import ModelTarget
+        accounts = []
+        for case in corpus_mod.modelled_cases():
+            if case.vulnerable is None:
+                continue
+            mt = ModelTarget(case.vulnerable())
+            viols = discover(mt)
+            if not viols:
+                continue
+            v = viols[0]
+            acct = economic_mod.analyse(mt, v.minimal_sequence, v.invariant_id, case.case_id)
+            accounts.append(acct.to_dict())
+        payload = {"cases_analysed": len(accounts), "accounts": accounts}
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "economic-invariants":
+        print(json.dumps(economic_mod.ECONOMIC_INVARIANTS, indent=2))
+        return 0
+
+    if sub == "foundry":
+        payload = foundry_corpus.run_poc_suite().to_dict()
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "foundry-invariant":
+        payload = foundry_corpus.run_invariant_differential()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(json.dumps({"error": f"unknown discovery subcommand: {sub}"}, indent=2))
+    return 2
+
+
+def _cmd_statespace_runtime(args: argparse.Namespace) -> int:
+    """Execute the engine against a real, controlled local application.
+    This is the runtime half of the state-space engine: instead of driving an
+    in-memory fixture, it loads an authorized local application, derives its
+    runtime model, generates adversarial hypotheses without being told the
+    vulnerable sequence, executes the candidate sequences against the running
+    application, minimises any violation, and independently re-executes it.
+    """
+    from .statespace.runtime import adapter_report, app_names, run_runtime_discovery
+
+    if args.list_apps:
+        print(json.dumps({
+            "apps": app_names(),
+            "note": "local, controlled harness applications; loopback only",
+        }, indent=2))
+        return 0
+    if args.app not in app_names():
+        print(json.dumps({
+            "error": f"unknown app {args.app!r}",
+            "known": app_names(),
+            "note": "runtime discovery runs only against BLACKHEART's own controlled "
+                    "local harness apps or an explicitly authorized local target",
+        }, indent=2))
+        return 2
+    if args.declare:
+        print(json.dumps(adapter_report(args.app), indent=2))
+        return 0
+    report = run_runtime_discovery(args.app).to_dict()
+    if getattr(args, "research", False):
+        from .statespace.runtime.research import research_findings
+
+        report["research"] = research_findings(report, target=args.app,
+                                               cross_check=getattr(args, "cross_check", False))
+    if args.out:
+        Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_statespace_evm(args: argparse.Namespace) -> int:
+    """Discover and independently verify against real external EVM bytecode.
+
+    The target is the vendored, third-party Damn Vulnerable DeFi v4.1.0 suite
+    deployed to an ephemeral local anvil node. The engine runs unchanged; the
+    contracts are external and unmodified. A hit is a *capability* result, not a
+    production vulnerability (DVDF is a deliberately-vulnerable educational suite).
+    """
+    from .statespace.runtime.evm_cases import ALL_CASES
+    from .statespace.runtime.evm_run import run_evm_case
+
+    if args.list_cases:
+        from .statespace.runtime.evm_cases import DVDF_COMMIT, DVDF_TAG, get_case
+
+        cases = []
+        for name in ALL_CASES:
+            c = get_case(name)
+            cases.append({"case": c.name, "suite": c.suite, "description": c.description,
+                          "reference": c.reference})
+        print(json.dumps({
+            "target": "Damn Vulnerable DeFi",
+            "tag": DVDF_TAG, "commit": DVDF_COMMIT,
+            "note": "third-party, deliberately-vulnerable educational suite; "
+                    "a hit is a capability result, not a production vulnerability",
+            "cases": cases,
+        }, indent=2))
+        return 0
+
+    names = list(ALL_CASES) if args.all else [args.case]
+    if not args.all and not args.case:
+        print(json.dumps({"error": "provide --case NAME or --all (or --list-cases)"}, indent=2))
+        return 2
+    from .statespace import ExploreConfig
+
+    cfg = ExploreConfig(seed=args.seed, max_steps=args.steps)
+    reports = []
+    for name in names:
+        try:
+            reports.append(run_evm_case(name, cfg=cfg, verify=not args.no_verify).to_dict())
+        except Exception as exc:  # keep going across cases; report the failure honestly
+            reports.append({"case": name, "executed": False, "errors": [f"{type(exc).__name__}: {exc}"]})
+    payload = {"cases": reports} if args.all else reports[0]
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def _load_statespace_model(args: argparse.Namespace):
+    if getattr(args, "fixture", None):
+        return _make_statespace_fixture(args.fixture).model()
+    if getattr(args, "model", None):
+        from .statespace import model_from_threatmodel
+        from .threatmodel import ThreatModel
+
+        raw = json.loads(Path(args.model).read_text(encoding="utf-8"))
+        # A SystemModel carries actors/operations; a ThreatModel does not, and
+        # instead carries critical_assets/architecture. Detect on the schema.
+        if "actors" in raw or "operations" in raw:
+            return _model_from_dict(raw)
+        return model_from_threatmodel(ThreatModel.from_dict(raw))
+    return None
+
+
+def _model_from_dict(d: dict):
+    from .statespace.model import Actor, ModelInvariant, Operation, SystemModel, TransitionRule
+
+    m = SystemModel(target=d["target"], summary=d.get("summary", ""),
+                    assets=list(d.get("assets", [])),
+                    trust_boundaries=list(d.get("trust_boundaries", [])),
+                    dependencies=list(d.get("dependencies", [])),
+                    intended_behaviours=list(d.get("intended_behaviours", [])),
+                    evidence=list(d.get("evidence", [])))
+    for a in d.get("actors", []):
+        m.actors.append(Actor(name=a["name"], roles=tuple(a.get("roles", [])),
+                              unprivileged=a.get("unprivileged", True)))
+    for o in d.get("operations", []):
+        m.operations.append(Operation(name=o["name"], actor_roles=tuple(o.get("actor_roles", [])),
+                                      asset=o.get("asset", ""), sensitive=o.get("sensitive", False),
+                                      precondition=o.get("precondition", ""), effect=o.get("effect", ""),
+                                      guard=o.get("guard", ""), guard_roles=tuple(o.get("guard_roles", [])),
+                                      source=o.get("source", "")))
+    for t in d.get("transitions", []):
+        m.transitions.append(TransitionRule(name=t["name"], guard=t.get("guard", ""),
+                                            guard_roles=tuple(t.get("guard_roles", [])),
+                                            operation=t.get("operation", "")))
+    for i in d.get("invariants", []):
+        m.invariants.append(ModelInvariant(inv_id=i["inv_id"], statement=i.get("statement", ""),
+                                           applies_to=tuple(i.get("applies_to", [])),
+                                           expression=i.get("expression", "")))
+    return m
+
+
+def _make_statespace_fixture(name: str):
+    from .statespace import make_fixture
+    from .statespace.hard import hard_names, make_hard
+    from .statespace.heldout import heldout_names, make_heldout
+
+    if name in hard_names():
+        return make_hard(name)
+    if name in heldout_names():
+        return make_heldout(name)
+    return make_fixture(name)
+
+
+def _load_statespace_target(args: argparse.Namespace):
+    if getattr(args, "fixture", None):
+        return _make_statespace_fixture(args.fixture)
+    # A model alone has no runtime semantics, so it cannot be explored; only a
+    # fixture provides an executable target.
+    return None
+
+
+def _statespace_control(args: argparse.Namespace):
+    name = getattr(args, "fixture", None)
+    if not name:
+        return None
+    guarded = name + "-guarded"
+    try:
+        _make_statespace_fixture(guarded)
+    except KeyError:
+        return None
+    return lambda: _make_statespace_fixture(guarded)
+
+
 def cmd_investigate(args: argparse.Namespace) -> int:
     """P3: inspect or begin the investigation workflow for a hypothesis."""
     from .hypothesis.generation import GeneratedHypothesis
@@ -2477,6 +2859,94 @@ def build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--force", action="store_true", help="overwrite an existing mcp.json")
     ib.add_argument("--json", action="store_true")
     ib.set_defaults(func=cmd_intel)
+
+    ss = sub.add_parser(
+        "statespace",
+        help="adversarial state-machine discovery: model -> hypotheses -> violations -> verdicts",
+    )
+    ss.add_argument("--fixture", help="a built-in local fixture (vulnerable or -guarded control)")
+    ss.add_argument("--model", help="a SystemModel JSON or a ThreatModel JSON to adapt")
+    ss.add_argument("--seed", type=int, default=0)
+    ss.add_argument("--steps", type=int, default=6, help="max sequence length")
+    ss.add_argument("--out")
+    sssub = ss.add_subparsers(dest="sub", required=True)
+    sssub.add_parser("strategies", help="list the hypothesis strategies").set_defaults(func=cmd_statespace)
+    sssub.add_parser("model", help="print the target's security model").set_defaults(func=cmd_statespace)
+    sssub.add_parser("hypotheses", help="generate falsifiable hypotheses").set_defaults(func=cmd_statespace)
+    sssub.add_parser("explore", help="search for invariant-violating sequences").set_defaults(func=cmd_statespace)
+    sssub.add_parser("discover", help="explore then independently verify each violation").set_defaults(func=cmd_statespace)
+
+    ssk = sssub.add_parser("skills", help="list / run / write the adversarial skill library")
+    ssk.add_argument("--run", metavar="SKILL_ID", help="run one skill against --fixture/--model")
+    ssk.add_argument("--write", metavar="DIR", help="write the skills as Markdown into DIR")
+    ssk.set_defaults(func=cmd_statespace)
+
+    ssb = sssub.add_parser("benchmark", help="run the reproducible discovery benchmark")
+    ssb.add_argument("--runs", type=int, default=200)
+    ssb.add_argument("--baseline-runs", type=int, default=400)
+    ssb.set_defaults(func=cmd_statespace)
+
+    ssr = sssub.add_parser(
+        "runtime",
+        help="execute the engine against a real controlled local app (loopback HTTP)",
+    )
+    ssr.add_argument("--app", default="", help="the controlled local app to run against")
+    ssr.add_argument("--list-apps", action="store_true", help="list the harness apps")
+    ssr.add_argument("--declare", action="store_true",
+                     help="print the app's auditable runtime model declaration instead of running")
+    ssr.add_argument("--research", action="store_true",
+                     help="after a finding, query the external-intelligence layer (You.com first)")
+    ssr.add_argument("--cross-check", action="store_true",
+                     help="also query the other configured providers and record disagreement")
+    ssr.add_argument("--out")
+    ssr.set_defaults(func=cmd_statespace)
+
+    ssrb = sssub.add_parser(
+        "runtime-bench",
+        help="benchmark the runtime (executed) path against the in-memory baseline",
+    )
+    ssrb.add_argument("--out")
+    ssrb.set_defaults(func=cmd_statespace)
+
+    sse = sssub.add_parser(
+        "evm",
+        help="discover + independently verify against real external EVM bytecode "
+             "(vendored Damn Vulnerable DeFi v4.1.0 on a local anvil node)",
+    )
+    sse.add_argument("--case", default="", help="the external case to run")
+    sse.add_argument("--list-cases", action="store_true", help="list the external EVM cases")
+    sse.add_argument("--all", action="store_true", help="run every registered case")
+    sse.add_argument("--no-verify", action="store_true", help="skip independent verification")
+    sse.add_argument("--seed", type=int, default=0)
+    sse.add_argument("--steps", type=int, default=6)
+    sse.add_argument("--out")
+    sse.set_defaults(func=cmd_statespace)
+
+    disc = sub.add_parser(
+        "discovery",
+        help="historical-rediscovery engine: corpus -> benchmark -> misses -> economics -> Foundry PoC",
+    )
+    dsub = disc.add_subparsers(dest="sub", required=True)
+    dsub.add_parser("corpus", help="corpus summary (cases, root causes, repos)").set_defaults(func=cmd_discovery)
+    dsub.add_parser("cases", help="list every corpus case").set_defaults(func=cmd_discovery)
+    dsub.add_parser("heldout", help="list the blind holdout cases").set_defaults(func=cmd_discovery)
+    dc = dsub.add_parser("case", help="run one case through all three engines")
+    dc.add_argument("case_id")
+    dc.set_defaults(func=cmd_discovery)
+    db = dsub.add_parser("benchmark", help="run the three-configuration benchmark")
+    db.add_argument("--out")
+    db.set_defaults(func=cmd_discovery)
+    dm = dsub.add_parser("misses", help="classify every guided-engine miss by failing stage")
+    dm.add_argument("--out")
+    dm.set_defaults(func=cmd_discovery)
+    de = dsub.add_parser("economic", help="profit/capital account for each detected violation")
+    de.add_argument("--out")
+    de.set_defaults(func=cmd_discovery)
+    dsub.add_parser("economic-invariants", help="the economic-invariant catalogue").set_defaults(func=cmd_discovery)
+    dsub.add_parser("foundry", help="run the real Foundry PoC suite (mission 3.G)").set_defaults(func=cmd_discovery)
+    dfi = dsub.add_parser("foundry-invariant", help="run the Foundry invariant differential")
+    dfi.add_argument("--out")
+    dfi.set_defaults(func=cmd_discovery)
 
     fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
     fnd.add_argument("--dir", default="research/private/findings", help="repository directory")

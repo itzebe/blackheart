@@ -4,6 +4,110 @@ Honest record of what was actually tested in this environment. Nothing here is
 invented: every result below was produced by a command that was run and whose
 output is quoted.
 
+## Historical-rediscovery discovery engine (mission 3.A/3.B/3.D/3.E/3.G/3.H/3.I)
+
+Branch `feat/blackheart-discovery-engine` (from PR #47 head `3ba5bcd`). New package
+`blackheart/discovery/`, CLI `blackheart discovery`, harness
+`harnesses/historical-corpus/`, tests `tests/test_discovery.py`.
+
+**Corpus (Capability A).** `discovery/corpus.py` — 20 real, publicly-disclosed
+vulnerability cases, each with a vulnerable/patched model pair that shares the same
+invariants. `python3 -m blackheart discovery corpus` -> `total_cases 20`,
+`modelled_cases 15`, `distinct_root_causes 15`, `distinct_repositories 9`. Pins are
+recorded only when independently verified (none are pinned here; references are
+public advisories/repos, never invented).
+
+**Three-engine benchmark (Capabilities B/H).** `python3 -m blackheart discovery
+benchmark` over 17 modelled cases (15 corpus + 2 blind holdout), deterministic seed
+0, baseline 300 runs × 10 steps:
+
+| metric | baseline | guided (PR #47) | enhanced |
+|---|---|---|---|
+| recall | 0.94 (16/17) | 0.88 (15/17) | **1.00 (17/17)** |
+| false positives on patched controls | 0 | 0 | **0** |
+| sequences tried | 5100 | 567 | 479 |
+| root-cause recall | 0.93 | 0.87 | **1.00** |
+
+Capability B is `harness.model_from_target`: the guided engine reads a `SystemModel`
+reconstructed from the target's own `ops()`/`invariants()`/actors
+(`source="derived:Target.ops()"`), not a hand-written model.
+
+**Parameter-aware search (Capability D).** `discovery/search.py`. The PR #47
+explorer fixes each step's parameters, so it misses the first-depositor inflation
+case (needs a 1-wei deposit then a large donation) — measured: guided 15/17. The
+enhanced search adds parameter-boundary enumeration and reaches 17/17, finding the
+inflation sequence at minimal length 3 with a small value present (asserted in
+`test_enhanced_search_finds_parameter_boundary_case`).
+
+**Economic accounting (Capability E).** `python3 -m blackheart discovery economic`
+-> 15 attacker P&L accounts read from each target's own snapshot, e.g.
+H01-reentrancy `profit=200, protocol_loss=201, repeatable=True`; H10-insolvent-withdraw
+`victim_loss=800, protocol_loss=1600`. The account is conservative: profit is net
+capital (assets minus obligations), a reverted step counts as zero, an overflow is
+flagged and excluded, and `financial_impact_established` separates a value movement
+from a mere state flip (see the mission 2.5 validation below — the original
+accounting over-counted a doubled `allowance` as profit and was hardened here).
+
+**Missed-vulnerability analysis (Capability I).** `python3 -m blackheart discovery
+misses` -> the two guided misses are classified `exploration` (budget/ordering), and
+the analyser proves the case is otherwise reachable — the exact failures the
+enhanced search fixes.
+
+**Real EVM reproduction (Capability G).** `harnesses/historical-corpus/`.
+`python3 -m blackheart discovery foundry` -> PoC suite passes: the reentrancy,
+access-control and permit-replay exploits all run on the vulnerable contracts and
+their patched controls reject the same sequence (`forge test --match-contract
+HistoricalCorpusPoC` -> 6 passed). `python3 -m blackheart discovery
+foundry-invariant` -> `differential_established: true` (the stateful invariant
+FAILS on the vulnerable bank with a 2-call shrunk counterexample and HOLDS on the
+patched bank). In-process EVM only; no fork, no broadcast.
+
+**Regression bar.** `tests/test_discovery.py` -> 14 passed (2 full-benchmark tests
+marked `slow`). Full suite on this branch `python3 -m pytest tests/` -> **920
+passed, 16 skipped, 0 failed** (109.22s). This branch is built on PR #47's head, so
+the count includes PR #47's `tests/test_statespace.py` as well as the 14 new
+discovery tests; `main` measured **812 passed, 24 skipped** in the same
+environment. No test regressed.
+
+## Independent validation (mission 2.5) — integration and evidence check
+
+Independently re-ran the PR #47 claims on its actual head and found the capability
+claims reproduce; four economic-accounting defects were found and fixed, and one
+harness provenance gap was closed. Evidence: `research/discovery/*.json`,
+regenerated from the fixed engine.
+
+**Reproduction.** `python3 -m pytest tests/` -> **930 passed, 16 skipped, 0 failed**
+(+10 new adversarial economic/pin tests). Benchmark reproduced exactly
+(development 15 cases -> enhanced recall 1.0, guided 0.8667, baseline 0.9333;
+holdout 2 -> 1.0; all-modelled 17 -> enhanced 1.0, guided 0.8824, baseline 0.9412;
+false positives 0 everywhere). `forge test` (pinned `forge-std v1.9.7`):
+`HistoricalCorpusPoC` 6 passed, `BankInvariantTest` 1 failed as expected,
+`SafeBankInvariantTest` 1 passed — verified from a **clean** `out/`+`cache/`.
+
+**Interoperability.** A `discovery` violation is a `statespace.explore.Violation`
+and runs through the shared `IndependentSequenceVerifier` unchanged: with the
+patched model as the secure control the disposition is `REPRODUCED`, and when the
+control is made non-discriminating the verifier correctly returns `REJECTED`
+(`secure control reproduces the violation`).
+
+**Defects found and fixed (economic accounting).** Each is now a regression test in
+`tests/test_discovery.py`:
+
+1. A step that **raised** (reverted) propagated out of `analyse` instead of
+   counting as no-op.
+2. `allowance` was summed into the attacker's "capital", so a replayed permit
+   (H04) was reported as `profit=101` although no value moved.
+3. A **wraparound** balance (H17, `2**256 - …`) was reported as astronomical
+   profit; it is now flagged (`bounded_values`) and excluded.
+4. A borrow that raised `cash` and `debt` equally was counted as profit; profit is
+   now net of obligations. Victim loss now counts asset decreases only.
+
+**Harness provenance.** `harnesses/historical-corpus/fetch.sh` installed
+`forge-std` **unpinned** (and `forge install` created a submodule + `.gitmodules`
+in a repo that keeps vendored deps git-ignored). It now clones and checks out the
+immutable tag `v1.9.7` — the same pin `foundry_corpus.ensure_deps()` uses — and a
+test asserts the two agree and that `forge install` is not invoked.
+
 ## Environment
 
 - Sandbox: Linux x86_64, Python 3.13.15, Foundry `forge 1.9.0`.
