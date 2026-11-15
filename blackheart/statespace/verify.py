@@ -105,10 +105,17 @@ class IndependentSequenceVerifier:
             reasons.append("independent re-run did not reproduce the violation")
 
         # -- 2. Attacker reachability ------------------------------------ #
-        reachable = violation.reachable_by_attacker
+        # Prefer the *model's* declaration of which actors an attacker can hold
+        # (``unprivileged``) over the name-based heuristic recorded on the
+        # violation. A real target names its actors whatever it likes ("victim",
+        # "shopper", ...); a finding on such a target must not be rejected merely
+        # because the name is not literally "attacker".
+        reachable = _reachable_from_model(violation, model)
+        if reachable is None:
+            reachable = violation.reachable_by_attacker
         checks["attacker_reachable"] = (
             reachable,
-            "sequence uses only unprivileged actors" if reachable
+            "sequence is achievable by an actor an attacker can hold" if reachable
             else "sequence requires a privileged actor the attacker cannot be",
         )
         if not reachable:
@@ -210,6 +217,25 @@ class IndependentSequenceVerifier:
         if checks["preconditions_satisfiable"][0] is None:
             return "REPRODUCED"
         return "INDEPENDENTLY_VERIFIED"
+
+
+def _reachable_from_model(violation: Violation, model: Optional[SystemModel]) -> Optional[bool]:
+    """True/False from the model's ``unprivileged`` actors, or None if no model.
+
+    A sequence is attacker-reachable when the attacker *participates* in it: at
+    least one step is driven by an actor an attacker can hold (a model actor with
+    ``unprivileged=True``). The other steps may be the victim's, since the attacker
+    induces them (the classic cross-user shape: attacker opens, victim revokes,
+    attacker exploits). Deriving the actor set from the model -- rather than a
+    fixed name list -- keeps the check correct for any target, while a model that
+    marks every participating actor privileged still yields False.
+    """
+    if model is None or not model.actors:
+        return None
+    unprivileged = {a.name for a in model.unprivileged_actors()}
+    if not unprivileged:
+        return None
+    return any(s.actor in unprivileged for s in violation.minimal_sequence)
 
 
 def _matches_intended(violation: Violation, model: SystemModel) -> bool:

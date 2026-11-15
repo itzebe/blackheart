@@ -222,6 +222,50 @@ blackheart statespace runtime --app market --research   # + external research
 blackheart statespace runtime-bench                      # executed vs baseline
 ```
 
+## Independent corpus validation (Mission 03)
+
+The harness apps above are BLACKHEART's own. The **corpus** answers the harder
+question: does the engine find genuine flaws in code it was *not* written for, and
+stay quiet on the secure build?
+
+`blackheart/statespace/corpus/` drives real, unrelated third-party applications
+through the *unchanged* runtime engine. The first member is **VAmPI**
+(`github.com/erev0s/VAmPI`, MIT), a deliberately vulnerable Flask API, pinned by
+commit. VAmPI ships a runtime switch (`vulnerable=1` / `vulnerable=0`), so the
+same image is both the target and its control — a clean differential.
+
+The spec (`corpus/vampi.py`) declares the app's operations, the actors, the
+observable-state oracle, and the invariants — each citing the upstream source file
+it came from. The ground truth (mass assignment, BOLA, and their chain) was
+established by reading the pinned source *before* any engine run, and is consulted
+only in `score()`, never by discovery.
+
+```bash
+# bring the pinned app up (vulnerable :5002, secure :5001), then:
+blackheart statespace --seed 0 --steps 4 corpus --app vampi
+```
+
+A **secure** variant's expectation is "no findings"; a **vulnerable** variant is
+scored against its declared flaws. Each surviving violation is re-executed in a
+fresh instance and against the opposite build (the control); a sequence the control
+also "violates" is not discriminating and is rejected.
+
+Two engine defects were found *by this validation* and fixed:
+
+- **Fail-open on unobserved state.** A failed state read returned `{}`, which an
+  invariant could read as "everything is gone" — a false positive on the secure
+  build. The adapter now marks such a state `{"_observed": False}` and
+  `model.violated()` refuses to establish a violation from an unobserved state. An
+  unread state is *unknown*, not *broken*.
+- **Name-hardcoded attacker reachability.** The verifier's reachability check
+  matched a fixed name list, so a genuine finding on a target whose unprivileged
+  actor is named differently was rejected. It now derives the attacker-holdable
+  actors from the model's `unprivileged` flag (`_reachable_from_model`).
+
+Tests: `tests/test_statespace_corpus.py` (hermetic in-process reproduction of
+VAmPI's semantics — no Docker needed) plus a container-gated test that runs the
+real image when `BLACKHEART_CORPUS_VAMPI_VULN` / `_SEC` are set.
+
 ## Safety and authorization
 
 The fixture engine is a **local, model-driven** search: it runs operation sequences

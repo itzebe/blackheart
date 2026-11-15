@@ -305,5 +305,14 @@ class SequenceTarget(Protocol):
 
 
 def violated(state: Any, invariants: list[Any]) -> list[str]:
-    """Return the invariant ids a state violates (the shared evaluation)."""
+    """Return the invariant ids a state violates (the shared evaluation).
+
+    A state that was **not observed** cannot establish a violation: if the target
+    failed to read its state (a network error, a timeout, an unavailable oracle),
+    the adapter marks the state ``{"_observed": False}`` and this returns no
+    violations. Reporting a violation from an unobserved state would be a
+    fail-open false positive -- an unread state is *unknown*, not *broken*.
+    """
+    if isinstance(state, dict) and state.get("_observed") is False:
+        return []
     return sorted({inv.inv_id for inv in invariants if not inv.holds(state)})
