@@ -95,3 +95,30 @@ def test_expected_agents_match_repository(repo_root: Path):
 def test_session_key_reader_does_not_crash():
     key = _session_key()
     assert isinstance(key, str)
+
+
+def test_every_specialist_agent_carries_the_attacker_question(repo_root: Path):
+    """The agents that execute a mission must hold the same question as the roles.
+
+    This is a structural, deterministic check: it reads the agent definitions on
+    disk and asserts the canonical question is present in each. It guards against
+    the question reaching the orchestrator but being dropped at the executor.
+    """
+    from blackheart.mindset import ATTACKER_QUESTION
+
+    agents = sorted((repo_root / "agents").glob("*.md"))
+    assert agents, "expected specialist agent definitions"
+    missing = [
+        p.stem
+        for p in agents
+        if ATTACKER_QUESTION not in p.read_text(encoding="utf-8")
+    ]
+    assert not missing, f"agents missing the attacker question: {missing}"
+
+
+def test_agent_lens_block_is_the_canonical_question():
+    from blackheart.mindset import ATTACKER_QUESTION, agent_lens_block
+
+    block = agent_lens_block()
+    assert ATTACKER_QUESTION in block
+    assert block.startswith("## The question you hold")

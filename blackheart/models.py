@@ -130,6 +130,12 @@ class AuthorizationRecord:
     # asset is or is not testable. ``assets`` is the legacy field; this is the
     # structured form and takes precedence when both are present.
     asset_classes: dict[str, str] = field(default_factory=dict)
+    # Scope *patterns* from the official program page (e.g. "*.target.com",
+    # "10.0.0.0/24"). When present, an asset that is not listed exactly can still
+    # be classified by deterministic pattern match (blackheart.authz.scope_matcher).
+    scope_patterns: list[str] = field(default_factory=list)
+    # Patterns that are explicitly out of scope even if an allow pattern matches.
+    scope_exclusions: list[str] = field(default_factory=list)
     # The scope text as retrieved from the official program page, preserved
     # verbatim so a later reviewer can audit the authorization decision against
     # the exact words that were read (mission section 5: "retrieve its current
@@ -170,6 +176,12 @@ class Objective:
     safe_environment: str = ""
     priority: int = 0             # higher = attack first
     rationale: str = ""
+    # The attacker lens this objective answers (blackheart.mindset): the outcome
+    # it targets and the attacker-controlled levers it uses. Recorded per objective
+    # so the question is answered at the point the objective is created, not only
+    # at report time.
+    attacker_outcome: str = ""
+    attacker_levers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -302,6 +314,11 @@ class Finding:
     gates: list[GateResult] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
     verification_notes: str = ""
+    # Evidence tags actually established (see blackheart.verify.triage.Evidence).
+    # When non-empty, the deterministic triage gate is consulted before a report
+    # is considered submission-ready; an empty list leaves existing behaviour
+    # unchanged.
+    evidence_tags: list[str] = field(default_factory=list)
     created_at: str = field(default_factory=utcnow)
 
     def to_dict(self) -> dict:
@@ -528,6 +545,11 @@ class NoveltyReview:
     # The public search.
     queries: list[str] = field(default_factory=list)
     databases_searched: list[str] = field(default_factory=list)
+    # Independent origins (registrable domains) actually seen in the results.
+    # Provider count is NOT a substitute for this: four pages from one publisher
+    # are one origin. When empty, the gate falls back to ``databases_searched``
+    # so a hand-recorded review keeps its previous meaning.
+    independent_sources: list[str] = field(default_factory=list)
     disclosures: list[PublicDisclosure] = field(default_factory=list)
     search_limitations: list[str] = field(default_factory=list)
     classification: str = NoveltyClass.INSUFFICIENT_EVIDENCE.value

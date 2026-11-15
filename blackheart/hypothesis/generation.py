@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from ..exploit.toolselect import select_tools
+from ..mindset import apply_lens
 from ..models import utcnow
 from ..objectives import TargetProfile
 from ..research import ResearchMemory
@@ -347,6 +348,11 @@ class GeneratedHypothesis:
     chain_invariant: str = ""
     expected_impact: str = ""
     impact_id: str = ""
+    # The attacker lens this hypothesis answers (blackheart.mindset): the outcome
+    # it targets and the levers it uses. Every P2 hypothesis states, in the
+    # engine's own words, which part of the mission question it addresses.
+    attacker_outcome: str = ""
+    attacker_levers: list[str] = field(default_factory=list)
     strategy: str = ""
     required_tools: list[str] = field(default_factory=list)
     reproduction_criteria: str = ""
@@ -594,6 +600,16 @@ class HypothesisGenerator:
         ))
         cost = _research_cost(len(chain.steps), missing, total, prior)
 
+        # Apply the attacker lens so the strategy states which part of the mission
+        # question this hypothesis answers and which levers it uses.
+        lens = apply_lens(cat, texts=(obj.title, obj.description, chain.title,
+                                      chain.hypothesis, strategy, invariant,
+                                      *obj.attacker_capabilities))
+        strategy = (
+            f"[attacker lens -- outcome: {lens.outcome}; "
+            f"levers: {', '.join(lens.levers)}] {strategy}"
+        )
+
         hyp = GeneratedHypothesis(
             hyp_id=f"P2-{obj.obj_id}-{chain.chain_id}",
             objective_id=obj.obj_id,
@@ -610,6 +626,8 @@ class HypothesisGenerator:
             chain_invariant=chain_invariant,
             expected_impact=impact_text,
             impact_id=impact_id,
+            attacker_outcome=lens.outcome,
+            attacker_levers=list(lens.levers),
             strategy=strategy,
             required_tools=plan.primary,
             reproduction_criteria=repro,
@@ -726,7 +744,9 @@ class HypothesisGenerator:
             f"{k}={v:.2f}" for k, v in sorted(parts.items(), key=lambda kv: -kv[1])[:3]
         )
         line = (
-            f"score={hyp.score:.3f} (driven by {drivers}). Attacks '{hyp.component}' "
+            f"score={hyp.score:.3f} (driven by {drivers}). Answers the attacker "
+            f"question by targeting '{hyp.attacker_outcome}' via levers: "
+            f"{', '.join(hyp.attacker_levers)}. Attacks '{hyp.component}' "
             f"via '{hyp.entry_point}' across the trust boundary '{hyp.trust_boundary}', "
             f"endangering '{hyp.critical_asset}', by violating invariant "
             f"'{hyp.invariant}'. Research cost estimate {hyp.research_cost:.2f}. "

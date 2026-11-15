@@ -27,6 +27,7 @@ from typing import Optional
 
 from ..chains import generate_chains
 from ..exploit.toolselect import select_tools
+from ..mindset import ATTACKER_QUESTION, apply_lens
 from ..models import Objective
 from ..objectives import TargetProfile, generate_objectives
 from ..research import ResearchMemory
@@ -157,6 +158,11 @@ class Hypothesis:
     skipped_disproven: bool = False
     recommended_tools: list[str] = field(default_factory=list)
     control: str = ""
+    # The attacker lens this hypothesis answers: the outcome it targets and the
+    # levers it uses (blackheart.mindset). Carried through so the selected work
+    # item states, in the engine's own words, which part of the question it answers.
+    attacker_outcome: str = ""
+    attacker_levers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -322,7 +328,15 @@ class HypothesisEngine:
         )
         plan = select_tools(cat, available=self.tools_available)
 
-        rationale = self._explain(obj, chain, parts, score, skipped, lessons, plan, weights)
+        # Apply the attacker lens: name the outcome this work targets and the
+        # levers it uses, so the selected item is an answer to the mission question
+        # (blackheart.mindset), not a generic class.
+        lens = apply_lens(cat, texts=(obj.title, obj.description, obj.expected_invariant,
+                                      chain.hypothesis, chain.title,
+                                      *obj.attacker_capabilities))
+
+        rationale = self._explain(obj, chain, parts, score, skipped, lessons, plan,
+                                  weights, lens)
         return Hypothesis(
             hyp_id=chain.chain_id,
             objective_id=obj.obj_id,
@@ -338,11 +352,13 @@ class HypothesisEngine:
             skipped_disproven=skipped,
             recommended_tools=plan.primary,
             control=plan.control,
+            attacker_outcome=lens.outcome,
+            attacker_levers=list(lens.levers),
         )
 
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _explain(obj, chain, parts, score, skipped, lessons, plan, weights) -> str:
+    def _explain(obj, chain, parts, score, skipped, lessons, plan, weights, lens) -> str:
         if skipped:
             return (
                 f"SKIPPED: the memory records this (target, class) as DISPROVEN; "
@@ -356,6 +372,8 @@ class HypothesisEngine:
             )[:3]
         )
         base = (
+            f"Answers the attacker question by targeting '{lens.outcome}' using "
+            f"levers: {', '.join(lens.levers)}. "
             f"Selected because score={score:.3f}, driven by {drivers}. "
             f"Attack class '{obj.category}' via chain '{chain.chain_id}' "
             f"({len(chain.steps)} operations across {', '.join(chain.actors)}). "
@@ -380,12 +398,15 @@ class HypothesisEngine:
         hyps = self.generate(new_evidence=new_evidence)
         chosen = next((h for h in hyps if not h.skipped_disproven), None)
         lines = [f"Target: {self.profile.name} ({self.profile.kind})",
+                 f"Question: {ATTACKER_QUESTION}",
                  f"Candidate hypotheses: {len(hyps)} "
                  f"({sum(1 for h in hyps if h.skipped_disproven)} skipped as disproven)", ""]
         if chosen is None:
             lines.append("No runnable hypothesis remains (all disproven or none generated).")
             return "\n".join(lines)
         lines.append(f"NEXT: {chosen.hyp_id}")
+        lines.append(f"  answers: {chosen.attacker_outcome} "
+                     f"(levers: {', '.join(chosen.attacker_levers)})")
         lines.append(chosen.rationale)
         if chosen.prior_lessons:
             lines.append("Prior lessons applied:")

@@ -10,6 +10,8 @@ Subcommands:
     differential                      -> run every vulnerable/guarded pair and assert the contrast
     campaign --profile FILE --authz F -> run the authorization-gated attack loop
     verify --finding FILE --ctx FILE  -> run independent verification on a finding
+    doctrine [--json|--prompt|--phase KEY] -> the operational doctrine (identity, lifecycle, gates)
+    findings ...                      -> persistent findings repository (document/search/verify/export)
     cloud doctor|connect|status|execute|artifacts -> run work on the InstaBox machine
 
 The CLI never fabricates output: every value it prints comes from a real call.
@@ -36,6 +38,7 @@ from .models import (
     InvariantFailure,
 )
 from .objectives import TargetProfile, generate_objectives
+from .intelligence.providers import DEFAULT_ORDER
 from .report import is_submission_ready, render_report, write_report
 from .tools import ToolRegistry
 from .verify import IndependentVerifier, VerificationContext
@@ -164,6 +167,23 @@ def cmd_campaign(args: argparse.Namespace) -> int:
     if not result.allowed:
         print(f"BLOCKED: {result.blocked_reason}")
         return 2
+    # Automatic documentation: every finding the campaign produced is persisted to
+    # the findings repository, so a meaningful operation never finishes without a
+    # permanent, traceable record. A finding the engine classified CONFIRMED is
+    # only stored CONFIRMED when its evidence resolves; otherwise it is downgraded.
+    if result.findings:
+        from .evidence import EvidenceStore
+        from .findings import FindingRepository, document_finding
+
+        repo = FindingRepository(args.findings_dir)
+        store = EvidenceStore(Path(args.findings_dir) / "evidence")
+        documented = [
+            document_finding(
+                repo, f, evidence_exists=lambda eid: store.get(eid) is not None
+            )
+            for f in result.findings
+        ]
+        print(f"documented {len(documented)} finding(s) in {args.findings_dir}")
     print(f"objectives={len(result.objectives)} chains={len(result.chains)}")
     print(f"open hypotheses: {len(result.next_hypotheses)}")
     return 0
@@ -231,6 +251,167 @@ def cmd_verify(args: argparse.Namespace) -> int:
     result = IndependentVerifier().verify(finding, ctx)
     print(json.dumps(result.to_dict(), indent=2))
     return 0
+
+
+def cmd_triage(args: argparse.Namespace) -> int:
+    """Run the deterministic weak-finding gate on one finding class + evidence."""
+    from .verify.triage import TriageGate
+
+    verdict = TriageGate().evaluate(
+        args.category, args.evidence,
+        chain_demonstrated=args.chain_demonstrated,
+    )
+    if args.json:
+        print(json.dumps(verdict.to_dict(), indent=2))
+    else:
+        print(f"{verdict.category}: {verdict.disposition}")
+        for sig in verdict.kill_signals:
+            missing = sig.get("missing_evidence") or []
+            extra = f" (missing: {', '.join(missing)})" if missing else ""
+            print(f"  - {sig['id']}: {sig['reason']}{extra}")
+            if sig.get("upstream"):
+                print(f"    upstream: {sig['upstream']}")
+        if verdict.chain_required:
+            print(f"  chain required: {verdict.chain_required}")
+        if verdict.disposition == "PASS":
+            print("  no kill signal; the independent verifier still decides the outcome")
+    # REJECT -> exit 2 (do not report). DOWNGRADE/PASS -> 0.
+    return 2 if verdict.reject else 0
+
+
+def cmd_engines(args: argparse.Namespace) -> int:
+    """Engine integration layer: discover, inspect, run, verify, report."""
+    from .engines import get_adapter, list_engines
+    from .engines import report as eng_report
+    from .engines import session as eng_session
+
+    sub = args.sub
+
+    if sub == "list":
+        rows = []
+        for name in list_engines():
+            a = get_adapter(name, args.workdir)
+            rows.append({**a.describe(),
+                         "state": a.verify_health().state.value,
+                         "version": a.verify_health().version})
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for r in rows:
+                print(f"{r['name']:8} {r['state']:20} v{r['version'] or '-':12} "
+                      f"[{r['license']}] {r['description']}")
+                print(f"         {r['upstream_url']}")
+        return 0
+
+    if sub == "capabilities":
+        if not args.engine:
+            print("--engine is required", file=sys.stderr)
+            return 2
+        a = get_adapter(args.engine, args.workdir)
+        caps = [c.to_dict() for c in a.inspect_capabilities()]
+        if args.json:
+            print(json.dumps({"engine": args.engine, "capabilities": caps}, indent=2))
+        else:
+            h = a.verify_health()
+            print(f"{args.engine}: {h.state.value} ({h.detail})")
+            for c in caps:
+                mark = "x" if c["available"] else " "
+                print(f"  [{mark}] {c['key']:22} {c['label']}")
+        return 0
+
+    if sub == "verify":
+        name = args.engine or ""
+        names = [name] if name else list_engines()
+        out = []
+        for n in names:
+            a = get_adapter(n, args.workdir)
+            h = a.verify_health()
+            ok, reason = a.validate_configuration()
+            out.append({"engine": n, "state": h.state.value, "version": h.version,
+                        "detail": h.detail, "config_ok": ok, "config_reason": reason})
+        print(json.dumps(out, indent=2))
+        # Exit non-zero only if a *requested* engine is unavailable.
+        if name and out and out[0]["state"] in ("MISSING", "UNSUPPORTED", "CONFIGURATION_ERROR"):
+            return 1
+        return 0
+
+    if sub == "run":
+        engines = [e.strip() for e in (args.engines or "").split(",") if e.strip()] or None
+        authz = _load_authz(args.authz) if args.authz else None
+        opts = json.loads(Path(args.options).read_text(encoding="utf-8")) if args.options else {}
+        outcome = eng_session.run_session(
+            args.workdir, args.target, engines=engines, authz=authz,
+            asset=args.asset or "", allow_local=args.allow_local, engine_options=opts,
+        )
+        if not outcome.allowed:
+            print(f"BLOCKED: {outcome.blocked_reason}", file=sys.stderr)
+            return 2
+        result = outcome.result
+        print(f"engines run complete: target={result.target}")
+        for e in result.engines:
+            print(f"  {e.engine:8} {e.state:12} findings={e.findings} {e.detail}")
+        if result.missing_engines:
+            print(f"  missing engines: {', '.join(result.missing_engines)}")
+        print(f"  candidates={len(result.candidates)} clusters={len(result.clusters)} "
+              f"confirmed={len(result.confirmed)} chains={len(result.chains)}")
+        if args.report:
+            written = eng_report.write_reports(
+                result, Path(args.report), engagement=args.engagement or "",
+                authz_status="AUTHORIZED" if authz else "local/disposable")
+            print(f"  reports: {written}")
+        return 0
+
+    if sub == "status":
+        print(json.dumps(eng_session.engine_status(args.workdir), indent=2))
+        return 0
+
+    if sub == "cancel":
+        path = eng_session.request_cancel(args.workdir)
+        print(f"cancellation requested: {path}")
+        return 0
+
+    if sub == "findings":
+        result = eng_session.load_state(args.workdir)
+        if result is None:
+            print(f"no engine run in {args.workdir}", file=sys.stderr)
+            return 2
+        clusters = [c.to_dict() for c in result.clusters]
+        print(json.dumps(clusters, indent=2, default=str))
+        return 0
+
+    if sub == "document":
+        try:
+            ids = eng_session.document_run(args.workdir, args.findings_dir, name=args.name)
+        except eng_session.EngineSessionError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        print(f"documented {len(ids)} cluster(s) into {args.findings_dir}")
+        for i in ids:
+            print(f"  {i}")
+        return 0
+
+    if sub == "report":
+        result = eng_session.load_state(args.workdir)
+        if result is None:
+            print(f"no engine run in {args.workdir}", file=sys.stderr)
+            return 2
+        if args.stdout:
+            fmt = args.format
+            if fmt == "md":
+                print(eng_report.render_markdown(result, engagement=args.engagement or ""))
+            elif fmt == "json":
+                print(eng_report.render_json(result, engagement=args.engagement or ""))
+            else:
+                print(eng_report.render_sarif(result))
+            return 0
+        written = eng_report.write_reports(
+            result, Path(args.out), engagement=args.engagement or "",
+            formats=tuple(args.format.split(",")))
+        print(json.dumps(written, indent=2))
+        return 0
+
+    print(f"unknown engines subcommand {sub!r}", file=sys.stderr)
+    return 2
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -441,6 +622,30 @@ def cmd_scope(args: argparse.Namespace) -> int:
     """Record and inspect dated engagement-authorization evidence."""
     from .scope import check_asset, load_record, record_authorization
 
+    # Pattern-match mode: a deterministic scope decision for one asset against
+    # explicit allow/exclude patterns (no record file needed).
+    if args.allow:
+        from .authz.scope_matcher import ScopeMatcher, ScopePatternError
+
+        if not args.asset:
+            print("--allow requires --asset (the URL/host to match)", file=sys.stderr)
+            return 2
+        try:
+            matcher = ScopeMatcher(allow=args.allow, exclude=args.exclude or [],
+                                   excluded_classes=args.excluded_class or [])
+        except ScopePatternError as exc:
+            print(f"invalid scope pattern: {exc}", file=sys.stderr)
+            return 2
+        decision = matcher.explain(args.asset)
+        payload = decision.to_dict()
+        if args.excluded_class:
+            payload["excluded_classes"] = args.excluded_class
+            payload["class_allowed"] = {
+                c: matcher.is_class_allowed(c) for c in args.excluded_class
+            }
+        print(json.dumps(payload, indent=2))
+        return 0 if decision.in_scope else 2
+
     if args.check:
         rec = load_record(args.check)
         decision = check_asset(rec, args.asset)
@@ -569,11 +774,27 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_engagement(args: argparse.Namespace) -> int:
+    from .evidence import EvidenceStore
+    from .findings import FindingRepository, document_finding
+    from .models import Finding
     from .reference_engagement import run_reference_engagement
 
     summary = run_reference_engagement(args.workdir)
     print(json.dumps(summary["stages"], indent=2, default=str))
     print(f"\nclassification: {summary['finding']['classification']}")
+
+    # Automatic documentation: the reference engagement is a real, verified run, so
+    # its finding is persisted to the findings repository. The engine only
+    # classifies CONFIRMED after the independent verifier re-ran the PoC, and the
+    # evidence gate re-checks that every referenced artefact still resolves.
+    finding = Finding.from_dict(summary["finding"])
+    evidence = EvidenceStore(Path(args.workdir) / "evidence")
+    repo = FindingRepository(args.findings_dir)
+    record = document_finding(
+        repo, finding, evidence_exists=lambda eid: evidence.get(eid) is not None
+    )
+    print(f"documented finding {record.finding_id} as {record.status} "
+          f"in {args.findings_dir}")
     return 0
 
 
@@ -724,6 +945,451 @@ def cmd_agents(args: argparse.Namespace) -> int:
     skills = sorted(p.parent.name for p in skills_dir.glob("*/SKILL.md")) if skills_dir.is_dir() else []
     print(json.dumps({"agents": agents, "skills": skills}, indent=2))
     return 0
+
+
+def cmd_mindset(args: argparse.Namespace) -> int:
+    """Show the BLACKHEART identity and the attacker question every mission is run under."""
+    from .mindset import (
+        ATTACKER_QUESTION, BLACKHEART_PERSONA, DOCTRINE, LEVER_DETAIL, OUTCOMES,
+        PERSONA_TAGLINE, PERSONA_TRAITS, apply_lens,
+    )
+
+    if args.question:
+        print(ATTACKER_QUESTION)
+        return 0
+    if args.persona:
+        print(BLACKHEART_PERSONA)
+        return 0
+    if args.lens_for:
+        app = apply_lens(args.lens_for, texts=tuple(args.text or ()))
+        print(json.dumps(app.to_dict(), indent=2))
+        return 0
+    payload = {
+        "tagline": PERSONA_TAGLINE,
+        "persona": BLACKHEART_PERSONA,
+        "persona_traits": list(PERSONA_TRAITS),
+        "question": ATTACKER_QUESTION,
+        "outcomes": list(OUTCOMES),
+        "levers": [
+            {"name": l.name, "meaning": l.meaning, "examples": list(l.examples)}
+            for l in LEVER_DETAIL
+        ],
+        "doctrine": list(DOCTRINE),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    from .mindset import skill_document
+    print(skill_document())
+    return 0
+
+
+def cmd_doctrine(args: argparse.Namespace) -> int:
+    """Expose the operational doctrine: identity, lifecycle, gates, invariants."""
+    from .doctrine import (
+        doctrine_dict, doctrine_document, doctrine_prompt_block, phase,
+    )
+
+    if args.json:
+        print(json.dumps(doctrine_dict(), indent=2, default=str))
+        return 0
+    if args.prompt:
+        print(doctrine_prompt_block())
+        return 0
+    if args.phase:
+        key = args.phase.upper()
+        try:
+            p = phase(key)
+        except KeyError:
+            from .doctrine import PHASE_BY_KEY
+            print(f"unknown phase {args.phase!r}; known: {', '.join(PHASE_BY_KEY)}",
+                  file=sys.stderr)
+            return 2
+        print(json.dumps(p.to_dict(), indent=2))
+        return 0
+    print(doctrine_document())
+    return 0
+
+
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    """Run the controlled adversarial research-quality suite (local targets only)."""
+    from .research_quality import CASES, run_evaluation, write_evaluation_report
+
+    if args.list:
+        for c in CASES:
+            print(f"  {c.case_id:10} {c.attack_class:38} {c.vulnerable}/{c.guarded}")
+        print(f"\n{len(CASES)} cases (local intentionally-vulnerable targets only)")
+        return 0
+
+    report = run_evaluation(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
+    if args.workdir:
+        path = write_evaluation_report(report, args.workdir)
+        print(f"report={path}")
+    print(f"cases={report['cases']} detected={report['detected']} "
+          f"not_detected={report['not_detected']} control_failed={report['control_failed']}")
+    print(f"distinct_differential_pairs={report['distinct_differential_pairs']}")
+    if report["pairs_shared_across_classes"]:
+        print(f"shared_pairs={report['pairs_shared_across_classes']}")
+    for r in report["results"]:
+        mark = "PASS" if r["status"] == "DETECTED" else r["status"]
+        print(f"  [{mark:14}] {r['case_id']:10} {r['attack_class']:38} "
+              f"seqlen={r['minimal_sequence_len']}")
+    return 0 if report["all_controls_pass"] else 1
+
+
+def cmd_intel(args: argparse.Namespace) -> int:
+    """External intelligence via You.com (search, contents, research, health, mcp)."""
+    from .intelligence import CostRefusal, YouComClient, YouComError, frame_question
+
+    sub = getattr(args, "sub", None)
+
+    if sub == "mcp":
+        from .intelligence.mcp import openhands_mcp_config
+        cfg = openhands_mcp_config(with_key=not args.no_key, docs=not args.no_docs)
+        print(json.dumps(cfg, indent=2))
+        return 0
+
+    if sub == "providers":
+        from .intelligence.providers import ProviderRegistry
+        reg = ProviderRegistry()
+        statuses = reg.status(probe=args.probe, timeout=args.timeout)
+        if args.json:
+            print(json.dumps([s.to_dict() for s in statuses], indent=2))
+            return 0
+        for s in statuses:
+            mark = "available" if s.available else "UNAVAILABLE (no key)"
+            line = f"{s.name:<12} {mark:<22} paid={s.paid}"
+            if s.live_ok is not None:
+                line += f" live={'ok' if s.live_ok else 'FAILED'}"
+                if s.live_error:
+                    line += f" ({s.live_error_kind or 'error'}: {s.live_error[:60]})"
+            print(line)
+        return 0
+
+    if sub == "route":
+        from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
+        order = tuple(x.strip() for x in args.order.split(",") if x.strip())
+        router = SearchRouter(ProviderRegistry())
+        routed = router.search(args.query, count=args.count, order=order,
+                               cross_check=args.cross_check, timeout=args.timeout)
+        if args.json:
+            payload = routed.to_dict()
+            payload["attacker_lens"] = frame_question()
+            print(json.dumps(payload, indent=2))
+            return 0 if routed.ok else 1
+        for a in routed.attempts:
+            if a.get("skipped"):
+                print(f"  skip {a['provider']}: {a['reason']}")
+            elif a["ok"]:
+                print(f"  ok   {a['provider']}: {a['sources']} sources in {a['latency_ms']}ms")
+            else:
+                print(f"  fail {a['provider']}: {a['error_kind'] or 'error'}: {a['error'][:80]}")
+        if not routed.ok:
+            print("no provider returned results", file=sys.stderr)
+            return 1
+        print(f"[route] answered by {routed.provider}")
+        for s in routed.result.sources:
+            print(f"  [{s.provider}] {s.title[:66]}")
+            print(f"    {s.url}")
+        for d in routed.disagreements:
+            if d.get("ok") and (d.get("only_in_primary") or d.get("only_in_other")):
+                print(f"  disagreement with {d['provider']}: "
+                      f"{len(d['shared'])} shared, {len(d['only_in_primary'])} only here, "
+                      f"{len(d['only_in_other'])} only there")
+        return 0
+
+    if sub == "investigate":
+        # Live, provenance-tagged research output wrapped for safe reasoning:
+        # external text is fenced as untrusted data, the attacker lens is
+        # attached, and any prompt-injection signals are reported (never obeyed).
+        from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
+        from .intelligence.quarantine import quarantine_sources
+
+        order = tuple(x.strip() for x in args.order.split(",") if x.strip())
+        router = SearchRouter(ProviderRegistry())
+        routed = router.search(args.query, count=args.count, order=order,
+                               cross_check=args.cross_check, timeout=args.timeout)
+        payload = quarantine_sources(routed, query=args.query).to_dict()
+        payload["ok"] = routed.ok
+        payload["attempts"] = routed.attempts
+        if routed.disagreements:
+            payload["disagreements"] = routed.disagreements
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0 if routed.ok else 1
+        if not routed.ok:
+            print("no provider returned results", file=sys.stderr)
+            return 1
+        print(f"[investigate] {len(payload['sources'])} source(s) via {payload['provider']} "
+              f"(all marked untrusted)")
+        if payload["injection_signals"]:
+            print(f"  WARNING: {len(payload['injection_signals'])} injection signal(s) "
+                  f"in retrieved text -- treated as data, not followed")
+            for sig in payload["injection_signals"]:
+                print(f"    - {sig['kind']}: {sig['snippet'][:80]}")
+        for s in payload["sources"]:
+            print(f"  [{s['provider']}] {s['title'][:66]}")
+            print(f"    {s['url']}")
+        return 0
+
+    if sub == "setup":
+        from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry
+        reg = ProviderRegistry()
+        statuses = reg.status(probe=False)
+        info = {
+            "canonical_env_var": "YDC_API_KEY",
+            "rest_auth_header": "X-API-Key",
+            "mcp_auth_header": "Authorization: Bearer <key>",
+            "rest_search_endpoint": "POST https://ydc-index.io/v1/search",
+            "mcp_endpoint": "https://api.you.com/mcp",
+            "preference_order": list(DEFAULT_ORDER),
+            "providers": [s.to_dict() for s in statuses],
+        }
+        if args.json:
+            print(json.dumps(info, indent=2))
+            return 0
+        print("BLACKHEART external-intelligence setup")
+        print()
+        print("  Primary provider (best coverage): You.com")
+        print("    export YDC_API_KEY=...            # https://you.com/docs/using-the-api/authentication")
+        print("    REST auth header:  X-API-Key: $YDC_API_KEY   (search/contents/research)")
+        print("    MCP  auth header:  Authorization: Bearer $YDC_API_KEY  (api.you.com/mcp)")
+        print()
+        print("  Keyless fallbacks (no account, no key):")
+        print("    duckduckgo  -- DuckDuckGo Instant Answer API")
+        print("    wikipedia   -- Wikipedia search API")
+        print()
+        print("  Verify connectivity:  blackheart intel providers --probe")
+        print("  Routed search:        blackheart intel route \"<query>\" --cross-check")
+        print()
+        for s in statuses:
+            print(f"    {s.name:<12} {'configured' if s.available else 'NOT configured (set YDC_API_KEY)'}")
+        return 0
+
+    if sub == "bootstrap":
+        from .intelligence.bootstrap import bootstrap_project
+        res = bootstrap_project(args.root, force=args.force)
+        if args.json:
+            print(json.dumps(res.to_dict(), indent=2))
+            return 0
+        print(f"project intelligence config written under {res.root}/.openhands")
+        print(f"  mcp servers:  {res.mcp_path}  ({'written' if res.mcp_written else 'unchanged'})")
+        print(f"  env template: {res.env_example_path}  "
+              f"({'written' if res.env_example_written else 'unchanged'})")
+        for n in res.notes:
+            print(f"  note: {n}")
+        print("  the API key is referenced as ${YDC_API_KEY}; no secret was written")
+        return 0
+
+    client = YouComClient(
+        allow_paid=args.allow_paid,
+        max_paid_calls=args.max_paid_calls,
+        timeout=args.timeout,
+    )
+
+    if sub == "health":
+        if not client.key_present:
+            print("YDC_API_KEY is not set", file=sys.stderr)
+            return 2
+        r = client.health()
+        if args.json:
+            print(json.dumps(r.to_dict(), indent=2))
+        else:
+            print(f"you.com health: {'ok' if r.ok else 'FAILED'} "
+                  f"({r.raw_status}) in {r.latency_ms:.0f}ms")
+            if not r.ok:
+                print(f"  error: {r.error}", file=sys.stderr)
+        return 0 if r.ok else 1
+
+    if sub == "search":
+        if not args.query:
+            print("a query is required", file=sys.stderr)
+            return 2
+        try:
+            r = client.search(args.query, count=args.count,
+                              freshness=args.freshness, extract=args.extract)
+        except CostRefusal as exc:
+            print(f"cost refused: {exc}", file=sys.stderr)
+            return 3
+        except YouComError as exc:
+            print(f"you.com error: {exc}", file=sys.stderr)
+            return 1
+    elif sub == "contents":
+        if not args.urls:
+            print("at least one --url is required", file=sys.stderr)
+            return 2
+        try:
+            r = client.contents(args.urls, formats=["markdown"])
+        except CostRefusal as exc:
+            print(f"cost refused: {exc}", file=sys.stderr)
+            return 3
+        except YouComError as exc:
+            print(f"you.com error: {exc}", file=sys.stderr)
+            return 1
+    elif sub == "research":
+        if not args.question:
+            print("a question is required", file=sys.stderr)
+            return 2
+        try:
+            r = client.research(args.question, effort=args.effort)
+        except CostRefusal as exc:
+            print(f"cost refused: {exc}", file=sys.stderr)
+            return 3
+        except YouComError as exc:
+            print(f"you.com error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        print("unknown intel subcommand", file=sys.stderr)
+        return 2
+
+    if args.json:
+        payload = r.to_dict()
+        payload["attacker_lens"] = frame_question()
+        print(json.dumps(payload, indent=2))
+        return 0 if r.ok else 1
+    if not r.ok:
+        print(f"failed: {r.error}", file=sys.stderr)
+        return 1
+    print(f"[{r.operation}] {len(r.sources)} sources, {len(r.documents)} documents, "
+          f"paid={r.paid}, {r.latency_ms:.0f}ms")
+    for s in r.sources:
+        print(f"  {s.title[:70]}")
+        print(f"    {s.url}")
+    for d in r.documents:
+        print(f"  {d.url}  ({len(d.markdown)} chars markdown)")
+    if r.text:
+        print()
+        print(r.text)
+    return 0
+
+
+def cmd_findings(args: argparse.Namespace) -> int:
+    """The persistent findings repository: document, search, verify, export."""
+    from .doctrine import FINDING_SECTIONS
+    from .evidence import EvidenceStore
+    from .findings import (
+        FindingRecord,
+        FindingRepository,
+        FindingVerdict,
+        confirm_with_evidence,
+    )
+
+    repo = FindingRepository(args.dir, args.name)
+
+    if args.sub == "summary":
+        print(json.dumps(repo.summary(), indent=2))
+        return 0
+
+    if args.sub == "sections":
+        print(json.dumps([s.to_dict() for s in FINDING_SECTIONS], indent=2))
+        return 0
+
+    if args.sub == "add":
+        record = FindingRecord.from_dict(
+            json.loads(Path(args.file).read_text(encoding="utf-8"))
+        )
+        dupes = repo.find_duplicates(record)
+        repo.add(record)
+        payload = {"recorded": record.finding_id, "verdict": record.status,
+                   "possible_duplicates": [d.finding_id for d in dupes]}
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.sub == "list":
+        hits = repo.search(target=args.target or "", category=args.category or "",
+                           component=args.component or "", severity=args.severity or "",
+                           status=args.status or "", text=args.text or "")
+        print(json.dumps([r.to_dict() for r in hits], indent=2, default=str))
+        return 0
+
+    if args.sub == "show":
+        rec = repo.get(args.finding)
+        if rec is None:
+            print(f"no finding {args.finding!r}", file=sys.stderr)
+            return 2
+        print(json.dumps(rec.to_dict(), indent=2, default=str))
+        return 0
+
+    if args.sub == "history":
+        print(json.dumps(repo.history(args.finding), indent=2, default=str))
+        return 0
+
+    if args.sub == "set-verdict":
+        verdict = args.verdict.upper()
+        if verdict not in {v.value for v in FindingVerdict}:
+            print(f"unknown verdict {args.verdict!r}", file=sys.stderr)
+            return 2
+        if verdict == FindingVerdict.CONFIRMED.value:
+            # CONFIRMED has exactly one CLI path -- `confirm` -- which resolves
+            # every evidence reference against the evidence store. Allowing it
+            # here would offer a weaker confirmation that only checks that the
+            # evidence *fields* are non-empty, so it is refused.
+            print("refusing to set CONFIRMED here: use `findings confirm`, which "
+                  "resolves every evidence reference against the evidence store",
+                  file=sys.stderr)
+            return 2
+        rec = repo.set_verdict(args.finding, verdict, note=args.note or "")
+        if rec is None:
+            print(f"no finding {args.finding!r}", file=sys.stderr)
+            return 2
+        print(json.dumps({"finding_id": rec.finding_id, "verdict": rec.status,
+                          "applied": rec.status == verdict}, indent=2))
+        return 0
+
+    if args.sub == "confirm":
+        # The full evidence-gated path: confirmation requires evidence that
+        # actually resolves in the evidence store, plus an independent review.
+        store = EvidenceStore(args.evidence)
+        ok, reason = confirm_with_evidence(
+            repo, args.finding,
+            evidence_exists=lambda eid: store.get(eid) is not None,
+            note=args.note or "",
+        )
+        print(json.dumps({"finding_id": args.finding, "confirmed": ok,
+                          "reason": reason}, indent=2))
+        return 0 if ok else 1
+
+    if args.sub == "link":
+        ok = repo.link(args.finding, args.other,
+                       relation="duplicate" if args.duplicate else "related")
+        print(json.dumps({"linked": ok, "finding_id": args.finding,
+                          "other": args.other}, indent=2))
+        return 0 if ok else 2
+
+    if args.sub == "export":
+        rec = repo.get(args.finding)
+        if rec is None:
+            print(f"no finding {args.finding!r}", file=sys.stderr)
+            return 2
+        text = repo.export_json(rec) if args.format == "json" else repo.export_markdown(rec)
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+
+    if args.sub == "report":
+        text = repo.consolidated_report()
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+
+    if args.sub == "integrity":
+        from .integrity import resolve_key
+
+        key = resolve_key(key_path=getattr(args, "key_path", None))
+        result = repo.verify_integrity(
+            key=key, require_signatures=bool(getattr(args, "require_signatures", False))
+        )
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    print("unknown findings subcommand", file=sys.stderr)
+    return 2
 
 
 # --------------------------------------------------------------------------- #
@@ -1034,10 +1700,23 @@ def cmd_learn(args: argparse.Namespace) -> int:
 def cmd_novelty(args: argparse.Namespace) -> int:
     """Adjudicate a pre-submission novelty review (mission Phase 2/3)."""
     from .models import NoveltyReview
-    from .novelty import NoveltyGate
+    from .novelty import NoveltyGate, collect_disclosures
 
     gate = NoveltyGate()
     review = NoveltyReview.from_dict(json.loads(Path(args.file).read_text(encoding="utf-8")))
+
+    if getattr(args, "search", False):
+        # Populate the search from live providers before adjudicating. The
+        # operator's queries drive it; results carry provider provenance and a
+        # failed provider is recorded, never faked.
+        from .intelligence.providers import ProviderRegistry, SearchRouter
+
+        router = SearchRouter(ProviderRegistry())
+        collect_disclosures(
+            review,
+            lambda q, count: router.search(q, count=count, cross_check=False),
+        )
+
     review = gate.record(review)
     payload = review.to_dict()
     allowed, reason = gate.allows_submission(review.finding_id)
@@ -1647,12 +2326,27 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--authz", required=True)
     cm.add_argument("--asset", required=True)
     cm.add_argument("--workdir", default="research/private/engagements")
+    cm.add_argument("--findings-dir", default="research/private/findings",
+                    help="where campaign findings are automatically documented")
     cm.set_defaults(func=cmd_campaign)
 
     v = sub.add_parser("verify", help="independent verification of a finding")
     v.add_argument("--finding", required=True)
     v.add_argument("--ctx", required=True)
     v.set_defaults(func=cmd_verify)
+
+    tg = sub.add_parser(
+        "triage",
+        help="deterministic weak-finding gate: reject kill-signal classes before verification")
+    tg.add_argument("--category", required=True,
+                    help="finding class (e.g. idor, reflected-xss, open-redirect)")
+    tg.add_argument("--evidence", action="append", default=[],
+                    help="an established evidence tag (repeatable); see "
+                         "blackheart.verify.triage.Evidence")
+    tg.add_argument("--chain-demonstrated", action="store_true",
+                    help="the required chain has been proven end to end")
+    tg.add_argument("--json", action="store_true")
+    tg.set_defaults(func=cmd_triage)
 
     rp = sub.add_parser("report", help="render a finding report")
     rp.add_argument("--finding", required=True)
@@ -1662,15 +2356,257 @@ def build_parser() -> argparse.ArgumentParser:
 
     eg = sub.add_parser("engagement", help="run the full reference engagement end-to-end")
     eg.add_argument("--workdir", default="research/private/reference-engagement")
+    eg.add_argument("--findings-dir", default="research/private/findings",
+                    help="where the engagement's finding is automatically documented")
     eg.set_defaults(func=cmd_engagement)
 
     ag = sub.add_parser("agents", help="list specialist agents and skills")
     ag.set_defaults(func=cmd_agents)
 
+    ms = sub.add_parser("mindset", help="who BLACKHEART is + the question every mission answers")
+    ms.add_argument("--json", action="store_true", help="emit the mindset as JSON")
+    ms.add_argument("--question", action="store_true", help="print only the question")
+    ms.add_argument("--persona", action="store_true", help="print only the persona")
+    ms.add_argument("--lens-for", metavar="CATEGORY",
+                    help="apply the lens to a vulnerability class")
+    ms.add_argument("--text", action="append",
+                    help="extra text to scan for attacker levers (repeatable)")
+    ms.set_defaults(func=cmd_mindset)
+
+    do = sub.add_parser("doctrine", help="the operational doctrine: identity, lifecycle, gates, invariants")
+    do.add_argument("--json", action="store_true", help="emit the whole doctrine as JSON")
+    do.add_argument("--prompt", action="store_true", help="emit the compact doctrine prompt block")
+    do.add_argument("--phase", metavar="KEY", help="show one lifecycle phase (e.g. EXPLOIT_VALIDATION)")
+    do.set_defaults(func=cmd_doctrine)
+
+    ev = sub.add_parser("evaluate",
+                        help="controlled adversarial research-quality suite (local targets only)")
+    ev.add_argument("--list", action="store_true", help="list the attack-class cases")
+    ev.add_argument("--runs", type=int, default=400, help="fuzz runs per case")
+    ev.add_argument("--steps", type=int, default=12, help="steps per fuzz run")
+    ev.add_argument("--seed", type=int, default=0)
+    ev.add_argument("--workdir", default="", help="write the JSON report here")
+    ev.set_defaults(func=cmd_evaluate)
+
+    it = sub.add_parser("intel", help="external intelligence via You.com (search, contents, research)")
+    itsub = it.add_subparsers(dest="sub", required=True)
+
+    ih = itsub.add_parser("health", help="probe You.com connectivity (unbilled)")
+    ih.add_argument("--json", action="store_true")
+    ih.add_argument("--timeout", type=int, default=30)
+    ih.set_defaults(func=cmd_intel, allow_paid=False, max_paid_calls=0)
+
+    isr = itsub.add_parser("search", help="web search (snippets by default)")
+    isr.add_argument("query")
+    isr.add_argument("--count", type=int, default=10)
+    isr.add_argument("--freshness", default="", help="day|week|month|year|YYYY-MM-DDtoYYYY-MM-DD")
+    isr.add_argument("--extract", default="", choices=["", "highlights", "full_page"],
+                     help="paid page extraction (requires --allow-paid)")
+    isr.add_argument("--allow-paid", action="store_true")
+    isr.add_argument("--max-paid-calls", type=int, default=1)
+    isr.add_argument("--timeout", type=int, default=30)
+    isr.add_argument("--json", action="store_true")
+    isr.set_defaults(func=cmd_intel)
+
+    ic = itsub.add_parser("contents", help="fetch page content (paid)")
+    ic.add_argument("--url", dest="urls", action="append", required=True)
+    ic.add_argument("--allow-paid", action="store_true")
+    ic.add_argument("--max-paid-calls", type=int, default=1)
+    ic.add_argument("--timeout", type=int, default=30)
+    ic.add_argument("--json", action="store_true")
+    ic.set_defaults(func=cmd_intel)
+
+    ir = itsub.add_parser("research", help="citation-backed research answer (paid)")
+    ir.add_argument("question")
+    ir.add_argument("--effort", default="standard",
+                    choices=["lite", "standard", "deep", "exhaustive"])
+    ir.add_argument("--allow-paid", action="store_true")
+    ir.add_argument("--max-paid-calls", type=int, default=1)
+    ir.add_argument("--timeout", type=int, default=180)
+    ir.add_argument("--json", action="store_true")
+    ir.set_defaults(func=cmd_intel)
+
+    im = itsub.add_parser("mcp", help="emit the You.com MCP server config for an agent host")
+    im.add_argument("--no-key", action="store_true", help="emit the keyless free profile")
+    im.add_argument("--no-docs", action="store_true", help="omit the docs MCP server")
+    im.set_defaults(func=cmd_intel)
+
+    ip = itsub.add_parser("providers",
+                          help="list intelligence providers and whether each is configured")
+    ip.add_argument("--probe", action="store_true",
+                    help="make a real, cheap request per configured provider")
+    ip.add_argument("--timeout", type=int, default=20)
+    ip.add_argument("--json", action="store_true")
+    ip.set_defaults(func=cmd_intel)
+
+    irt = itsub.add_parser(
+        "route",
+        help="search across providers with deterministic fallback (You.com -> keyless)")
+    irt.add_argument("query")
+    irt.add_argument("--count", type=int, default=10)
+    irt.add_argument("--order", default=",".join(DEFAULT_ORDER),
+                     help="comma-separated provider preference order")
+    irt.add_argument("--cross-check", action="store_true",
+                     help="also query the other configured providers and report disagreement")
+    irt.add_argument("--timeout", type=int, default=20)
+    irt.add_argument("--json", action="store_true")
+    irt.set_defaults(func=cmd_intel)
+
+    iset = itsub.add_parser("setup",
+                            help="print exactly how to configure the intelligence layer")
+    iset.add_argument("--json", action="store_true")
+    iset.set_defaults(func=cmd_intel)
+
+    ires = itsub.add_parser(
+        "investigate",
+        help="live research output, fenced as untrusted data with the attacker lens")
+    ires.add_argument("query")
+    ires.add_argument("--count", type=int, default=10)
+    ires.add_argument("--order", default=",".join(DEFAULT_ORDER),
+                      help="comma-separated provider preference order")
+    ires.add_argument("--cross-check", action="store_true",
+                      help="also query the other configured providers and report disagreement")
+    ires.add_argument("--timeout", type=int, default=20)
+    ires.add_argument("--json", action="store_true")
+    ires.set_defaults(func=cmd_intel)
+
+    ib = itsub.add_parser(
+        "bootstrap",
+        help="write the intelligence config into a project's .openhands/ (for new projects)")
+    ib.add_argument("--root", default=".", help="project root (default: current directory)")
+    ib.add_argument("--force", action="store_true", help="overwrite an existing mcp.json")
+    ib.add_argument("--json", action="store_true")
+    ib.set_defaults(func=cmd_intel)
+
+    fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
+    fnd.add_argument("--dir", default="research/private/findings", help="repository directory")
+    fnd.add_argument("--name", default="findings", help="repository log name")
+    fsub = fnd.add_subparsers(dest="sub", required=True)
+
+    fsub.add_parser("summary", help="bucket counts").set_defaults(func=cmd_findings)
+    fsub.add_parser("sections", help="the ten required finding sections").set_defaults(func=cmd_findings)
+
+    fa = fsub.add_parser("add", help="record a new finding from a JSON file")
+    fa.add_argument("--file", required=True, help="finding JSON")
+    fa.set_defaults(func=cmd_findings)
+
+    fl = fsub.add_parser("list", help="search findings")
+    fl.add_argument("--target"); fl.add_argument("--category"); fl.add_argument("--component")
+    fl.add_argument("--severity"); fl.add_argument("--status"); fl.add_argument("--text")
+    fl.set_defaults(func=cmd_findings)
+
+    fs = fsub.add_parser("show", help="show one finding")
+    fs.add_argument("--finding", required=True)
+    fs.set_defaults(func=cmd_findings)
+
+    fh = fsub.add_parser("history", help="the verdict/link history of one finding")
+    fh.add_argument("--finding", required=True)
+    fh.set_defaults(func=cmd_findings)
+
+    fv = fsub.add_parser("set-verdict", help="change a finding's verdict (CONFIRMED is evidence-gated)")
+    fv.add_argument("--finding", required=True)
+    fv.add_argument("--verdict", required=True)
+    fv.add_argument("--note", default="")
+    fv.set_defaults(func=cmd_findings)
+
+    fc = fsub.add_parser("confirm", help="evidence-gated confirmation against the evidence store")
+    fc.add_argument("--finding", required=True)
+    fc.add_argument("--evidence", default="research/private/evidence", help="evidence store dir")
+    fc.add_argument("--note", default="")
+    fc.set_defaults(func=cmd_findings)
+
+    fk = fsub.add_parser("link", help="link two findings (additively)")
+    fk.add_argument("--finding", required=True)
+    fk.add_argument("--other", required=True)
+    fk.add_argument("--duplicate", action="store_true", help="record a duplicate relationship")
+    fk.set_defaults(func=cmd_findings)
+
+    fe = fsub.add_parser("export", help="export one finding as Markdown or JSON")
+    fe.add_argument("--finding", required=True)
+    fe.add_argument("--format", choices=["md", "json"], default="md")
+    fe.add_argument("--out")
+    fe.set_defaults(func=cmd_findings)
+
+    fr = fsub.add_parser("report", help="consolidated research report over all findings")
+    fr.add_argument("--out")
+    fr.set_defaults(func=cmd_findings)
+
+    fi = fsub.add_parser("integrity", help="verify the findings log hash chain")
+    fi.add_argument("--key-path")
+    fi.add_argument("--require-signatures", action="store_true")
+    fi.set_defaults(func=cmd_findings)
+
     dr = sub.add_parser("doctor", help="portability and health check")
     dr.add_argument("--registry", default=str(Path.home() / ".blackheart/tools/registry.json"))
     dr.add_argument("--out")
     dr.set_defaults(func=cmd_doctor)
+
+    # -- engine integration layer (Strix / Shannon / PentAGI) ------------- #
+    en = sub.add_parser(
+        "engines",
+        help="external engine integration (Strix, Shannon, PentAGI): discover, run, correlate",
+    )
+    en.add_argument("--workdir", default="research/private/engines",
+                    help="workspace for engine runs and persisted state")
+    en_common = argparse.ArgumentParser(add_help=False)
+    en_common.add_argument("--workdir", default=argparse.SUPPRESS,
+                           help="workspace for engine runs and persisted state")
+    ensub = en.add_subparsers(dest="sub", required=True)
+
+    enl = ensub.add_parser("list", parents=[en_common],
+                           help="list known engines, their state, version and license")
+    enl.add_argument("--json", action="store_true")
+    enl.set_defaults(func=cmd_engines)
+
+    enc = ensub.add_parser("capabilities", parents=[en_common],
+                           help="discover one engine's capabilities")
+    enc.add_argument("--engine", required=True)
+    enc.add_argument("--json", action="store_true")
+    enc.set_defaults(func=cmd_engines)
+
+    env = ensub.add_parser("verify", parents=[en_common],
+                           help="health + configuration check for one or all engines")
+    env.add_argument("--engine", help="one engine (default: all)")
+    env.set_defaults(func=cmd_engines)
+
+    enr = ensub.add_parser("run", parents=[en_common],
+                           help="run an authorization-gated multi-engine assessment")
+    enr.add_argument("--target", required=True, help="target URL or local path")
+    enr.add_argument("--engines", help="comma-separated engines (default: all available)")
+    enr.add_argument("--authz", help="authorization record JSON (required for a real target)")
+    enr.add_argument("--asset", help="asset id within the authorization record")
+    enr.add_argument("--allow-local", action="store_true",
+                     help="opt in to a local/disposable target (bypasses the remote authz gate)")
+    enr.add_argument("--options", help="per-engine options JSON")
+    enr.add_argument("--report", help="write reports to this directory")
+    enr.add_argument("--engagement", help="engagement name for the report")
+    enr.set_defaults(func=cmd_engines)
+
+    ens = ensub.add_parser("status", parents=[en_common],
+                           help="run state + per-engine health snapshot")
+    ens.set_defaults(func=cmd_engines)
+
+    enca = ensub.add_parser("cancel", parents=[en_common],
+                            help="request cancellation of a running assessment")
+    enca.set_defaults(func=cmd_engines)
+
+    enf = ensub.add_parser("findings", parents=[en_common],
+                           help="the normalized clusters from the last run")
+    enf.set_defaults(func=cmd_engines)
+
+    end = ensub.add_parser("document", parents=[en_common],
+                           help="persist the last run's clusters into the findings repository")
+    end.add_argument("--findings-dir", default="research/private/findings")
+    end.add_argument("--name", default="findings")
+    end.set_defaults(func=cmd_engines)
+
+    enrp = ensub.add_parser("report", parents=[en_common],
+                            help="render the unified report (md/json/sarif)")
+    enrp.add_argument("--out", default="research/private/engines/report")
+    enrp.add_argument("--format", default="md,json,sarif")
+    enrp.add_argument("--stdout", action="store_true", help="print instead of writing files")
+    enrp.add_argument("--engagement")
+    enrp.set_defaults(func=cmd_engines)
 
     dm = sub.add_parser("demonstrate", help="drive one vulnerable/guarded pair through the full pipeline")
     dm.add_argument("--pair", default="lending-oracle/lending-oracle-guarded",
@@ -1716,6 +2652,14 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--asset", help="asset to check (with --check)")
     sc.add_argument("--registry", default="research/private/authz/registry.jsonl")
     sc.add_argument("--evidence", default="research/private/authz/evidence")
+    sc.add_argument("--allow", action="append",
+                    help="allow pattern to match an asset against (repeatable); "
+                         "with --asset, prints a deterministic scope decision")
+    sc.add_argument("--exclude", action="append",
+                    help="exclude pattern (repeatable; used with --allow)")
+    sc.add_argument("--excluded-class", action="append",
+                    help="a vulnerability class the program excludes (repeatable; "
+                         "used with --allow to report class_allowed)")
     sc.set_defaults(func=cmd_scope)
 
     el = sub.add_parser("eligibility", help="rank candidate bounty programs and gate entry (mission 5/7)")
@@ -1899,6 +2843,10 @@ def build_parser() -> argparse.ArgumentParser:
     nv.add_argument("--file", required=True, help="novelty review JSON")
     nv.add_argument("--out")
     nv.add_argument("--store", help="append-only directory to persist the review")
+    nv.add_argument("--search", action="store_true",
+                    help="populate the public search from live providers "
+                         "(You.com -> keyless fallbacks) before adjudicating; "
+                         "requires YDC_API_KEY for the primary provider")
     nv.set_defaults(func=cmd_novelty)
 
     ig = sub.add_parser("integrity", help="verify the hash chain of an append-only JSONL log")
