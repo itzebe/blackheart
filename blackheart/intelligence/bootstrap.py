@@ -114,10 +114,13 @@ def bootstrap_project(root: str | os.PathLike, *, force: bool = False) -> Bootst
         try:
             existing = json.loads(mcp_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            existing = {}
+            # Unreadable config: rewrite it with the intelligence servers rather
+            # than leaving a broken file that no host can load.
+            mcp_path.write_text(json.dumps(incoming, indent=2) + "\n", encoding="utf-8")
             notes.append("existing mcp.json was unreadable; rewrote it")
             mcp_written = True
-        if not mcp_written:
+            existing = None
+        if existing is not None:
             merged = _merge_mcp(existing, incoming)
             mcp_written = merged != existing
             mcp_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")

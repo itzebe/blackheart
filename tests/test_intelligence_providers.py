@@ -216,6 +216,18 @@ def test_wikipedia_provider_parses_and_tags(mock_server):
     assert "<span>" not in r.sources[0].snippets[0]  # markup stripped
 
 
+def test_wikipedia_provider_sends_a_descriptive_user_agent(mock_server):
+    # Wikimedia rate-limits generic User-Agents with HTTP 429; the provider must
+    # send the descriptive UA its policy asks for. Regression for a live 429.
+    _Handler.routes["/wiki"] = _WIKI_OK
+    WikipediaProvider().search("reentrancy")
+    seen = [s for s in _Handler.seen if s["path"] == "/wiki"]
+    assert seen, "wikipedia request was not made"
+    ua = seen[-1]["headers"].get("User-Agent", "")
+    assert "BlackheartSecurityResearch" in ua
+    assert "github.com/itzebe/blackheart" in ua
+
+
 def test_duckduckgo_provider_parses_abstract_and_topics(mock_server):
     _Handler.routes["/ddg"] = _DDG_OK
     r = DuckDuckGoProvider().search("reentrancy")

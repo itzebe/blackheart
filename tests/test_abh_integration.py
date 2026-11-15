@@ -346,6 +346,83 @@ def test_submission_blockers_names_the_triage_rejection():
 
 
 # --------------------------------------------------------------------------- #
+# Adversarial: a chain-required weak class cannot bypass triage via the gate
+# --------------------------------------------------------------------------- #
+
+def test_chain_required_finding_is_not_submission_ready_without_the_chain():
+    # open-redirect is only payable with an auth-code-theft chain. Without it the
+    # gate must block submission -- not silently pass a downgraded finding.
+    f = _confirmed_finding("open-redirect", _STRONG)
+    assert is_submission_ready(f) is False
+    from blackheart.report import submission_blockers
+    assert any("downgraded" in b for b in submission_blockers(f))
+
+
+def test_chain_required_finding_with_the_chain_is_submission_ready():
+    f = _confirmed_finding("open-redirect", _STRONG + [Evidence.AUTH_CODE_THEFT])
+    assert is_submission_ready(f) is True
+
+
+def test_cors_wildcard_without_credentialed_exfil_is_not_submission_ready():
+    f = _confirmed_finding("cors-wildcard", _STRONG)
+    assert is_submission_ready(f) is False
+
+
+def test_never_submit_class_cannot_bypass_via_the_report_gate():
+    f = _confirmed_finding("missing-csp", _STRONG)
+    assert is_submission_ready(f) is False
+
+
+# --------------------------------------------------------------------------- #
+# Adversarial: scope matcher host/URL ambiguity cases
+# --------------------------------------------------------------------------- #
+
+def test_trailing_root_dot_is_the_same_host():
+    m = ScopeMatcher(allow=["target.com"])
+    assert m.is_in_scope("target.com.") is True
+
+
+def test_case_is_normalized():
+    m = ScopeMatcher(allow=["target.com"])
+    assert m.is_in_scope("TARGET.COM") is True
+
+
+def test_ipv4_alternate_encodings_fail_closed():
+    # Decimal/octal/hex integer forms of an in-scope IP must not be accepted as
+    # if they were the dotted-quad, and must not be silently coerced into scope.
+    m = ScopeMatcher(allow=["10.0.0.0/8"])
+    for enc in ["0x0a000001", "167772161", "012.0.0.1", "10.0.0.1.5"]:
+        d = m.explain(enc)
+        assert d.in_scope is False, enc
+
+
+def test_malformed_hostname_fails_closed():
+    m = ScopeMatcher(allow=["*.target.com"])
+    for bad in ["", "   ", "..", ".target.com", "target..com", "a b.target.com"]:
+        assert m.is_in_scope(bad) is False, bad
+
+
+def test_userinfo_cannot_smuggle_an_authorized_host():
+    # https://target.com@evil.com connects to evil.com; it must not be in scope.
+    m = ScopeMatcher(allow=["*.target.com"])
+    assert m.is_in_scope("https://target.com@evil.com/") is False
+    assert m.is_in_scope("https://evil.com#@target.com") is False
+
+
+def test_exclusion_of_a_bare_host_covers_its_subdomains():
+    m = ScopeMatcher(allow=["*.target.com"], exclude=["blog.target.com"])
+    assert m.is_in_scope("blog.target.com") is False
+    assert m.is_in_scope("cdn.blog.target.com") is False
+    assert m.is_in_scope("www.target.com") is True
+
+
+def test_empty_and_malformed_scope_entries_never_widen_scope():
+    # Unusable allow patterns are skipped, so scope never widens by accident.
+    m = ScopeMatcher(allow=["", "   ", "://", "target.com:notaport"])
+    assert m.is_in_scope("target.com") is False
+
+
+# --------------------------------------------------------------------------- #
 # Regression: the upstream MIT notice is preserved
 # --------------------------------------------------------------------------- #
 def test_mit_notice_preserved_in_ported_modules():

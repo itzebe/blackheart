@@ -37,6 +37,17 @@ can confirm a finding. `frame_question()` attaches the attacker lens (the
 question, the three outcomes, the five levers) to every result so the material is
 read through the mission's lens rather than taken at face value.
 
+This is enforced, not just documented. `blackheart/intelligence/quarantine.py`
+wraps a result set in a fence that names it untrusted, attaches the attacker
+lens, preserves provenance, and sanitises each snippet (control characters
+stripped, length capped). `scan_for_injection` flags text that *looks like* an
+instruction override ("ignore previous instructions", a fake `system:` tag, a
+spoofed tool call, a request to exfiltrate a key) — a flag is a **warning for the
+reviewer**, never an action. Because BLACKHEART never acts on retrieved text in
+the first place, detection changes nothing about what it is allowed to do; it
+only tells the human where to look. `blackheart intel investigate "<query>"`
+returns this quarantined, lensed, provenance-tagged view.
+
 ## 3. Cost safety
 
 The paid paths refuse to run unless the caller has explicitly opted in:
@@ -152,6 +163,24 @@ API is not a general web index and returns nothing for many technical queries;
 that is reported as an empty result with a warning, not an error and not a
 fabrication.
 
+### Source independence (coverage is not a provider count)
+
+Two providers that both return pages from one publisher are **one source**, and a
+single provider returning four pages from four publishers is **four sources**.
+`blackheart/intelligence/sources.py` canonicalises each result URL (scheme,
+`www.`, default port, fragment, tracking parameters, trailing slash) to a
+registrable domain (eTLD+1, with compound-suffix, IDN, and IP handling), so the
+novelty gate measures *independent origins* rather than the number of providers
+or the number of results. `classify_evidence_tier` separates primary evidence (an
+official advisory, a CVE/NVD/OSV record, or the repository's own
+issue/PR/commit) from secondary commentary.
+
+`collect_disclosures` records `NoveltyReview.independent_sources` from the real
+result set, and when several providers collapse to fewer origins it records a
+limitation rather than counting the providers as independent coverage. A review
+that names only providers (no origins) falls back to the provider count, so
+hand-recorded reviews keep their previous meaning.
+
 ## 10. Project-wide availability (portable install)
 
 The capability is **not** hardcoded to one target project. `blackheart intel
@@ -183,6 +212,7 @@ blackheart intel providers                 # real availability, no fake success
 blackheart intel providers --probe         # make one cheap real request each
 blackheart intel bootstrap --root <proj>   # give a project the capability
 blackheart intel route "<query>" --cross-check
+blackheart intel investigate "<query>"     # fenced untrusted view + injection signals
 ```
 
 The two auth headers are **different layers**: REST uses `X-API-Key:
@@ -201,10 +231,12 @@ The provider layer is wired into a real workflow, not just exposed as a command:
   `blackheart/novelty.py::collect_disclosures` is the pure function; it accepts
   any `(query, count=...) -> result` search function, and unwraps a router
   wrapper (`.result`) or a bare provider result alike.
-- **Honest consequence, observed live:** a single provider — even You.com with
-  sixteen real disclosures — is one source, which is below
-  `MIN_SOURCES_FOR_NOVELTY` (4). The gate therefore returns
-  `INSUFFICIENT_EVIDENCE`, not `LIKELY_NEW`. That is the intended behaviour: a
-  thin search must not be read as proof of novelty. Build coverage by adding
-  providers (You.com + the keyless fallbacks + manual CVE/advisory databases) and
-  by recording them in the review.
+- **Honest consequence:** coverage now rests on *independent origins*, not on the
+  number of providers. One provider that returns pages from four different
+  publishers supplies four independent sources; two providers that both return
+  pages from one publisher supply one. A search that collapses to fewer than
+  `MIN_SOURCES_FOR_NOVELTY` (4) distinct origins — or fewer than
+  `MIN_QUERIES_FOR_NOVELTY` queries — yields `INSUFFICIENT_EVIDENCE`, not
+  `LIKELY_NEW`. That is the intended behaviour: a thin or single-publisher search
+  must not be read as proof of novelty. Build coverage with genuinely independent
+  origins (several publishers, plus manual CVE/advisory databases).

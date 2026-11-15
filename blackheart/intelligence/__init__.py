@@ -46,6 +46,13 @@ from .youcom import (
     YouComError,
     frame_question,
 )
+from .quarantine import (
+    QuarantinedIntel,
+    QuarantinedSource,
+    quarantine_sources,
+    sanitise_text,
+    scan_for_injection,
+)
 
 __all__ = [
     "DEFAULT_ORDER",
@@ -56,6 +63,8 @@ __all__ = [
     "IntelResult",
     "ProviderRegistry",
     "ProviderStatus",
+    "QuarantinedIntel",
+    "QuarantinedSource",
     "RoutedSearch",
     "SearchProvider",
     "SearchRouter",
@@ -65,4 +74,7 @@ __all__ = [
     "YouComError",
     "YouComProvider",
     "frame_question",
+    "quarantine_sources",
+    "sanitise_text",
+    "scan_for_injection",
 ]

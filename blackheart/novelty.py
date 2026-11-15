@@ -201,14 +201,26 @@ def evaluate_novelty(review: NoveltyReview) -> NoveltyReview:
         return review
 
     # No strong match: novelty now depends on the quality of the search itself.
-    sources = {s.strip().lower() for s in review.databases_searched if s.strip()}
+    #
+    # Coverage is measured by *independent origins*, not by provider names: four
+    # pages from one publisher are one origin, not four. A hand-recorded review
+    # that names only providers (no origins) falls back to the provider count so
+    # its previous meaning is preserved; a live search always populates origins.
     queries = [q for q in review.queries if q.strip()]
-    if len(sources) < MIN_SOURCES_FOR_NOVELTY or len(queries) < MIN_QUERIES_FOR_NOVELTY:
+    origins = {s.strip().lower() for s in review.independent_sources if s.strip()}
+    if origins:
+        coverage = len(origins)
+        coverage_basis = f"{coverage} independent source(s)"
+    else:
+        coverage = len({s.strip().lower() for s in review.databases_searched if s.strip()})
+        coverage_basis = f"{coverage} source(s) recorded (no origin detail)"
+    if coverage < MIN_SOURCES_FOR_NOVELTY or len(queries) < MIN_QUERIES_FOR_NOVELTY:
         review.classification = NoveltyClass.INSUFFICIENT_EVIDENCE.value
         review.classification_reason = (
             "no matching public disclosure identified, but the search is "
-            f"under-powered ({len(sources)} source(s), {len(queries)} query(ies); "
-            f"need >= {MIN_SOURCES_FOR_NOVELTY} and >= {MIN_QUERIES_FOR_NOVELTY}). "
+            f"under-powered ({coverage_basis}, {len(queries)} query(ies); "
+            f"need >= {MIN_SOURCES_FOR_NOVELTY} independent sources and "
+            f">= {MIN_QUERIES_FOR_NOVELTY} queries). "
             "Absence of a public result is not proof of novelty."
         )
         return review
@@ -216,7 +228,7 @@ def evaluate_novelty(review: NoveltyReview) -> NoveltyReview:
     review.classification = NoveltyClass.LIKELY_NEW.value
     review.classification_reason = (
         "no matching public disclosure identified after a documented search across "
-        f"{len(sources)} sources with {len(queries)} queries. "
+        f"{coverage_basis} with {len(queries)} queries. "
         "This is 'no matching public disclosure identified', not a guarantee of novelty."
     )
     return review
@@ -290,14 +302,29 @@ def collect_disclosures(
             break
 
     review.disclosures = collected
-    # Merge providers that answered with anything documented by hand (a manual
-    # CVE/advisory search is legitimate coverage too).
+    # Coverage must reflect *independent origins*, not provider names. Two
+    # providers that both return pages from one publisher are one origin, and a
+    # single provider returning four pages from four publishers is four origins.
+    # Record both facts so the novelty gate can rest on genuine independence.
+    from .intelligence.sources import analyse as _analyse_sources
+
+    indep = _analyse_sources([d.url for d in collected])
+    review.independent_sources = list(indep.origins)
+    # ``databases_searched`` stays the provider-level coverage record (a manual
+    # CVE/advisory search is legitimate coverage too); the independent-origin
+    # count is what the novelty threshold is measured against.
     documented = {s for s in review.databases_searched if s.strip()}
     review.databases_searched = sorted(documented | providers_used)
     if not providers_used:
         review.search_limitations.append(
             "no provider returned results for any query; the search is "
             "under-powered and novelty must not be claimed")
+    elif indep.independent_source_count < len(providers_used):
+        review.search_limitations.append(
+            f"{len(providers_used)} provider(s) answered but only "
+            f"{indep.independent_source_count} independent origin(s) were found "
+            f"({', '.join(indep.origins) or 'none'}); provider count is not a "
+            "substitute for source independence")
     return review
 
 

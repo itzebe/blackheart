@@ -74,12 +74,16 @@ and non-duplicative enough to adopt. Everything else was deliberately left out:
   SSRF are treated as chain-conditional (a downgrade) rather than hard rejects,
   matching upstream's own "CHAIN REQUIRED" rows for them.
 - **Integration:** `Finding` gained an `evidence_tags` field;
-  `is_submission_ready()` consults the gate when tags are present (a confirmed,
-  in-scope finding of a kill-signal class is not submittable);
-  `submission_blockers()` names the reason; `blackheart triage --category ...
-  --evidence ...` prints the disposition (exit 2 on REJECT).
-- **Tests:** `tests/test_abh_integration.py` — 10 triage tests (positive,
-  negative, downgrade, universal-evidence) + 4 report-gate integration tests.
+  `is_submission_ready()` consults the gate when tags are present and blocks a
+  finding that is either **rejected** (a kill-signal class) or **downgraded** (a
+  chain-required class whose chain is not demonstrated) — the downgrade path is
+  included so a weak class cannot bypass triage through the report gate;
+  `submission_blockers()` names the reason (rejection or downgrade);
+  `blackheart triage --category ... --evidence ...` prints the disposition (exit 2
+  on REJECT).
+- **Tests:** `tests/test_abh_integration.py` — 19 triage/scope adversarial tests
+  (positive, negative, downgrade, universal-evidence, chain bypass, host/URL
+  ambiguity) + 6 report-gate integration tests.
 
 ## Backward compatibility
 

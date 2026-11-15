@@ -164,7 +164,11 @@ def is_submission_ready(finding: Finding) -> bool:
         from ..verify.triage import TriageGate
 
         verdict = TriageGate().evaluate(finding.category, finding.evidence_tags)
-        if verdict.reject:
+        # A *downgrade* (a chain-required class whose chain is not demonstrated)
+        # must block submission just as a hard reject does -- otherwise a weak
+        # finding could bypass triage through this path. A class whose required
+        # chain evidence IS present is not downgraded, so genuine findings pass.
+        if verdict.weak:
             return False
     return True
 
@@ -182,11 +186,11 @@ def submission_blockers(finding: Finding) -> list[str]:
         from ..verify.triage import TriageGate
 
         verdict = TriageGate().evaluate(finding.category, finding.evidence_tags)
-        if verdict.reject:
-            blockers.append(
-                "triage gate rejected the finding class: "
-                + "; ".join(verdict.reasons)
-            )
+        if verdict.weak:
+            label = ("triage gate rejected the finding class"
+                     if verdict.reject
+                     else "triage gate downgraded the finding (chain not demonstrated)")
+            blockers.append(f"{label}: " + "; ".join(verdict.reasons))
     return blockers
 
 

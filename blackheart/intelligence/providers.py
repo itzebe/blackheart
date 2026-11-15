@@ -52,6 +52,15 @@ from .youcom import (
 #: A plain, honest User-Agent (some endpoints reject urllib's default).
 USER_AGENT = "blackheart-intelligence/1.0"
 
+#: Wikimedia's User-Agent policy (https://meta.wikimedia.org/wiki/User-Agent_policy)
+#: asks for a *descriptive* UA that identifies the tool and a contact; its edge
+#: rate-limits generic UAs with HTTP 429, so the Wikipedia provider sends this
+#: instead of the generic one. This is the supported, non-evasive configuration.
+WIKIMEDIA_USER_AGENT = (
+    "BlackheartSecurityResearch/1.0 "
+    "(https://github.com/itzebe/blackheart; security-research) urllib"
+)
+
 #: Default per-request timeout for the keyless providers.
 DEFAULT_TIMEOUT = 20
 
@@ -151,14 +160,15 @@ class _KeylessProvider:
     def available(self) -> bool:
         return True
 
-    def _get_json(self, url: str, *, timeout: int) -> tuple[Optional[dict], int, str, str]:
+    def _get_json(self, url: str, *, timeout: int,
+                  user_agent: str = USER_AGENT) -> tuple[Optional[dict], int, str, str]:
         """GET ``url`` and parse JSON.
 
         Returns ``(payload, status, error, error_kind)``. A non-2xx, a network
         failure, or an unparsable body yields ``payload=None`` with a reason --
         never a fabricated payload.
         """
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = resp.read().decode("utf-8", "replace")
@@ -270,7 +280,8 @@ class WikipediaProvider(_KeylessProvider):
             "format": "json", "srlimit": max(1, min(count, 50)),
         })
         payload, status, error, kind = self._get_json(
-            f"{self.BASE}?{params}", timeout=timeout)
+            f"{self.BASE}?{params}", timeout=timeout,
+            user_agent=WIKIMEDIA_USER_AGENT)
         result.raw_status = status
         if payload is None:
             result.error = error

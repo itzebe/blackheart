@@ -545,6 +545,11 @@ class NoveltyReview:
     # The public search.
     queries: list[str] = field(default_factory=list)
     databases_searched: list[str] = field(default_factory=list)
+    # Independent origins (registrable domains) actually seen in the results.
+    # Provider count is NOT a substitute for this: four pages from one publisher
+    # are one origin. When empty, the gate falls back to ``databases_searched``
+    # so a hand-recorded review keeps its previous meaning.
+    independent_sources: list[str] = field(default_factory=list)
     disclosures: list[PublicDisclosure] = field(default_factory=list)
     search_limitations: list[str] = field(default_factory=list)
     classification: str = NoveltyClass.INSUFFICIENT_EVIDENCE.value

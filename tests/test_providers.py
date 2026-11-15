@@ -258,7 +258,14 @@ def test_get_spec_unknown_provider_raises():
 # CLI
 # --------------------------------------------------------------------------- #
 
-def test_cli_models_list(capsys):
+def test_cli_models_list(capsys, monkeypatch):
+    # Zero-provider mode is a real mode: no provider key configured. Clear any
+    # provider keys present in the ambient environment so the test asserts that
+    # mode rather than the host's incidental configuration.
+    from blackheart.providers.registry import all_providers
+
+    for spec in all_providers():
+        monkeypatch.delenv(spec.env_key, raising=False)
     rc = cli.main(["models", "list"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)

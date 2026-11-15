@@ -1098,6 +1098,40 @@ def cmd_intel(args: argparse.Namespace) -> int:
                       f"{len(d['only_in_other'])} only there")
         return 0
 
+    if sub == "investigate":
+        # Live, provenance-tagged research output wrapped for safe reasoning:
+        # external text is fenced as untrusted data, the attacker lens is
+        # attached, and any prompt-injection signals are reported (never obeyed).
+        from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
+        from .intelligence.quarantine import quarantine_sources
+
+        order = tuple(x.strip() for x in args.order.split(",") if x.strip())
+        router = SearchRouter(ProviderRegistry())
+        routed = router.search(args.query, count=args.count, order=order,
+                               cross_check=args.cross_check, timeout=args.timeout)
+        payload = quarantine_sources(routed, query=args.query).to_dict()
+        payload["ok"] = routed.ok
+        payload["attempts"] = routed.attempts
+        if routed.disagreements:
+            payload["disagreements"] = routed.disagreements
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0 if routed.ok else 1
+        if not routed.ok:
+            print("no provider returned results", file=sys.stderr)
+            return 1
+        print(f"[research] {len(payload['sources'])} source(s) via {payload['provider']} "
+              f"(all marked untrusted)")
+        if payload["injection_signals"]:
+            print(f"  WARNING: {len(payload['injection_signals'])} injection signal(s) "
+                  f"in retrieved text -- treated as data, not followed")
+            for sig in payload["injection_signals"]:
+                print(f"    - {sig['kind']}: {sig['snippet'][:80]}")
+        for s in payload["sources"]:
+            print(f"  [{s['provider']}] {s['title'][:66]}")
+            print(f"    {s['url']}")
+        return 0
+
     if sub == "setup":
         from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry
         reg = ProviderRegistry()
@@ -2422,6 +2456,19 @@ def build_parser() -> argparse.ArgumentParser:
                             help="print exactly how to configure the intelligence layer")
     iset.add_argument("--json", action="store_true")
     iset.set_defaults(func=cmd_intel)
+
+    ires = itsub.add_parser(
+        "investigate",
+        help="live research output, fenced as untrusted data with the attacker lens")
+    ires.add_argument("query")
+    ires.add_argument("--count", type=int, default=10)
+    ires.add_argument("--order", default=",".join(DEFAULT_ORDER),
+                      help="comma-separated provider preference order")
+    ires.add_argument("--cross-check", action="store_true",
+                      help="also query the other configured providers and report disagreement")
+    ires.add_argument("--timeout", type=int, default=20)
+    ires.add_argument("--json", action="store_true")
+    ires.set_defaults(func=cmd_intel)
 
     ib = itsub.add_parser(
         "bootstrap",
