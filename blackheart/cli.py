@@ -1120,7 +1120,7 @@ def cmd_intel(args: argparse.Namespace) -> int:
         if not routed.ok:
             print("no provider returned results", file=sys.stderr)
             return 1
-        print(f"[research] {len(payload['sources'])} source(s) via {payload['provider']} "
+        print(f"[investigate] {len(payload['sources'])} source(s) via {payload['provider']} "
               f"(all marked untrusted)")
         if payload["injection_signals"]:
             print(f"  WARNING: {len(payload['injection_signals'])} injection signal(s) "
