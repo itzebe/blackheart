@@ -25,9 +25,21 @@ Design rules carried from the rest of the project:
 
 from __future__ import annotations
 
+from .providers import (
+    DEFAULT_ORDER,
+    DuckDuckGoProvider,
+    ProviderRegistry,
+    ProviderStatus,
+    RoutedSearch,
+    SearchProvider,
+    SearchRouter,
+    WikipediaProvider,
+    YouComProvider,
+)
 from .youcom import (
     CostRefusal,
     Document,
+    ErrorKind,
     IntelResult,
     Source,
     YouComClient,
@@ -36,6 +48,21 @@ from .youcom import (
 )
 
 __all__ = [
-    "YouComClient", "YouComError", "CostRefusal",
-    "IntelResult", "Source", "Document", "frame_question",
+    "DEFAULT_ORDER",
+    "CostRefusal",
+    "Document",
+    "DuckDuckGoProvider",
+    "ErrorKind",
+    "IntelResult",
+    "ProviderRegistry",
+    "ProviderStatus",
+    "RoutedSearch",
+    "SearchProvider",
+    "SearchRouter",
+    "Source",
+    "WikipediaProvider",
+    "YouComClient",
+    "YouComError",
+    "YouComProvider",
+    "frame_question",
 ]

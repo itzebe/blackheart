@@ -147,12 +147,47 @@ def write_report(finding: Finding, out_dir: str | os.PathLike, remediation: str 
 
 
 def is_submission_ready(finding: Finding) -> bool:
-    """A report may be submitted only for a fully confirmed, in-scope finding."""
-    return (
+    """A report may be submitted only for a fully confirmed, in-scope finding.
+
+    Additionally, when the finding carries evidence tags, it must also clear the
+    deterministic triage gate (no kill signal for its class) -- a confirmed,
+    in-scope finding of a class the gate rejects is still not submittable. A
+    finding with no evidence tags is judged exactly as before.
+    """
+    if not (
         finding.classification == Classification.CONFIRMED
         and finding.gates_pass()
         and bool(finding.scope_reference)
-    )
+    ):
+        return False
+    if finding.evidence_tags:
+        from ..verify.triage import TriageGate
+
+        verdict = TriageGate().evaluate(finding.category, finding.evidence_tags)
+        if verdict.reject:
+            return False
+    return True
+
+
+def submission_blockers(finding: Finding) -> list[str]:
+    """Why a finding is not submission-ready (empty list means it is)."""
+    blockers: list[str] = []
+    if finding.classification != Classification.CONFIRMED:
+        blockers.append(f"classification is {finding.classification.value}, not CONFIRMED")
+    if not finding.gates_pass():
+        blockers.append("not all seven quality gates passed")
+    if not finding.scope_reference:
+        blockers.append("no official scope reference recorded")
+    if finding.evidence_tags:
+        from ..verify.triage import TriageGate
+
+        verdict = TriageGate().evaluate(finding.category, finding.evidence_tags)
+        if verdict.reject:
+            blockers.append(
+                "triage gate rejected the finding class: "
+                + "; ".join(verdict.reasons)
+            )
+    return blockers
 
 
 def is_submission_ready_with_novelty(finding: Finding, gate) -> tuple[bool, str]:

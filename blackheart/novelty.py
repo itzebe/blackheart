@@ -222,6 +222,83 @@ def evaluate_novelty(review: NoveltyReview) -> NoveltyReview:
     return review
 
 
+def collect_disclosures(
+    review: NoveltyReview,
+    search_fn,
+    *,
+    per_query: int = 5,
+    max_disclosures: int = 25,
+) -> NoveltyReview:
+    """Populate ``review``'s public search from a live search function.
+
+    A novelty review only means something if its search was real. This runs each
+    of the review's ``queries`` through ``search_fn`` -- any callable
+    ``(query, count=...) -> result`` whose result has ``.ok``, ``.provider`` and
+    ``.sources``; BLACKHEART's provider router satisfies this -- and turns the
+    returned sources into :class:`~blackheart.models.PublicDisclosure`
+    candidates. It records which providers actually answered in
+    ``databases_searched``, so the coverage check in :func:`evaluate_novelty`
+    rests on providers that responded, not on a hand-written claim.
+
+    Provenance is preserved: each disclosure records the provider that supplied
+    it. A failed query is recorded in ``search_limitations``; nothing is
+    fabricated, and a provider that returned nothing simply contributes no
+    disclosure.
+    """
+    seen: set[str] = set()
+    providers_used: set[str] = set()
+    collected: list[PublicDisclosure] = []
+
+    for query in review.queries:
+        if not query.strip():
+            continue
+        try:
+            result = search_fn(query, count=per_query)
+        except Exception as exc:  # noqa: BLE001 - a search backend must not crash the review
+            review.search_limitations.append(
+                f"query {query!r} failed: {type(exc).__name__}: {exc}")
+            continue
+        if not getattr(result, "ok", False):
+            review.search_limitations.append(
+                f"query {query!r} returned no usable results"
+                + (f" ({result.error})" if getattr(result, "error", "") else ""))
+            continue
+        # A router returns a wrapper (``.ok``/``.provider``/``.result``); a bare
+        # provider returns the result itself. Unwrap to the object that actually
+        # carries the sources, so provenance and the disclosure set are correct
+        # either way.
+        payload = getattr(result, "result", None) or result
+        provider = getattr(payload, "provider", "") or getattr(result, "provider", "") or "unknown"
+        providers_used.add(provider)
+        for src in getattr(payload, "sources", []):
+            url = getattr(src, "url", "")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            src_provider = getattr(src, "provider", "") or provider
+            providers_used.add(src_provider)
+            collected.append(PublicDisclosure(
+                source=src_provider,
+                url=url,
+                summary=getattr(src, "title", "") or getattr(src, "description", ""),
+            ))
+            if len(collected) >= max_disclosures:
+                break
+        if len(collected) >= max_disclosures:
+            break
+
+    review.disclosures = collected
+    # Merge providers that answered with anything documented by hand (a manual
+    # CVE/advisory search is legitimate coverage too).
+    documented = {s for s in review.databases_searched if s.strip()}
+    review.databases_searched = sorted(documented | providers_used)
+    if not providers_used:
+        review.search_limitations.append(
+            "no provider returned results for any query; the search is "
+            "under-powered and novelty must not be claimed")
+    return review
+
+
 class NoveltyGate:
     """The mandatory pre-submission gate.
 

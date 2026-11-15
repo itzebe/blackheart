@@ -130,6 +130,12 @@ class AuthorizationRecord:
     # asset is or is not testable. ``assets`` is the legacy field; this is the
     # structured form and takes precedence when both are present.
     asset_classes: dict[str, str] = field(default_factory=dict)
+    # Scope *patterns* from the official program page (e.g. "*.target.com",
+    # "10.0.0.0/24"). When present, an asset that is not listed exactly can still
+    # be classified by deterministic pattern match (blackheart.authz.scope_matcher).
+    scope_patterns: list[str] = field(default_factory=list)
+    # Patterns that are explicitly out of scope even if an allow pattern matches.
+    scope_exclusions: list[str] = field(default_factory=list)
     # The scope text as retrieved from the official program page, preserved
     # verbatim so a later reviewer can audit the authorization decision against
     # the exact words that were read (mission section 5: "retrieve its current
@@ -308,6 +314,11 @@ class Finding:
     gates: list[GateResult] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
     verification_notes: str = ""
+    # Evidence tags actually established (see blackheart.verify.triage.Evidence).
+    # When non-empty, the deterministic triage gate is consulted before a report
+    # is considered submission-ready; an empty list leaves existing behaviour
+    # unchanged.
+    evidence_tags: list[str] = field(default_factory=list)
     created_at: str = field(default_factory=utcnow)
 
     def to_dict(self) -> dict:

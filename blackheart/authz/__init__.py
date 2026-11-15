@@ -98,6 +98,27 @@ def asset_classification_report(record: AuthorizationRecord) -> dict[str, str]:
     return {name: classify_asset(record, name).value for name in sorted(names)}
 
 
+def classify_asset_by_pattern(record: AuthorizationRecord, asset: str):
+    """Classify ``asset`` against the record's scope *patterns*.
+
+    Returns a :class:`~blackheart.authz.scope_matcher.ScopeDecision` when the
+    record carries patterns, else ``None`` (nothing to match against). This is
+    the deterministic pattern path; :func:`classify_asset` (exact map) remains
+    the primary and is consulted first by :func:`authorize_active_testing`.
+
+    Fails closed: an unparsable URL or a dangerous pattern is OUT_OF_SCOPE /
+    raises, never silently in scope.
+    """
+    patterns = list(getattr(record, "scope_patterns", []) or [])
+    exclusions = list(getattr(record, "scope_exclusions", []) or [])
+    if not patterns:
+        return None
+    from .scope_matcher import ScopeMatcher
+
+    matcher = ScopeMatcher(allow=patterns, exclude=exclusions)
+    return matcher.explain(asset)
+
+
 def evidence_age(record: AuthorizationRecord, now: Optional[datetime] = None) -> Optional[timedelta]:
     """Return how old the record's dated verification is, or ``None`` if unusable.
 
@@ -154,9 +175,24 @@ def authorize_active_testing(record: AuthorizationRecord, asset: str) -> GateDec
     Active testing requires:
       1. the asset is explicitly AUTHORIZED (not inferred), and
       2. every program-level check passes.
+
+    Classification order: the explicit ``asset_classes``/``assets`` map first; if
+    the asset is not listed there and the record carries scope *patterns*, the
+    deterministic matcher decides (a pattern match authorizes; anything
+    unlisted/unmatched is OUT_OF_SCOPE). Only an AUTHORIZED result -- from either
+    path -- can pass.
     """
     status = classify_asset(record, asset)
     reasons: list[str] = [f"asset '{asset}' classified {status.value}"]
+
+    if status == AssetStatus.UNKNOWN:
+        decision = classify_asset_by_pattern(record, asset)
+        if decision is not None:
+            status = decision.status
+            reasons.append(f"scope pattern: {decision.reason}")
+            if decision.matched_rule:
+                reasons.append(f"matched rule: {decision.matched_rule}")
+
     blockers: list[str] = []
 
     if status != AssetStatus.AUTHORIZED:

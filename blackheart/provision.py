@@ -26,6 +26,7 @@ class ProvisionResult:
     agents_link: str
     method: str
     copied: list[str] = field(default_factory=list)
+    intelligence: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -33,6 +34,7 @@ class ProvisionResult:
             "agents_link": self.agents_link,
             "method": self.method,
             "copied": self.copied,
+            "intelligence": self.intelligence,
         }
 
 
@@ -81,9 +83,23 @@ def provision_project(root: str | os.PathLike) -> ProvisionResult:
     copied += c2
 
     method = "symlink" if methods == ["symlink", "symlink"] else "copy"
+
+    # Also install the reusable external-intelligence configuration so a project
+    # initialised through BLACKHEART inherits the capability (see
+    # blackheart.intelligence.bootstrap). Best-effort: a failure here must not
+    # break provisioning of skills/agents.
+    intelligence: dict = {}
+    try:
+        from .intelligence.bootstrap import bootstrap_project
+
+        intelligence = bootstrap_project(root).to_dict()
+    except Exception as exc:  # noqa: BLE001 - provisioning must not fail on this
+        intelligence = {"error": f"{type(exc).__name__}: {exc}"}
+
     return ProvisionResult(
         skills_link=str(openhands / "skills"),
         agents_link=str(openhands / "agents"),
         method=method,
         copied=copied,
+        intelligence=intelligence,
     )

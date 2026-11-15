@@ -37,7 +37,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from ..mindset import ATTACKER_QUESTION, OUTCOMES, LEVERS
+from ..mindset import ATTACKER_QUESTION, LEVERS, OUTCOMES
 
 #: Endpoints (from https://you.com/docs/guides/search, /contents, /research).
 SEARCH_URL = "https://ydc-index.io/v1/search"
@@ -46,6 +46,9 @@ RESEARCH_URL = "https://api.you.com/v1/research"
 
 #: The environment variable the key is read from (the documented convention).
 KEY_ENV = "YDC_API_KEY"
+
+#: Provenance tag attached to every result this client produces.
+PROVIDER_NAME = "you.com"
 
 #: Sent on every request. api.you.com rejects the default urllib UA (403/1010).
 USER_AGENT = "blackheart-intelligence/1.0"
@@ -56,8 +59,55 @@ RESEARCH_EFFORTS = ("lite", "standard", "deep", "exhaustive", "frontier")
 MAX_INPUT_CHARS = 40_000
 
 
+class ErrorKind:
+    """Why a request failed, as a value a caller can branch on.
+
+    Mission requirement: unavailable credentials, invalid credentials, missing
+    scope, rate limits, network errors, and service errors must be
+    distinguishable -- a caller that wants to fall back (or not) needs to know
+    *which* failure it hit, not just that something failed.
+    """
+
+    MISSING_KEY = "missing_key"                # no key configured at all
+    INVALID_KEY = "invalid_key"                # HTTP 401
+    INSUFFICIENT_SCOPE = "insufficient_scope"  # HTTP 403 (may be Cloudflare 1010)
+    PAYMENT_REQUIRED = "payment_required"      # HTTP 402
+    RATE_LIMITED = "rate_limited"              # HTTP 429
+    INVALID_REQUEST = "invalid_request"        # HTTP 400/422
+    SERVER_ERROR = "server_error"              # HTTP 5xx (after retries)
+    NETWORK = "network"                        # timeout / DNS / connection reset
+    UNKNOWN = "unknown"
+
+
 class YouComError(RuntimeError):
-    """A You.com request failed. The message never contains the API key."""
+    """A You.com request failed. The message never contains the API key.
+
+    ``kind`` is one of :class:`ErrorKind`; ``status`` is the HTTP status when the
+    failure was an HTTP error, else ``0``.
+    """
+
+    def __init__(self, message: str, *, kind: str = ErrorKind.UNKNOWN,
+                 status: int = 0) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+
+
+def kind_for_status(status: int) -> str:
+    """Map an HTTP status to an :class:`ErrorKind`."""
+    if status == 401:
+        return ErrorKind.INVALID_KEY
+    if status == 403:
+        return ErrorKind.INSUFFICIENT_SCOPE
+    if status == 402:
+        return ErrorKind.PAYMENT_REQUIRED
+    if status == 429:
+        return ErrorKind.RATE_LIMITED
+    if status in (400, 422):
+        return ErrorKind.INVALID_REQUEST
+    if 500 <= status < 600:
+        return ErrorKind.SERVER_ERROR
+    return ErrorKind.UNKNOWN
 
 
 class CostRefusal(RuntimeError):
@@ -70,18 +120,25 @@ class CostRefusal(RuntimeError):
 
 @dataclass
 class Source:
-    """One external source (a search result or a research citation)."""
+    """One external source (a search result or a research citation).
+
+    ``provider`` records *which* provider supplied this source, so an agent can
+    attribute a claim to its origin and a merged multi-provider result set keeps
+    each source's provenance intact (mission requirement: provider provenance).
+    """
 
     url: str
     title: str = ""
     snippets: list[str] = field(default_factory=list)
     description: str = ""
     page_age: str = ""
+    provider: str = ""
 
     def to_dict(self) -> dict:
         return {"url": self.url, "title": self.title,
                 "snippets": list(self.snippets),
-                "description": self.description, "page_age": self.page_age}
+                "description": self.description, "page_age": self.page_age,
+                "provider": self.provider}
 
 
 @dataclass
@@ -110,6 +167,7 @@ class IntelResult:
     operation: str                    # search | contents | research | health
     ok: bool = False
     error: str = ""
+    error_kind: str = ""              # an ErrorKind value, when the call failed
     text: str = ""                    # research answer (Markdown), when present
     content_type: str = ""            # text | object
     sources: list[Source] = field(default_factory=list)
@@ -119,16 +177,18 @@ class IntelResult:
     latency_ms: float = 0.0
     raw_status: int = 0
     query: str = ""
+    provider: str = ""                # which provider answered (provenance)
 
     def to_dict(self) -> dict:
         return {
             "operation": self.operation, "ok": self.ok, "error": self.error,
+            "error_kind": self.error_kind,
             "text": self.text, "content_type": self.content_type,
             "sources": [s.to_dict() for s in self.sources],
             "documents": [d.to_dict() for d in self.documents],
             "warnings": list(self.warnings), "paid": self.paid,
             "latency_ms": round(self.latency_ms, 1), "raw_status": self.raw_status,
-            "query": self.query,
+            "query": self.query, "provider": self.provider,
         }
 
 
@@ -199,7 +259,9 @@ class YouComClient:
     def _post(self, url: str, body: dict, *, paid: bool) -> tuple[dict, int]:
         if not self._api_key:
             raise YouComError(
-                f"no You.com API key in ${KEY_ENV} (and none passed in)")
+                f"no You.com API key in ${KEY_ENV} (and none passed in); "
+                f"set it and re-run, or use a free fallback provider",
+                kind=ErrorKind.MISSING_KEY)
         data = json.dumps(body).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -234,15 +296,18 @@ class YouComClient:
                     if attempt <= self.max_retries:
                         time.sleep(self._backoff(attempt, retry_after))
                         continue
-                raise YouComError(last_error)
+                raise YouComError(last_error, kind=kind_for_status(status),
+                                  status=status)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last_error = self._redact(f"{type(exc).__name__}: {exc}")
                 attempt += 1
                 if attempt <= self.max_retries:
                     time.sleep(self._backoff(attempt, None))
                     continue
-                raise YouComError(last_error or "unknown transport error")
-        raise YouComError(last_error or "unknown transport error")
+                raise YouComError(last_error or "unknown transport error",
+                                  kind=ErrorKind.NETWORK)
+        raise YouComError(last_error or "unknown transport error",
+                          kind=ErrorKind.NETWORK)
 
     @staticmethod
     def _backoff(attempt: int, retry_after: Optional[str]) -> float:
@@ -273,7 +338,8 @@ class YouComClient:
         (query-relevant passages), or ``"full_page"``. The latter two are billed,
         so they require ``allow_paid``.
         """
-        result = IntelResult(operation="search", query=query)
+        result = IntelResult(operation="search", query=query,
+                             provider=PROVIDER_NAME)
         if not query.strip():
             result.error = "empty query"
             return result
@@ -311,6 +377,7 @@ class YouComClient:
             raise
         except YouComError as exc:
             result.error = str(exc)
+            result.error_kind = exc.kind
             result.latency_ms = (time.monotonic() - start) * 1000
             return result
         result.latency_ms = (time.monotonic() - start) * 1000
@@ -340,6 +407,7 @@ class YouComClient:
                 snippets=[str(s) for s in snippets],
                 description=str(item.get("description") or ""),
                 page_age=str(item.get("page_age") or ""),
+                provider=PROVIDER_NAME,
             ))
         return sources
 
@@ -348,7 +416,7 @@ class YouComClient:
                  formats: Optional[list[str]] = None,
                  crawl_timeout: int = 10) -> IntelResult:
         """Fetch the content of given URLs. Paid: requires ``allow_paid``."""
-        result = IntelResult(operation="contents")
+        result = IntelResult(operation="contents", provider=PROVIDER_NAME)
         refusal = self._authorize_paid("Contents API")
         if refusal is not None:
             raise CostRefusal(refusal)
@@ -368,6 +436,7 @@ class YouComClient:
             raise
         except YouComError as exc:
             result.error = str(exc)
+            result.error_kind = exc.kind
             result.latency_ms = (time.monotonic() - start) * 1000
             return result
         result.latency_ms = (time.monotonic() - start) * 1000
@@ -396,7 +465,8 @@ class YouComClient:
         ``frontier`` effort is background-only and is refused here; use the
         synchronous levels (lite/standard/deep/exhaustive).
         """
-        result = IntelResult(operation="research", query=question)
+        result = IntelResult(operation="research", query=question,
+                             provider=PROVIDER_NAME)
         refusal = self._authorize_paid("Research API")
         if refusal is not None:
             raise CostRefusal(refusal)
@@ -427,6 +497,7 @@ class YouComClient:
             raise
         except YouComError as exc:
             result.error = str(exc)
+            result.error_kind = exc.kind
             result.latency_ms = (time.monotonic() - start) * 1000
             return result
         result.latency_ms = (time.monotonic() - start) * 1000
@@ -454,6 +525,7 @@ class YouComClient:
                 url=str(item.get("url") or ""),
                 title=str(item.get("title") or ""),
                 snippets=[str(s) for s in snippets],
+                provider=PROVIDER_NAME,
             ))
         result.sources = parsed
         warnings = (payload or {}).get("warnings") or []

@@ -118,3 +118,27 @@ python3 -m blackheart agents-verify      # confirm the agent-server sees them al
 reject symlinks). `agents-verify` talks to the real agent-server and exits non-zero
 if anything is missing or the server is unreachable — it never reports a
 fabricated success. `install.sh` runs `provision` automatically at the end.
+
+## Inheriting external intelligence in every project
+
+The You.com external-intelligence capability (see
+[INTELLIGENCE.md](INTELLIGENCE.md)) is **portable, not hardcoded to one target**.
+`provision` also runs the intelligence bootstrap, so a project initialized or
+provisioned through BLACKHEART receives the capability:
+
+```bash
+python3 -m blackheart provision                    # also bootstraps .openhands/ intelligence
+python3 -m blackheart intel bootstrap --root <proj> # or bootstrap one project explicitly
+python3 -m blackheart intel providers              # real availability (no fake success)
+```
+
+The bootstrap writes `.openhands/mcp.json` (referencing `${YDC_API_KEY}`, never the
+value) and `.openhands/intelligence.env.example`. `.openhands/` is gitignored, so
+no secret is committed. A project may override the provider order or disable a
+provider **only with an explicit reason** in `.openhands/intelligence.json`;
+a reasonless disable is ignored, so a project cannot silently drop the capability.
+
+**Scope of the claim:** projects that are not provisioned by BLACKHEART do not
+inherit this automatically — they get it via `provision`/`bootstrap` or by copying
+the `.openhands/` config. The portable `install.sh` also performs the bootstrap
+(`--project <path>`) and prints the intelligence verification status.

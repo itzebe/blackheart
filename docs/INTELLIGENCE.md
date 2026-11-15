@@ -106,3 +106,91 @@ not the REST `X-API-Key`.
   (background) mode (not implemented — it is refused), the finance MCP path, and
   `output_schema`-shaped research output. These are documented but were not
   exercised in this engagement; treat them as unproven until a mission runs them.
+
+## 9. Provider layer and graceful fallback
+
+You.com is the **primary** provider, but BLACKHEART must not depend on a single
+provider. `blackheart/intelligence/providers.py` adds a small provider registry
+and a deterministic router:
+
+| Provider | Key needed | What it is | Billed |
+| --- | --- | --- | --- |
+| `you.com` | `YDC_API_KEY` | the full REST search above | snippets: no |
+| `duckduckgo` | none | DuckDuckGo Instant Answer API | no |
+| `wikipedia` | none | Wikipedia search API | no |
+
+`blackheart intel providers` reports each provider's real availability (a keyless
+provider is always available; You.com is `UNAVAILABLE` without a key — it does
+not pretend to work). `blackheart intel route "<query>"` searches in
+`DEFAULT_ORDER` (You.com → DuckDuckGo → Wikipedia), **skips** an unconfigured
+provider, tries the next on failure, and keeps looking past a provider that
+returned an empty-but-ok result. It never substitutes a fabricated or cached
+result for a failed live request: if every provider fails, the routed result is
+`ok: False` with no sources.
+
+Each attempt records **provenance**: the provider that answered, the error kind
+on failure, and — with `--cross-check` — the per-provider disagreement
+(URLs seen only by the primary, only by the other, or shared). Disagreement is
+**recorded, not silently resolved** into one conclusion.
+
+The free providers are honest about their limits: the DuckDuckGo Instant Answer
+API is not a general web index and returns nothing for many technical queries;
+that is reported as an empty result with a warning, not an error and not a
+fabrication.
+
+## 10. Project-wide availability (portable install)
+
+The capability is **not** hardcoded to one target project. `blackheart intel
+bootstrap --root <project>` writes the reusable config into a project's
+`.openhands/` (which is gitignored — no secret is ever committed):
+
+- `.openhands/mcp.json` — the You.com MCP server, referencing `${YDC_API_KEY}`
+  (the value is never written).
+- `.openhands/intelligence.env.example` — the variables to export.
+
+`blackheart provision` runs this bootstrap automatically, so a project
+initialized through BLACKHEART inherits the intelligence capability without the
+integration being rewritten. `ProviderRegistry(project_root=...)` reads an
+optional `.openhands/intelligence.json`; a project may disable a provider **only**
+with an explicit reason (`{"disable": {"you.com": "project policy: no external
+key"}}`) — a reasonless disable is ignored, so a project cannot silently drop the
+global capability.
+
+**Scope of the claim:** a project that is *not* connected to BLACKHEART does not
+automatically inherit this. The inheritance is via the bootstrap/provision path
+above, or by copying the `.openhands/` config.
+
+### Configuration summary
+
+```bash
+export YDC_API_KEY=...                     # primary provider (REST + MCP)
+blackheart intel setup                     # exact setup instructions
+blackheart intel providers                 # real availability, no fake success
+blackheart intel providers --probe         # make one cheap real request each
+blackheart intel bootstrap --root <proj>   # give a project the capability
+blackheart intel route "<query>" --cross-check
+```
+
+The two auth headers are **different layers**: REST uses `X-API-Key:
+$YDC_API_KEY`; the hosted MCP server uses `Authorization: Bearer $YDC_API_KEY`.
+Do not interchange them.
+
+## 11. Using the providers inside a mission
+
+The provider layer is wired into a real workflow, not just exposed as a command:
+
+- `blackheart novelty --file <review.json> --search` runs each query in the
+  review's `queries` through the router and turns the returned sources into
+  `PublicDisclosure` candidates before the novelty gate adjudicates. The
+  providers that actually answered are recorded in `databases_searched`, so the
+  coverage check rests on real responders rather than a hand-written claim.
+  `blackheart/novelty.py::collect_disclosures` is the pure function; it accepts
+  any `(query, count=...) -> result` search function, and unwraps a router
+  wrapper (`.result`) or a bare provider result alike.
+- **Honest consequence, observed live:** a single provider — even You.com with
+  sixteen real disclosures — is one source, which is below
+  `MIN_SOURCES_FOR_NOVELTY` (4). The gate therefore returns
+  `INSUFFICIENT_EVIDENCE`, not `LIKELY_NEW`. That is the intended behaviour: a
+  thin search must not be read as proof of novelty. Build coverage by adding
+  providers (You.com + the keyless fallbacks + manual CVE/advisory databases) and
+  by recording them in the review.
