@@ -35,6 +35,7 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
 | Adversarial state-machine discovery (model -> falsifiable hypotheses -> minimal invariant-violating sequences -> independent verification; 10 strategies; decoy-immune, benchmarked against the random fuzzer) | `blackheart/statespace/`, `blackheart statespace` | `tests/test_statespace.py` |
 | Historical-rediscovery discovery engine (20 real vulnerability cases -> three-engine benchmark -> parameter-aware search -> attacker P&L -> per-stage miss analysis -> real Foundry PoC; full recall, zero false positives on patched controls) | `blackheart/discovery/`, `blackheart discovery` | `tests/test_discovery.py` |
+| Independent corpus validation (real third-party apps, pinned by commit, vulnerable build vs secure control; VAmPI differential) | `blackheart/statespace/corpus/`, `blackheart statespace corpus` | `tests/test_statespace_corpus.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |

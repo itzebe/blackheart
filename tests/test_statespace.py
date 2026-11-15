@@ -307,6 +307,54 @@ def _priv_violation():
                      reachable_by_attacker=False)
 
 
+def test_verifier_reachability_uses_the_model_not_actor_names():
+    """A real finding on a target whose unprivileged actor is not named
+    "attacker" must not be rejected on the name alone.
+
+    Regression: the reachability check once matched a fixed name list
+    ({"attacker", "user", "anonymous"}), so a genuine finding on a target that
+    names its actors "victim"/"shopper" was rejected. The check must derive the
+    attacker-holdable actors from the model's ``unprivileged`` flag.
+    """
+    from blackheart.statespace.explore import Violation
+    from blackheart.statespace.model import SystemModel
+
+    # A model whose unprivileged actor is named "shopper", not "attacker".
+    m = SystemModel(target="shop", summary="shop")
+    m.add_actor("shopper", roles=("user",), unprivileged=True)
+    m.add_actor("manager", roles=("admin",), unprivileged=False)
+    m.add_operation("buy", ("user", "admin"))
+    m.add_invariant("no-free-items", "items must be paid for")
+
+    seq = [AttackStep(index=0, actor="shopper", action="buy", params={})]
+    v = Violation(invariant_id="no-free-items", sequence=seq, minimal_sequence=seq,
+                  seed=0, actor_roles=["user"], observed={}, reproducible=True,
+                  reachable_by_attacker=False)   # the name heuristic said False
+    from blackheart.statespace.verify import _reachable_from_model
+
+    assert _reachable_from_model(v, m) is True, "model says shopper is unprivileged"
+
+    # And a sequence that needs the privileged actor is still rejected.
+    priv = [AttackStep(index=0, actor="manager", action="buy", params={})]
+    v2 = Violation(invariant_id="no-free-items", sequence=priv, minimal_sequence=priv,
+                   seed=0, actor_roles=["admin"], observed={}, reproducible=True,
+                   reachable_by_attacker=True)
+    assert _reachable_from_model(v2, m) is False
+
+
+def test_unobserved_state_is_never_scored_as_a_violation():
+    """Regression: a failed state read returned {} which read as "all gone"."""
+    from blackheart.statespace.model import violated
+    from blackheart.invariants.engine import InvariantSpec
+
+    invs = [InvariantSpec("bootstrap", "bootstrap accounts intact",
+                          lambda s: bool(s.get("accounts")), "critical")]
+    assert violated({"accounts": ["a", "b"]}, invs) == []
+    assert violated({"accounts": []}, invs) == ["bootstrap"]
+    # an unread state is unknown, not broken
+    assert violated({"_observed": False}, invs) == []
+
+
 # --------------------------------------------------------------------------- #
 # Benchmark
 # --------------------------------------------------------------------------- #

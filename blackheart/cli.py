@@ -1533,6 +1533,9 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     if sub == "runtime":
         return _cmd_statespace_runtime(args)
 
+    if sub == "corpus":
+        return _cmd_statespace_corpus(args)
+
     if sub == "runtime-bench":
         from .statespace.runtime.benchmark import run_runtime_benchmark
 
@@ -1740,6 +1743,39 @@ def _cmd_statespace_runtime(args: argparse.Namespace) -> int:
 
         report["research"] = research_findings(report, target=args.app,
                                                cross_check=getattr(args, "cross_check", False))
+    if args.out:
+        Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_statespace_corpus(args: argparse.Namespace) -> int:
+    """Validate against a real third-party corpus app (Mission 03).
+
+    Runs the *unchanged* engine against the vulnerable build and its secure
+    control, independently verifies each surviving violation against the control,
+    and scores against the app's hidden ground truth. The output is real: if the
+    container is not reachable the run reports the execution error, it does not
+    invent a result.
+    """
+    from .statespace.corpus.runner import run_case, score
+    from .statespace.explore import ExploreConfig
+
+    if args.app != "vampi":
+        print(json.dumps({"error": f"unknown corpus app {args.app!r}",
+                          "known": ["vampi"]}, indent=2))
+        return 2
+    from .statespace.corpus.vampi import make_spec
+
+    vul = make_spec(base_url=args.vuln_url, variant="vulnerable")
+    sec = make_spec(base_url=args.sec_url, variant="secure")
+    report: dict = {"app": args.app, "upstream": vul.upstream, "pinned": vul.pinned,
+                    "licence": vul.licence, "cases": {}}
+    for spec, control, label in ((vul, sec, "vulnerable"), (sec, vul, "secure")):
+        res, _ = run_case(spec, cfg=ExploreConfig(seed=args.seed, max_steps=args.steps),
+                          control=control)
+        score(res, spec)
+        report["cases"][label] = res.to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
@@ -2834,6 +2870,19 @@ def build_parser() -> argparse.ArgumentParser:
     ssb.add_argument("--runs", type=int, default=200)
     ssb.add_argument("--baseline-runs", type=int, default=400)
     ssb.set_defaults(func=cmd_statespace)
+
+    ssc = sssub.add_parser(
+        "corpus",
+        help="validate against real third-party apps (independent Mission-03 corpus)",
+    )
+    ssc.add_argument("--app", default="vampi",
+                     help="corpus app to run (default: vampi)")
+    ssc.add_argument("--vuln-url", default="http://127.0.0.1:5002",
+                     help="base URL of the vulnerable build")
+    ssc.add_argument("--sec-url", default="http://127.0.0.1:5001",
+                     help="base URL of the secure control build")
+    ssc.add_argument("--out")
+    ssc.set_defaults(func=cmd_statespace)
 
     ssr = sssub.add_parser(
         "runtime",
