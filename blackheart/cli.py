@@ -1530,6 +1530,18 @@ def cmd_statespace(args: argparse.Namespace) -> int:
         print(json.dumps([s.to_dict() for s in SKILLS], indent=2))
         return 0
 
+    if sub == "runtime":
+        return _cmd_statespace_runtime(args)
+
+    if sub == "runtime-bench":
+        from .statespace.runtime.benchmark import run_runtime_benchmark
+
+        payload = run_runtime_benchmark().to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
+        return 0
+
     if sub == "benchmark":
         payload = run_benchmark(guided_runs=args.runs, baseline_runs=args.baseline_runs)
         if args.out:
@@ -1596,6 +1608,46 @@ def cmd_statespace(args: argparse.Namespace) -> int:
 
     print(json.dumps({"error": f"unknown statespace subcommand: {sub}"}, indent=2))
     return 2
+
+
+def _cmd_statespace_runtime(args: argparse.Namespace) -> int:
+    """Execute the engine against a real, controlled local application.
+
+    This is the runtime half of the state-space engine: instead of driving an
+    in-memory fixture, it loads an authorized local application, derives its
+    runtime model, generates adversarial hypotheses without being told the
+    vulnerable sequence, executes the candidate sequences against the running
+    application, minimises any violation, and independently re-executes it.
+    """
+    from .statespace.runtime import adapter_report, app_names, run_runtime_discovery
+
+    if args.list_apps:
+        print(json.dumps({
+            "apps": app_names(),
+            "note": "local, controlled harness applications; loopback only",
+        }, indent=2))
+        return 0
+    if args.app not in app_names():
+        print(json.dumps({
+            "error": f"unknown app {args.app!r}",
+            "known": app_names(),
+            "note": "runtime discovery runs only against BLACKHEART's own controlled "
+                    "local harness apps or an explicitly authorized local target",
+        }, indent=2))
+        return 2
+    if args.declare:
+        print(json.dumps(adapter_report(args.app), indent=2))
+        return 0
+    report = run_runtime_discovery(args.app).to_dict()
+    if getattr(args, "research", False):
+        from .statespace.runtime.research import research_findings
+
+        report["research"] = research_findings(report, target=args.app,
+                                               cross_check=getattr(args, "cross_check", False))
+    if args.out:
+        Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0
 
 
 def _load_statespace_model(args: argparse.Namespace):
@@ -2686,6 +2738,28 @@ def build_parser() -> argparse.ArgumentParser:
     ssb.add_argument("--runs", type=int, default=200)
     ssb.add_argument("--baseline-runs", type=int, default=400)
     ssb.set_defaults(func=cmd_statespace)
+
+    ssr = sssub.add_parser(
+        "runtime",
+        help="execute the engine against a real controlled local app (loopback HTTP)",
+    )
+    ssr.add_argument("--app", default="", help="the controlled local app to run against")
+    ssr.add_argument("--list-apps", action="store_true", help="list the harness apps")
+    ssr.add_argument("--declare", action="store_true",
+                     help="print the app's auditable runtime model declaration instead of running")
+    ssr.add_argument("--research", action="store_true",
+                     help="after a finding, query the external-intelligence layer (You.com first)")
+    ssr.add_argument("--cross-check", action="store_true",
+                     help="also query the other configured providers and record disagreement")
+    ssr.add_argument("--out")
+    ssr.set_defaults(func=cmd_statespace)
+
+    ssrb = sssub.add_parser(
+        "runtime-bench",
+        help="benchmark the runtime (executed) path against the in-memory baseline",
+    )
+    ssrb.add_argument("--out")
+    ssrb.set_defaults(func=cmd_statespace)
 
     fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
     fnd.add_argument("--dir", default="research/private/findings", help="repository directory")

@@ -96,6 +96,7 @@ class Operation:
     entry_point: str = ""                 # the real entry point (function/route)
     guard: str = ""                       # the authorization guard the model expects
     guard_roles: tuple[str, ...] = ()     # roles that guard is expected to require
+    requires: tuple[str, ...] = ()        # operations that must precede it (benign contract)
     source: str = ""                      # provenance of this claim
 
     def to_dict(self) -> dict:
@@ -109,6 +110,7 @@ class Operation:
             "entry_point": self.entry_point,
             "guard": self.guard,
             "guard_roles": list(self.guard_roles),
+            "requires": list(self.requires),
             "source": self.source,
         }
 

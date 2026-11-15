@@ -164,10 +164,73 @@ blackheart statespace --model threat-model.json hypotheses      # its hypotheses
 because a `SystemModel` carries no runtime semantics. The CLI says so and exits 2
 rather than pretending to search a model it cannot run.
 
+## Executable targets (`blackheart/statespace/runtime/`)
+
+The engine above searches a *model*. The runtime layer makes the same pipeline
+search a *running application*: the `HypothesisGenerator`, `StateSpaceExplorer`
+and `IndependentSequenceVerifier` are unchanged, but they now drive an
+`ExecutionAdapter` — a real application — through a `RuntimeTarget` bridge.
+`RuntimeTarget.step` dispatches the operation for real and writes the observed
+post-operation state into the object the explorer threads through the sequence,
+so a violation is established from **runtime evidence**, not from the model's
+prediction.
+
+Three kinds of operation are kept distinct, and the distinction travels with every
+result (`ExecRecord.provenance`):
+
+- **abstract** — an operation named in a `SystemModel`; a claim, not a run;
+- **fixture** — an operation run against an in-memory object;
+- **executed** — an operation actually dispatched to a running application.
+
+Adapters:
+
+- `HttpExecutionAdapter` drives a loopback HTTP application. It refuses any
+  non-loopback host, refuses to follow a redirect (a 3xx cannot move execution off
+  the approved origin), and refuses cloud-metadata/link-local addresses.
+- `ProcessExecutionAdapter` drives a local application as a child process over a
+  line-JSON protocol. It requires `LocalScope(allow_process_exec=True)`, runs a
+  fixed argv (never a shell string), and always terminates the child on close.
+
+Scope is enforced **before** execution, fail-closed, by `LocalScope.check`: an
+authorized flag *and* a non-empty authorization reference are required, and the
+destination must be loopback. Operation, per-sequence and wall-clock budgets are
+enforced and raise rather than return a partial result as if it were complete.
+
+The evaluation applications live in `harness_apps.py`: a **development** target
+(`orders`, a stale-authorization flaw) and a **held-out** target (`market`, a
+non-atomic settlement that duplicates value), each with a secure control that
+differs by exactly the defence. The vulnerable sequences are *not* encoded in the
+engine — it derives its model from the app's declared operations and invariants and
+searches for what breaks.
+
+### External research (capability #9)
+
+After a runtime finding, `research_finding` asks BLACKHEART's existing
+external-intelligence layer (You.com first, then the free keyless providers)
+whether the same weakness is already known. External text is passed through
+`quarantine_sources` before use, so an injected instruction in a fetched page
+cannot steer the engine. A missing key is reported as `unavailable` with a setup
+hint — never as a fabricated result or a fake negative.
+
+### Using the runtime engine
+
+```bash
+blackheart statespace runtime --list-apps               # the harness apps
+blackheart statespace runtime --app orders --declare    # the auditable model
+blackheart statespace runtime --app orders              # execute + verify
+blackheart statespace runtime --app market --research   # + external research
+blackheart statespace runtime-bench                      # executed vs baseline
+```
+
 ## Safety and authorization
 
-The engine is a **local, model-driven** search: it runs operation sequences against
-in-memory fixtures, never against a live target, and never sends network traffic.
-The verifier's first check is scope and authorization, and it fails closed. A
-violation is an input to the existing finding/verification pipeline; it is not a
-submitted report. Nothing in this package escalates to a real system.
+The fixture engine is a **local, model-driven** search: it runs operation sequences
+against in-memory fixtures, never against a live target. The runtime engine
+executes against a target, but only a target that is explicitly authorized and
+restricted to loopback: a controlled BLACKHEART harness app, or an operator's own
+authorized local service. It is not a scanner — it issues exactly the operations in
+the target's declared model, with the declared actors — and it never follows a
+redirect or contacts a non-loopback host. The verifier's first check is scope and
+authorization, and it fails closed. A violation is an input to the existing
+finding/verification pipeline; it is not a submitted report. Nothing in this
+package escalates to a real remote system.
