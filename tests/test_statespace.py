@@ -556,3 +556,62 @@ def test_provisioned_project_discovers_adversarial_skills(tmp_path: Path):
     # the hand-written skills are still there (no clobbering)
     assert "exploit-verification" in discovered
     assert "attacker-mindset" in discovered
+
+
+# --------------------------------------------------------------------------- #
+# Resource hygiene: the verifier must release the targets it constructs
+# --------------------------------------------------------------------------- #
+
+class _CloseCountingTarget:
+    """A minimal SequenceTarget whose adapter records whether it was closed.
+
+    Regression guard for the resource leak: the verifier builds throwaway
+    instances (a fresh target for the independent re-run, a control for the
+    differential check) and must close each one. For the real EVM adapter an
+    unclosed target leaves its ``anvil`` node alive.
+    """
+
+    def __init__(self, inner, closed: list):
+        self._inner = inner
+        self.adapter = _CountingAdapter(closed)
+        self.name = inner.name
+
+    def __getattr__(self, item):
+        return getattr(self._inner, item)
+
+
+class _CountingAdapter:
+    def __init__(self, closed: list):
+        self._closed = closed
+
+    def close(self):
+        self._closed.append(True)
+
+
+def test_verifier_closes_every_target_it_constructs():
+    t, v = _violation("stale-authorization", "no-withdrawal-after-revoke")
+    closed: list = []
+
+    def fresh():
+        return _CloseCountingTarget(make_fixture("stale-authorization"), closed)
+
+    def control():
+        return _CloseCountingTarget(make_fixture("stale-authorization-guarded"), closed)
+
+    cfg = VerifyConfig(control_factory=control, in_scope=True,
+                       scope_reference="fixture", authorization_gate_passed=True)
+    r = IndependentSequenceVerifier(fresh, cfg).verify(
+        v, model=t.model(), preconditions_satisfiable=True)
+    assert r.disposition == "INDEPENDENTLY_VERIFIED"
+    # one close for the fresh reproduction target, one for the control target
+    assert len(closed) == 2, f"verifier leaked a target: {len(closed)} closed"
+
+
+def test_close_helper_tolerates_a_target_without_close():
+    from blackheart.statespace.verify import _close_target
+
+    class _Bare:
+        pass
+
+    _close_target(_Bare())            # no adapter -> no-op, no raise
+    _close_target(None)               # None -> no-op, no raise

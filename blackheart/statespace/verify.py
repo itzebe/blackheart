@@ -78,6 +78,24 @@ def _seq_key(seq) -> tuple:
     return tuple((s.actor, s.action) for s in seq)
 
 
+def _close_target(target) -> None:
+    """Release a target the verifier constructed for a one-off re-run.
+
+    The verifier builds throwaway instances (a fresh target for the independent
+    reproduction, a control for the differential check). For a real-runtime
+    adapter -- notably the EVM adapter, where each target owns an ``anvil``
+    process -- a target that is not closed leaks its node. This best-effort close
+    is idempotent and never raises: a cleanup failure must not mask the verdict.
+    """
+    adapter = getattr(target, "adapter", None)
+    close = getattr(adapter, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 -- cleanup must never change the verdict
+            pass
+
+
 class IndependentSequenceVerifier:
     """Challenges a violation; may reject it. Never rubber-stamps the explorer."""
 
@@ -94,7 +112,10 @@ class IndependentSequenceVerifier:
 
         # -- 1. Independent re-run in a FRESH instance ------------------- #
         fresh = self.target_factory()
-        _, bad = run_sequence(fresh, violation.minimal_sequence)
+        try:
+            _, bad = run_sequence(fresh, violation.minimal_sequence)
+        finally:
+            _close_target(fresh)
         reproduced = violation.invariant_id in bad
         checks["independent_reproduction"] = (
             reproduced,
@@ -123,7 +144,10 @@ class IndependentSequenceVerifier:
                 control = None
                 reasons.append(f"control could not be constructed: {exc}")
         if control is not None:
-            _, cbad = run_sequence(control, violation.minimal_sequence)
+            try:
+                _, cbad = run_sequence(control, violation.minimal_sequence)
+            finally:
+                _close_target(control)
             control_violates = violation.invariant_id in cbad
             checks["control_integrity"] = (
                 not control_violates,

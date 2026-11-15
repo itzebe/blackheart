@@ -1536,6 +1536,9 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     if sub == "evm":
         return _cmd_statespace_evm(args)
 
+    if sub == "evm-bench":
+        return _cmd_statespace_evm_bench(args)
+
     if sub == "runtime-bench":
         from .statespace.runtime.benchmark import run_runtime_benchmark
 
@@ -1757,23 +1760,19 @@ def _cmd_statespace_evm(args: argparse.Namespace) -> int:
     contracts are external and unmodified. A hit is a *capability* result, not a
     production vulnerability (DVDF is a deliberately-vulnerable educational suite).
     """
-    from .statespace.runtime.evm_cases import ALL_CASES
+    from .statespace.runtime.evm_registry import ALL_CASES, TARGETS, catalogue
     from .statespace.runtime.evm_run import run_evm_case
 
     if args.list_cases:
-        from .statespace.runtime.evm_cases import DVDF_COMMIT, DVDF_TAG, get_case
-
-        cases = []
-        for name in ALL_CASES:
-            c = get_case(name)
-            cases.append({"case": c.name, "suite": c.suite, "description": c.description,
-                          "reference": c.reference})
+        targets = [{
+            "project": t.project, "repository": t.repository,
+            "commit": t.commit, "tag": t.tag, "note": t.note,
+        } for t in TARGETS]
         print(json.dumps({
-            "target": "Damn Vulnerable DeFi",
-            "tag": DVDF_TAG, "commit": DVDF_COMMIT,
-            "note": "third-party, deliberately-vulnerable educational suite; "
+            "targets": targets,
+            "note": "third-party, deliberately-vulnerable educational suites; "
                     "a hit is a capability result, not a production vulnerability",
-            "cases": cases,
+            "cases": catalogue(),
         }, indent=2))
         return 0
 
@@ -1791,6 +1790,44 @@ def _cmd_statespace_evm(args: argparse.Namespace) -> int:
         except Exception as exc:  # keep going across cases; report the failure honestly
             reports.append({"case": name, "executed": False, "errors": [f"{type(exc).__name__}: {exc}"]})
     payload = {"cases": reports} if args.all else reports[0]
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def _cmd_statespace_evm_bench(args: argparse.Namespace) -> int:
+    """Fair comparison on the external EVM cases.
+
+    Runs three approaches against the *same* deployed bytecode, operations,
+    actors, parameter domains and execution budget:
+
+      * **guided**  -- BLACKHEART's unchanged state-space engine;
+      * **random**  -- a uniform random stateful fuzzer over the same space;
+      * **native**  -- the upstream project's own Foundry test for the level.
+
+    The comparison is reported honestly, including where the random fuzzer also
+    succeeds: a capability claim is only meaningful next to a fair baseline.
+    """
+    from .statespace import ExploreConfig
+    from .statespace.runtime.evm_benchmark import compare_all, compare_case
+    from .statespace.runtime.evm_registry import ALL_CASES
+
+    if not args.all and not args.case:
+        print(json.dumps({"error": "provide --case NAME or --all"}, indent=2))
+        return 2
+
+    cfg = ExploreConfig(seed=args.seed, max_steps=args.steps)
+    if args.all:
+        comps = compare_all(cfg=cfg, random_sequences=args.random_sequences)
+        payload = {"cases": [c.to_dict() for c in comps]}
+    else:
+        if args.case not in ALL_CASES:
+            print(json.dumps({"error": f"unknown case {args.case!r}",
+                              "known": sorted(ALL_CASES)}, indent=2))
+            return 2
+        payload = compare_case(args.case, cfg=cfg,
+                               random_sequences=args.random_sequences).to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(json.dumps(payload, indent=2))
@@ -2911,7 +2948,8 @@ def build_parser() -> argparse.ArgumentParser:
     sse = sssub.add_parser(
         "evm",
         help="discover + independently verify against real external EVM bytecode "
-             "(vendored Damn Vulnerable DeFi v4.1.0 on a local anvil node)",
+             "(vendored Damn Vulnerable DeFi v4.1.0 and OpenZeppelin Ethernaut on a "
+             "local anvil node)",
     )
     sse.add_argument("--case", default="", help="the external case to run")
     sse.add_argument("--list-cases", action="store_true", help="list the external EVM cases")
@@ -2921,6 +2959,20 @@ def build_parser() -> argparse.ArgumentParser:
     sse.add_argument("--steps", type=int, default=6)
     sse.add_argument("--out")
     sse.set_defaults(func=cmd_statespace)
+
+    sseb = sssub.add_parser(
+        "evm-bench",
+        help="fair comparison on the external EVM cases: guided vs random fuzzing vs "
+             "the project's own upstream test, same bytecode and budget",
+    )
+    sseb.add_argument("--case", default="", help="one case, or omit for all")
+    sseb.add_argument("--all", action="store_true", help="run every registered case")
+    sseb.add_argument("--random-sequences", type=int, default=400,
+                      help="random-fuzzer sequence budget per case")
+    sseb.add_argument("--seed", type=int, default=0)
+    sseb.add_argument("--steps", type=int, default=6)
+    sseb.add_argument("--out")
+    sseb.set_defaults(func=cmd_statespace)
 
     disc = sub.add_parser(
         "discovery",

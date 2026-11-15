@@ -232,16 +232,26 @@ blackheart statespace runtime --app orders --declare    # the auditable model
 blackheart statespace runtime --app orders              # execute + verify
 blackheart statespace runtime --app market --research   # + external research
 blackheart statespace runtime-bench                      # executed vs baseline
-blackheart statespace evm --list-cases                   # external EVM cases
+blackheart statespace evm --list-cases                   # external EVM cases (both targets)
 blackheart statespace evm --case dvdf-truster            # discover + verify on real bytecode
 blackheart statespace evm --all                          # every external case
+blackheart statespace evm-bench --all                    # guided vs random vs upstream test
 ```
 
-The external EVM path needs the vendored target built once:
+The external EVM path needs the vendored targets built once:
 
 ```bash
-harnesses/dvdf-external/fetch.sh     # clone DVDF v4.1.0, build it + the controls
+harnesses/dvdf-external/fetch.sh          # clone DVDF v4.1.0, build it + the controls
+harnesses/ethernaut-external/fetch.sh     # clone OpenZeppelin Ethernaut, build it + the controls
 ```
+
+Two independently-maintained external applications are registered: **Damn
+Vulnerable DeFi** v4.1.0 (`harnesses/dvdf-external/`) and **OpenZeppelin
+Ethernaut** (`harnesses/ethernaut-external/`). The engine and adapter are unchanged
+across both — the second target exists to show the capability is not overfitted to
+one codebase. `evm-bench` runs a fair comparison against a uniform random stateful
+fuzzer over the *same* space and records the upstream project's own Foundry test as
+a provenance column (never as a detection result).
 
 ## Safety and authorization
 

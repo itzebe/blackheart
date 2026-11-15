@@ -1,15 +1,17 @@
 """Run the engine against external-source EVM cases and report the outcome.
 
-This is the mission-03 driver: it wires the unchanged discovery pipeline
-(hypothesis generation -> model-guided exploration -> minimisation -> independent
-verification) to an :class:`~blackheart.statespace.runtime.evm.EvmExecutionAdapter`
-so the search executes real bytecode on a local EVM, then reports -- honestly --
-what was found, what was independently verified, and what the differential control
-says about each hit.
+This driver wires the unchanged discovery pipeline (hypothesis generation ->
+model-guided exploration -> minimisation -> independent verification) to an
+:class:`~blackheart.statespace.runtime.evm.EvmExecutionAdapter` so the search
+executes real bytecode on a local EVM, then reports -- honestly -- what was found,
+what was independently verified, and what the differential control says about each
+hit.
 
-The output is a machine-readable report; the human report is built from it. Every
-number is measured, not asserted: sequences tried, steps executed, wall-clock, the
-minimal violating sequence, the verifier's verdict, and the control's behaviour.
+The cases come from :mod:`evm_registry`: two independently-maintained external
+applications (Damn Vulnerable DeFi v4.1.0 and OpenZeppelin Ethernaut). The output is
+a machine-readable report; the human report is built from it. Every number is
+measured, not asserted: sequences tried, steps executed, wall-clock, the minimal
+violating sequence, the verifier's verdict, and the control's behaviour.
 """
 
 from __future__ import annotations
@@ -23,16 +25,17 @@ from ..hypotheses import HypothesisGenerator
 from ..verify import IndependentSequenceVerifier, VerifyConfig
 from .base import ExecutionBudget, RuntimeTarget
 from .evm import EvmExecutionAdapter
-from .evm_cases import get_case
+from .evm_registry import get_case, has_control, target_for
 from .authz import LocalScope
 
 
 def _evm_scope(name: str) -> LocalScope:
     return LocalScope(
         asset=name, authorized=True,
-        reference="local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0)",
+        reference="local-evm:blackheart/statespace/runtime/evm "
+                  "(vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
         allowed_hosts=("127.0.0.1", "::1"),
-        notes="ephemeral local anvil node; external DVDF bytecode; no network, no real funds",
+        notes="ephemeral local anvil node; external bytecode; no network, no real funds",
     )
 
 
@@ -68,6 +71,9 @@ class EvmRunReport:
     adapter: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     ground_truth: str = ""
+    target: str = ""
+    repository: str = ""
+    commit: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -82,6 +88,7 @@ class EvmRunReport:
             "invariant_ids": self.invariant_ids, "trace": self.trace,
             "adapter": self.adapter, "errors": self.errors,
             "ground_truth": self.ground_truth,
+            "target": self.target, "repository": self.repository, "commit": self.commit,
         }
 
 
@@ -89,9 +96,12 @@ def run_evm_case(name: str, *, cfg: Optional[ExploreConfig] = None,
                  verify: bool = True) -> EvmRunReport:
     cfg = cfg or ExploreConfig()
     case = get_case(name)
+    target_info = target_for(name)
     adapter, target = build_evm_target(name)
     report = EvmRunReport(case=case.name, suite=case.suite, description=case.description,
-                          ground_truth=case.ground_truth)
+                          ground_truth=case.ground_truth,
+                          target=target_info.project, repository=target_info.repository,
+                          commit=target_info.commit)
     try:
         model = target.model()
         gen = HypothesisGenerator(model).generate()
@@ -114,7 +124,7 @@ def run_evm_case(name: str, *, cfg: Optional[ExploreConfig] = None,
 
         if verify and explore.violations:
             control_factory = None
-            if case.name in _CONTROL_CASES:
+            if has_control(name):
                 control_factory = lambda: build_evm_target(name, control=True)[1]
             vcfg = VerifyConfig(
                 control_factory=control_factory,
@@ -132,11 +142,6 @@ def run_evm_case(name: str, *, cfg: Optional[ExploreConfig] = None,
     finally:
         adapter.close()
     return report
-
-
-#: which cases have a control (mirrors evm_cases.CONTROL_CASES without importing it
-#: eagerly, so a missing control build degrades gracefully)
-_CONTROL_CASES = {"dvdf-unstoppable", "dvdf-truster", "dvdf-naive-receiver"}
 
 
 def _trace(adapter: EvmExecutionAdapter, target: RuntimeTarget,

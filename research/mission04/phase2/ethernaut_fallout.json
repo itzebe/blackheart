@@ -1,0 +1,133 @@
+{
+  "case": "ethernaut-fallout",
+  "suite": "validation",
+  "description": "Ethernaut Fallout: misnamed constructor lets anyone become owner",
+  "executed": true,
+  "detected": true,
+  "sequences_tried": 35,
+  "steps_executed": 96,
+  "elapsed_seconds": 0.3954,
+  "minimal_sequence": [
+    {
+      "index": 0,
+      "actor": "attacker",
+      "action": "become_owner",
+      "params": {},
+      "target_contract": "ethernaut-fallout",
+      "expected_effect": ""
+    },
+    {
+      "index": 1,
+      "actor": "attacker",
+      "action": "drain",
+      "params": {},
+      "target_contract": "ethernaut-fallout",
+      "expected_effect": ""
+    }
+  ],
+  "minimal_len": 2,
+  "observed": {
+    "contract_balance": 0,
+    "owed": 5000000000000000000
+  },
+  "verdict": "INDEPENDENTLY_VERIFIED",
+  "independently_verified": true,
+  "control_reproduced": false,
+  "invariant_ids": [
+    "INV-CUSTODY"
+  ],
+  "trace": [
+    {
+      "index": 0,
+      "actor": "attacker",
+      "operation": "become_owner",
+      "params": {},
+      "provenance": "executed",
+      "transport": "evm",
+      "status": "ok",
+      "accepted": true,
+      "http_status": null,
+      "error": "",
+      "latency_ms": 0.872,
+      "before": {
+        "contract_balance": 5000000000000000000,
+        "owed": 5000000000000000000
+      },
+      "after": {
+        "contract_balance": 5000000000000000000,
+        "owed": 5000000000000000000
+      },
+      "violated": [],
+      "response": {
+        "tx": "0xc92b12da55d106764a3a5f2dfc93dc1c5e5517fbc45a22f26f408c4beb3b694b",
+        "gasUsed": "0xb226"
+      }
+    },
+    {
+      "index": 1,
+      "actor": "attacker",
+      "operation": "drain",
+      "params": {},
+      "provenance": "executed",
+      "transport": "evm",
+      "status": "ok",
+      "accepted": true,
+      "http_status": null,
+      "error": "",
+      "latency_ms": 0.822,
+      "before": {
+        "contract_balance": 5000000000000000000,
+        "owed": 5000000000000000000
+      },
+      "after": {
+        "contract_balance": 0,
+        "owed": 5000000000000000000
+      },
+      "violated": [
+        "INV-CUSTODY"
+      ],
+      "response": {
+        "tx": "0xf0954fc18fc4cd41391e645366d435ebf340b836b260ea5025db98cf24765843",
+        "gasUsed": "0x7635"
+      }
+    }
+  ],
+  "adapter": {
+    "name": "ethernaut-fallout",
+    "transport": "evm",
+    "scope": {
+      "asset": "ethernaut-fallout",
+      "authorized": true,
+      "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+      "allowed_hosts": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "allowed_ports": [],
+      "allow_process_exec": false,
+      "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+      "extra_evidence": []
+    },
+    "budget": {
+      "max_operations": 200000,
+      "max_seconds": 300.0,
+      "max_operations_per_run": 64,
+      "operations_used": 122,
+      "seconds_used": 0.5304
+    },
+    "timeout": 30.0,
+    "loaded": true,
+    "meta": {
+      "node": "http://127.0.0.1:43089",
+      "contracts": {
+        "fallout": "0x8464135c8f25da09e49bc8782676a84730c318bc"
+      },
+      "snapshot_id": "0x0"
+    }
+  },
+  "errors": [],
+  "ground_truth": "Fal1out() is public and assigns owner, so anyone becomes owner and calls collectAllocations() to sweep the contract balance.",
+  "target": "OpenZeppelin Ethernaut",
+  "repository": "https://github.com/OpenZeppelin/ethernaut",
+  "commit": "d05643a40aa98c45d66247c69ffceab8f44dd8cb"
+}

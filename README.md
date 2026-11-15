@@ -39,6 +39,7 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
 | Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
+| External-source EVM validation (unchanged engine discovers + independently verifies real bugs in two independently-maintained third-party codebases on a local anvil node; differential controls; fair guided-vs-random-vs-upstream benchmark) | `blackheart/statespace/runtime/evm*.py`, `harnesses/dvdf-external/`, `harnesses/ethernaut-external/` | `tests/test_statespace_evm*.py`, `blackheart statespace evm`, `blackheart statespace evm-bench` |
 | Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |

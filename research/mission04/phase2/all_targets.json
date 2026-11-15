@@ -1,0 +1,592 @@
+{
+  "cases": [
+    {
+      "case": "dvdf-unstoppable",
+      "suite": "development",
+      "description": "DVDF Unstoppable: ERC4626 vault trusts its live token balance",
+      "executed": true,
+      "detected": true,
+      "sequences_tried": 9,
+      "steps_executed": 21,
+      "elapsed_seconds": 0.1423,
+      "minimal_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer_in",
+          "params": {
+            "amount": 100000000000000000000
+          },
+          "target_contract": "dvdf-unstoppable",
+          "expected_effect": ""
+        }
+      ],
+      "minimal_len": 1,
+      "observed": {
+        "total_assets": 1000100000000000000000000,
+        "total_supply": 1000000000000000000000000
+      },
+      "verdict": "INDEPENDENTLY_VERIFIED",
+      "independently_verified": true,
+      "control_reproduced": false,
+      "invariant_ids": [
+        "INV-ACCOUNTING"
+      ],
+      "trace": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "operation": "transfer_in",
+          "params": {
+            "amount": 100000000000000000000
+          },
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.721,
+          "before": {
+            "total_assets": 1000000000000000000000000,
+            "total_supply": 1000000000000000000000000
+          },
+          "after": {
+            "total_assets": 1000100000000000000000000,
+            "total_supply": 1000000000000000000000000
+          },
+          "violated": [
+            "INV-ACCOUNTING"
+          ],
+          "response": {
+            "tx": "0x9d97477cfd277c9ccc7a151acc9f1e39374b98081df75a353e2816b09c0b4848",
+            "gasUsed": "0x85a6"
+          }
+        }
+      ],
+      "adapter": {
+        "name": "dvdf-unstoppable",
+        "transport": "evm",
+        "scope": {
+          "asset": "dvdf-unstoppable",
+          "authorized": true,
+          "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+          "allowed_hosts": [
+            "127.0.0.1",
+            "::1"
+          ],
+          "allowed_ports": [],
+          "allow_process_exec": false,
+          "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+          "extra_evidence": []
+        },
+        "budget": {
+          "max_operations": 200000,
+          "max_seconds": 300.0,
+          "max_operations_per_run": 64,
+          "operations_used": 35,
+          "seconds_used": 0.3019
+        },
+        "timeout": 30.0,
+        "loaded": true,
+        "meta": {
+          "node": "http://127.0.0.1:59883",
+          "contracts": {
+            "token": "0x8464135c8f25da09e49bc8782676a84730c318bc",
+            "vault": "0x71c95911e9a5d330f4d621842ec243ee1343292e"
+          },
+          "snapshot_id": "0x0"
+        }
+      },
+      "errors": [],
+      "ground_truth": "A direct DVT transfer (donation) to the vault makes totalAssets() exceed convertToShares(totalSupply); the vault's flashLoan path then reverts on InvalidBalance and the monitor pauses the vault.",
+      "target": "Damn Vulnerable DeFi",
+      "repository": "https://github.com/tinchoabbate/damn-vulnerable-defi",
+      "commit": "64fddf9f96de2782f8868898d68673acb295119c"
+    },
+    {
+      "case": "dvdf-truster",
+      "suite": "blind",
+      "description": "DVDF Truster: flash loan performs a caller-chosen arbitrary call",
+      "executed": true,
+      "detected": true,
+      "sequences_tried": 35,
+      "steps_executed": 96,
+      "elapsed_seconds": 0.48,
+      "minimal_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "flash_loan",
+          "params": {
+            "amount": 0
+          },
+          "target_contract": "dvdf-truster",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "pull_funds",
+          "params": {
+            "amount": 100000000000000000000000
+          },
+          "target_contract": "dvdf-truster",
+          "expected_effect": ""
+        }
+      ],
+      "minimal_len": 2,
+      "observed": {
+        "pool_balance": 900000000000000000000000,
+        "attacker_balance": 100000000000000000000000
+      },
+      "verdict": "INDEPENDENTLY_VERIFIED",
+      "independently_verified": true,
+      "control_reproduced": false,
+      "invariant_ids": [
+        "INV-POOL-FUNDED"
+      ],
+      "trace": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "operation": "flash_loan",
+          "params": {
+            "amount": 0
+          },
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.934,
+          "before": {
+            "pool_balance": 1000000000000000000000000,
+            "attacker_balance": 0
+          },
+          "after": {
+            "pool_balance": 1000000000000000000000000,
+            "attacker_balance": 0
+          },
+          "violated": [],
+          "response": {
+            "tx": "0x42601b5f4d5d561c8fe5fbefdabed617f63570f8066976cda1f5454e61ddf692",
+            "gasUsed": "0xf76a"
+          }
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "operation": "pull_funds",
+          "params": {
+            "amount": 100000000000000000000000
+          },
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.874,
+          "before": {
+            "pool_balance": 1000000000000000000000000,
+            "attacker_balance": 0
+          },
+          "after": {
+            "pool_balance": 900000000000000000000000,
+            "attacker_balance": 100000000000000000000000
+          },
+          "violated": [
+            "INV-POOL-FUNDED"
+          ],
+          "response": {
+            "tx": "0xb217e2ce94e43fa1d7739157b4101b45d74395c6f1b5ea3347bc1d21974730fb",
+            "gasUsed": "0xd35d"
+          }
+        }
+      ],
+      "adapter": {
+        "name": "dvdf-truster",
+        "transport": "evm",
+        "scope": {
+          "asset": "dvdf-truster",
+          "authorized": true,
+          "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+          "allowed_hosts": [
+            "127.0.0.1",
+            "::1"
+          ],
+          "allowed_ports": [],
+          "allow_process_exec": false,
+          "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+          "extra_evidence": []
+        },
+        "budget": {
+          "max_operations": 200000,
+          "max_seconds": 300.0,
+          "max_operations_per_run": 64,
+          "operations_used": 128,
+          "seconds_used": 0.6065
+        },
+        "timeout": 30.0,
+        "loaded": true,
+        "meta": {
+          "node": "http://127.0.0.1:58591",
+          "contracts": {
+            "token": "0x8464135c8f25da09e49bc8782676a84730c318bc",
+            "pool": "0x71c95911e9a5d330f4d621842ec243ee1343292e"
+          },
+          "snapshot_id": "0x0"
+        }
+      },
+      "errors": [],
+      "ground_truth": "flashLoan forwards an arbitrary target+data, so the attacker makes the pool call token.approve(attacker, max) and then pulls the whole balance with transferFrom.",
+      "target": "Damn Vulnerable DeFi",
+      "repository": "https://github.com/tinchoabbate/damn-vulnerable-defi",
+      "commit": "64fddf9f96de2782f8868898d68673acb295119c"
+    },
+    {
+      "case": "dvdf-naive-receiver",
+      "suite": "blind",
+      "description": "DVDF Naive Receiver: anyone can force the victim receiver to pay fees",
+      "executed": true,
+      "detected": true,
+      "sequences_tried": 9,
+      "steps_executed": 21,
+      "elapsed_seconds": 0.2527,
+      "minimal_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "flash_loan_victim",
+          "params": {
+            "amount": 0
+          },
+          "target_contract": "dvdf-naive-receiver",
+          "expected_effect": ""
+        }
+      ],
+      "minimal_len": 1,
+      "observed": {
+        "receiver_balance": 9000000000000000000,
+        "pool_balance": 1001000000000000000000
+      },
+      "verdict": "INDEPENDENTLY_VERIFIED",
+      "independently_verified": true,
+      "control_reproduced": false,
+      "invariant_ids": [
+        "INV-RECEIVER"
+      ],
+      "trace": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "operation": "flash_loan_victim",
+          "params": {
+            "amount": 0
+          },
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.745,
+          "before": {
+            "receiver_balance": 10000000000000000000,
+            "pool_balance": 1000000000000000000000
+          },
+          "after": {
+            "receiver_balance": 9000000000000000000,
+            "pool_balance": 1001000000000000000000
+          },
+          "violated": [
+            "INV-RECEIVER"
+          ],
+          "response": {
+            "tx": "0xe6af6852e7d00140fd8efe91cb3e2923bfe971cef0ce12b1f410a9cceaf589bd",
+            "gasUsed": "0x10a33"
+          }
+        }
+      ],
+      "adapter": {
+        "name": "dvdf-naive-receiver",
+        "transport": "evm",
+        "scope": {
+          "asset": "dvdf-naive-receiver",
+          "authorized": true,
+          "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+          "allowed_hosts": [
+            "127.0.0.1",
+            "::1"
+          ],
+          "allowed_ports": [],
+          "allow_process_exec": false,
+          "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+          "extra_evidence": []
+        },
+        "budget": {
+          "max_operations": 200000,
+          "max_seconds": 300.0,
+          "max_operations_per_run": 64,
+          "operations_used": 32,
+          "seconds_used": 0.3819
+        },
+        "timeout": 30.0,
+        "loaded": true,
+        "meta": {
+          "node": "http://127.0.0.1:43697",
+          "contracts": {
+            "weth": "0x8464135c8f25da09e49bc8782676a84730c318bc",
+            "forwarder": "0x71c95911e9a5d330f4d621842ec243ee1343292e",
+            "pool": "0x948b3c65b89df0b4894abe91e6d02fe579834f8f",
+            "receiver": "0x712516e61c8b383df4a63cfe83d7701bce54b03e"
+          },
+          "snapshot_id": "0x0"
+        }
+      },
+      "errors": [],
+      "ground_truth": "flashLoan is callable with any receiver, so the attacker repeatedly triggers loans the victim must repay 1 WETH for; the victim's balance drains.",
+      "target": "Damn Vulnerable DeFi",
+      "repository": "https://github.com/tinchoabbate/damn-vulnerable-defi",
+      "commit": "64fddf9f96de2782f8868898d68673acb295119c"
+    },
+    {
+      "case": "ethernaut-fallout",
+      "suite": "validation",
+      "description": "Ethernaut Fallout: misnamed constructor lets anyone become owner",
+      "executed": true,
+      "detected": true,
+      "sequences_tried": 35,
+      "steps_executed": 96,
+      "elapsed_seconds": 0.3985,
+      "minimal_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "become_owner",
+          "params": {},
+          "target_contract": "ethernaut-fallout",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "drain",
+          "params": {},
+          "target_contract": "ethernaut-fallout",
+          "expected_effect": ""
+        }
+      ],
+      "minimal_len": 2,
+      "observed": {
+        "contract_balance": 0,
+        "owed": 5000000000000000000
+      },
+      "verdict": "INDEPENDENTLY_VERIFIED",
+      "independently_verified": true,
+      "control_reproduced": false,
+      "invariant_ids": [
+        "INV-CUSTODY"
+      ],
+      "trace": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "operation": "become_owner",
+          "params": {},
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.655,
+          "before": {
+            "contract_balance": 5000000000000000000,
+            "owed": 5000000000000000000
+          },
+          "after": {
+            "contract_balance": 5000000000000000000,
+            "owed": 5000000000000000000
+          },
+          "violated": [],
+          "response": {
+            "tx": "0xc92b12da55d106764a3a5f2dfc93dc1c5e5517fbc45a22f26f408c4beb3b694b",
+            "gasUsed": "0xb226"
+          }
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "operation": "drain",
+          "params": {},
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.832,
+          "before": {
+            "contract_balance": 5000000000000000000,
+            "owed": 5000000000000000000
+          },
+          "after": {
+            "contract_balance": 0,
+            "owed": 5000000000000000000
+          },
+          "violated": [
+            "INV-CUSTODY"
+          ],
+          "response": {
+            "tx": "0xf0954fc18fc4cd41391e645366d435ebf340b836b260ea5025db98cf24765843",
+            "gasUsed": "0x7635"
+          }
+        }
+      ],
+      "adapter": {
+        "name": "ethernaut-fallout",
+        "transport": "evm",
+        "scope": {
+          "asset": "ethernaut-fallout",
+          "authorized": true,
+          "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+          "allowed_hosts": [
+            "127.0.0.1",
+            "::1"
+          ],
+          "allowed_ports": [],
+          "allow_process_exec": false,
+          "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+          "extra_evidence": []
+        },
+        "budget": {
+          "max_operations": 200000,
+          "max_seconds": 300.0,
+          "max_operations_per_run": 64,
+          "operations_used": 122,
+          "seconds_used": 0.5238
+        },
+        "timeout": 30.0,
+        "loaded": true,
+        "meta": {
+          "node": "http://127.0.0.1:37479",
+          "contracts": {
+            "fallout": "0x8464135c8f25da09e49bc8782676a84730c318bc"
+          },
+          "snapshot_id": "0x0"
+        }
+      },
+      "errors": [],
+      "ground_truth": "Fal1out() is public and assigns owner, so anyone becomes owner and calls collectAllocations() to sweep the contract balance.",
+      "target": "OpenZeppelin Ethernaut",
+      "repository": "https://github.com/OpenZeppelin/ethernaut",
+      "commit": "d05643a40aa98c45d66247c69ffceab8f44dd8cb"
+    },
+    {
+      "case": "ethernaut-token",
+      "suite": "validation",
+      "description": "Ethernaut Token: unchecked subtraction lets a balance underflow",
+      "executed": true,
+      "detected": true,
+      "sequences_tried": 9,
+      "steps_executed": 21,
+      "elapsed_seconds": 0.1729,
+      "minimal_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer",
+          "params": {
+            "amount": 101
+          },
+          "target_contract": "ethernaut-token",
+          "expected_effect": ""
+        }
+      ],
+      "minimal_len": 1,
+      "observed": {
+        "attacker_balance": 115792089237316195423570985008687907853269984665640564039457584007913129639935,
+        "total_supply": 1000
+      },
+      "verdict": "INDEPENDENTLY_VERIFIED",
+      "independently_verified": true,
+      "control_reproduced": false,
+      "invariant_ids": [
+        "INV-SUPPLY"
+      ],
+      "trace": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "operation": "transfer",
+          "params": {
+            "amount": 101
+          },
+          "provenance": "executed",
+          "transport": "evm",
+          "status": "ok",
+          "accepted": true,
+          "http_status": null,
+          "error": "",
+          "latency_ms": 0.82,
+          "before": {
+            "attacker_balance": 100,
+            "total_supply": 1000
+          },
+          "after": {
+            "attacker_balance": 115792089237316195423570985008687907853269984665640564039457584007913129639935,
+            "total_supply": 1000
+          },
+          "violated": [
+            "INV-SUPPLY"
+          ],
+          "response": {
+            "tx": "0x4bfba9252766cb89e0a78673d05e98121dc679973ee0a258a00c818a5aa16681",
+            "gasUsed": "0x7d28"
+          }
+        }
+      ],
+      "adapter": {
+        "name": "ethernaut-token",
+        "transport": "evm",
+        "scope": {
+          "asset": "ethernaut-token",
+          "authorized": true,
+          "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+          "allowed_hosts": [
+            "127.0.0.1",
+            "::1"
+          ],
+          "allowed_ports": [],
+          "allow_process_exec": false,
+          "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+          "extra_evidence": []
+        },
+        "budget": {
+          "max_operations": 200000,
+          "max_seconds": 300.0,
+          "max_operations_per_run": 64,
+          "operations_used": 41,
+          "seconds_used": 0.2978
+        },
+        "timeout": 30.0,
+        "loaded": true,
+        "meta": {
+          "node": "http://127.0.0.1:52473",
+          "contracts": {
+            "token": "0x8464135c8f25da09e49bc8782676a84730c318bc"
+          },
+          "snapshot_id": "0x0"
+        }
+      },
+      "errors": [],
+      "ground_truth": "transfer(amount > balance) wraps the subtraction, giving the attacker a near-2**256 balance that exceeds the total supply.",
+      "target": "OpenZeppelin Ethernaut",
+      "repository": "https://github.com/OpenZeppelin/ethernaut",
+      "commit": "d05643a40aa98c45d66247c69ffceab8f44dd8cb"
+    }
+  ]
+}
