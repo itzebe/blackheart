@@ -244,6 +244,8 @@ class RuntimeTarget(SequenceTarget):
         parameter/actor logic works unchanged."""
         from ...invariants.engine import OpSpec
 
+        if hasattr(self.adapter, "op_specs"):
+            return self.adapter.op_specs()
         m = self.model()
         by_name = {o.name: o for o in m.operations}
         specs = []

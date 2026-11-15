@@ -190,6 +190,18 @@ Adapters:
 - `ProcessExecutionAdapter` drives a local application as a child process over a
   line-JSON protocol. It requires `LocalScope(allow_process_exec=True)`, runs a
   fixed argv (never a shell string), and always terminates the child on close.
+- `EvmExecutionAdapter` drives a **real EVM**: an ephemeral local `anvil` node with
+  the exact pinned application bytecode deployed to it, and each engine operation
+  dispatched as a real transaction over JSON-RPC. It exists to run the engine
+  against *unfamiliar, independently-maintained* source compiled to bytecode — not
+  a Python model of the logic and not a BLACKHEART fixture. The node is spawned
+  locally (there is no RPC-URL parameter a caller could point at a remote chain),
+  state is snapshotted and reverted per sequence, and the case is declared as data
+  (`EvmCase`): contracts, setup calls, operations with actor and parameter domains,
+  invariants, and the read-only snapshot. A concrete case is the
+  `blackheart/statespace/runtime/evm_cases.py` library over vendored Damn
+  Vulnerable DeFi v4.1.0; the verifier's differential control is a minimal patched
+  contract in `harnesses/dvdf-external/controls`.
 
 Scope is enforced **before** execution, fail-closed, by `LocalScope.check`: an
 authorized flag *and* a non-empty authorization reference are required, and the
@@ -220,6 +232,15 @@ blackheart statespace runtime --app orders --declare    # the auditable model
 blackheart statespace runtime --app orders              # execute + verify
 blackheart statespace runtime --app market --research   # + external research
 blackheart statespace runtime-bench                      # executed vs baseline
+blackheart statespace evm --list-cases                   # external EVM cases
+blackheart statespace evm --case dvdf-truster            # discover + verify on real bytecode
+blackheart statespace evm --all                          # every external case
+```
+
+The external EVM path needs the vendored target built once:
+
+```bash
+harnesses/dvdf-external/fetch.sh     # clone DVDF v4.1.0, build it + the controls
 ```
 
 ## Safety and authorization

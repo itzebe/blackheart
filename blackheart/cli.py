@@ -1533,6 +1533,9 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     if sub == "runtime":
         return _cmd_statespace_runtime(args)
 
+    if sub == "evm":
+        return _cmd_statespace_evm(args)
+
     if sub == "runtime-bench":
         from .statespace.runtime.benchmark import run_runtime_benchmark
 
@@ -1743,6 +1746,54 @@ def _cmd_statespace_runtime(args: argparse.Namespace) -> int:
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_statespace_evm(args: argparse.Namespace) -> int:
+    """Discover and independently verify against real external EVM bytecode.
+
+    The target is the vendored, third-party Damn Vulnerable DeFi v4.1.0 suite
+    deployed to an ephemeral local anvil node. The engine runs unchanged; the
+    contracts are external and unmodified. A hit is a *capability* result, not a
+    production vulnerability (DVDF is a deliberately-vulnerable educational suite).
+    """
+    from .statespace.runtime.evm_cases import ALL_CASES
+    from .statespace.runtime.evm_run import run_evm_case
+
+    if args.list_cases:
+        from .statespace.runtime.evm_cases import DVDF_COMMIT, DVDF_TAG, get_case
+
+        cases = []
+        for name in ALL_CASES:
+            c = get_case(name)
+            cases.append({"case": c.name, "suite": c.suite, "description": c.description,
+                          "reference": c.reference})
+        print(json.dumps({
+            "target": "Damn Vulnerable DeFi",
+            "tag": DVDF_TAG, "commit": DVDF_COMMIT,
+            "note": "third-party, deliberately-vulnerable educational suite; "
+                    "a hit is a capability result, not a production vulnerability",
+            "cases": cases,
+        }, indent=2))
+        return 0
+
+    names = list(ALL_CASES) if args.all else [args.case]
+    if not args.all and not args.case:
+        print(json.dumps({"error": "provide --case NAME or --all (or --list-cases)"}, indent=2))
+        return 2
+    from .statespace import ExploreConfig
+
+    cfg = ExploreConfig(seed=args.seed, max_steps=args.steps)
+    reports = []
+    for name in names:
+        try:
+            reports.append(run_evm_case(name, cfg=cfg, verify=not args.no_verify).to_dict())
+        except Exception as exc:  # keep going across cases; report the failure honestly
+            reports.append({"case": name, "executed": False, "errors": [f"{type(exc).__name__}: {exc}"]})
+    payload = {"cases": reports} if args.all else reports[0]
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
     return 0
 
 
@@ -2856,6 +2907,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ssrb.add_argument("--out")
     ssrb.set_defaults(func=cmd_statespace)
+
+    sse = sssub.add_parser(
+        "evm",
+        help="discover + independently verify against real external EVM bytecode "
+             "(vendored Damn Vulnerable DeFi v4.1.0 on a local anvil node)",
+    )
+    sse.add_argument("--case", default="", help="the external case to run")
+    sse.add_argument("--list-cases", action="store_true", help="list the external EVM cases")
+    sse.add_argument("--all", action="store_true", help="run every registered case")
+    sse.add_argument("--no-verify", action="store_true", help="skip independent verification")
+    sse.add_argument("--seed", type=int, default=0)
+    sse.add_argument("--steps", type=int, default=6)
+    sse.add_argument("--out")
+    sse.set_defaults(func=cmd_statespace)
 
     disc = sub.add_parser(
         "discovery",
