@@ -269,13 +269,15 @@ def collect_disclosures(
         # either way.
         payload = getattr(result, "result", None) or result
         provider = getattr(payload, "provider", "") or getattr(result, "provider", "") or "unknown"
-        providers_used.add(provider)
         for src in getattr(payload, "sources", []):
             url = getattr(src, "url", "")
             if not url or url in seen:
                 continue
             seen.add(url)
             src_provider = getattr(src, "provider", "") or provider
+            # Only a provider that actually *contributed* a disclosure counts as
+            # coverage. A provider that answered 200 with nothing must not
+            # inflate ``databases_searched`` and so the novelty coverage check.
             providers_used.add(src_provider)
             collected.append(PublicDisclosure(
                 source=src_provider,

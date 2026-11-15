@@ -534,3 +534,20 @@ def test_cli_novelty_search_uses_router_and_keeps_gate_meaning(tmp_path, monkeyp
     f.write_text(json.dumps(review), encoding="utf-8")
     rc = main(["novelty", "--file", str(f), "--search"])
     assert rc == 1  # blocked: search too thin to claim novelty
+
+
+def test_collect_disclosures_empty_provider_does_not_inflate_coverage():
+    # A provider that answers 200 with zero sources is not coverage: it must not
+    # appear in databases_searched, and the review must be flagged under-powered.
+    from blackheart.models import NoveltyReview
+    from blackheart.novelty import collect_disclosures
+
+    review = NoveltyReview(finding_id="F-1", queries=["q1"])
+
+    def search_fn(query, count):
+        return _StubResult(True, "duckduckgo", [])
+
+    collect_disclosures(review, search_fn)
+    assert review.disclosures == []
+    assert review.databases_searched == []
+    assert any("under-powered" in lim for lim in review.search_limitations)
