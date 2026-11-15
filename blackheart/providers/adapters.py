@@ -259,12 +259,19 @@ class LocalProvider:
 
     name = "local"
 
+    def __init__(self) -> None:
+        # Record what was actually delivered, so a test can verify the local
+        # fallback received the canonical role prompt (not a substitute).
+        self.calls: list[dict] = []
+
     def complete(
         self, prompt: str, *, model: str = "", system: str = "",
         json_schema: Optional[dict] = None, timeout: int = 60,
         max_retries: int = 2,
     ) -> ModelResponse:
         start = time.monotonic()
+        self.calls.append({"prompt": prompt, "model": model, "system": system,
+                           "json_schema": json_schema})
         text = self._analyse(prompt, system)
         structured = None
         if json_schema is not None:
@@ -310,7 +317,11 @@ class MockProvider:
         self._fail_times = fail_times
         self._error = error
         self._healthy = healthy
+        # (prompt, model) kept for backwards compatibility; ``calls_detail``
+        # additionally records the exact system prompt and schema sent, so a test
+        # can verify what the model actually received rather than what was passed.
         self.calls: list[tuple[str, str]] = []
+        self.calls_detail: list[dict] = []
 
     def _next(self, prompt: str, model: str) -> str:
         if callable(self._responses):
@@ -324,6 +335,8 @@ class MockProvider:
         max_retries: int = 2,
     ) -> ModelResponse:
         self.calls.append((prompt, model))
+        self.calls_detail.append({"prompt": prompt, "model": model, "system": system,
+                                  "json_schema": json_schema})
         if len(self.calls) <= self._fail_times:
             return ModelResponse(self.name, model or "mock-model", ok=False,
                                  error=self._error, simulated=True)

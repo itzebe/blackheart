@@ -147,12 +147,51 @@ def write_report(finding: Finding, out_dir: str | os.PathLike, remediation: str 
 
 
 def is_submission_ready(finding: Finding) -> bool:
-    """A report may be submitted only for a fully confirmed, in-scope finding."""
-    return (
+    """A report may be submitted only for a fully confirmed, in-scope finding.
+
+    Additionally, when the finding carries evidence tags, it must also clear the
+    deterministic triage gate (no kill signal for its class) -- a confirmed,
+    in-scope finding of a class the gate rejects is still not submittable. A
+    finding with no evidence tags is judged exactly as before.
+    """
+    if not (
         finding.classification == Classification.CONFIRMED
         and finding.gates_pass()
         and bool(finding.scope_reference)
-    )
+    ):
+        return False
+    if finding.evidence_tags:
+        from ..verify.triage import TriageGate
+
+        verdict = TriageGate().evaluate(finding.category, finding.evidence_tags)
+        # A *downgrade* (a chain-required class whose chain is not demonstrated)
+        # must block submission just as a hard reject does -- otherwise a weak
+        # finding could bypass triage through this path. A class whose required
+        # chain evidence IS present is not downgraded, so genuine findings pass.
+        if verdict.weak:
+            return False
+    return True
+
+
+def submission_blockers(finding: Finding) -> list[str]:
+    """Why a finding is not submission-ready (empty list means it is)."""
+    blockers: list[str] = []
+    if finding.classification != Classification.CONFIRMED:
+        blockers.append(f"classification is {finding.classification.value}, not CONFIRMED")
+    if not finding.gates_pass():
+        blockers.append("not all seven quality gates passed")
+    if not finding.scope_reference:
+        blockers.append("no official scope reference recorded")
+    if finding.evidence_tags:
+        from ..verify.triage import TriageGate
+
+        verdict = TriageGate().evaluate(finding.category, finding.evidence_tags)
+        if verdict.weak:
+            label = ("triage gate rejected the finding class"
+                     if verdict.reject
+                     else "triage gate downgraded the finding (chain not demonstrated)")
+            blockers.append(f"{label}: " + "; ".join(verdict.reasons))
+    return blockers
 
 
 def is_submission_ready_with_novelty(finding: Finding, gate) -> tuple[bool, str]:

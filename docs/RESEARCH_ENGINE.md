@@ -10,6 +10,12 @@ It is to make BLACKHEART progressively better at discovering, reproducing,
 understanding, validating, and reporting real vulnerabilities — and to prove the
 improvement with measurements rather than claims.
 
+The engine runs under a canonical operational doctrine — the identity, the
+six-phase lifecycle, the verdicts, and the security invariants — in
+`blackheart/doctrine.py` (see `docs/DOCTRINE.md`, `blackheart doctrine`). Every
+meaningful investigation ends in a persistent, evidence-gated finding record in
+`blackheart/findings/` (`blackheart findings`).
+
 ---
 
 ## 1. Persistent research memory (`blackheart/research/`)
@@ -358,6 +364,12 @@ blackheart investigate --dir research/private/investigations keygen        # HMA
 blackheart investigate --dir research/private/investigations checkpoint --key-path <key>   # detect tail truncation
 blackheart integrity <log.jsonl> --require-signatures  # verify any append-only log (see docs/INTEGRITY.md)
 python3 -m blackheart.demo_p2p3             # P2->P3 cycle vs the DVDF fixture (--skip-forge to use the recorded result)
+blackheart doctrine                         # the operational doctrine (identity, lifecycle, verdicts, invariants)
+blackheart findings add --file finding.json # document a finding (A-J record, hash-chained)
+blackheart findings list --target X --status UNCONFIRMED
+blackheart findings confirm --finding BH-2026-001 --evidence research/private/evidence  # the ONLY path to CONFIRMED
+blackheart findings report --out research-report.md
+blackheart findings integrity               # verify the findings log hash chain (exit 1 on tamper)
 blackheart learn bench                      # baseline vs surface-aware
 blackheart learn demo --out research/private/learning # full loop + regression test
 blackheart queue plan                       # what would run next, and why

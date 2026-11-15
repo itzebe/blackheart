@@ -1,0 +1,150 @@
+# Multi-engine integration (Strix / Shannon / PentAGI)
+
+BLACKHEART is not a wrapper around other scanners. This layer lets BLACKHEART
+*use* three external offensive-AI engines as **subordinate, untrusted evidence
+sources**, then coordinate, deduplicate, and independently judge what they
+produce. An engine can contribute a candidate; it can never confirm a finding,
+widen scope, or change a disposition.
+
+```
+authorization gate  ->  adapters  ->  normalize  ->  orchestrate  ->  report
+   (fails closed)       (argv /        (unified      (dedup, corroborate,  (md /
+                        isolated)      schema)        contradict, chain)    json / sarif)
+```
+
+## Engines and their boundaries
+
+| Engine | Upstream | License | Integration boundary |
+|---|---|---|---|
+| **Strix** | usestrix/strix | Apache-2.0 | In-process / subprocess CLI (`strix --target ... --non-interactive`) |
+| **Shannon** | KeygraphHQ/shannon | **AGPL-3.0** | **Isolated external process only** (`npx @keygraph/shannon start -u ... -r ...`); BLACKHEART never links its code |
+| **PentAGI** | vxcontrol/pentagi | MIT (core) + EULA | **Isolated upstream service** over REST/GraphQL; BLACKHEART talks to it, never hosts or modifies it |
+
+The license boundary is not cosmetic. Shannon is AGPL-3.0: BLACKHEART invokes it
+as a **separate program over a process boundary** and communicates only through
+files/stdout — it does not import, vendor, link, or embed Shannon source, so
+BLACKHEART's own license is unaffected. PentAGI's core is MIT but the product
+ships a EULA/NOTICE: BLACKHEART treats it as a **network service** the operator
+runs separately. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
+## The adapter contract
+
+Every adapter (`blackheart/engines/contract.py`) implements the same surface:
+
+- `detect_installation()`, `inspect_version()`, `verify_health()`, `validate_configuration()`
+- `inspect_capabilities()` — what the engine can actually do, each with an availability flag
+- `prepare_execution(target, **opts)` — builds the argv/request **without running it**
+- `execute_scan(target, **opts)` — runs it, bounded by timeout, output cap, and cancellation
+- `normalize_findings(execution)` — maps raw engine records into `NormalizedFinding`
+
+The contract deliberately exposes **no** method that can authorize a target,
+confirm a finding, submit a report, disclose anything, or move funds. A test
+asserts those method names are absent.
+
+## States
+
+`EngineState`: `MISSING`, `UNSUPPORTED`, `CONFIGURATION_ERROR`, `INSTALLED`,
+`READY`, `RUNNING`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`,
+`VERIFICATION_PENDING`. `verify_health()` never claims `INSTALLED` for a binary
+that is not present, and never claims `READY` without the required configuration
+(for example, Shannon without Docker is `UNSUPPORTED`; PentAGI without a
+base URL/token is `MISSING`/`CONFIGURATION_ERROR`).
+
+## The unified finding schema
+
+`NormalizedFinding` (`blackheart/engines/schema.py`) is the single shape every
+engine maps into: title, description, severity (canonical five levels), CWE,
+CVSS, category, component, source location, impact, exploit steps, confidence,
+reproduction status, and — crucially — **provenance**: source engine, engine
+version, the raw artifact path, and the artifact's SHA-256.
+
+Identity is an **engine-independent fingerprint** over the target, component,
+category, CWE, and a normalised description. The same root cause described
+differently by two engines collapses to one fingerprint; line numbers and engine
+names do not change identity.
+
+## Coordination, not concatenation
+
+`EngineOrchestrator` (`blackheart/engines/orchestrator.py`) turns many engine
+records into one judgement:
+
+1. **Dedup** — records sharing a fingerprint form one `FindingCluster`.
+2. **Corroboration** — a cluster reported by more than one engine is marked
+   corroborated. This *raises confidence*; it does **not** confirm. Two AI
+   engines agreeing is not proof.
+3. **Contradiction** — when one engine reports a defect and another explicitly
+   fails to reproduce it, the disagreement is preserved and the cluster is sent to
+   independent verification. It is never resolved by majority vote.
+4. **Attack-chain correlation** — clusters are linked only when an enabling
+   category edge exists (e.g. authentication -> authorization) **and** they share
+   a component. Proximity alone never creates a chain.
+5. **Prior-art check** — a fingerprint already in the engagement ledger is marked
+   `DUPLICATE_OR_KNOWN`.
+
+Only BLACKHEART's own verification gate (`blackheart.verify`) plus a named
+reviewer can move a cluster to `CONFIRMED` — exactly as for a native finding.
+
+## Security properties (enforced, and tested)
+
+- **Authorization is the single choke point.** A run is refused unless the target
+  passed BLACKHEART's authorization gate or the operator passed the explicit
+  `--allow-local` opt-in for a local/disposable target. The gate is checked
+  *before* any adapter is invoked.
+- **Engine output is untrusted.** A self-declared `CONFIRMED` disposition is
+  reset to the honest "not yet proven" value at ingestion (its claim is preserved
+  under `raw` for provenance). An engine cannot confirm its own finding.
+- **No shell injection.** Engines are executed with an argv list and
+  `shell=False`; a metacharacter in a target string is passed as a literal.
+- **Bounded execution.** A hard timeout, an output cap, and process-group
+  termination (SIGTERM then SIGKILL) prevent a runaway engine from hanging or
+  exhausting the host. Output is drained to avoid pipe deadlock.
+- **Secret redaction.** Engine stdout is redacted before it is persisted; API
+  keys and bearer tokens do not reach the run state or the report.
+- **No fabricated data.** Engine state, version, and findings are always read
+  from a real probe or a real artifact. A missing engine is reported as missing,
+  and its capabilities are explicitly listed as *not covered*.
+
+## CLI
+
+```bash
+blackheart engines list [--json]                     # engines, state, version, license
+blackheart engines capabilities --engine strix [--json]
+blackheart engines verify [--engine strix]           # health + configuration (exit 1 if requested engine missing)
+blackheart engines run --target URL --engines strix,shannon \
+        --authz authz.json --asset app-1 [--report DIR]
+blackheart engines run --target ./local --allow-local --engines strix
+blackheart engines status                            # run state + per-engine health
+blackheart engines cancel                            # cooperative cancellation of a running run
+blackheart engines findings                          # normalized clusters from the last run
+blackheart engines document --findings-dir research/private/findings
+blackheart engines report [--stdout] [--format md,json,sarif]
+```
+
+`engines run` persists the orchestration result to
+`<workdir>/engines-run.json`, so `status`, `findings`, `document`, and `report`
+can re-read it across processes.
+
+## Reporting
+
+`blackheart/engines/report.py` writes **Markdown**, **JSON**, and **SARIF 2.1.0**.
+Confirmed clusters, unconfirmed candidates, duplicates, missing engines, and
+execution limitations are separate sections. A candidate is never labelled a
+confirmed vulnerability. SARIF results carry `security-severity` and a
+`blackheart-disposition` property so a consumer never mistakes a lead for a proven
+defect.
+
+## What is verified, and what is not
+
+- **Verified in this repository's test suite** (`tests/test_engines.py`,
+  `tests/test_engines_cli.py`, `tests/test_engine_controls.py`): the contract,
+  the schema, every adapter's health/argv/normalization logic, orchestration
+  (dedup/corroboration/contradiction/chains/prior-art), the authorization gate
+  through every entry point, secret redaction, and the report writers — with
+  positive and negative controls against BLACKHEART's real vulnerable/guarded
+  targets.
+- **Not verified here**: a live end-to-end scan against a real target. That
+  requires the engines to be installed and configured (a model-provider key for
+  Shannon/Strix, a running PentAGI instance) and an authorized target. The
+  adapters are written against the engines' documented CLIs and output formats,
+  but a live run is an operational step, not a test-suite step. This limitation is
+  stated plainly rather than hidden.
