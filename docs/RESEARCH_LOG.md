@@ -41,9 +41,12 @@ inflation sequence at minimal length 3 with a small value present (asserted in
 
 **Economic accounting (Capability E).** `python3 -m blackheart discovery economic`
 -> 15 attacker P&L accounts read from each target's own snapshot, e.g.
-H01-reentrancy `profit=200, protocol_loss=201, repeatable=True`; H04-permit-replay
-`profit=101, repeatable=True`; H10-insolvent-withdraw `victim_loss=800,
-protocol_loss=1600`.
+H01-reentrancy `profit=200, protocol_loss=201, repeatable=True`; H10-insolvent-withdraw
+`victim_loss=800, protocol_loss=1600`. The account is conservative: profit is net
+capital (assets minus obligations), a reverted step counts as zero, an overflow is
+flagged and excluded, and `financial_impact_established` separates a value movement
+from a mere state flip (see the mission 2.5 validation below — the original
+accounting over-counted a doubled `allowance` as profit and was hardened here).
 
 **Missed-vulnerability analysis (Capability I).** `python3 -m blackheart discovery
 misses` -> the two guided misses are classified `exploration` (budget/ordering), and
@@ -65,6 +68,45 @@ passed, 16 skipped, 0 failed** (109.22s). This branch is built on PR #47's head,
 the count includes PR #47's `tests/test_statespace.py` as well as the 14 new
 discovery tests; `main` measured **812 passed, 24 skipped** in the same
 environment. No test regressed.
+
+## Independent validation (mission 2.5) — integration and evidence check
+
+Independently re-ran the PR #47 claims on its actual head and found the capability
+claims reproduce; four economic-accounting defects were found and fixed, and one
+harness provenance gap was closed. Evidence: `research/discovery/*.json`,
+regenerated from the fixed engine.
+
+**Reproduction.** `python3 -m pytest tests/` -> **930 passed, 16 skipped, 0 failed**
+(+10 new adversarial economic/pin tests). Benchmark reproduced exactly
+(development 15 cases -> enhanced recall 1.0, guided 0.8667, baseline 0.9333;
+holdout 2 -> 1.0; all-modelled 17 -> enhanced 1.0, guided 0.8824, baseline 0.9412;
+false positives 0 everywhere). `forge test` (pinned `forge-std v1.9.7`):
+`HistoricalCorpusPoC` 6 passed, `BankInvariantTest` 1 failed as expected,
+`SafeBankInvariantTest` 1 passed — verified from a **clean** `out/`+`cache/`.
+
+**Interoperability.** A `discovery` violation is a `statespace.explore.Violation`
+and runs through the shared `IndependentSequenceVerifier` unchanged: with the
+patched model as the secure control the disposition is `REPRODUCED`, and when the
+control is made non-discriminating the verifier correctly returns `REJECTED`
+(`secure control reproduces the violation`).
+
+**Defects found and fixed (economic accounting).** Each is now a regression test in
+`tests/test_discovery.py`:
+
+1. A step that **raised** (reverted) propagated out of `analyse` instead of
+   counting as no-op.
+2. `allowance` was summed into the attacker's "capital", so a replayed permit
+   (H04) was reported as `profit=101` although no value moved.
+3. A **wraparound** balance (H17, `2**256 - …`) was reported as astronomical
+   profit; it is now flagged (`bounded_values`) and excluded.
+4. A borrow that raised `cash` and `debt` equally was counted as profit; profit is
+   now net of obligations. Victim loss now counts asset decreases only.
+
+**Harness provenance.** `harnesses/historical-corpus/fetch.sh` installed
+`forge-std` **unpinned** (and `forge install` created a submodule + `.gitmodules`
+in a repo that keeps vendored deps git-ignored). It now clones and checks out the
+immutable tag `v1.9.7` — the same pin `foundry_corpus.ensure_deps()` uses — and a
+test asserts the two agree and that `forge install` is not invoked.
 
 ## Environment
 

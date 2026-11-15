@@ -17,6 +17,10 @@ from pathlib import Path
 
 
 HARNESS = Path(__file__).resolve().parents[2] / "harnesses" / "historical-corpus"
+# The single source of truth for the harness's forge-std pin, shared with
+# fetch.sh so a programmatic install and a manual one cannot diverge.
+FORGE_STD_REPO = "https://github.com/foundry-rs/forge-std.git"
+FORGE_STD_PIN = "v1.9.7"
 
 
 def _forge() -> str | None:
@@ -50,15 +54,24 @@ class FoundryResult:
 
 
 def ensure_deps() -> bool:
-    """Vendor forge-std if it is absent (idempotent). Returns True if present."""
+    """Vendor forge-std if it is absent (idempotent). Returns True if present.
+
+    Uses a plain clone + checkout pinned to :data:`FORGE_STD_PIN` -- matching
+    ``fetch.sh`` and the sibling harnesses -- so a fetch cannot silently
+    substitute a different version and no git submodule is created in a
+    repository that keeps these vendored deps git-ignored.
+    """
     lib = HARNESS / "lib" / "forge-std"
     if lib.exists():
         return True
-    forge = _forge()
-    if forge is None:
-        return False
-    subprocess.run([forge, "install", "foundry-rs/forge-std"], cwd=HARNESS,
-                   capture_output=True, text=True, timeout=300)
+    try:
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "--quiet", FORGE_STD_REPO, str(lib)],
+                       capture_output=True, text=True, timeout=300, check=True)
+        subprocess.run(["git", "-C", str(lib), "checkout", "--quiet", FORGE_STD_PIN],
+                       capture_output=True, text=True, timeout=300, check=True)
+    except (subprocess.SubprocessError, OSError):
+        return lib.exists()
     return lib.exists()
 
 

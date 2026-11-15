@@ -49,6 +49,10 @@
       "repeatable": true,
       "max_extraction": 200,
       "profitable": true,
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": true,
       "notes": []
     },
     {
@@ -75,6 +79,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
         "no attacker-identifiable balance in snapshot; capital not tracked"
       ]
@@ -105,18 +113,24 @@
         }
       ],
       "attacker_initial_capital": 1010,
-      "attacker_final_capital": 1010,
-      "attacker_profit": 0,
+      "attacker_final_capital": -790,
+      "attacker_profit": -1800,
       "victim_loss": 0,
       "protocol_loss": 0,
       "per_step_profit": [
         0,
-        0
+        -1800
       ],
       "repeatable": false,
-      "max_extraction": 0,
+      "max_extraction": -1800,
       "profitable": false,
-      "notes": []
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
+      "notes": [
+        "state changed with no established value movement (state manipulation, not a demonstrated financial impact)"
+      ]
     },
     {
       "case_id": "H04-permit-replay",
@@ -144,19 +158,20 @@
         }
       ],
       "attacker_initial_capital": 0,
-      "attacker_final_capital": 101,
-      "attacker_profit": 101,
+      "attacker_final_capital": 0,
+      "attacker_profit": 0,
       "victim_loss": 0,
       "protocol_loss": 0,
-      "per_step_profit": [
-        100,
-        1
-      ],
-      "repeatable": true,
-      "max_extraction": 101,
-      "profitable": true,
+      "per_step_profit": [],
+      "repeatable": false,
+      "max_extraction": 0,
+      "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
-        "attacker gain not matched by any tracked loss (unbacked value)"
+        "no attacker-identifiable balance in snapshot; capital not tracked"
       ]
     },
     {
@@ -183,6 +198,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
         "no attacker-identifiable balance in snapshot; capital not tracked"
       ]
@@ -213,6 +232,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": true,
       "notes": []
     },
     {
@@ -241,7 +264,13 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
-      "notes": []
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
+      "notes": [
+        "state changed with no established value movement (state manipulation, not a demonstrated financial impact)"
+      ]
     },
     {
       "case_id": "H08-share-inflation",
@@ -287,6 +316,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
         "no attacker-identifiable balance in snapshot; capital not tracked"
       ]
@@ -315,6 +348,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
         "no attacker-identifiable balance in snapshot; capital not tracked"
       ]
@@ -356,6 +393,10 @@
       "repeatable": false,
       "max_extraction": -800,
       "profitable": false,
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": true,
       "notes": []
     },
     {
@@ -371,8 +412,8 @@
           "expected_effect": ""
         }
       ],
-      "attacker_initial_capital": 610,
-      "attacker_final_capital": 610,
+      "attacker_initial_capital": -590,
+      "attacker_final_capital": -590,
       "attacker_profit": 0,
       "victim_loss": 0,
       "protocol_loss": 0,
@@ -382,7 +423,13 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
-      "notes": []
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
+      "notes": [
+        "state changed with no established value movement (state manipulation, not a demonstrated financial impact)"
+      ]
     },
     {
       "case_id": "H17-arithmetic-underflow",
@@ -402,7 +449,7 @@
       ],
       "attacker_initial_capital": 100,
       "attacker_final_capital": 115792089237316195423570985008687907853269984665640564039457584007913129639886,
-      "attacker_profit": 115792089237316195423570985008687907853269984665640564039457584007913129639786,
+      "attacker_profit": 0,
       "victim_loss": 0,
       "protocol_loss": 0,
       "per_step_profit": [
@@ -410,9 +457,14 @@
       ],
       "repeatable": true,
       "max_extraction": 115792089237316195423570985008687907853269984665640564039457584007913129639786,
-      "profitable": true,
+      "profitable": false,
+      "state_changed": true,
+      "bounded_values": true,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
-        "attacker gain not matched by any tracked loss (unbacked value)"
+        "unbounded value present (overflow/wraparound); profit not counted as realized",
+        "state changed with no established value movement (state manipulation, not a demonstrated financial impact)"
       ]
     },
     {
@@ -450,6 +502,10 @@
       "repeatable": true,
       "max_extraction": 1010,
       "profitable": true,
+      "state_changed": true,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": true,
       "notes": [
         "attacker gain not matched by any tracked loss (unbacked value)"
       ]
@@ -486,6 +542,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
         "no attacker-identifiable balance in snapshot; capital not tracked"
       ]
@@ -514,6 +574,10 @@
       "repeatable": false,
       "max_extraction": 0,
       "profitable": false,
+      "state_changed": false,
+      "bounded_values": false,
+      "reverted_steps": 0,
+      "financial_impact_established": false,
       "notes": [
         "no attacker-identifiable balance in snapshot; capital not tracked"
       ]

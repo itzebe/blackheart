@@ -87,6 +87,20 @@ to another participant is labelled a transfer; only unbacked value is a solvency
 event. The module also catalogues the economic invariants
 (`ECONOMIC_INVARIANTS`) and maps each root cause to the invariants it can violate.
 
+The account is deliberately conservative, so a permission or an accounting
+artifact is never reported as spendable value:
+
+- **Profit is net capital** — owned asset fields minus obligation fields. A
+  doubled `allowance` is a permission, not a balance; a borrow that raises cash
+  and debt equally nets to zero.
+- A step that **reverts** (raises) contributes no change and is counted in
+  `reverted_steps`, never as profit.
+- A **wraparound/overflow** value (2\*\*256 arithmetic) is flagged
+  (`bounded_values`) and excluded from realized profit.
+- `state_changed` and `financial_impact_established` separate a sequence that only
+  flips a flag from one that actually moves value.
+- Victim loss counts asset decreases only (a debt drop is a benefit, not a loss).
+
 ## 5. Missed-vulnerability analysis (`discovery/missed.py`) — Capability I
 
 For every case the guided engine fails, `analyse_miss` walks the pipeline and

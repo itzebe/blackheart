@@ -124,12 +124,166 @@ def test_economic_account_tracks_attacker_profit():
     acct = economic_mod.analyse(mt, viols[0].minimal_sequence, viols[0].invariant_id, case.case_id)
     assert acct.attacker_profit > 0, "the attacker must profit from the reentrancy"
     assert acct.attacker_initial_capital > 0, "the attacker's starting capital must be tracked"
+    assert acct.financial_impact_established, "real value moved, so impact must be established"
 
 
 def test_economic_invariants_are_catalogued():
     assert "asset-conservation" in economic_mod.ECONOMIC_INVARIANTS
     assert economic_mod.invariant_for_root_cause("reentrancy")
     assert economic_mod.invariant_for_root_cause("unknown-cause") == ["asset-conservation"]
+
+
+# --------------------------------------------------------------------------- #
+# Economic accounting -- adversarial regression tests (mission 2.5, Phase 3).
+#
+# Each test pins a way the accounting could have *inflated* or *fabricated* an
+# impact. They are the guardrails the prior review found missing.
+# --------------------------------------------------------------------------- #
+
+class _DictTarget:
+    """A minimal in-memory Target whose snapshot is its state dict."""
+
+    name = "dict-target"
+
+    def __init__(self, state: dict, step_fn=None):
+        self._initial = state
+        self._step_fn = step_fn
+
+    def reset(self):
+        import copy
+        return copy.deepcopy(self._initial)
+
+    def snapshot(self, state):
+        return state
+
+    def step(self, state, op, actor, params):
+        if self._step_fn is not None:
+            self._step_fn(state, op, actor, params)
+
+
+def _step(action, actor="attacker", params=None):
+    from blackheart.models import AttackStep
+    return AttackStep(index=0, actor=actor, action=action, params=params or {})
+
+
+def test_economic_reverted_step_does_not_create_profit():
+    """A step that raises (reverts) must contribute no profit, and the analyser
+    must not crash on it."""
+    def step_fn(st, op, actor, params):
+        if op == "boom":
+            raise ValueError("reverted")
+        st["balance"][actor] += 50
+
+    t = _DictTarget({"balance": {"attacker": 100}}, step_fn)
+    acct = economic_mod.analyse(t, [_step("boom")], "x", "revert")
+    assert acct.attacker_profit == 0, "a reverted step must not create profit"
+    assert acct.reverted_steps == 1
+    assert not acct.profitable
+
+
+def test_economic_allowance_is_not_capital():
+    """A doubled *allowance* is a permission, not value: it must not be reported
+    as attacker profit."""
+    def step_fn(st, op, actor, params):
+        st["allowance"][actor] += 100
+
+    t = _DictTarget({"allowance": {"attacker": 0}, "balance": {"attacker": 0}}, step_fn)
+    acct = economic_mod.analyse(t, [_step("permit")], "double-settlement", "allow")
+    assert acct.attacker_profit == 0, "an allowance is not spendable capital"
+    assert not acct.profitable
+
+
+def test_economic_borrow_does_not_inflate_capital():
+    """Raising cash and debt equally is not profit: capital is net of obligations."""
+    def step_fn(st, op, actor, params):
+        st["balance"][actor] += 500
+        st["debt"][actor] += 500
+
+    t = _DictTarget({"balance": {"attacker": 100}, "debt": {"attacker": 0}}, step_fn)
+    acct = economic_mod.analyse(t, [_step("borrow")], "x", "borrow")
+    assert acct.attacker_profit == 0, "a borrow nets to zero; it is not profit"
+
+
+def test_economic_overflow_is_not_realized_profit():
+    """A wraparound balance (2**256 arithmetic) is an accounting artifact, not
+    spendable value; it must be flagged and excluded from realized profit."""
+    def step_fn(st, op, actor, params):
+        st["balance"][actor] = (st["balance"][actor] - 150) % (2 ** 256)
+
+    t = _DictTarget({"balance": {"attacker": 100, "victim": 100}}, step_fn)
+    acct = economic_mod.analyse(t, [_step("underflow")], "supply-consistency", "overflow")
+    assert acct.bounded_values, "the overflow must be detected"
+    assert acct.attacker_profit == 0, "an overflow is not realized profit"
+    assert not acct.profitable
+
+
+def test_economic_unrelated_fields_are_not_cross_compared():
+    """A rise in one field must never be netted against a fall in a different
+    field for the *same* asset: the attacker total is a sum of owned assets."""
+    def step_fn(st, op, actor, params):
+        st["balance"][actor] -= 10
+        st["shares"][actor] += 10
+
+    t = _DictTarget({"balance": {"attacker": 100}, "shares": {"attacker": 0}}, step_fn)
+    acct = economic_mod.analyse(t, [_step("trade")], "x", "cross")
+    # Both fields are owned assets, so a swap of 10 units of one for 10 of the
+    # other is flat: no fictitious profit from comparing across fields.
+    assert acct.attacker_profit == 0
+    assert acct.attacker_initial_capital == 100
+
+
+def test_economic_victim_loss_only_counts_asset_fields():
+    """A decrease in a victim's *debt* is a benefit, not a loss; only asset-field
+    decreases count as victim loss."""
+    def step_fn(st, op, actor, params):
+        st["balance"]["victim"] -= 30
+        st["balance"][actor] += 30
+        st["debt"]["victim"] -= 50      # victim's obligation drops -- not a loss
+
+    t = _DictTarget({"balance": {"attacker": 100, "victim": 100},
+                     "debt": {"attacker": 0, "victim": 50}}, step_fn)
+    acct = economic_mod.analyse(t, [_step("steal")], "x", "victim")
+    assert acct.victim_loss == 30, "only the asset decrease counts, not the debt drop"
+
+
+def test_economic_state_manipulation_without_value_is_distinguishable():
+    """A sequence that flips a flag with no value movement must not be reported as
+    a demonstrated financial impact."""
+    def step_fn(st, op, actor, params):
+        st["hijacked"] = True
+
+    t = _DictTarget({"balance": {"attacker": 0}, "hijacked": False}, step_fn)
+    acct = economic_mod.analyse(t, [_step("hijack")], "x", "flag")
+    assert acct.state_changed, "the flag did change"
+    assert not acct.financial_impact_established, "no value moved"
+    assert not acct.profitable
+
+
+def test_economic_missing_evidence_is_not_assumed():
+    """A target with no attacker-identifiable balance must yield an explicitly
+    untracked account, not an assumed zero- or high-impact verdict."""
+    t = _DictTarget({"balance": {"alice": 100}})
+    acct = economic_mod.analyse(t, [_step("noop", actor="alice")], "x", "noattacker")
+    assert acct.attacker_profit == 0
+    assert not acct.financial_impact_established
+    assert any("no attacker-identifiable balance" in n for n in acct.notes)
+
+
+def test_economic_double_counting_deposit_withdraw_is_flat():
+    """A deposit followed by a withdrawal that returns the same amount must not be
+    double-counted as profit."""
+    def step_fn(st, op, actor, params):
+        amt = params.get("amount", 0)
+        if op == "deposit":
+            st["balance"][actor] += amt
+        elif op == "withdraw":
+            st["balance"][actor] -= amt
+
+    t = _DictTarget({"balance": {"attacker": 100}}, step_fn)
+    seq = [_step("deposit", params={"amount": 50}), _step("withdraw", params={"amount": 50})]
+    acct = economic_mod.analyse(t, seq, "x", "dw")
+    assert acct.attacker_profit == 0, "a round-trip deposit/withdraw is flat"
+    assert acct.per_step_profit == [50, -50]
 
 
 # --------------------------------------------------------------------------- #
@@ -195,3 +349,20 @@ def test_foundry_invariant_differential():
     assert diff["vulnerable_invariant_failed_as_expected"], "the bug must break the invariant"
     assert diff["patched_invariant_held"], "the patched contract must hold the invariant"
     assert diff["differential_established"]
+
+
+def test_foundry_dependency_is_pinned():
+    """The harness's forge-std dependency must be pinned to an immutable tag, and
+    fetch.sh must agree with the module -- an unpinned fetch could silently
+    substitute a different dependency version (mission 2.5, Phase 5)."""
+    from blackheart.discovery import foundry_corpus as fc
+
+    assert fc.FORGE_STD_PIN, "a pin must be declared"
+    assert fc.FORGE_STD_PIN.startswith("v"), "the pin must be a release tag"
+    fetch_sh = (fc.HARNESS / "fetch.sh").read_text(encoding="utf-8")
+    assert fc.FORGE_STD_PIN in fetch_sh, "fetch.sh must pin the same revision"
+    assert fc.FORGE_STD_REPO in fetch_sh, "fetch.sh must use the same repository"
+    # The vendored dependency is deliberately git-ignored, so `forge install`
+    # (which would create a submodule + .gitmodules) must NOT be *invoked*.
+    code_lines = [ln for ln in fetch_sh.splitlines() if not ln.lstrip().startswith("#")]
+    assert all("forge install" not in ln for ln in code_lines)
