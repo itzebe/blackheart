@@ -36,6 +36,7 @@ from .evm import (
     Param,
     SetupCall,
     SnapshotRead,
+    TransitionSpec,
 )
 
 #: OpenZeppelin Ethernaut, fetched by ``harnesses/ethernaut-external/fetch.sh``.
@@ -191,6 +192,84 @@ def token_case(*, control: bool = False) -> EvmCase:
 
 
 # --------------------------------------------------------------------------- #
+# Case 3 -- NaughtCoin (blind): a time-lock bypassed through an inherited path
+# --------------------------------------------------------------------------- #
+
+def naughtcoin_case(*, control: bool = False) -> EvmCase:
+    """Ethernaut *NaughtCoin*: only one transfer path is time-locked.
+
+    Documented flaw (public): the level locks the *player's* tokens for ten years
+    by overriding ``transfer`` with a ``lockTokens`` modifier. The inherited
+    ERC20 ``transferFrom`` is **not** overridden, so it carries no lock. The
+    player approves a spender and the spender moves the entire locked balance out
+    with ``transferFrom`` -- an authorization check applied on one entry point but
+    not on the equivalent one.
+
+    Invariant the engine must break: the lock holds -- the player's balance may not
+    decrease before ``timeLock``. ``control=True`` deploys our patched contract
+    (``NaughtCoinFixed``) whose ``transferFrom`` is guarded by the same lock, so the
+    same sequence reverts and the invariant is preserved.
+    """
+    initial_supply = 1_000_000 * E18
+
+    def inv_lock_holds(s: dict) -> bool:
+        if s.get("player_balance") is None or s.get("initial_supply") is None:
+            return True
+        return s["player_balance"] >= s["initial_supply"]
+
+    contract_artifact = (_ctrl("NaughtCoinFixed.sol/NaughtCoinFixed.json") if control
+                         else _art("NaughtCoin.sol/NaughtCoin.json"))
+
+    return EvmCase(
+        name="ethernaut-naughtcoin" + ("-control" if control else ""),
+        suite="control" if control else "blind",
+        description="Ethernaut NaughtCoin: time-lock bypassed via inherited transferFrom",
+        root=ETHERNAUT_ROOT if not control else ETHERNAUT_CONTROL_ROOT,
+        actors={"attacker": "0"},
+        contracts=(
+            ContractSpec("coin", contract_artifact,
+                         ctor_types=("address",), ctor_args=(ATTACKER,)),
+        ),
+        setup=(),
+        ops=(
+            EvmOp("approve_spender", "attacker", "coin", "approve(address,uint256)",
+                  args=(Param("spender"), Param("amount")),
+                  param_types={"spender": "address", "amount": "uint256"},
+                  domains={"spender": (ATTACKER,), "amount": (initial_supply,)},
+                  description="player approves a spender for the locked balance"),
+            EvmOp("pull_via_transferFrom", "attacker", "coin", "transferFrom(address,address,uint256)",
+                  args=(ATTACKER, DEPLOYER, Param("amount")),
+                  param_types={"amount": "uint256"},
+                  domains={"amount": (initial_supply,)},
+                  description="spender moves the locked balance through the unlocked path"),
+        ),
+        snapshot=(
+            SnapshotRead("player_balance", "coin", "balanceOf(address)", args=(ATTACKER,)),
+            SnapshotRead("initial_supply", "coin", "INITIAL_SUPPLY()"),
+        ),
+        invariants=(
+            ("INV-LOCK", "the player's locked balance may not decrease before timeLock",
+             inv_lock_holds),
+        ),
+        sensitive=("pull_via_transferFrom",),
+        transitions=(
+            TransitionSpec(
+                name="approval-enables-delegated-transfer",
+                guard="a spender may only move the owner's balance after an approval",
+                guard_roles=("attacker",),
+                operation="approve_spender",
+                description="the player approves a spender, enabling transferFrom",
+            ),
+        ),
+        ground_truth=(
+            "Only `transfer` is time-locked; the inherited `transferFrom` is not, so "
+            "the player approves a spender and the spender drains the locked balance."
+        ),
+        reference="OpenZeppelin Ethernaut 'NaughtCoin' (ethernaut.openzeppelin.com)",
+    )
+
+
+# --------------------------------------------------------------------------- #
 # The registry for this second external target
 # --------------------------------------------------------------------------- #
 
@@ -203,3 +282,12 @@ CONTROL_CASES = {
     "ethernaut-fallout": lambda: fallout_case(control=True),
     "ethernaut-token": lambda: token_case(control=True),
 }
+
+#: Cases added after Mission 04 as *blind* targets -- the engine is told the model,
+#: the operations and the invariants, never the flaw or its location.
+BLIND_CASES = {
+    "ethernaut-naughtcoin": naughtcoin_case,
+}
+
+ALL_CASES = {**VALIDATION_CASES, **BLIND_CASES}
+ALL_CONTROL_CASES = {**CONTROL_CASES, "ethernaut-naughtcoin": lambda: naughtcoin_case(control=True)}

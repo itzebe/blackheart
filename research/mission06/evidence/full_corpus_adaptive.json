@@ -1,0 +1,163 @@
+{
+  "cases": [
+    {
+      "case_id": "H01-reentrancy-dao",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 2000,
+      "priority_divergences": 137,
+      "minimal_len": 3
+    },
+    {
+      "case_id": "H02-access-parity",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 30,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H03-oracle-spot",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 2000,
+      "priority_divergences": 428,
+      "minimal_len": 2
+    },
+    {
+      "case_id": "H04-permit-replay",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 120,
+      "priority_divergences": 0,
+      "minimal_len": 2
+    },
+    {
+      "case_id": "H05-init-reinit",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 4,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H06-rounding-up",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 1554,
+      "priority_divergences": 229,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H07-fee-base",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 340,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H08-share-inflation",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 2000,
+      "priority_divergences": 278,
+      "minimal_len": 3
+    },
+    {
+      "case_id": "H09-callback-trust",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 4,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H10-insolvent-withdraw",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 1554,
+      "priority_divergences": 229,
+      "minimal_len": 2
+    },
+    {
+      "case_id": "H16-liquidation-threshold",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 4,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H17-arithmetic-underflow",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 120,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "H18-flash-price-manip",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 340,
+      "priority_divergences": 10,
+      "minimal_len": 2
+    },
+    {
+      "case_id": "H19-stale-cache",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 340,
+      "priority_divergences": 117,
+      "minimal_len": 2
+    },
+    {
+      "case_id": "H20-idor-object",
+      "holdout": false,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 4,
+      "priority_divergences": 0,
+      "minimal_len": 1
+    },
+    {
+      "case_id": "HH1-double-refund",
+      "holdout": true,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 4,
+      "priority_divergences": 0,
+      "minimal_len": 2
+    },
+    {
+      "case_id": "HH2-stale-privilege",
+      "holdout": true,
+      "detected": true,
+      "patched_false_positive": false,
+      "sequences": 120,
+      "priority_divergences": 0,
+      "minimal_len": 3
+    }
+  ],
+  "detected": 17,
+  "total": 17,
+  "recall": 1.0,
+  "false_positives": 0,
+  "total_sequences": 10538,
+  "total_priority_divergences": 1428
+}

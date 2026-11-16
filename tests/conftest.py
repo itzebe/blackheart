@@ -95,8 +95,10 @@ def _ethernaut_artifacts_present() -> bool:
     needed = [
         ETHERNAUT_VENDOR / "out" / "Fallout.sol" / "Fallout.json",
         ETHERNAUT_VENDOR / "out" / "Token.sol" / "Token.json",
+        ETHERNAUT_VENDOR / "out" / "NaughtCoin.sol" / "NaughtCoin.json",
         ETHERNAUT_CONTROLS / "out" / "FalloutFixed.sol" / "FalloutFixed.json",
         ETHERNAUT_CONTROLS / "out" / "TokenFixed.sol" / "TokenFixed.json",
+        ETHERNAUT_CONTROLS / "out" / "NaughtCoinFixed.sol" / "NaughtCoinFixed.json",
     ]
     return all(p.exists() for p in needed)
 

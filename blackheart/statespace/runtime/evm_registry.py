@@ -55,8 +55,8 @@ TARGETS: tuple[ExternalTarget, ...] = (
         tag="",
         note="third-party, deliberately-vulnerable security-education CTF; "
              "a hit is a capability result, not a production vulnerability",
-        cases=evm_cases_ethernaut.VALIDATION_CASES,
-        controls=evm_cases_ethernaut.CONTROL_CASES,
+        cases=evm_cases_ethernaut.ALL_CASES,
+        controls=evm_cases_ethernaut.ALL_CONTROL_CASES,
     ),
 )
 

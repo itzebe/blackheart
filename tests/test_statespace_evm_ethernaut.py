@@ -23,6 +23,9 @@ import pytest
 from blackheart.statespace.runtime.evm_cases_ethernaut import (
     ETHERNAUT_COMMIT,
     ETHERNAUT_REPO,
+    ALL_CASES as ETH_ALL_CASES,
+    ALL_CONTROL_CASES as ETH_ALL_CONTROLS,
+    BLIND_CASES as ETH_BLIND_CASES,
     CONTROL_CASES as ETH_CONTROLS,
     VALIDATION_CASES as ETH_CASES,
 )
@@ -148,3 +151,62 @@ def test_ethernaut_control_does_not_violate(ethernaut_ready):
     finally:
         target.adapter.close()
     assert "INV-SUPPLY" not in bad, "the fixed contract should not violate INV-SUPPLY"
+
+
+# --------------------------------------------------------------------------- #
+# Blind case (mission 07): NaughtCoin -- a time-lock bypassed through an
+# inherited, un-overridden transfer path.
+# --------------------------------------------------------------------------- #
+
+def test_naughtcoin_is_registered_as_a_blind_case_with_a_control():
+    assert "ethernaut-naughtcoin" in ETH_BLIND_CASES
+    case = ETH_BLIND_CASES["ethernaut-naughtcoin"]()
+    assert case.suite == "blind"
+    assert case.ground_truth
+    assert case.reference.startswith("OpenZeppelin Ethernaut")
+    assert "ethernaut-naughtcoin" in ETH_ALL_CASES
+    assert "ethernaut-naughtcoin" in ETH_ALL_CONTROLS
+    assert has_control("ethernaut-naughtcoin")
+    # the declared transition names the approval that enables the delegated transfer
+    ops = [t.operation for t in case.transitions]
+    assert "approve_spender" in ops
+
+
+@pytest.mark.skipif(_no_foundry(), reason="foundry (anvil/cast) not installed")
+def test_naughtcoin_engine_discovers_and_verifies_blind(ethernaut_ready):
+    if not ethernaut_ready:
+        pytest.skip("ethernaut-external harness not built; run "
+                    "harnesses/ethernaut-external/fetch.sh")
+    report = run_evm_case("ethernaut-naughtcoin", verify=True)
+    assert report.executed, report.errors
+    assert report.detected, "engine found no violation for ethernaut-naughtcoin"
+    assert report.verdict == "INDEPENDENTLY_VERIFIED", report.verdict
+    assert report.independently_verified is True
+    assert report.control_reproduced is False, "the hit must discriminate from the control"
+    # the discovered exploit is the two-step approval-then-transferFrom sequence
+    actions = [s["action"] for s in report.minimal_sequence]
+    assert actions == ["approve_spender", "pull_via_transferFrom"], actions
+    assert report.commit == ETHERNAUT_COMMIT
+
+
+@pytest.mark.skipif(_no_foundry(), reason="foundry (anvil/cast) not installed")
+def test_naughtcoin_control_does_not_violate(ethernaut_ready):
+    """The patched control must keep the lock when the same sequence is replayed."""
+    if not ethernaut_ready:
+        pytest.skip("ethernaut-external harness not built")
+    from blackheart.models import AttackStep
+    from blackheart.statespace.explore import run_sequence
+    from blackheart.statespace.runtime.evm_run import build_evm_target
+
+    vuln = run_evm_case("ethernaut-naughtcoin", verify=False)
+    assert vuln.detected, vuln.errors
+    steps = [AttackStep(index=i, actor=s["actor"], action=s["action"],
+                        params=dict(s["params"]))
+             for i, s in enumerate(vuln.minimal_sequence)]
+
+    _, target = build_evm_target("ethernaut-naughtcoin", control=True)
+    try:
+        _, bad = run_sequence(target, steps)
+    finally:
+        target.adapter.close()
+    assert "INV-LOCK" not in bad, "the fixed contract should not violate INV-LOCK"

@@ -37,15 +37,18 @@ rounding, fee accounting, share inflation, callback trust, insolvency,
 liquidation, arithmetic, price manipulation, stale state, IDOR/object access).
 `summary()` reports the shape and the minimum-bar checks.
 
-## 2. The three-engine benchmark (`discovery/harness.py`)
+## 2. The engine benchmark (`discovery/harness.py`, `discovery/blind_benchmark.py`)
 
-Three configurations run over the same targets, so the comparison is fair:
+Configurations run over the same targets, so the comparison is fair. The corpus
+benchmark (`discovery/harness.py`) compares three engines; the blind-corpus
+benchmark (`discovery/blind_benchmark.py`) compares all four:
 
 | Engine | What it is |
 |---|---|
 | **baseline** | the existing random stateful fuzzer (`invariants.engine.StatefulFuzzer`) |
 | **guided** | the state-space explorer (PR #47), driven by a **derived** model |
 | **enhanced** | the parameter-aware search (`discovery/search.py`) |
+| **adaptive** | the feedback-driven controller (`statespace/adaptive.py`, mission 06) |
 
 `model_from_target` is **Capability B**: it reconstructs a `SystemModel` from a
 target's own `ops()`/`invariants()`/actors, with explicit provenance
@@ -54,13 +57,46 @@ from what the system *exposes*, not a hand-written answer key.
 
 Measured on the corpus (deterministic, seed 0):
 
-| Metric | baseline | guided | enhanced |
-|---|---|---|---|
-| recall (17 modelled cases) | 0.94 | 0.88 | **1.00** |
-| false positives (patched controls) | 0 | 0 | **0** |
-| sequences tried | 5100 | 567 | 479 |
+| Metric | baseline | guided | enhanced | adaptive |
+|---|---|---|---|---|
+| recall (17 modelled cases) | 0.94 | 0.88 | **1.00** | **1.00** |
+| false positives (patched controls) | 0 | 0 | **0** | **0** |
+| sequences tried | 5100 | 567 | 479 | 10538 |
 
 The guided engine's misses are exactly the parameter-boundary cases (§3).
+
+### The adaptive engine (mission 06)
+
+The guided engine's parameter blind spot is not the only gap: its frontier is
+ordered **once** by a static rank and never revised, so what it learns from an
+execution cannot change what it tries next. The adaptive controller
+(`statespace/adaptive.py`) closes both gaps:
+
+- **Iterative deepening, complete per depth** — every candidate sequence of
+  length 1, then 2, ... over the target's operations × actors × boundary
+  parameters, so a shallow exploit is never starved by a longer, higher-ranked one.
+- **Execution feedback re-ranks the pending work** — after every execution the
+  controller folds the observed coverage (operation/parameter pairs and
+  adjacencies) into its priority and re-sorts, so a productive region is mined
+  next. `priority_divergences` counts the times this changed the pick away from
+  the static order — a non-zero count is evidence the feedback is real, not a
+  static ordering wearing an "adaptive" label.
+
+### The blind hold-out corpus (`discovery/blind.py`)
+
+The development corpus and the original hold-out set were both used while the
+engine was built, so neither can measure novelty. `discovery/blind.py` is a
+**third**, independent corpus authored after the engine and its parameters were
+frozen, with **new** root causes (approval double-spend, fee-on-transfer
+accounting, unenforced expiry, liquidation boundary) plus two **clean negative
+controls** whose invariant genuinely holds. The engines never import this module;
+they see only a target's surface. `discovery/blind_benchmark.py` runs all four
+engines over it and independently verifies every adaptive candidate (fresh
+re-run + attacker reachability + patched-control differential). On the blind
+corpus the guided engine recalls 0.75 while the adaptive engine recalls 1.00 and
+every candidate is independently verified with no false positive on the clean
+controls.
+
 
 ## 3. Parameter-aware search (`discovery/search.py`) — Capability D
 
@@ -126,8 +162,10 @@ the PoCs ran.
 
 ```bash
 python3 -m blackheart discovery corpus              # corpus shape
-python3 -m blackheart discovery benchmark           # three-engine comparison
+python3 -m blackheart discovery benchmark           # four-engine comparison
+python3 -m blackheart discovery blind-benchmark     # four engines over the blind corpus
 python3 -m blackheart discovery misses              # classify guided misses
+python3 -m blackheart discovery campaign --fixture BL03-expiry-not-enforced  # adaptive campaign
 python3 -m blackheart discovery economic            # attacker P&L per case
 python3 -m blackheart discovery foundry             # real Foundry PoC suite
 python3 -m blackheart discovery foundry-invariant   # invariant differential

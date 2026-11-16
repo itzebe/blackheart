@@ -239,14 +239,14 @@ def _verify_like_guided(case_name: str, seq: list, max_operations: int) -> tuple
 
 def _as_violation(case_name: str, seq: list):
     """Wrap a raw sequence as a Violation so the shared verifier can consume it."""
-    from ..explore import Violation
+    from ..explore import Violation, _reachable_by_attacker
 
     case = get_case(case_name)
     inv = case.invariants[0][0] if case.invariants else ""
     steps = list(seq)
     return Violation(invariant_id=inv, sequence=steps, minimal_sequence=steps,
                      seed=0, actor_roles=[s.actor for s in steps],
-                     observed={}, reachable_by_attacker=True)
+                     observed={}, reachable_by_attacker=_reachable_by_attacker(steps))
 
 
 def run_guided(case_name: str, *, cfg: Optional[ExploreConfig] = None,
