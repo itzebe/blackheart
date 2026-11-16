@@ -74,6 +74,21 @@ class Target(Protocol):
     def snapshot(self, state: Any) -> dict[str, Any]: ...
 
 
+class PureState:
+    """Mixin for targets whose ``step`` mutates only the passed-in state object.
+
+    A pure-state target reads and writes only its state argument (plus immutable
+    class constants), never a shared global or an external system. That lets the
+    adaptive engine reuse a prefix's final state instead of replaying the prefix,
+    which is an *exact* transformation -- a differential test asserts the reused
+    and replayed states are identical. A target that does not opt in (any
+    real-runtime adapter, which has external effects) keeps full replay.
+    """
+
+    def state_is_isolated(self) -> bool:
+        return True
+
+
 # --------------------------------------------------------------------------- #
 # Runner: execute an explicit sequence deterministically
 # --------------------------------------------------------------------------- #

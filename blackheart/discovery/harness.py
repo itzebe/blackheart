@@ -123,6 +123,16 @@ class ModelTarget:
     def snapshot(self, state: Any) -> dict:
         return self._t.snapshot(state)
 
+    def state_is_isolated(self) -> bool:
+        """Delegate the isolation declaration to the wrapped target.
+
+        Defaults to ``False`` (reuse disabled) unless the target explicitly
+        declares its state self-contained, so a real-runtime target -- where a
+        prefix's state may depend on external effects -- is never reused.
+        """
+        fn = getattr(self._t, "state_is_isolated", None)
+        return bool(fn()) if callable(fn) else False
+
 
 # --------------------------------------------------------------------------- #
 # Per-case result

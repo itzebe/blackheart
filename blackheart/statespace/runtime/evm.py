@@ -340,6 +340,23 @@ class SnapshotRead:
 
 
 @dataclass
+class TransitionSpec:
+    """A declared precondition transition the model should reason about.
+
+    A security-relevant step that *enables* another operation (e.g. an approval
+    that must precede a delegated transfer). Declaring it puts the operation into
+    the explorer's relevant-operation set, so the enumeration considers sequences
+    that reach the guarded operation *through* this transition.
+    """
+
+    name: str
+    guard: str
+    guard_roles: tuple[str, ...] = ()
+    operation: str = ""
+    description: str = ""
+
+
+@dataclass
 class EvmCase:
     """A complete, self-contained EVM evaluation case (data, not code)."""
 
@@ -354,6 +371,8 @@ class EvmCase:
     ops: tuple[EvmOp, ...] = ()
     snapshot: tuple[SnapshotRead, ...] = ()
     invariants: tuple[tuple[str, str, Callable[[dict], bool]], ...] = ()
+    #: declared precondition transitions (put their operation into the relevant set)
+    transitions: tuple[TransitionSpec, ...] = ()
     #: operations the model should treat as *sensitive* (mutating a protected
     #: asset), so the explorer's model-guided enumeration includes them
     sensitive: tuple[str, ...] = ()
@@ -595,6 +614,9 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
             )
             for inv_id, statement, _pred in self.case.invariants:
                 model.add_invariant(inv_id, statement)
+            for tr in self.case.transitions:
+                model.add_transition(tr.name, tr.guard, tr.guard_roles,
+                                     operation=tr.operation, description=tr.description)
             self._model = model
         return self._model
 

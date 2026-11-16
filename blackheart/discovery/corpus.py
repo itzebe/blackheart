@@ -127,6 +127,13 @@ class _Snap:
     def snapshot(self, state: Any) -> dict[str, Any]:
         return dict(vars(state))
 
+    def state_is_isolated(self) -> bool:
+        """The state is a self-contained dataclass: a step reads and writes only
+        that object (plus immutable class constants), never a shared global. This
+        lets the adaptive engine reuse a prefix's final state instead of replaying
+        it -- an exact optimisation, verified by a differential test."""
+        return True
+
 
 # --------------------------------------------------------------------------- #
 # Faithful models -- vulnerable vs patched. Each pair differs by exactly the

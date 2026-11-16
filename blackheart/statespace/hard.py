@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .model import SystemModel
-from ..invariants.engine import InvariantSpec, OpSpec, Target
+from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 
 # The decoy operations: each looks like a normal workflow action and is harmless.
 _DECOYS: list[tuple[str, dict[str, list[Any]]]] = [
@@ -52,7 +52,7 @@ class HardStaleState:
     revoked_withdrawals: int = 0
 
 
-class HardStaleAuth(Target):
+class HardStaleAuth(PureState, Target):
     """Stale-authorization bug with eight decoy operations around it."""
 
     name = "hard-stale-authorization"
@@ -154,7 +154,7 @@ class HardTwoPhaseState:
     initial: int = 0
 
 
-class HardTwoPhase(Target):
+class HardTwoPhase(PureState, Target):
     """Partial-failure duplication with eight decoy operations around it."""
 
     name = "hard-partial-failure"
