@@ -1,0 +1,347 @@
+{
+  "elapsed_seconds": 1.7,
+  "config": {
+    "fuzz": {
+      "runs": 300,
+      "steps_per_run": 10,
+      "seed": 0,
+      "shrink_values": true,
+      "max_failures_per_invariant": 3,
+      "minimize_budget": 300
+    },
+    "explore": {
+      "seed": 0,
+      "max_steps": 4,
+      "variants_per_hypothesis": 24,
+      "minimize_budget": 400,
+      "max_failures_per_invariant": 3,
+      "expand": true
+    },
+    "adaptive": {
+      "seed": 0,
+      "max_steps": 4,
+      "max_sequences": 2000,
+      "minimize_budget": 400,
+      "max_failures_per_invariant": 3
+    }
+  },
+  "vulnerable_cases": {
+    "cases": 4,
+    "baseline_detected": 4,
+    "baseline_recall": 1.0,
+    "baseline_false_positives": 0,
+    "guided_detected": 3,
+    "guided_recall": 0.75,
+    "guided_false_positives": 0,
+    "enhanced_detected": 4,
+    "enhanced_recall": 1.0,
+    "enhanced_false_positives": 0,
+    "adaptive_detected": 4,
+    "adaptive_recall": 1.0,
+    "adaptive_false_positives": 0
+  },
+  "clean_negative_controls": {
+    "cases": 2,
+    "baseline_detected": 0,
+    "baseline_recall": 0.0,
+    "baseline_false_positives": 0,
+    "guided_detected": 0,
+    "guided_recall": 0.0,
+    "guided_false_positives": 0,
+    "enhanced_detected": 0,
+    "enhanced_recall": 0.0,
+    "enhanced_false_positives": 0,
+    "adaptive_detected": 0,
+    "adaptive_recall": 0.0,
+    "adaptive_false_positives": 0
+  },
+  "adaptive_independently_verified": 4,
+  "adaptive_verified_recall": 1.0,
+  "adaptive_control_rejections": 4,
+  "adaptive_clean_negative_false_positives": 0,
+  "clean_negative_controls_total": 2,
+  "cases": [
+    {
+      "case_id": "BL01-approval-double-spend",
+      "root_cause": "approval-double-spend",
+      "vulnerable_case": true,
+      "engines": {
+        "baseline": {
+          "detected": true,
+          "sequences": 300,
+          "steps": 3000,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "guided": {
+          "detected": true,
+          "sequences": 59,
+          "steps": 161,
+          "minimal_len": 3,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "enhanced": {
+          "detected": true,
+          "sequences": 118,
+          "steps": 0,
+          "minimal_len": 3,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "adaptive": {
+          "detected": true,
+          "sequences": 2000,
+          "steps": 7538,
+          "minimal_len": 3,
+          "priority_divergences": 104,
+          "verified": true,
+          "verified_rejected_by_control": true,
+          "disposition": "INDEPENDENTLY_VERIFIED"
+        }
+      }
+    },
+    {
+      "case_id": "BL02-fee-on-transfer",
+      "root_cause": "fee-on-transfer",
+      "vulnerable_case": true,
+      "engines": {
+        "baseline": {
+          "detected": true,
+          "sequences": 300,
+          "steps": 3000,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "guided": {
+          "detected": true,
+          "sequences": 9,
+          "steps": 21,
+          "minimal_len": 1,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "enhanced": {
+          "detected": true,
+          "sequences": 3,
+          "steps": 0,
+          "minimal_len": 1,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "adaptive": {
+          "detected": true,
+          "sequences": 340,
+          "steps": 1252,
+          "minimal_len": 1,
+          "priority_divergences": 2,
+          "verified": true,
+          "verified_rejected_by_control": true,
+          "disposition": "INDEPENDENTLY_VERIFIED"
+        }
+      }
+    },
+    {
+      "case_id": "BL03-expiry-not-enforced",
+      "root_cause": "expiry-not-enforced",
+      "vulnerable_case": true,
+      "engines": {
+        "baseline": {
+          "detected": true,
+          "sequences": 300,
+          "steps": 3000,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "guided": {
+          "detected": false,
+          "sequences": 9,
+          "steps": 21,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "enhanced": {
+          "detected": true,
+          "sequences": 1,
+          "steps": 0,
+          "minimal_len": 1,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "adaptive": {
+          "detected": true,
+          "sequences": 340,
+          "steps": 1252,
+          "minimal_len": 1,
+          "priority_divergences": 0,
+          "verified": true,
+          "verified_rejected_by_control": true,
+          "disposition": "INDEPENDENTLY_VERIFIED"
+        }
+      }
+    },
+    {
+      "case_id": "BL04-liquidation-boundary",
+      "root_cause": "liquidation-boundary",
+      "vulnerable_case": true,
+      "engines": {
+        "baseline": {
+          "detected": true,
+          "sequences": 300,
+          "steps": 3000,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "guided": {
+          "detected": true,
+          "sequences": 53,
+          "steps": 145,
+          "minimal_len": 1,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "enhanced": {
+          "detected": true,
+          "sequences": 1,
+          "steps": 0,
+          "minimal_len": 1,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "adaptive": {
+          "detected": true,
+          "sequences": 780,
+          "steps": 2930,
+          "minimal_len": 1,
+          "priority_divergences": 311,
+          "verified": true,
+          "verified_rejected_by_control": true,
+          "disposition": "INDEPENDENTLY_VERIFIED"
+        }
+      }
+    },
+    {
+      "case_id": "blind-clean-vault",
+      "root_cause": "clean-control",
+      "vulnerable_case": false,
+      "engines": {
+        "baseline": {
+          "detected": false,
+          "sequences": 300,
+          "steps": 3000,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "guided": {
+          "detected": false,
+          "sequences": 132,
+          "steps": 367,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "enhanced": {
+          "detected": false,
+          "sequences": 0,
+          "steps": 0,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "adaptive": {
+          "detected": false,
+          "sequences": 2000,
+          "steps": 5948,
+          "minimal_len": 0,
+          "priority_divergences": 486,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        }
+      }
+    },
+    {
+      "case_id": "blind-clean-approval",
+      "root_cause": "clean-control",
+      "vulnerable_case": false,
+      "engines": {
+        "baseline": {
+          "detected": false,
+          "sequences": 300,
+          "steps": 3000,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "guided": {
+          "detected": false,
+          "sequences": 59,
+          "steps": 161,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "enhanced": {
+          "detected": false,
+          "sequences": 0,
+          "steps": 0,
+          "minimal_len": 0,
+          "priority_divergences": 0,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        },
+        "adaptive": {
+          "detected": false,
+          "sequences": 2000,
+          "steps": 7538,
+          "minimal_len": 0,
+          "priority_divergences": 104,
+          "verified": false,
+          "verified_rejected_by_control": false,
+          "disposition": ""
+        }
+      }
+    }
+  ]
+}

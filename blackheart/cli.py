@@ -1709,8 +1709,140 @@ def cmd_discovery(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
+    if sub == "blind-benchmark":
+        from .discovery.blind_benchmark import run_blind_benchmark
+        payload = run_blind_benchmark().to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
+        return 0
+
+    if sub == "campaign":
+        return _cmd_discovery_campaign(args)
+
     print(json.dumps({"error": f"unknown discovery subcommand: {sub}"}, indent=2))
     return 2
+
+
+def _fixture_by_name(name: str):
+    """Resolve a fixture name to a Target factory (development/holdout/hard/blind)."""
+    from .statespace import fixtures as fixtures_mod
+    from .statespace import hard as hard_mod
+    from .statespace import heldout as heldout_mod
+    from .discovery import blind as blind_mod
+
+    for pair in fixtures_mod.FIXTURE_PAIRS:
+        if pair[0] == name or pair[1] == name:
+            return fixtures_mod.make_fixture(name), pair[0], pair[1]
+    for pair in heldout_mod.HELDOUT_PAIRS:
+        if pair[0] == name or pair[1] == name:
+            return heldout_mod.make_heldout(name), pair[0], pair[1]
+    for pair in hard_mod.HARD_PAIRS:
+        if pair[0] == name or pair[1] == name:
+            return hard_mod.make_hard(name), pair[0], pair[1]
+    for bp in blind_mod.blind_pairs():
+        if bp.case_id == name or bp.vulnerable.name == name or bp.patched.name == name:
+            return None, bp.vulnerable, bp.patched
+    for cls in blind_mod.NEGATIVE_CONTROLS:
+        if cls.name == name:
+            return cls(), name, name
+    return None, None, None
+
+
+def _cmd_discovery_campaign(args: argparse.Namespace) -> int:
+    """Run an adaptive discovery campaign against one local fixture.
+
+    Reports the campaign status per candidate with the mission's exact
+    vocabulary: hypothesis generated / candidate detected / exploit reproduced /
+    independently verified / rejected / inconclusive. An unverified candidate is
+    never labelled a confirmed vulnerability.
+    """
+    from .statespace.adaptive import AdaptiveConfig, AdaptiveExplorer
+    from .statespace.hypotheses import HypothesisGenerator
+    from .statespace.verify import IndependentSequenceVerifier, VerifyConfig
+    from .discovery import blind as blind_mod
+    from .discovery.harness import ModelTarget
+
+    target, vuln_name, ctrl_name = _fixture_by_name(args.fixture)
+    blind_pair = None
+    if target is None and ctrl_name is not None:
+        # A blind case: build the vulnerable instance, remember the control class.
+        blind_pair = next(bp for bp in blind_mod.blind_pairs()
+                          if bp.vulnerable.name == vuln_name or bp.patched.name == ctrl_name
+                          or bp.case_id == args.fixture)
+        target = blind_pair.vulnerable()
+    if target is None:
+        print(json.dumps({"error": f"unknown fixture: {args.fixture}"}, indent=2))
+        return 2
+
+    mt = ModelTarget(target)
+    model = mt.model()
+    hyps = HypothesisGenerator(model).generate()
+
+    cfg = AdaptiveConfig(seed=args.seed, max_steps=args.steps, max_sequences=args.budget)
+    report = AdaptiveExplorer(mt, cfg).explore()
+
+    # Control factory for the differential check.
+    control_factory = None
+    if blind_pair is not None:
+        control_factory = lambda: ModelTarget(blind_pair.patched())  # noqa: E731
+    elif args.control:
+        ctrl, _, _ = _fixture_by_name(args.control)
+        if ctrl is not None:
+            control_factory = lambda: ModelTarget(ctrl)  # noqa: E731
+    elif ctrl_name:
+        ctrl, _, _ = _fixture_by_name(ctrl_name)
+        if ctrl is not None:
+            control_factory = lambda: ModelTarget(ctrl)  # noqa: E731
+
+    verifier = IndependentSequenceVerifier(
+        lambda: ModelTarget(target),
+        VerifyConfig(control_factory=control_factory, in_scope=True,
+                     scope_reference=target.name, authorization_gate_passed=True))
+
+    candidates = []
+    for v in report.violations:
+        res = verifier.verify(v, model=model, preconditions_satisfiable=True)
+        if res.disposition == "INDEPENDENTLY_VERIFIED":
+            status = "independently-verified"
+        elif res.disposition in ("REPRODUCED", "INSUFFICIENT_EVIDENCE"):
+            status = "exploit-reproduced"
+        elif res.disposition == "REJECTED":
+            status = "rejected"
+        else:
+            status = "inconclusive"
+        candidates.append({
+            "invariant": v.invariant_id,
+            "status": status,
+            "disposition": res.disposition,
+            "minimal_sequence": [s.to_dict() for s in v.minimal_sequence],
+            "reachable_by_attacker": v.reachable_by_attacker,
+            "reasons": res.reasons,
+        })
+
+    payload = {
+        "fixture": target.name,
+        "campaign": {
+            "hypotheses_generated": len(hyps.hypotheses),
+            "sequences_executed": report.sequences_tried,
+            "steps_evaluated": report.steps_evaluated,
+            "priority_divergences": report.priority_divergences,
+            "coverage_pairs": report.coverage_pairs,
+            "coverage_adjacencies": report.coverage_adjacencies,
+            "candidates_detected": len(report.violations),
+            "budget": args.budget,
+            "budget_exhausted": report.sequences_tried >= args.budget,
+        },
+        "candidates": candidates,
+        "note": ("A candidate is a sequence that broke a stated invariant on a local "
+                 "model; only 'independently-verified' means the independent verifier "
+                 "(fresh re-run + attacker reachability + control differential) confirmed "
+                 "it. This is a rediscovery on a model, never a production vulnerability."),
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return 0
 
 
 def _cmd_statespace_runtime(args: argparse.Namespace) -> int:
@@ -2999,6 +3131,22 @@ def build_parser() -> argparse.ArgumentParser:
     dfi = dsub.add_parser("foundry-invariant", help="run the Foundry invariant differential")
     dfi.add_argument("--out")
     dfi.set_defaults(func=cmd_discovery)
+
+    dbb = dsub.add_parser("blind-benchmark",
+                          help="four-engine comparison over the blind hold-out corpus")
+    dbb.add_argument("--out")
+    dbb.set_defaults(func=cmd_discovery)
+
+    dcp = dsub.add_parser("campaign",
+                          help="adaptive discovery campaign against a local fixture (mission 06)")
+    dcp.add_argument("--fixture", required=True,
+                     help="fixture name (a development/holdout/hard pair) or a blind case id")
+    dcp.add_argument("--steps", type=int, default=4, help="max sequence length")
+    dcp.add_argument("--budget", type=int, default=2000, help="max sequences to execute")
+    dcp.add_argument("--seed", type=int, default=0)
+    dcp.add_argument("--control", help="control fixture name for the differential check")
+    dcp.add_argument("--out")
+    dcp.set_defaults(func=cmd_discovery)
 
     fnd = sub.add_parser("findings", help="persistent findings repository (document, search, verify, export)")
     fnd.add_argument("--dir", default="research/private/findings", help="repository directory")

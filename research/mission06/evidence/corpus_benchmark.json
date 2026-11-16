@@ -1,0 +1,1122 @@
+{
+  "elapsed_seconds": 1.79,
+  "corpus_summary": {
+    "total_cases": 20,
+    "modelled_cases": 15,
+    "distinct_root_causes": 15,
+    "root_causes": [
+      "access-control",
+      "accounting-rounding",
+      "arithmetic",
+      "cross-contract-trust",
+      "donation-attack",
+      "fee-accounting",
+      "initialization",
+      "insolvency",
+      "liquidation",
+      "oracle-manipulation",
+      "price-manipulation",
+      "reentrancy",
+      "share-inflation",
+      "signature-replay",
+      "state-staleness"
+    ],
+    "distinct_repositories": 9,
+    "repositories": [
+      "CreamFi/cream-protocol",
+      "OpenZeppelin/openzeppelin-contracts",
+      "Uniswap/v2-core",
+      "aave/aave-v3-core",
+      "bZx",
+      "compound-finance/compound-protocol",
+      "ethereum/EIPs",
+      "ethereum/dao-hard-fork",
+      "paritytech/parity-signer"
+    ],
+    "holdout_cases": 0,
+    "pinned_cases": 0,
+    "meets_min_cases": true,
+    "meets_min_root_causes": true,
+    "meets_min_repos": true
+  },
+  "development": {
+    "cases": 15,
+    "baseline_detected": 14,
+    "guided_detected": 13,
+    "enhanced_detected": 15,
+    "baseline_recall": 0.9333,
+    "guided_recall": 0.8667,
+    "enhanced_recall": 1.0,
+    "baseline_false_positives": 0,
+    "guided_false_positives": 0,
+    "enhanced_false_positives": 0,
+    "baseline_fp_rate": 0.0,
+    "guided_fp_rate": 0.0,
+    "enhanced_fp_rate": 0.0,
+    "baseline_total_sequences": 4500,
+    "guided_total_sequences": 481,
+    "enhanced_total_sequences": 469,
+    "baseline_total_steps": 45000,
+    "guided_total_steps": 1269
+  },
+  "holdout": {
+    "cases": 2,
+    "baseline_detected": 2,
+    "guided_detected": 2,
+    "enhanced_detected": 2,
+    "baseline_recall": 1.0,
+    "guided_recall": 1.0,
+    "enhanced_recall": 1.0,
+    "baseline_false_positives": 0,
+    "guided_false_positives": 0,
+    "enhanced_false_positives": 0,
+    "baseline_fp_rate": 0.0,
+    "guided_fp_rate": 0.0,
+    "enhanced_fp_rate": 0.0,
+    "baseline_total_sequences": 600,
+    "guided_total_sequences": 86,
+    "enhanced_total_sequences": 10,
+    "baseline_total_steps": 6000,
+    "guided_total_steps": 233
+  },
+  "all_modelled": {
+    "cases": 17,
+    "baseline_detected": 16,
+    "guided_detected": 15,
+    "enhanced_detected": 17,
+    "baseline_recall": 0.9412,
+    "guided_recall": 0.8824,
+    "enhanced_recall": 1.0,
+    "baseline_false_positives": 0,
+    "guided_false_positives": 0,
+    "enhanced_false_positives": 0,
+    "baseline_fp_rate": 0.0,
+    "guided_fp_rate": 0.0,
+    "enhanced_fp_rate": 0.0,
+    "baseline_total_sequences": 5100,
+    "guided_total_sequences": 567,
+    "enhanced_total_sequences": 479,
+    "baseline_total_steps": 51000,
+    "guided_total_steps": 1502
+  },
+  "root_causes_modelled": [
+    "access-control",
+    "accounting-rounding",
+    "arithmetic",
+    "cross-contract-trust",
+    "fee-accounting",
+    "initialization",
+    "insolvency",
+    "liquidation",
+    "logic-error",
+    "oracle-manipulation",
+    "price-manipulation",
+    "reentrancy",
+    "share-inflation",
+    "signature-replay",
+    "state-staleness"
+  ],
+  "root_causes_solved_baseline": [
+    "access-control",
+    "accounting-rounding",
+    "arithmetic",
+    "cross-contract-trust",
+    "initialization",
+    "insolvency",
+    "liquidation",
+    "logic-error",
+    "oracle-manipulation",
+    "price-manipulation",
+    "reentrancy",
+    "share-inflation",
+    "signature-replay",
+    "state-staleness"
+  ],
+  "root_causes_solved_guided": [
+    "access-control",
+    "accounting-rounding",
+    "arithmetic",
+    "cross-contract-trust",
+    "initialization",
+    "insolvency",
+    "liquidation",
+    "logic-error",
+    "oracle-manipulation",
+    "price-manipulation",
+    "reentrancy",
+    "signature-replay",
+    "state-staleness"
+  ],
+  "root_causes_solved_enhanced": [
+    "access-control",
+    "accounting-rounding",
+    "arithmetic",
+    "cross-contract-trust",
+    "fee-accounting",
+    "initialization",
+    "insolvency",
+    "liquidation",
+    "logic-error",
+    "oracle-manipulation",
+    "price-manipulation",
+    "reentrancy",
+    "share-inflation",
+    "signature-replay",
+    "state-staleness"
+  ],
+  "root_cause_recall_baseline": 0.9333,
+  "root_cause_recall_guided": 0.8667,
+  "root_cause_recall_enhanced": 1.0,
+  "cases": [
+    {
+      "case_id": "H01-reentrancy-dao",
+      "root_cause": "reentrancy",
+      "protocol": "The DAO",
+      "holdout": false,
+      "invariant": "the vault never pays out more than it holds",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 42,
+      "enhanced_sequences": 39,
+      "baseline_steps": 3000,
+      "guided_steps": 109,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 3,
+      "enhanced_minimal_len": 3,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "reentrancy-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "reentrancy-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "victim",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "reentrancy-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "victim",
+          "action": "withdraw",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H02-access-parity",
+      "root_cause": "access-control",
+      "protocol": "Parity Multisig",
+      "holdout": false,
+      "invariant": "only the owner may change ownership",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 42,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 109,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "set_owner",
+          "params": {
+            "new": "attacker"
+          },
+          "target_contract": "access-control-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "set_owner",
+          "params": {
+            "new": "attacker"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H03-oracle-spot",
+      "root_cause": "oracle-manipulation",
+      "protocol": "Cream Finance class",
+      "holdout": false,
+      "invariant": "debt never exceeds the collateral's true value",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 77,
+      "enhanced_sequences": 115,
+      "baseline_steps": 3000,
+      "guided_steps": 212,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 2,
+      "enhanced_minimal_len": 2,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "manipulate_price",
+          "params": {
+            "to": 1000
+          },
+          "target_contract": "oracle-manipulation-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "borrow",
+          "params": {
+            "amount": 900
+          },
+          "target_contract": "oracle-manipulation-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "manipulate_price",
+          "params": {
+            "to": 1000
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "borrow",
+          "params": {
+            "amount": 900
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H04-permit-replay",
+      "root_cause": "signature-replay",
+      "protocol": "ERC-2612 class",
+      "holdout": false,
+      "invariant": "a signed authorization is honoured once",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 3,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 2,
+      "enhanced_minimal_len": 2,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "use_permit",
+          "params": {
+            "amount": 10
+          },
+          "target_contract": "signature-replay-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "use_permit",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "signature-replay-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "use_permit",
+          "params": {
+            "amount": 100
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "use_permit",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H05-init-reinit",
+      "root_cause": "initialization",
+      "protocol": "Proxy pattern class",
+      "holdout": false,
+      "invariant": "an initializer runs at most once",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "initialize",
+          "params": {
+            "new_owner": "attacker"
+          },
+          "target_contract": "initialization-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "initialize",
+          "params": {
+            "new_owner": "attacker"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H06-rounding-up",
+      "root_cause": "accounting-rounding",
+      "protocol": "Vault accounting class",
+      "holdout": false,
+      "invariant": "redeemed assets never exceed the vault's assets",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 42,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 109,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "victim",
+          "action": "redeem",
+          "params": {
+            "shares": 100
+          },
+          "target_contract": "accounting-rounding-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "victim",
+          "action": "redeem",
+          "params": {
+            "shares": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H07-fee-base",
+      "root_cause": "fee-accounting",
+      "protocol": "DEX fee class",
+      "holdout": false,
+      "invariant": "the fee is never larger than the transfer",
+      "baseline_detected": false,
+      "guided_detected": false,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 0,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H08-share-inflation",
+      "root_cause": "share-inflation",
+      "protocol": "ERC4626 class",
+      "holdout": false,
+      "invariant": "a depositor always receives a non-zero share for a non-zero deposit",
+      "baseline_detected": true,
+      "guided_detected": false,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 85,
+      "enhanced_sequences": 267,
+      "baseline_steps": 3000,
+      "guided_steps": 233,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 0,
+      "enhanced_minimal_len": 3,
+      "guided_violation_sequence": [],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "deposit",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "donate",
+          "params": {
+            "amount": 1000
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "victim",
+          "action": "deposit",
+          "params": {
+            "amount": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H09-callback-trust",
+      "root_cause": "cross-contract-trust",
+      "protocol": "Cross-contract class",
+      "holdout": false,
+      "invariant": "a party cannot claim another party's credit",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "claim",
+          "params": {
+            "as": "victim"
+          },
+          "target_contract": "cross-contract-trust-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "claim",
+          "params": {
+            "as": "victim"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H10-insolvent-withdraw",
+      "root_cause": "insolvency",
+      "protocol": "Lending pool class",
+      "holdout": false,
+      "invariant": "the reserve never goes negative",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 42,
+      "enhanced_sequences": 19,
+      "baseline_steps": 3000,
+      "guided_steps": 109,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 2,
+      "enhanced_minimal_len": 2,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 800
+          },
+          "target_contract": "insolvency-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "victim",
+          "action": "withdraw",
+          "params": {
+            "amount": 800
+          },
+          "target_contract": "insolvency-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "withdraw",
+          "params": {
+            "amount": 800
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "victim",
+          "action": "withdraw",
+          "params": {
+            "amount": 800
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H16-liquidation-threshold",
+      "root_cause": "liquidation",
+      "protocol": "Perp/leveraged lending class",
+      "holdout": false,
+      "invariant": "a position above the health threshold is never liquidated",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "liquidator",
+          "action": "liquidate",
+          "params": {},
+          "target_contract": "liquidation-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "liquidator",
+          "action": "liquidate",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H17-arithmetic-underflow",
+      "root_cause": "arithmetic",
+      "protocol": "BEC token class",
+      "holdout": false,
+      "invariant": "total supply never increases through a transfer",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 3,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer",
+          "params": {
+            "to": "victim",
+            "amount": 150
+          },
+          "target_contract": "arithmetic-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "transfer",
+          "params": {
+            "to": "victim",
+            "amount": 150
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H18-flash-price-manip",
+      "root_cause": "price-manipulation",
+      "protocol": "bZx class",
+      "holdout": false,
+      "invariant": "settlement never pays more than the true price implies",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 35,
+      "enhanced_sequences": 11,
+      "baseline_steps": 3000,
+      "guided_steps": 96,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 2,
+      "enhanced_minimal_len": 2,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "swap",
+          "params": {
+            "delta": 100
+          },
+          "target_contract": "price-manipulation-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "settle",
+          "params": {},
+          "target_contract": "price-manipulation-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "swap",
+          "params": {
+            "delta": 1
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "settle",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H19-stale-cache",
+      "root_cause": "state-staleness",
+      "protocol": "Governance/vault class",
+      "holdout": false,
+      "invariant": "a withdrawal never exceeds the real assets",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 53,
+      "enhanced_sequences": 5,
+      "baseline_steps": 3000,
+      "guided_steps": 145,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 2,
+      "enhanced_minimal_len": 2,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "slash",
+          "params": {
+            "amount": 500
+          },
+          "target_contract": "state-staleness-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "user",
+          "action": "withdraw",
+          "params": {},
+          "target_contract": "state-staleness-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "slash",
+          "params": {
+            "amount": 500
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "user",
+          "action": "withdraw",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "H20-idor-object",
+      "root_cause": "access-control",
+      "protocol": "Registry/API class",
+      "holdout": false,
+      "invariant": "only the object's owner may mutate it",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 1,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 1,
+      "enhanced_minimal_len": 1,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "update_object",
+          "params": {
+            "owner": "attacker"
+          },
+          "target_contract": "idor-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "update_object",
+          "params": {
+            "owner": "attacker"
+          },
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "HH1-double-refund",
+      "root_cause": "logic-error",
+      "protocol": "Order-book refund class",
+      "holdout": true,
+      "invariant": "an order is refunded at most once",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 9,
+      "enhanced_sequences": 2,
+      "baseline_steps": 3000,
+      "guided_steps": 21,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 2,
+      "enhanced_minimal_len": 2,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "cancel",
+          "params": {},
+          "target_contract": "heldout-double-refund-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "cancel",
+          "params": {},
+          "target_contract": "heldout-double-refund-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "cancel",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "attacker",
+          "action": "cancel",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    },
+    {
+      "case_id": "HH2-stale-privilege",
+      "root_cause": "state-staleness",
+      "protocol": "Session/authorization class",
+      "holdout": true,
+      "invariant": "a demoted user cannot perform a privileged action",
+      "baseline_detected": true,
+      "guided_detected": true,
+      "enhanced_detected": true,
+      "baseline_false_positive": false,
+      "guided_false_positive": false,
+      "enhanced_false_positive": false,
+      "baseline_sequences": 300,
+      "guided_sequences": 77,
+      "enhanced_sequences": 8,
+      "baseline_steps": 3000,
+      "guided_steps": 212,
+      "enhanced_steps": 0,
+      "guided_minimal_len": 3,
+      "enhanced_minimal_len": 3,
+      "guided_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "open_session",
+          "params": {},
+          "target_contract": "heldout-stale-privilege-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "admin",
+          "action": "demote",
+          "params": {},
+          "target_contract": "heldout-stale-privilege-vulnerable",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "attacker",
+          "action": "privileged_action",
+          "params": {},
+          "target_contract": "heldout-stale-privilege-vulnerable",
+          "expected_effect": ""
+        }
+      ],
+      "enhanced_violation_sequence": [
+        {
+          "index": 0,
+          "actor": "attacker",
+          "action": "open_session",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 1,
+          "actor": "admin",
+          "action": "demote",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        },
+        {
+          "index": 2,
+          "actor": "attacker",
+          "action": "privileged_action",
+          "params": {},
+          "target_contract": "",
+          "expected_effect": ""
+        }
+      ],
+      "note": ""
+    }
+  ]
+}
