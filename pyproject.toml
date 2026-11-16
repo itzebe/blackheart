@@ -22,3 +22,6 @@ include = ["blackheart*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "slow: end-to-end benchmarks over the full corpus (run with -m slow)",
+]

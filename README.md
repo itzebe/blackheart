@@ -33,10 +33,13 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | BLACKHEART identity (a wise and dangerous hacker with a black heart; leads every role prompt and every mission) | `blackheart/mindset.py` (`BLACKHEART_PERSONA`), `AGENTS.md` | `tests/test_mindset.py` |
 | Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
+| Adversarial state-machine discovery (model -> falsifiable hypotheses -> minimal invariant-violating sequences -> independent verification; 10 strategies; decoy-immune, benchmarked against the random fuzzer) | `blackheart/statespace/`, `blackheart statespace` | `tests/test_statespace.py` |
+| Historical-rediscovery discovery engine (20 real vulnerability cases -> three-engine benchmark -> parameter-aware search -> attacker P&L -> per-stage miss analysis -> real Foundry PoC; full recall, zero false positives on patched controls) | `blackheart/discovery/`, `blackheart discovery` | `tests/test_discovery.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
 | Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
+| External-source EVM validation (unchanged engine discovers + independently verifies real bugs in two independently-maintained third-party codebases on a local anvil node; differential controls; fair guided-vs-random-vs-upstream benchmark) | `blackheart/statespace/runtime/evm*.py`, `harnesses/dvdf-external/`, `harnesses/ethernaut-external/` | `tests/test_statespace_evm*.py`, `blackheart statespace evm`, `blackheart statespace evm-bench` |
 | Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
@@ -109,6 +112,24 @@ python3 -m blackheart chains --profile examples/profile.example.json
 python3 -m blackheart fuzz --target wrapper --runs 500
 python3 -m blackheart reproduce --target wrapper --invariant no-material-victim-loss --runs 200
 
+# 5b. Adversarial state-machine discovery (model -> hypotheses -> minimal
+#     invariant-violating sequences -> independent verification)
+python3 -m blackheart statespace strategies                # the 10 hypothesis strategies
+python3 -m blackheart statespace --fixture stale-authorization model
+python3 -m blackheart statespace --fixture stale-authorization hypotheses
+python3 -m blackheart statespace --fixture stale-authorization explore
+python3 -m blackheart statespace --fixture stale-authorization discover   # + verdicts
+python3 -m blackheart statespace benchmark                # guided vs random, honest ablation
+
+# 5c. Historical-rediscovery discovery engine (real-vulnerability corpus ->
+#     three-engine benchmark -> parameter-aware search -> attacker P&L -> Foundry)
+python3 -m blackheart discovery corpus                    # corpus shape
+python3 -m blackheart discovery benchmark                 # baseline vs guided vs enhanced
+python3 -m blackheart discovery misses                    # classify guided misses by stage
+python3 -m blackheart discovery economic                  # attacker P&L per case
+python3 -m blackheart discovery foundry                   # real Foundry PoC suite (needs forge)
+python3 -m blackheart discovery foundry-invariant         # invariant differential
+
 # 6. Run the full reference engagement (objectives -> chains -> fuzz -> forge -> verify -> report)
 python3 -m blackheart engagement --workdir research/private/reference-engagement
 
@@ -167,6 +188,7 @@ it. A failed test alone is **not** a vulnerability.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
+- [docs/STATESPACE.md](docs/STATESPACE.md) — adversarial state-machine discovery: model, hypotheses, explorer, verifier, benchmark
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
@@ -255,11 +277,49 @@ may never modify the authorization or verification modules. See
 
 ## Tests
 
+BLACKHEART is stdlib-only Python (requires-python >= 3.11). The suite runs with
+`pytest`; the external-source EVM tests additionally need **Foundry** (`forge`,
+`anvil`, `cast`) and their vendored harnesses restored.
+
 ```bash
-python3 -m pytest tests/            # 655 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), engines, intelligence (You.com), cli, acceptance
-cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
-cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
+# 1. install the toolchain (Python package + Foundry)
+./install.sh --core            # or: pip install -e . ; curl -sSL https://foundry.paradigm.xyz | bash && foundryup
+
+# 2. restore the git-ignored external harnesses (each pins its upstream commit)
+harnesses/dvdf-external/fetch.sh          # DVDF @ v4.1.0 (64fddf9f...)
+harnesses/ethernaut-external/fetch.sh     # OpenZeppelin Ethernaut @ d05643a4...
+
+# 3. run the suite
+python3 -m pytest tests/ -q               # the full suite
 ```
+
+A fresh checkout that skips step 2 runs the same suite but the node-backed
+external-EVM tests **skip** (a skip is not a pass); the exact skip reasons are
+printed with `-rs`. Everything vendored by `fetch.sh` is git-ignored
+(`harnesses/*/vendor|lib|out|cache/`), so it is never committed.
+
+Tests that need extra prerequisites (each skips, with its reason, when the
+prerequisite is absent):
+
+| Prerequisite | Tests |
+|---|---|
+| Foundry `forge` + restored DVDF harness | `tests/test_statespace_evm*.py` (DVDF cases) |
+| Foundry + restored Ethernaut harness | `tests/test_statespace_evm_ethernaut.py`, Ethernaut cases |
+| `forge-std` in `harnesses/adversarial/`, `echidna`/`medusa`/`halmos`/`slither`/`mythril` | `tests/test_adversarial_harness.py` |
+| `harnesses/hyperliquid-bridge/fetch.sh`, `harnesses/aave-wrapper/fetch-deps.sh` | `tests/test_bridge_real_source.py`, `tests/test_wrapper_real_source.py` |
+| `PyYAML` | `tests/test_gha.py`, `tests/test_gha_bench.py` |
+| `BLACKHEART_LIVE_YOU=1` + `YDC_API_KEY` | the live You.com smoke tests |
+
+The Foundry PoC/invariant harnesses are run separately:
+
+```bash
+cd harnesses/erc4626 && forge test               # Foundry PoC + stateful invariants
+cd harnesses/twyne-aave-wrapper && forge test    # real-target fork tests (needs forge + RPC)
+```
+
+For the reproducible clean-checkout procedure and the exact current
+passed/failed/skipped totals, see
+[research/mission04/FINAL_HANDOFF.md](research/mission04/FINAL_HANDOFF.md).
 
 ## Safety
 

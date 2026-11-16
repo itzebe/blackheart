@@ -1,0 +1,14 @@
+{
+  "ethernaut-fallout": {
+    "control_violated": [],
+    "control_reproduces": false,
+    "live_before": 0,
+    "live_after": 0
+  },
+  "ethernaut-token": {
+    "control_violated": [],
+    "control_reproduces": false,
+    "live_before": 0,
+    "live_after": 0
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "case": "ethernaut-token",
+  "suite": "validation",
+  "description": "Ethernaut Token: unchecked subtraction lets a balance underflow",
+  "executed": true,
+  "detected": true,
+  "sequences_tried": 9,
+  "steps_executed": 21,
+  "elapsed_seconds": 0.1703,
+  "minimal_sequence": [
+    {
+      "index": 0,
+      "actor": "attacker",
+      "action": "transfer",
+      "params": {
+        "amount": 101
+      },
+      "target_contract": "ethernaut-token",
+      "expected_effect": ""
+    }
+  ],
+  "minimal_len": 1,
+  "observed": {
+    "attacker_balance": 115792089237316195423570985008687907853269984665640564039457584007913129639935,
+    "total_supply": 1000
+  },
+  "verdict": "INDEPENDENTLY_VERIFIED",
+  "independently_verified": true,
+  "control_reproduced": false,
+  "invariant_ids": [
+    "INV-SUPPLY"
+  ],
+  "trace": [
+    {
+      "index": 0,
+      "actor": "attacker",
+      "operation": "transfer",
+      "params": {
+        "amount": 101
+      },
+      "provenance": "executed",
+      "transport": "evm",
+      "status": "ok",
+      "accepted": true,
+      "http_status": null,
+      "error": "",
+      "latency_ms": 0.904,
+      "before": {
+        "attacker_balance": 100,
+        "total_supply": 1000
+      },
+      "after": {
+        "attacker_balance": 115792089237316195423570985008687907853269984665640564039457584007913129639935,
+        "total_supply": 1000
+      },
+      "violated": [
+        "INV-SUPPLY"
+      ],
+      "response": {
+        "tx": "0x4bfba9252766cb89e0a78673d05e98121dc679973ee0a258a00c818a5aa16681",
+        "gasUsed": "0x7d28"
+      }
+    }
+  ],
+  "adapter": {
+    "name": "ethernaut-token",
+    "transport": "evm",
+    "scope": {
+      "asset": "ethernaut-token",
+      "authorized": true,
+      "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+      "allowed_hosts": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "allowed_ports": [],
+      "allow_process_exec": false,
+      "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+      "extra_evidence": []
+    },
+    "budget": {
+      "max_operations": 200000,
+      "max_seconds": 300.0,
+      "max_operations_per_run": 64,
+      "operations_used": 41,
+      "seconds_used": 0.3077
+    },
+    "timeout": 30.0,
+    "loaded": true,
+    "meta": {
+      "node": "http://127.0.0.1:33913",
+      "contracts": {
+        "token": "0x8464135c8f25da09e49bc8782676a84730c318bc"
+      },
+      "snapshot_id": "0x0"
+    }
+  },
+  "errors": [],
+  "ground_truth": "transfer(amount > balance) wraps the subtraction, giving the attacker a near-2**256 balance that exceeds the total supply.",
+  "target": "OpenZeppelin Ethernaut",
+  "repository": "https://github.com/OpenZeppelin/ethernaut",
+  "commit": "d05643a40aa98c45d66247c69ffceab8f44dd8cb"
+}

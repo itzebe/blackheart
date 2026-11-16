@@ -1,0 +1,264 @@
+{
+  "cases": [
+    {
+      "case": "dvdf-unstoppable",
+      "target": "Damn Vulnerable DeFi",
+      "suite": "development",
+      "invariant_ids": [
+        "INV-ACCOUNTING"
+      ],
+      "approaches": {
+        "guided": {
+          "approach": "guided",
+          "detected": true,
+          "sequences_tried": 9,
+          "steps_executed": 21,
+          "seconds": 0.7523,
+          "minimal_len": 1,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        },
+        "random": {
+          "approach": "random",
+          "detected": true,
+          "sequences_tried": 1,
+          "steps_executed": 1,
+          "seconds": 0.6133,
+          "minimal_len": 1,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        }
+      },
+      "native_test": {
+        "command": "/home/openhands/.foundry/bin/forge test --match-path test/unstoppable/Unstoppable.t.sol",
+        "root": "/workspace/project/blackheart/harnesses/dvdf-external/vendor/dvdf",
+        "returncode": 1,
+        "passed": false,
+        "interpretation": "DVDF challenge scaffold: solution slot is empty by design, so the shipped suite fails until a solver fills it in.",
+        "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
+        "excerpt": "iling test in test/unstoppable/Unstoppable.t.sol:UnstoppableChallenge\n[FAIL: FlashLoanStatus param mismatch at success: expected=false, got=true] test_unstoppable() (gas: 123068)\n\nEncountered a total of 1 failing tests, 1 tests succeeded\n\nTip: Run `forge test --rerun` to retry only the 1 failed test\nTip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger\n"
+      },
+      "search_space": {
+        "operations": 2,
+        "actors": 1,
+        "per_step_choices": 4,
+        "max_steps": 6,
+        "distinct_sequences": 5460
+      }
+    },
+    {
+      "case": "dvdf-truster",
+      "target": "Damn Vulnerable DeFi",
+      "suite": "blind",
+      "invariant_ids": [
+        "INV-POOL-FUNDED"
+      ],
+      "approaches": {
+        "guided": {
+          "approach": "guided",
+          "detected": true,
+          "sequences_tried": 35,
+          "steps_executed": 96,
+          "seconds": 1.0874,
+          "minimal_len": 2,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        },
+        "random": {
+          "approach": "random",
+          "detected": true,
+          "sequences_tried": 2,
+          "steps_executed": 6,
+          "seconds": 0.6277,
+          "minimal_len": 2,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        }
+      },
+      "native_test": {
+        "command": "/home/openhands/.foundry/bin/forge test --match-path test/truster/Truster.t.sol",
+        "root": "/workspace/project/blackheart/harnesses/dvdf-external/vendor/dvdf",
+        "returncode": 1,
+        "passed": false,
+        "interpretation": "DVDF challenge scaffold: solution slot is empty by design, so the shipped suite fails until a solver fills it in.",
+        "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
+        "excerpt": "total tests)\n\nFailing tests:\nEncountered 1 failing test in test/truster/Truster.t.sol:TrusterChallenge\n[FAIL: Player executed more than one tx: 0 != 1] test_truster() (gas: 6768)\n\nEncountered a total of 1 failing tests, 1 tests succeeded\n\nTip: Run `forge test --rerun` to retry only the 1 failed test\nTip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger\n"
+      },
+      "search_space": {
+        "operations": 2,
+        "actors": 1,
+        "per_step_choices": 2,
+        "max_steps": 6,
+        "distinct_sequences": 126
+      }
+    },
+    {
+      "case": "dvdf-naive-receiver",
+      "target": "Damn Vulnerable DeFi",
+      "suite": "blind",
+      "invariant_ids": [
+        "INV-RECEIVER"
+      ],
+      "approaches": {
+        "guided": {
+          "approach": "guided",
+          "detected": true,
+          "sequences_tried": 9,
+          "steps_executed": 21,
+          "seconds": 0.8443,
+          "minimal_len": 1,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        },
+        "random": {
+          "approach": "random",
+          "detected": true,
+          "sequences_tried": 1,
+          "steps_executed": 1,
+          "seconds": 0.6361,
+          "minimal_len": 1,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        }
+      },
+      "native_test": {
+        "command": "/home/openhands/.foundry/bin/forge test --match-path test/naive-receiver/NaiveReceiver.t.sol",
+        "root": "/workspace/project/blackheart/harnesses/dvdf-external/vendor/dvdf",
+        "returncode": 1,
+        "passed": false,
+        "interpretation": "DVDF challenge scaffold: solution slot is empty by design, so the shipped suite fails until a solver fills it in.",
+        "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
+        "excerpt": "est in test/naive-receiver/NaiveReceiver.t.sol:NaiveReceiverChallenge\n[FAIL: Unexpected balance in receiver contract: 10000000000000000000 != 0] test_naiveReceiver() (gas: 19412)\n\nEncountered a total of 1 failing tests, 1 tests succeeded\n\nTip: Run `forge test --rerun` to retry only the 1 failed test\nTip: Run `forge test --debug --match-test <TEST_NAME>` to inspect one failing test in the debugger\n"
+      },
+      "search_space": {
+        "operations": 1,
+        "actors": 1,
+        "per_step_choices": 1,
+        "max_steps": 6,
+        "distinct_sequences": 6
+      }
+    },
+    {
+      "case": "ethernaut-fallout",
+      "target": "OpenZeppelin Ethernaut",
+      "suite": "validation",
+      "invariant_ids": [
+        "INV-CUSTODY"
+      ],
+      "approaches": {
+        "guided": {
+          "approach": "guided",
+          "detected": true,
+          "sequences_tried": 35,
+          "steps_executed": 96,
+          "seconds": 0.9716,
+          "minimal_len": 2,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        },
+        "random": {
+          "approach": "random",
+          "detected": true,
+          "sequences_tried": 1,
+          "steps_executed": 3,
+          "seconds": 0.559,
+          "minimal_len": 3,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        }
+      },
+      "native_test": {
+        "command": "/home/openhands/.foundry/bin/forge test --match-path test/levels/Fallout.t.sol",
+        "root": "/workspace/project/blackheart/harnesses/ethernaut-external/vendor/ethernaut/contracts",
+        "returncode": 0,
+        "passed": true,
+        "interpretation": "Ethernaut level test with the solution filled in: a pass confirms the level is solvable, not that BLACKHEART found it.",
+        "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
+        "excerpt": "No files changed, compilation skipped\n\nRan 2 tests for test/levels/Fallout.t.sol:TestFallout\n[PASS] testInit() (gas: 181889)\n[PASS] testSolve() (gas: 315946)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.07ms (451.30\u00b5s CPU time)\n\nRan 1 test suite in 14.70ms (2.07ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n"
+      },
+      "search_space": {
+        "operations": 2,
+        "actors": 1,
+        "per_step_choices": 2,
+        "max_steps": 6,
+        "distinct_sequences": 126
+      }
+    },
+    {
+      "case": "ethernaut-token",
+      "target": "OpenZeppelin Ethernaut",
+      "suite": "validation",
+      "invariant_ids": [
+        "INV-SUPPLY"
+      ],
+      "approaches": {
+        "guided": {
+          "approach": "guided",
+          "detected": true,
+          "sequences_tried": 9,
+          "steps_executed": 21,
+          "seconds": 0.6979,
+          "minimal_len": 1,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        },
+        "random": {
+          "approach": "random",
+          "detected": true,
+          "sequences_tried": 1,
+          "steps_executed": 1,
+          "seconds": 0.5373,
+          "minimal_len": 1,
+          "reproduced": true,
+          "verified": true,
+          "control_rejected": true,
+          "budget_exhausted": false,
+          "errors": []
+        }
+      },
+      "native_test": {
+        "command": "/home/openhands/.foundry/bin/forge test --match-path test/levels/Token.t.sol",
+        "root": "/workspace/project/blackheart/harnesses/ethernaut-external/vendor/ethernaut/contracts",
+        "returncode": 0,
+        "passed": true,
+        "interpretation": "Ethernaut level test with the solution filled in: a pass confirms the level is solvable, not that BLACKHEART found it.",
+        "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
+        "excerpt": "No files changed, compilation skipped\n\nRan 2 tests for test/levels/Token.t.sol:TestToken\n[PASS] testInit() (gas: 184041)\n[PASS] testSolve() (gas: 321659)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.19ms (480.61\u00b5s CPU time)\n\nRan 1 test suite in 14.37ms (2.19ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n"
+      },
+      "search_space": {
+        "operations": 1,
+        "actors": 1,
+        "per_step_choices": 1,
+        "max_steps": 6,
+        "distinct_sequences": 6
+      }
+    }
+  ]
+}

@@ -40,6 +40,12 @@ harnesses/*/foundry.lock
 harnesses/*/medusa-corpus/
 harnesses/*/crytic-export/
 harnesses/*/crytic-artifacts/
+# Nested Foundry project (dvdf-external/controls): its own build output and the
+# generated remappings, re-created by harnesses/dvdf-external/fetch.sh.
+harnesses/*/controls/out/
+harnesses/*/controls/cache/
+harnesses/*/controls/lib/
+harnesses/*/controls/remappings.txt
 
 # Aave aToken wrapper harness: the target source is BUSL-1.1 (target-confidential)
 # and the dependencies are large third-party trees. Both are re-fetched at pinned

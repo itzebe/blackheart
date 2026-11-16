@@ -1,0 +1,106 @@
+{
+  "case": "dvdf-naive-receiver",
+  "suite": "blind",
+  "description": "DVDF Naive Receiver: anyone can force the victim receiver to pay fees",
+  "executed": true,
+  "detected": true,
+  "sequences_tried": 9,
+  "steps_executed": 21,
+  "elapsed_seconds": 0.2773,
+  "minimal_sequence": [
+    {
+      "index": 0,
+      "actor": "attacker",
+      "action": "flash_loan_victim",
+      "params": {
+        "amount": 0
+      },
+      "target_contract": "dvdf-naive-receiver",
+      "expected_effect": ""
+    }
+  ],
+  "minimal_len": 1,
+  "observed": {
+    "receiver_balance": 9000000000000000000,
+    "pool_balance": 1001000000000000000000
+  },
+  "verdict": "INDEPENDENTLY_VERIFIED",
+  "independently_verified": true,
+  "control_reproduced": false,
+  "invariant_ids": [
+    "INV-RECEIVER"
+  ],
+  "trace": [
+    {
+      "index": 0,
+      "actor": "attacker",
+      "operation": "flash_loan_victim",
+      "params": {
+        "amount": 0
+      },
+      "provenance": "executed",
+      "transport": "evm",
+      "status": "ok",
+      "accepted": true,
+      "http_status": null,
+      "error": "",
+      "latency_ms": 21.435,
+      "before": {
+        "receiver_balance": 10000000000000000000,
+        "pool_balance": 1000000000000000000000
+      },
+      "after": {
+        "receiver_balance": 9000000000000000000,
+        "pool_balance": 1001000000000000000000
+      },
+      "violated": [
+        "INV-RECEIVER"
+      ],
+      "response": {
+        "tx": "0xe6af6852e7d00140fd8efe91cb3e2923bfe971cef0ce12b1f410a9cceaf589bd",
+        "gasUsed": "0x10a33"
+      }
+    }
+  ],
+  "adapter": {
+    "name": "dvdf-naive-receiver",
+    "transport": "evm",
+    "scope": {
+      "asset": "dvdf-naive-receiver",
+      "authorized": true,
+      "reference": "local-evm:blackheart/statespace/runtime/evm (vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+      "allowed_hosts": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "allowed_ports": [],
+      "allow_process_exec": false,
+      "notes": "ephemeral local anvil node; external bytecode; no network, no real funds",
+      "extra_evidence": []
+    },
+    "budget": {
+      "max_operations": 200000,
+      "max_seconds": 300.0,
+      "max_operations_per_run": 64,
+      "operations_used": 32,
+      "seconds_used": 0.4175
+    },
+    "timeout": 30.0,
+    "loaded": true,
+    "meta": {
+      "node": "http://127.0.0.1:58959",
+      "contracts": {
+        "weth": "0x8464135c8f25da09e49bc8782676a84730c318bc",
+        "forwarder": "0x71c95911e9a5d330f4d621842ec243ee1343292e",
+        "pool": "0x948b3c65b89df0b4894abe91e6d02fe579834f8f",
+        "receiver": "0x712516e61c8b383df4a63cfe83d7701bce54b03e"
+      },
+      "snapshot_id": "0x0"
+    }
+  },
+  "errors": [],
+  "ground_truth": "flashLoan is callable with any receiver, so the attacker repeatedly triggers loans the victim must repay 1 WETH for; the victim's balance drains.",
+  "target": "Damn Vulnerable DeFi",
+  "repository": "https://github.com/tinchoabbate/damn-vulnerable-defi",
+  "commit": "64fddf9f96de2782f8868898d68673acb295119c"
+}
