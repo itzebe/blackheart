@@ -1,10 +1,13 @@
 """Unified registry of external-source EVM targets.
 
-Two independently-maintained external applications are declared as EVM cases:
+Three independently-maintained external applications are declared as EVM cases:
 
   * **Damn Vulnerable DeFi** v4.1.0 (``evm_cases``) -- the Mission 03 target.
   * **OpenZeppelin Ethernaut** (``evm_cases_ethernaut``) -- the Mission 04 second
     target, added to test generalization beyond a single application.
+  * **Euler V1** (``evm_cases_euler``) -- the Mission 08 third target: a real,
+    production DeFi protocol (a diamond-proxy lending market) rather than an
+    educational suite, added to test generalization to an unfamiliar architecture.
 
 Each registry owns its own cases and controls; this module is only a lookup and a
 target catalogue, so the driver and the CLI do not need to know how many external
@@ -17,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import evm_cases, evm_cases_ethernaut
+from . import evm_cases, evm_cases_ethernaut, evm_cases_euler
 from .evm import EvmCase
 
 
@@ -57,6 +60,18 @@ TARGETS: tuple[ExternalTarget, ...] = (
              "a hit is a capability result, not a production vulnerability",
         cases=evm_cases_ethernaut.ALL_CASES,
         controls=evm_cases_ethernaut.ALL_CONTROL_CASES,
+    ),
+    ExternalTarget(
+        key="euler",
+        project="Euler V1",
+        repository=evm_cases_euler.EULER_REPO,
+        commit=evm_cases_euler.EULER_COMMIT,
+        tag="",
+        note="third-party, real production DeFi protocol (diamond-proxy lending "
+             "market); the case reproduces a *documented, patched* historical flaw "
+             "on a local fork to test generalization, not a live vulnerability",
+        cases=evm_cases_euler.ALL_CASES,
+        controls=evm_cases_euler.ALL_CONTROL_CASES,
     ),
 )
 

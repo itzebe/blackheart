@@ -1,0 +1,9 @@
+No files changed, compilation skipped
+
+Ran 3 tests for test/Bootstrap.t.sol:BootstrapTest
+[PASS] testBootstrapActivatesMarket() (gas: 24517)
+[PASS] testDonateToReservesHasNoSolvencyCheck() (gas: 862161)
+[PASS] testWithdrawHasSolvencyCheck() (gas: 564464)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.19ms (1.83ms CPU time)
+
+Ran 1 test suite in 20.96ms (4.19ms CPU time): 3 tests passed, 0 failed, 0 skipped (3 total tests)
