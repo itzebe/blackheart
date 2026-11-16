@@ -16,14 +16,15 @@ CI limitation. Verification-only scope; no engine, feature or target was changed
 | Reported validated commit | `ef1459c` (Mission 05 final report commit) |
 | Reported branch tip | `d67058c` |
 | **Code-fix commit (this mission)** | `e3a29f606b15fac0b1b9d53cdac819dfbfc4edf6` |
-| **Final PR #49 head (this mission)** | `d0fbe898a432ebad0ff1e2f804949d4378175221` (adds this report) |
+| **Validated code state** | `e3a29f6` — all test/fix changes; later commits in this mission are documentation only |
+| Branch tip | see `git ls-remote origin refs/heads/feat/blackheart-mission04-validation` (this report's own commits advance it) |
 | Target | `main` @ `60123567c98d0ff84a6766adf99484b87e48e559` — **unchanged** (verified `git ls-remote origin refs/heads/main`) |
 | Fast-forward | yes — `git merge-base HEAD origin/main` == `origin/main`; 0 commits behind |
-| Commits ahead of `main` | 14 (was 12 before this mission's two commits) |
+| Commits ahead of `main` | 12 before this mission; +2 mission commits (1 code/test, 1 docs) |
 
 **PR #49:** state `OPEN`, draft, base `main`, head `feat/blackheart-mission04-validation`,
-head SHA `d0fbe89…`, `mergeable=MERGEABLE`, `mergeStateStatus=CLEAN`, no review
-decision yet, **no CI checks** (§6). It contains the Mission 04 work (commit
+`mergeable=MERGEABLE`, `mergeStateStatus=CLEAN`, no review decision yet, **no CI
+checks** (§6). It contains the Mission 04 work (commit
 `b542356` and earlier) plus the Mission 05 work (`6e7db82`, `ef1459c`, doc commits).
 
 **PR #47:** untouched — state `OPEN`, draft, head `feat/blackheart-adversarial-state-machine`
