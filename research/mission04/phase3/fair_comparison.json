@@ -13,11 +13,11 @@
           "detected": true,
           "sequences_tried": 9,
           "steps_executed": 21,
-          "seconds": 0.7272,
+          "seconds": 0.7523,
           "minimal_len": 1,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         },
@@ -26,11 +26,11 @@
           "detected": true,
           "sequences_tried": 1,
           "steps_executed": 1,
-          "seconds": 0.6084,
+          "seconds": 0.6133,
           "minimal_len": 1,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         }
@@ -65,11 +65,11 @@
           "detected": true,
           "sequences_tried": 35,
           "steps_executed": 96,
-          "seconds": 1.0148,
+          "seconds": 1.0874,
           "minimal_len": 2,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         },
@@ -78,11 +78,11 @@
           "detected": true,
           "sequences_tried": 2,
           "steps_executed": 6,
-          "seconds": 0.5461,
+          "seconds": 0.6277,
           "minimal_len": 2,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         }
@@ -117,11 +117,11 @@
           "detected": true,
           "sequences_tried": 9,
           "steps_executed": 21,
-          "seconds": 0.8134,
+          "seconds": 0.8443,
           "minimal_len": 1,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         },
@@ -130,11 +130,11 @@
           "detected": true,
           "sequences_tried": 1,
           "steps_executed": 1,
-          "seconds": 0.5877,
+          "seconds": 0.6361,
           "minimal_len": 1,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         }
@@ -169,11 +169,11 @@
           "detected": true,
           "sequences_tried": 35,
           "steps_executed": 96,
-          "seconds": 0.9504,
+          "seconds": 0.9716,
           "minimal_len": 2,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         },
@@ -182,11 +182,11 @@
           "detected": true,
           "sequences_tried": 1,
           "steps_executed": 3,
-          "seconds": 0.5525,
+          "seconds": 0.559,
           "minimal_len": 3,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         }
@@ -198,7 +198,7 @@
         "passed": true,
         "interpretation": "Ethernaut level test with the solution filled in: a pass confirms the level is solvable, not that BLACKHEART found it.",
         "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
-        "excerpt": "No files changed, compilation skipped\n\nRan 2 tests for test/levels/Fallout.t.sol:TestFallout\n[PASS] testInit() (gas: 181889)\n[PASS] testSolve() (gas: 315946)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.07ms (444.48\u00b5s CPU time)\n\nRan 1 test suite in 14.87ms (2.07ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n"
+        "excerpt": "No files changed, compilation skipped\n\nRan 2 tests for test/levels/Fallout.t.sol:TestFallout\n[PASS] testInit() (gas: 181889)\n[PASS] testSolve() (gas: 315946)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.07ms (451.30\u00b5s CPU time)\n\nRan 1 test suite in 14.70ms (2.07ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n"
       },
       "search_space": {
         "operations": 2,
@@ -221,11 +221,11 @@
           "detected": true,
           "sequences_tried": 9,
           "steps_executed": 21,
-          "seconds": 0.6849,
+          "seconds": 0.6979,
           "minimal_len": 1,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         },
@@ -234,11 +234,11 @@
           "detected": true,
           "sequences_tried": 1,
           "steps_executed": 1,
-          "seconds": 0.532,
+          "seconds": 0.5373,
           "minimal_len": 1,
           "reproduced": true,
           "verified": true,
-          "control_rejected": false,
+          "control_rejected": true,
           "budget_exhausted": false,
           "errors": []
         }
@@ -250,7 +250,7 @@
         "passed": true,
         "interpretation": "Ethernaut level test with the solution filled in: a pass confirms the level is solvable, not that BLACKHEART found it.",
         "note": "provenance only: the upstream project's own test, as shipped; not a BLACKHEART result and not a detection baseline",
-        "excerpt": "No files changed, compilation skipped\n\nRan 2 tests for test/levels/Token.t.sol:TestToken\n[PASS] testInit() (gas: 184041)\n[PASS] testSolve() (gas: 321659)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 1.90ms (491.44\u00b5s CPU time)\n\nRan 1 test suite in 13.75ms (1.90ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n"
+        "excerpt": "No files changed, compilation skipped\n\nRan 2 tests for test/levels/Token.t.sol:TestToken\n[PASS] testInit() (gas: 184041)\n[PASS] testSolve() (gas: 321659)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.19ms (480.61\u00b5s CPU time)\n\nRan 1 test suite in 14.37ms (2.19ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n"
       },
       "search_space": {
         "operations": 1,

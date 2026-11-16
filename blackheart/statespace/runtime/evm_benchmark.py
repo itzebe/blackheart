@@ -231,7 +231,9 @@ def _verify_like_guided(case_name: str, seq: list, max_operations: int) -> tuple
     violation = _as_violation(case_name, seq)
     result = verifier.verify(violation, model=model, preconditions_satisfiable=True)
     ci = result.checks.get("control_integrity")
-    control_rejected = None if ci is None else (not ci[0])
+    # ci[0] is True when the secure control *holds* the invariant, i.e. the
+    # patched contract correctly rejects the attack and the PoC discriminates.
+    control_rejected = None if ci is None else ci[0]
     return reproduced, result.disposition == "INDEPENDENTLY_VERIFIED", control_rejected
 
 

@@ -73,7 +73,8 @@ def test_random_baseline_is_a_fair_sampler(dvdf_ready):
     # must carry the same reproduction treatment as the guided path
     if res.detected:
         assert res.reproduced is True
-        assert res.control_rejected is False
+        # the patched control must reject the attack, so the metric is True
+        assert res.control_rejected is True
 
 
 @pytest.mark.skipif(_no_foundry(), reason="foundry (anvil/cast) not installed")

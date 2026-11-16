@@ -219,6 +219,10 @@ class AnvilNode:
         self.rpc = EthRpc(self.url, timeout=timeout)
 
     def start(self) -> None:
+        # idempotent: a second start() must not spawn a second node and orphan the
+        # first (its Popen handle would be overwritten and the process leaked).
+        if self._proc is not None and self._proc.poll() is None:
+            return
         self._proc = subprocess.Popen(
             [self._anvil, "--port", str(self.port), "--host", "127.0.0.1",
              "--accounts", str(len(self.ACCOUNTS)), "--silent"],
@@ -387,6 +391,8 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
     def load(self) -> None:
         # the node is local by construction; the scope gate still applies so a
         # caller cannot run an adapter without an explicit authorization record.
+        if self._loaded:
+            return
         self._authorize(host="127.0.0.1", port=self.node.port, kind="http")
         self.node.start()
         self._deploy_all()
@@ -402,6 +408,9 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
 
     def close(self) -> None:
         self.node.stop()
+        # impersonation lives on the node; a later load() starts a fresh node, so
+        # the record must be cleared or re-impersonation would be skipped.
+        self._impersonated.clear()
         self._loaded = False
 
     def _artifact(self, rel: str) -> dict:
