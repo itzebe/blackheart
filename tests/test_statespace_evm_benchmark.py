@@ -124,3 +124,20 @@ def test_compare_case_reports_both_approaches(dvdf_ready):
     # the upstream test is recorded separately from the two approaches
     assert cmp.native_test is not None
     assert "provenance" in cmp.native_test["note"].lower()
+
+
+def test_evm_violation_reachability_is_derived_not_asserted():
+    """The EVM verifier path must derive attacker-reachability from the sequence's
+    actors, not assert it. A privileged-only sequence must not be reported as
+    attacker-reachable."""
+    from blackheart.models import AttackStep
+    from blackheart.statespace.runtime.evm_benchmark import _as_violation
+
+    privileged = [AttackStep(index=0, actor="owner", action="set_owner",
+                             params={"new": "attacker"})]
+    unprivileged = [AttackStep(index=0, actor="attacker", action="set_owner",
+                               params={"new": "attacker"})]
+    # any registered case name works here; only the actor rule is under test
+    case_name = next(iter(ALL_CASES))
+    assert _as_violation(case_name, privileged).reachable_by_attacker is False
+    assert _as_violation(case_name, unprivileged).reachable_by_attacker is True

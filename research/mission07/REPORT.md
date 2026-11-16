@@ -104,7 +104,7 @@ shown to handle. Candidates were drawn from the vendored third-party corpora
 **Chosen: OpenZeppelin Ethernaut `NaughtCoin`** (commit
 `d05643a40aa98c45d66247c69ffceab8f44dd8cb`).
 
-- **Real bytecode**, not a Python model: `NaughtCoin.json`, 7552 bytes of
+- **Real bytecode**, not a Python model: `NaughtCoin.json`, 2526 bytes of
   deployed code, executed on an ephemeral local anvil node.
 - **Unprivileged-only:** the only actor is an ordinary token holder.
 - **New root-cause class for the engine:** *incomplete mediation* — an
@@ -154,9 +154,10 @@ invariant_ids:         ["INV-LOCK"]
 Discovered minimal sequence (2 steps, attacker-reachable):
 
 1. `approve_spender(spender = attacker, amount = 1_000_000e18)`
-2. `pull_via_transferFrom(amount = 1_000_000e18)`
+2. `pull_via_transferFrom(amount = 100_000e18)`
 
-Observed state: `player_balance` falls `1_000_000e18 → 0` while
+Observed state: `player_balance` falls `1_000_000e18 → 900_000e18` (the minimiser
+shrinks the drain to the smallest boundary that still breaks the lock) while
 `INITIAL_SUPPLY` is unchanged — the ten-year lock is bypassed. Both steps carry
 real transaction hashes and gas (`0xb4d2`, `0xe7fe`) from the local node.
 
@@ -217,3 +218,13 @@ python3 -m pytest tests/ -q                                           # 1028 pas
   precondition; the engine does not *invent* the enabling operation on its own.
   This is a deliberate boundary (the model is the single source of truth), and it
   is stated rather than hidden.
+- **Reachability was asserted, now derived (fixed during verification).** The
+  model-guided path derives attacker-reachability from the sequence's actors
+  (`_reachable_by_attacker`), but the external-EVM verifier wrapper
+  (`_as_violation` in `evm_benchmark.py`) hardcoded `reachable_by_attacker=True`.
+  The `INDEPENDENTLY_VERIFIED` verdicts were therefore *asserted* reachable rather
+  than *shown* reachable. For the six benchmark cases this happened to be true —
+  every discovered sequence uses the `attacker` actor — so no result changes, but
+  the claim was not self-enforcing. It now calls the shared
+  `_reachable_by_attacker` rule, and a regression test
+  (`test_evm_violation_reachability_is_derived_not_asserted`) locks it in.
