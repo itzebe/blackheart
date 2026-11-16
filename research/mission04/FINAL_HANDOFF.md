@@ -74,13 +74,21 @@ Results, recorded:
 
 ## 4. Exact test totals
 
+> **Superseded by `PRE_MERGE_VERIFICATION.md` (Mission 05.1).** The 1000-vs-998
+> difference below was diagnosed and resolved: the clean-checkout run had been
+> taken at `b542356`, before the two pin tests were added. Mission 05.1 also fixed
+> an unguarded provenance test that failed (instead of skipping) on a bare
+> checkout. Current authoritative totals are **1001 passed, 16 skipped, 0 failed**
+> in both the primary repo and a clean checkout.
+
 | Environment | Command | Result |
 |---|---|---|
 | Main repo, final HEAD (`6e7db82`) | `python3 -m pytest tests/ -q` | **1000 passed, 16 skipped, 0 failed** (121.87s) |
 | Clean worktree (`b542356`, before the +2 pin tests) | `python3 -m pytest tests/ -q` | **998 passed, 16 skipped, 0 failed** (140.81s) |
 
-The historical reference of 998/16 was correct; this mission adds two pin-assertion
-tests, so the current authoritative total is **1000 passed, 16 skipped**.
+The historical reference of 998/16 was correct **for `b542356`**; this mission adds
+two pin-assertion tests, and Mission 05.1 adds one gate-regression test, so the
+current authoritative total is **1001 passed, 16 skipped**.
 
 ## 5. Reasons for all skips (16)
 
