@@ -13,15 +13,16 @@ production interaction).
 | Repository | `https://github.com/itzebe/blackheart` |
 | Working copy | `/workspace/project/blackheart` |
 | Branch | `feat/blackheart-mission04-validation` |
-| HEAD (validated) | `6e7db82265cf26abdd8dd6ecd5054241aadbc33e` |
-| Remote HEAD | `6e7db82265cf26abdd8dd6ecd5054241aadbc33e` (exact match, verified with `git ls-remote`) |
+| HEAD (validated) | `ef1459cfbbc07cee664f16182f34f3cfb81b9751` |
+| Remote HEAD | `ef1459cfbbc07cee664f16182f34f3cfb81b9751` (exact match, verified with `git ls-remote`) |
 | Target | `main` @ `60123567c98d0ff84a6766adf99484b87e48e559` |
 | Relationship | branch is a fast-forward descendant of `main` (no divergence) |
 | Working tree | clean (`git status --short` empty) |
 | Shallow clone | no (`git rev-parse --is-shallow-repository` = false) |
 
 `b542356` (the previously reported Mission 04 completion commit) is present and is
-an ancestor of HEAD; this mission adds `6e7db82` on top.
+an ancestor of HEAD; this mission adds `6e7db82` (fetch-pin fix, regression test,
+README) and `ef1459c` (this handoff report) on top.
 
 ## 2. Changes made during this finalization
 
@@ -178,12 +179,15 @@ inconsistencies found and nothing was invented**:
 
 - Branch pushed: `feat/blackheart-mission04-validation` →
   `origin/feat/blackheart-mission04-validation`.
-- Remote HEAD verified: `6e7db82265cf26abdd8dd6ecd5054241aadbc33e` (exact match).
-- **Dedicated pull request:** see the PR created for this branch targeting `main`
-  (URL recorded in the PR itself and in the mission transcript). PR #47 is a
-  separate, earlier draft whose head is `feat/blackheart-adversarial-state-machine`
-  and which does **not** contain Mission 04; it was left untouched. No duplicate PR
-  was created.
+- Remote HEAD verified: `ef1459cfbbc07cee664f16182f34f3cfb81b9751` (exact match).
+- **Dedicated pull request:** `https://github.com/itzebe/blackheart/pull/49`
+  (draft, base `main`, head `feat/blackheart-mission04-validation`,
+  `headRefOid` = `ef1459cfbbc07cee664f16182f34f3cfb81b9751`, `mergeable=MERGEABLE`).
+  GitHub reports **no CI checks configured** on this branch (`gh pr checks 49` →
+  "no checks reported"), so there is no CI status to report beyond that.
+- PR #47 is a separate, earlier draft whose head is
+  `feat/blackheart-adversarial-state-machine` and which does **not** contain
+  Mission 04; it was left untouched. No duplicate PR was created.
 - **No merge, release, deploy or external disclosure was performed.** Those remain
   behind separate explicit human approval.
 
