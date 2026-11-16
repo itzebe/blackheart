@@ -36,6 +36,7 @@ invariant, for the independent verifier to judge.
 
 from __future__ import annotations
 
+import copy
 import itertools
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -110,6 +111,12 @@ class AdaptiveConfig:
     max_sequences: int = 2000          # sequences executed before the budget ends
     minimize_budget: int = 400         # target re-runs allowed per minimisation
     max_failures_per_invariant: int = 3
+    #: Exact prefix-state reuse. When the target's state is a self-contained value
+    #: (declared via ``state_is_isolated()``), a sequence's final state equals its
+    #: prefix's final state with one more step applied, so the prefix need not be
+    #: replayed. This changes no result -- only how many times ``step`` is called.
+    #: Off by default for any target that does not declare isolated state.
+    reuse_prefix_states: bool = True
 
 
 @dataclass
@@ -157,6 +164,13 @@ class AdaptiveExplorer:
                  config: Optional[AdaptiveConfig] = None) -> None:
         self.target = target
         self.config = config or AdaptiveConfig()
+        # Exact prefix-state reuse is enabled only when the target declares its
+        # state self-contained; a real-runtime target never declares this, so it
+        # always replays in full.
+        fn = getattr(target, "state_is_isolated", None)
+        self._reuse_enabled = bool(fn()) if callable(fn) else False
+        self._prefix_cache: dict[tuple, tuple[Any, tuple, bool]] = {}
+        self._reset_snapshot_cache: Optional[dict] = None
 
     # -- scoring: a function of *current* coverage, so it changes as we learn -- #
     def _score(self, seq: list[AttackStep], cov_pairs: set, cov_adj: set) -> int:
@@ -168,9 +182,9 @@ class AdaptiveExplorer:
         return 4 * new_pairs + 2 * new_adj + actors + (2 if _has_small(seq) else 0)
 
     def _execute(self, seq: list[AttackStep]) -> tuple[Any, list[str], Feedback]:
-        state = self.target.reset()
         invs = self.target.invariants()
-        before = self.target.snapshot(state)
+        state = self.target.reset()
+        before = self._reset_snapshot()
         fb = Feedback()
         bad: set[str] = set()
         prev_op: Optional[str] = None
@@ -186,6 +200,57 @@ class AdaptiveExplorer:
             bad.update(violated(state, invs))
         fb.changed = self.target.snapshot(state) != before
         return state, sorted(bad), fb
+
+    def _execute_sequence(self, seq: list[AttackStep]) -> tuple[Any, list[str], Feedback]:
+        """Execute ``seq``, reusing a cached prefix state when exact and available.
+
+        Correctness: reuse is applied only when the target declares isolated state
+        and the *exact* prefix (same actor/action/params at every step) has already
+        been executed this run. The cached outcome carries the prefix's cumulative
+        violation set and revert flag, so the union of violations, the coverage
+        pairs/adjacencies (a pure function of the sequence), and ``changed`` are
+        identical to a full replay. A miss falls back to a full replay.
+        """
+        if (not self.config.reuse_prefix_states or len(seq) <= 1
+                or not self._reuse_enabled):
+            out = self._execute(seq)
+            self._cache_outcome(seq, out)
+            return out
+        base = self._prefix_cache.get(_key(seq[:-1]))
+        if base is None:
+            out = self._execute(seq)
+            self._cache_outcome(seq, out)
+            return out
+        base_state, base_bad, base_reverted = base
+        state = copy.deepcopy(base_state)
+        last = seq[-1]
+        bad = set(base_bad)
+        reverted = base_reverted
+        try:
+            self.target.step(state, last.action, last.actor, dict(last.params))
+        except Exception:  # noqa: BLE001 -- an invalid step is feedback, not a crash
+            reverted = True
+        bad.update(violated(state, self.target.invariants()))
+        fb = Feedback(
+            changed=self.target.snapshot(state) != self._reset_snapshot(),
+            reverted=reverted,
+            pairs={(s.actor, s.action) for s in seq},
+            adjacencies={(seq[i].action, seq[i + 1].action) for i in range(len(seq) - 1)},
+        )
+        out = (state, sorted(bad), fb)
+        self._cache_outcome(seq, out)
+        return out
+
+    def _cache_outcome(self, seq: list[AttackStep], out: tuple[Any, list[str], Feedback]) -> None:
+        if not self._reuse_enabled:
+            return
+        self._prefix_cache[_key(seq)] = (out[0], tuple(out[1]), out[2].reverted)
+
+    def _reset_snapshot(self) -> dict:
+        """The snapshot of a freshly reset target -- a per-target constant."""
+        if self._reset_snapshot_cache is None:
+            self._reset_snapshot_cache = self.target.snapshot(self.target.reset())
+        return self._reset_snapshot_cache
 
     def _sequences_at_depth(self, depth: int) -> list[list[AttackStep]]:
         """All candidate sequences of exactly ``depth`` steps.
@@ -304,7 +369,7 @@ class AdaptiveExplorer:
 
                 report.sequences_tried += 1
                 report.steps_evaluated += len(seq)
-                _state, bad, fb = self._execute(seq)
+                _state, bad, fb = self._execute_sequence(seq)
                 new_pairs = fb.pairs - cov_pairs
                 new_adj = fb.adjacencies - cov_adj
                 cov_pairs |= fb.pairs

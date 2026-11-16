@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .model import SystemModel
-from ..invariants.engine import InvariantSpec, OpSpec, Target
+from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 
 
 # ======================================================================= #
@@ -52,7 +52,7 @@ class StaleAuthState:
     revoked_withdrawals: int = 0
 
 
-class StaleAuthVault(Target):
+class StaleAuthVault(PureState, Target):
     """A vault whose session captures the withdraw right once and never refreshes it."""
 
     name = "stale-authorization"
@@ -171,7 +171,7 @@ class TwoPhaseState:
     cancelled: bool = False
 
 
-class TwoPhaseSettlement(Target):
+class TwoPhaseSettlement(PureState, Target):
     """A settlement whose cancel refunds the escrow but leaves the credit recorded."""
 
     name = "partial-failure"
@@ -277,7 +277,7 @@ class ObjectState:
     foreign_writes: int = 0
 
 
-class CrossUserObjects(Target):
+class CrossUserObjects(PureState, Target):
     """An object store whose update never checks the caller owns the object."""
 
     name = "cross-user-idor"

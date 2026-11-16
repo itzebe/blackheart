@@ -176,6 +176,96 @@ def test_verifier_rejects_a_non_discriminating_candidate():
     assert any("control" in r for r in res.reasons)
 
 
+# --------------------------------------------------------------------------- #
+# Phase B (mission 07): exact prefix-state reuse optimization
+# --------------------------------------------------------------------------- #
+
+def test_prefix_reuse_is_exactly_equivalent_to_full_replay():
+    """The reuse path must produce the identical state, violations and feedback
+    as a full replay -- it is an optimization, not a behavioural change."""
+    import random
+
+    cases = [c for c in corpus_mod.modelled_cases() if c.vulnerable is not None]
+    for case in cases:
+        target = ModelTarget(case.vulnerable())
+        ex = AdaptiveExplorer(target, AdaptiveConfig(seed=0, max_steps=4))
+        ex.explore()  # warm the prefix cache
+        rng = random.Random(1)
+        for _ in range(20):
+            depth = rng.randint(1, 4)
+            pool = ex._sequences_at_depth(depth)
+            if not pool:
+                continue
+            seq = rng.choice(pool)
+            s1, bad1, fb1 = ex._execute(seq)
+            s2, bad2, fb2 = ex._execute_sequence(seq)
+            assert target.snapshot(s1) == target.snapshot(s2), case.case_id
+            assert bad1 == bad2, case.case_id
+            assert fb1.pairs == fb2.pairs and fb1.adjacencies == fb2.adjacencies
+            assert fb1.reverted == fb2.reverted and fb1.changed == fb2.changed
+
+
+def test_prefix_reuse_reduces_target_step_calls_without_changing_discoveries():
+    """Reuse must cut redundant ``step`` calls while preserving every discovery."""
+    def run(reuse: bool):
+        steps = 0
+        found = 0
+        for case in corpus_mod.modelled_cases():
+            target = ModelTarget(case.vulnerable())
+            orig = target.step
+            counter = {"n": 0}
+
+            def step(*a, _orig=orig, _c=counter, **k):
+                _c["n"] += 1
+                return _orig(*a, **k)
+
+            target.step = step
+            rep = AdaptiveExplorer(
+                target, AdaptiveConfig(seed=0, max_steps=4, max_sequences=2000,
+                                       reuse_prefix_states=reuse)).explore()
+            steps += counter["n"]
+            found += bool(rep.violations)
+        return steps, found
+
+    replay_steps, replay_found = run(False)
+    reuse_steps, reuse_found = run(True)
+    assert reuse_found == replay_found == len(corpus_mod.modelled_cases())
+    assert reuse_steps < replay_steps, "reuse must reduce step executions"
+
+
+def test_prefix_reuse_is_disabled_for_non_isolated_targets():
+    """A target that does not declare isolated state must always replay in full,
+    so a real-runtime target with external effects is never reused."""
+    case = next(c for c in corpus_mod.modelled_cases() if c.case_id == "H08-share-inflation")
+    wrapped = ModelTarget(case.vulnerable())
+    ex = AdaptiveExplorer(wrapped, AdaptiveConfig(seed=0, max_steps=4))
+    assert ex._reuse_enabled is True  # the pure fixture declares isolation
+
+    class Opaque:
+        name = wrapped.name
+
+        def model(self):
+            return wrapped.model()
+
+        def reset(self):
+            return wrapped.reset()
+
+        def ops(self):
+            return wrapped.ops()
+
+        def invariants(self):
+            return wrapped.invariants()
+
+        def step(self, state, op, actor, params):
+            return wrapped.step(state, op, actor, params)
+
+        def snapshot(self, state):
+            return wrapped.snapshot(state)
+
+    opaque = AdaptiveExplorer(Opaque(), AdaptiveConfig(seed=0, max_steps=4))
+    assert opaque._reuse_enabled is False, "an undeclared target must not be reused"
+
+
 def test_budget_exhaustion_is_reported_not_hidden():
     case = next(c for c in corpus_mod.modelled_cases() if c.case_id == "H01-reentrancy-dao")
     rep = AdaptiveExplorer(ModelTarget(case.vulnerable()),

@@ -41,6 +41,9 @@ class _Snap:
     def snapshot(self, state: Any) -> dict[str, Any]:
         return dict(vars(state))
 
+    def state_is_isolated(self) -> bool:
+        return True
+
 
 # ======================================================================= #
 # BL-01. Approval double-spend (cross-actor; allowance never decremented).

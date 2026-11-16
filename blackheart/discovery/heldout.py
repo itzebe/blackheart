@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..invariants.engine import InvariantSpec, OpSpec, Target
+from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .corpus import HistoricalCase
 
 
@@ -29,7 +29,7 @@ class RefundState:
     refund_count: int = 0
 
 
-class DoubleRefundMarket(Target):
+class DoubleRefundMarket(PureState, Target):
     name = "heldout-double-refund-vulnerable"
     ATTACKER = "attacker"
 
@@ -77,7 +77,7 @@ class StalePrivState:
     unauthorized_ops: int = 0
 
 
-class StalePrivilegeSession(Target):
+class StalePrivilegeSession(PureState, Target):
     name = "heldout-stale-privilege-vulnerable"
     ATTACKER, ADMIN = "attacker", "admin"
 
