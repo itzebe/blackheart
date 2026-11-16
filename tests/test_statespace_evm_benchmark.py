@@ -32,6 +32,20 @@ def _no_foundry() -> bool:
     return _foundry_bin("anvil") is None or _foundry_bin("cast") is None
 
 
+#: cases with a mapped upstream Foundry test (see ``evm_benchmark._NATIVE_TESTS``)
+_MAPPED_CASES = frozenset({
+    "dvdf-unstoppable", "dvdf-truster", "dvdf-naive-receiver",
+    "ethernaut-fallout", "ethernaut-token",
+})
+
+
+def _mapped_harness_ready(name: str, *, dvdf_ready: bool, ethernaut_ready: bool) -> bool:
+    """A mapped case's provenance row can only be asserted when its upstream
+    harness is built; otherwise ``native_test_result`` returns a "could not run"
+    diagnostic and the row must be skipped, never asserted."""
+    return ethernaut_ready if name.startswith("ethernaut") else dvdf_ready
+
+
 def test_search_space_cardinality_is_reported():
     from blackheart.statespace import ExploreConfig
 
@@ -44,19 +58,41 @@ def test_search_space_cardinality_is_reported():
         assert space["distinct_sequences"] >= space["per_step_choices"]
 
 
-def test_native_test_note_is_provenance_only():
-    # for cases with a mapped upstream test, the result is explicitly labelled as
-    # provenance, never as a BLACKHEART detection
-    mapped = {"dvdf-unstoppable", "dvdf-truster", "dvdf-naive-receiver",
-              "ethernaut-fallout", "ethernaut-token"}
+def test_native_test_note_is_provenance_only(dvdf_ready, ethernaut_ready):
+    # For cases with a mapped upstream test, the provenance column is labelled as
+    # provenance, never as a BLACKHEART detection. Reading that column runs the
+    # upstream project's own Foundry test, so a row can only be asserted when its
+    # harness is built; on a bare checkout the row is SKIPPED, never asserted (an
+    # unguarded assertion here made a clean checkout FAIL instead of skip).
+    checked = 0
     for name in ALL_CASES:
-        if name not in mapped:
+        if name not in _MAPPED_CASES:
+            continue
+        if not _mapped_harness_ready(name, dvdf_ready=dvdf_ready,
+                                     ethernaut_ready=ethernaut_ready):
             continue
         res = native_test_result(name)
         if res is None:
             continue
         assert "provenance" in res["note"].lower()
         assert "interpretation" in res
+        checked += 1
+    if checked == 0:
+        pytest.skip("external harness not built; run the harness fetch.sh")
+
+
+def test_mapped_case_gate_tracks_harness_readiness():
+    """The provenance assertion must be gated on harness readiness so a bare
+    checkout SKIPS it instead of failing -- an unguarded assertion is what made the
+    Mission 05.1 clean-checkout total diverge from the primary repository. This locks
+    the gate: it must be False whenever the relevant harness is absent."""
+    assert _mapped_harness_ready("dvdf-truster", dvdf_ready=False, ethernaut_ready=False) is False
+    assert _mapped_harness_ready("ethernaut-token", dvdf_ready=False, ethernaut_ready=False) is False
+    assert _mapped_harness_ready("dvdf-truster", dvdf_ready=True, ethernaut_ready=False) is True
+    assert _mapped_harness_ready("ethernaut-token", dvdf_ready=False, ethernaut_ready=True) is True
+    # a ready DVDF harness must not make an Ethernaut row assertable, and vice versa
+    assert _mapped_harness_ready("ethernaut-token", dvdf_ready=True, ethernaut_ready=False) is False
+    assert _mapped_harness_ready("dvdf-truster", dvdf_ready=False, ethernaut_ready=True) is False
 
 
 @pytest.mark.skipif(_no_foundry(), reason="foundry (anvil/cast) not installed")
