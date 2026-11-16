@@ -15,13 +15,14 @@ CI limitation. Verification-only scope; no engine, feature or target was changed
 | Branch | `feat/blackheart-mission04-validation` |
 | Reported validated commit | `ef1459c` (Mission 05 final report commit) |
 | Reported branch tip | `d67058c` |
-| **Actual PR #49 head (this mission)** | `e3a29f606b15fac0b1b9d53cdac819dfbfc4edf6` (after the fix below) |
+| **Code-fix commit (this mission)** | `e3a29f606b15fac0b1b9d53cdac819dfbfc4edf6` |
+| **Final PR #49 head (this mission)** | `d0fbe898a432ebad0ff1e2f804949d4378175221` (adds this report) |
 | Target | `main` @ `60123567c98d0ff84a6766adf99484b87e48e559` — **unchanged** (verified `git ls-remote origin refs/heads/main`) |
 | Fast-forward | yes — `git merge-base HEAD origin/main` == `origin/main`; 0 commits behind |
-| Commits ahead of `main` | 13 (was 12 before this mission's fix commit) |
+| Commits ahead of `main` | 14 (was 12 before this mission's two commits) |
 
 **PR #49:** state `OPEN`, draft, base `main`, head `feat/blackheart-mission04-validation`,
-head SHA `e3a29f6…`, `mergeable=MERGEABLE`, `mergeStateStatus=CLEAN`, no review
+head SHA `d0fbe89…`, `mergeable=MERGEABLE`, `mergeStateStatus=CLEAN`, no review
 decision yet, **no CI checks** (§6). It contains the Mission 04 work (commit
 `b542356` and earlier) plus the Mission 05 work (`6e7db82`, `ef1459c`, doc commits).
 
@@ -208,12 +209,12 @@ Verified both directions: bare checkout → **skip** (no fail); harness present 
 **VERIFIED — READY WITH DOCUMENTED CI LIMITATION.**
 
 The two-test discrepancy has an evidence-supported explanation (a stale-reference
-comparison across two commits: `998 + 2 new pin tests = 1000`), the exact PR head
-`e3a29f6` was independently validated from a clean checkout with harnesses restored
-at their exact pins (primary repo and clean checkout now identical: **1001 passed,
-16 skipped, 0 failed**; JUnit `tests=1017 skipped=16 failures=0 errors=0`), the one
-latent defect found was fixed with a causal regression test, all seven regression
-areas pass, and no `anvil` process leaks. The only outstanding item is the
-**absence of hosted CI**, which is an existing repository configuration limitation,
-not a failure — hence "READY WITH DOCUMENTED CI LIMITATION" rather than an
-unqualified ready. No merge, release or disclosure was performed.
+comparison across two commits: `998 + 2 new pin tests = 1000`), the exact code
+commit `e3a29f6` was independently validated from a clean checkout with harnesses
+restored at their exact pins (primary repo and clean checkout now identical: **1001
+passed, 16 skipped, 0 failed**; JUnit `tests=1017 skipped=16 failures=0 errors=0`),
+the one latent defect found was fixed with a causal regression test, all seven
+regression areas pass, and no `anvil` process leaks. The only outstanding item is
+the **absence of hosted CI**, which is an existing repository configuration
+limitation, not a failure — hence "READY WITH DOCUMENTED CI LIMITATION" rather than
+an unqualified ready. No merge, release or disclosure was performed.
