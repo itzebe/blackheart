@@ -110,9 +110,28 @@ independent verification result, and a named reviewer, and the CLI's only path t
   `agents/`. `blackheart provision` links both into `.openhands/{skills,agents}`
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
-  `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`.
+  `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
+  `statespace`, `discovery`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
-  `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`.
+  `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
+  `docs/STATESPACE.md`, `docs/DISCOVERY.md`.
+- **Adversarial state-machine discovery** lives in `blackheart/statespace/` and is
+  driven by `blackheart statespace`. It reuses the invariant engine's `Target`,
+  `OpSpec` and `InvariantSpec`; do not introduce a parallel target model. The ten
+  strategy skills are generated under `skills/adversarial-*/` (prefixed so they
+  never collide with the hand-written skills) by
+  `blackheart statespace skills --write skills/`. A `SystemModel` can be derived
+  from a `ThreatModel` via `model_from_threatmodel`.
+- **Historical-rediscovery discovery engine** lives in `blackheart/discovery/` and
+  is driven by `blackheart discovery`. It measures the engine against a corpus of
+  real, publicly-disclosed vulnerabilities (`discovery/corpus.py`), derives the
+  model from the target surface (`harness.model_from_target`), searches with
+  parameter-boundary variation (`discovery/search.py`), accounts attacker profit
+  (`discovery/economic.py`), classifies misses by pipeline stage
+  (`discovery/missed.py`), and reproduces three classes for real in
+  `harnesses/historical-corpus/` (`discovery/foundry_corpus.py`). A "detection" is
+  a rediscovery, never a bounty finding. Acceptance bar: `tests/test_discovery.py`
+  (full-benchmark tests are marked `slow`). See `docs/DISCOVERY.md`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 

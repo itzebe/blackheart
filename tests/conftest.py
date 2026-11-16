@@ -53,3 +53,66 @@ def _ensure_forge_std(harness: Path) -> bool:
 def erc4626_harness_ready() -> bool:
     """True when the erc4626 Foundry harness can run (forge + forge-std present)."""
     return _ensure_forge_std(ROOT / "harnesses" / "erc4626")
+
+
+#: path to the vendored external target (git-ignored; created by fetch.sh)
+DVDF_VENDOR = ROOT / "harnesses" / "dvdf-external" / "vendor" / "dvdf"
+DVDF_CONTROLS = ROOT / "harnesses" / "dvdf-external" / "controls"
+
+
+def _dvdf_artifacts_present() -> bool:
+    needed = [
+        DVDF_VENDOR / "out" / "UnstoppableVault.sol" / "UnstoppableVault.json",
+        DVDF_VENDOR / "out" / "TrusterLenderPool.sol" / "TrusterLenderPool.json",
+        DVDF_VENDOR / "out" / "NaiveReceiverPool.sol" / "NaiveReceiverPool.json",
+        DVDF_CONTROLS / "out" / "StoredAssetsVault.sol" / "StoredAssetsVault.json",
+    ]
+    return all(p.exists() for p in needed)
+
+
+@pytest.fixture(scope="session")
+def dvdf_ready() -> bool:
+    """True when the external EVM harness can run: anvil + cast + built artifacts.
+
+    The vendored tree and the control build are git-ignored and re-created by
+    ``harnesses/dvdf-external/fetch.sh``; on a fresh checkout this returns False and
+    the external-EVM tests skip (a skip is not a pass).
+    """
+    foundry_bin = Path("/home/openhands/.foundry/bin")
+    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
+                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    if not have_tools:
+        return False
+    return _dvdf_artifacts_present()
+
+
+#: path to the second vendored external target (git-ignored; created by fetch.sh)
+ETHERNAUT_VENDOR = ROOT / "harnesses" / "ethernaut-external" / "vendor" / "ethernaut" / "contracts"
+ETHERNAUT_CONTROLS = ROOT / "harnesses" / "ethernaut-external" / "controls"
+
+
+def _ethernaut_artifacts_present() -> bool:
+    needed = [
+        ETHERNAUT_VENDOR / "out" / "Fallout.sol" / "Fallout.json",
+        ETHERNAUT_VENDOR / "out" / "Token.sol" / "Token.json",
+        ETHERNAUT_CONTROLS / "out" / "FalloutFixed.sol" / "FalloutFixed.json",
+        ETHERNAUT_CONTROLS / "out" / "TokenFixed.sol" / "TokenFixed.json",
+    ]
+    return all(p.exists() for p in needed)
+
+
+@pytest.fixture(scope="session")
+def ethernaut_ready() -> bool:
+    """True when the second external target (Ethernaut) can run.
+
+    Same contract as ``dvdf_ready``: the vendored tree and the control build are
+    git-ignored and re-created by ``harnesses/ethernaut-external/fetch.sh``; on a
+    fresh checkout this returns False and the Ethernaut tests skip (a skip is not a
+    pass).
+    """
+    foundry_bin = Path("/home/openhands/.foundry/bin")
+    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
+                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    if not have_tools:
+        return False
+    return _ethernaut_artifacts_present()
