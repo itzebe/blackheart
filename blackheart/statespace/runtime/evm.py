@@ -491,6 +491,13 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
 
     def _deploy_all(self) -> None:
         for spec in self.case.contracts:
+            # A spec with resolve_from is created by another contract (e.g. a
+            # proxy a factory/diamond core spawns); it has no bytecode of its own
+            # to deploy and its address is read back in _resolve_post_deploy. Its
+            # artifact is still loaded so the selectors it exposes are known.
+            if spec.resolve_from:
+                self._artifact(spec.artifact)
+                continue
             data = self._artifact(spec.artifact)
             bytecode = data.get("bytecode", {}).get("object", "")
             if not bytecode or bytecode == "0x":

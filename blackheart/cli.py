@@ -3080,8 +3080,8 @@ def build_parser() -> argparse.ArgumentParser:
     sse = sssub.add_parser(
         "evm",
         help="discover + independently verify against real external EVM bytecode "
-             "(vendored Damn Vulnerable DeFi v4.1.0 and OpenZeppelin Ethernaut on a "
-             "local anvil node)",
+             "(vendored Damn Vulnerable DeFi v4.1.0, OpenZeppelin Ethernaut and "
+             "Euler V1 on a local anvil node)",
     )
     sse.add_argument("--case", default="", help="the external case to run")
     sse.add_argument("--list-cases", action="store_true", help="list the external EVM cases")
