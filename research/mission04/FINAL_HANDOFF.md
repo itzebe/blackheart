@@ -13,16 +13,16 @@ production interaction).
 | Repository | `https://github.com/itzebe/blackheart` |
 | Working copy | `/workspace/project/blackheart` |
 | Branch | `feat/blackheart-mission04-validation` |
-| HEAD (validated) | `ef1459cfbbc07cee664f16182f34f3cfb81b9751` |
-| Remote HEAD | `ef1459cfbbc07cee664f16182f34f3cfb81b9751` (exact match, verified with `git ls-remote`) |
+| Validated code state | `ef1459cfbbc07cee664f16182f34f3cfb81b9751` (contains all code/test/README changes) |
+| Remote tip | matches the local tip exactly (`git ls-remote`, verified after push); this report is a doc-only commit on top |
 | Target | `main` @ `60123567c98d0ff84a6766adf99484b87e48e559` |
 | Relationship | branch is a fast-forward descendant of `main` (no divergence) |
 | Working tree | clean (`git status --short` empty) |
 | Shallow clone | no (`git rev-parse --is-shallow-repository` = false) |
 
 `b542356` (the previously reported Mission 04 completion commit) is present and is
-an ancestor of HEAD; this mission adds `6e7db82` (fetch-pin fix, regression test,
-README) and `ef1459c` (this handoff report) on top.
+an ancestor of HEAD. This mission adds `6e7db82` (fetch-pin fix, regression test,
+README clean-checkout docs) and the handoff report on top.
 
 ## 2. Changes made during this finalization
 
@@ -179,10 +179,11 @@ inconsistencies found and nothing was invented**:
 
 - Branch pushed: `feat/blackheart-mission04-validation` →
   `origin/feat/blackheart-mission04-validation`.
-- Remote HEAD verified: `ef1459cfbbc07cee664f16182f34f3cfb81b9751` (exact match).
+- Remote tip verified to match the local tip exactly with `git ls-remote` (the
+  validated code state is `ef1459c`; this report is a doc-only commit on top).
 - **Dedicated pull request:** `https://github.com/itzebe/blackheart/pull/49`
   (draft, base `main`, head `feat/blackheart-mission04-validation`,
-  `headRefOid` = `ef1459cfbbc07cee664f16182f34f3cfb81b9751`, `mergeable=MERGEABLE`).
+  `mergeable=MERGEABLE`; `headRefOid` tracks the branch tip).
   GitHub reports **no CI checks configured** on this branch (`gh pr checks 49` →
   "no checks reported"), so there is no CI status to report beyond that.
 - PR #47 is a separate, earlier draft whose head is
