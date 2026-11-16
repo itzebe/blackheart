@@ -51,9 +51,9 @@ def _no_foundry() -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def test_two_external_targets_are_registered():
+def test_external_targets_are_registered():
     keys = {t.key for t in TARGETS}
-    assert keys == {"dvdf", "ethernaut"}
+    assert keys == {"dvdf", "ethernaut", "euler"}
     # every case maps to exactly one target and is listed in the catalogue
     for name in ALL_CASES:
         assert target_for(name).key in keys

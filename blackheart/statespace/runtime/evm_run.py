@@ -7,8 +7,9 @@ executes real bytecode on a local EVM, then reports -- honestly -- what was foun
 what was independently verified, and what the differential control says about each
 hit.
 
-The cases come from :mod:`evm_registry`: two independently-maintained external
-applications (Damn Vulnerable DeFi v4.1.0 and OpenZeppelin Ethernaut). The output is
+The cases come from :mod:`evm_registry`: three independently-maintained external
+applications (Damn Vulnerable DeFi v4.1.0, OpenZeppelin Ethernaut, and the Euler V1
+lending protocol). The output is
 a machine-readable report; the human report is built from it. Every number is
 measured, not asserted: sequences tried, steps executed, wall-clock, the minimal
 violating sequence, the verifier's verdict, and the control's behaviour.
@@ -33,7 +34,7 @@ def _evm_scope(name: str) -> LocalScope:
     return LocalScope(
         asset=name, authorized=True,
         reference="local-evm:blackheart/statespace/runtime/evm "
-                  "(vendored DVDF v4.1.0 / OpenZeppelin Ethernaut)",
+                  "(vendored DVDF v4.1.0 / OpenZeppelin Ethernaut / Euler V1)",
         allowed_hosts=("127.0.0.1", "::1"),
         notes="ephemeral local anvil node; external bytecode; no network, no real funds",
     )

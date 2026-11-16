@@ -355,6 +355,14 @@ _NATIVE_TESTS: dict[str, dict] = {
         "interpretation": "Ethernaut level test with the solution filled in: a pass "
                           "confirms the level is solvable, not that BLACKHEART found it.",
     },
+    "euler-v1-donate": {
+        "root": "harnesses/euler-v1/vendor/euler-contracts",
+        "match": "test/reservesDonate.js",
+        "interpretation": "Euler V1 is a Hardhat/JS project, so its own test cannot be "
+                          "run with `forge test`; the recorded command documents the "
+                          "upstream suite that covers the donation path. Provenance only.",
+        "runner": "hardhat",
+    },
 }
 
 
@@ -378,6 +386,17 @@ def native_test_result(case_name: str) -> Optional[dict]:
     if not root.exists():
         return {"command": "", "passed": None,
                 "note": f"upstream tree not present: {root} (run the harness fetch)"}
+    # A Hardhat/JS project cannot be run with `forge test`; record the upstream
+    # test's location as provenance rather than pretending to execute it.
+    if spec.get("runner") == "hardhat":
+        return {
+            "command": f"(hardhat) npx hardhat test {spec['match']}",
+            "root": str(root),
+            "passed": None,
+            "interpretation": spec.get("interpretation", ""),
+            "note": "provenance only: the upstream project's own (Hardhat) test that "
+                    "covers this path; not executed here and not a BLACKHEART result",
+        }
     forge = _foundry_bin("forge")
     if forge is None:
         return {"command": "", "passed": None, "note": "forge not available"}

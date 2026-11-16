@@ -118,3 +118,39 @@ def ethernaut_ready() -> bool:
     if not have_tools:
         return False
     return _ethernaut_artifacts_present()
+
+
+#: path to the third vendored external target (git-ignored; created by fetch.sh)
+EULER_VENDOR = ROOT / "harnesses" / "euler-v1" / "vendor" / "euler-contracts"
+EULER_CONTROLS = ROOT / "harnesses" / "euler-v1" / "controls"
+EULER_HARNESS = ROOT / "harnesses" / "euler-v1"
+
+
+def _euler_artifacts_present() -> bool:
+    needed = [
+        EULER_HARNESS / "out" / "Bootstrap.sol" / "Bootstrap.json",
+        EULER_HARNESS / "out" / "MockERC20.sol" / "MockERC20.json",
+        EULER_VENDOR / "out" / "Euler.sol" / "Euler.json",
+        EULER_VENDOR / "out" / "EToken.sol" / "EToken.json",
+        EULER_VENDOR / "out" / "DToken.sol" / "DToken.json",
+        EULER_VENDOR / "out" / "Markets.sol" / "Markets.json",
+        EULER_CONTROLS / "out" / "ETokenFixed.sol" / "ETokenFixed.json",
+    ]
+    return all(p.exists() for p in needed)
+
+
+@pytest.fixture(scope="session")
+def euler_ready() -> bool:
+    """True when the third external target (Euler V1) can run.
+
+    Same contract as ``dvdf_ready``: the vendored tree, the harness build and the
+    control build are git-ignored and re-created by ``harnesses/euler-v1/fetch.sh``;
+    on a fresh checkout this returns False and the Euler tests skip (a skip is not
+    a pass).
+    """
+    foundry_bin = Path("/home/openhands/.foundry/bin")
+    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
+                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    if not have_tools:
+        return False
+    return _euler_artifacts_present()
