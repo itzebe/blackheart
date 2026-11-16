@@ -210,3 +210,37 @@ def test_raw_address_actor_is_re_impersonated_after_reload(ethernaut_ready):
         assert rec.status == "ok", f"not re-impersonated: {rec.error}"
     finally:
         adapter.close()
+
+
+# --------------------------------------------------------------------------- #
+# Harness fetch scripts enforce the exact pinned revision (fail closed)
+# --------------------------------------------------------------------------- #
+
+def _fetch_script(harness: str):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    return (root / "harnesses" / harness / "fetch.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "harness,repo,pin",
+    [
+        ("dvdf-external", "https://github.com/tinchoabbate/damn-vulnerable-defi.git",
+         "64fddf9f96de2782f8868898d68673acb295119c"),
+        ("ethernaut-external", "https://github.com/OpenZeppelin/ethernaut.git",
+         "d05643a40aa98c45d66247c69ffceab8f44dd8cb"),
+    ],
+)
+def test_fetch_script_pins_and_enforces_the_exact_revision(harness, repo, pin):
+    """The fetch script must clone the pinned repo AND verify HEAD == the pin,
+    so a drifted checkout is corrected (or the script fails closed) rather than
+    silently changing the bytecode the cases were validated against."""
+    src = _fetch_script(harness)
+    assert repo in src, f"{harness}/fetch.sh must clone {repo}"
+    assert pin in src, f"{harness}/fetch.sh must name the pin {pin}"
+    # an unconditional checkout of the pin (not gated on first clone only)
+    assert "--force" in src, f"{harness}/fetch.sh must force the checkout to the pin"
+    # and an explicit equality check that exits non-zero on mismatch
+    assert "rev-parse HEAD" in src, f"{harness}/fetch.sh must read HEAD to verify it"
+    assert "exit 1" in src, f"{harness}/fetch.sh must fail closed on a pin mismatch"

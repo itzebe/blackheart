@@ -19,6 +19,7 @@ DVDF="$VENDOR/dvdf"
 
 DVDF_REPO="https://github.com/tinchoabbate/damn-vulnerable-defi.git"
 DVDF_PIN="v4.1.0"
+DVDF_COMMIT="64fddf9f96de2782f8868898d68673acb295119c"
 
 export PATH="${PATH}:/home/openhands/.foundry/bin"
 
@@ -26,17 +27,28 @@ if [ ! -d "$DVDF/.git" ]; then
   mkdir -p "$VENDOR"
   echo "  fetching $DVDF_REPO @ $DVDF_PIN -> $DVDF"
   git clone --quiet --recurse-submodules --branch "$DVDF_PIN" "$DVDF_REPO" "$DVDF"
-  git -C "$DVDF" checkout --quiet "$DVDF_PIN"
 else
   echo "  present: $DVDF"
 fi
-echo "  DVDF at $(git -C "$DVDF" rev-parse HEAD) ($(git -C "$DVDF" describe --tags 2>/dev/null || echo "$DVDF_PIN"))"
+
+# Enforce the pin unconditionally, not only on first clone: a checkout left on a
+# different revision (by a previous run, a manual edit, or a default-branch pull)
+# must not silently change the bytecode the cases were validated against.
+echo "  checking out pin $DVDF_PIN"
+git -C "$DVDF" fetch --quiet origin "$DVDF_PIN" 2>/dev/null || true
+git -C "$DVDF" checkout --quiet --force "$DVDF_PIN"
+DVDF_HEAD="$(git -C "$DVDF" rev-parse HEAD)"
+if [ "$DVDF_HEAD" != "$DVDF_COMMIT" ]; then
+  echo "  ERROR: HEAD is $DVDF_HEAD, expected pin $DVDF_PIN ($DVDF_COMMIT)" >&2
+  exit 1
+fi
+echo "  DVDF at $DVDF_HEAD ($DVDF_PIN)"
 
 # lib/ submodules carry the challenge dependencies (openzeppelin, solmate, ...).
-if [ ! -d "$DVDF/lib/openzeppelin-contracts/contracts" ]; then
-  echo "  initialising DVDF submodules"
-  git -C "$DVDF" submodule update --init --recursive --quiet
-fi
+# Sync them to the *pinned commit's* recorded revisions so a later checkout of the
+# default branch cannot silently drift the dependency versions.
+echo "  syncing DVDF submodules to the pinned commit"
+git -C "$DVDF" submodule update --init --recursive --quiet
 
 echo "  building vulnerable upstream bytecode"
 (cd "$DVDF" && forge build --quiet)

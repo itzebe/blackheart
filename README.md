@@ -277,11 +277,49 @@ may never modify the authorization or verification modules. See
 
 ## Tests
 
+BLACKHEART is stdlib-only Python (requires-python >= 3.11). The suite runs with
+`pytest`; the external-source EVM tests additionally need **Foundry** (`forge`,
+`anvil`, `cast`) and their vendored harnesses restored.
+
 ```bash
-python3 -m pytest tests/            # 655 tests: authz, invariants, attack targets, verify, evidence, wrapper, fork targets, research engine (P2/P3), engines, intelligence (You.com), cli, acceptance
-cd harnesses/erc4626 && forge test  # Foundry PoC + stateful invariants
-cd harnesses/twyne-aave-wrapper && forge test   # real-target fork tests (needs forge + RPC)
+# 1. install the toolchain (Python package + Foundry)
+./install.sh --core            # or: pip install -e . ; curl -sSL https://foundry.paradigm.xyz | bash && foundryup
+
+# 2. restore the git-ignored external harnesses (each pins its upstream commit)
+harnesses/dvdf-external/fetch.sh          # DVDF @ v4.1.0 (64fddf9f...)
+harnesses/ethernaut-external/fetch.sh     # OpenZeppelin Ethernaut @ d05643a4...
+
+# 3. run the suite
+python3 -m pytest tests/ -q               # the full suite
 ```
+
+A fresh checkout that skips step 2 runs the same suite but the node-backed
+external-EVM tests **skip** (a skip is not a pass); the exact skip reasons are
+printed with `-rs`. Everything vendored by `fetch.sh` is git-ignored
+(`harnesses/*/vendor|lib|out|cache/`), so it is never committed.
+
+Tests that need extra prerequisites (each skips, with its reason, when the
+prerequisite is absent):
+
+| Prerequisite | Tests |
+|---|---|
+| Foundry `forge` + restored DVDF harness | `tests/test_statespace_evm*.py` (DVDF cases) |
+| Foundry + restored Ethernaut harness | `tests/test_statespace_evm_ethernaut.py`, Ethernaut cases |
+| `forge-std` in `harnesses/adversarial/`, `echidna`/`medusa`/`halmos`/`slither`/`mythril` | `tests/test_adversarial_harness.py` |
+| `harnesses/hyperliquid-bridge/fetch.sh`, `harnesses/aave-wrapper/fetch-deps.sh` | `tests/test_bridge_real_source.py`, `tests/test_wrapper_real_source.py` |
+| `PyYAML` | `tests/test_gha.py`, `tests/test_gha_bench.py` |
+| `BLACKHEART_LIVE_YOU=1` + `YDC_API_KEY` | the live You.com smoke tests |
+
+The Foundry PoC/invariant harnesses are run separately:
+
+```bash
+cd harnesses/erc4626 && forge test               # Foundry PoC + stateful invariants
+cd harnesses/twyne-aave-wrapper && forge test    # real-target fork tests (needs forge + RPC)
+```
+
+For the reproducible clean-checkout procedure and the exact current
+passed/failed/skipped totals, see
+[research/mission04/FINAL_HANDOFF.md](research/mission04/FINAL_HANDOFF.md).
 
 ## Safety
 
