@@ -74,6 +74,55 @@ deterministic local reproduction possible; no account fee; KYC not required.
 
 ---
 
+## 2. Resupply Finance — self-hosted (email)
+
+| Field | Value |
+| --- | --- |
+| Program | Resupply Finance |
+| Platform | Self-hosted (email submission) |
+| Policy URL | https://docs.resupply.finance/faq/bug-bounties |
+| Submission | `security@resupply.fi` |
+| Page retrieved | 2026-11-17 (policy text captured from the public docs FAQ) |
+| Rewards | Up to $250,000 for high-impact issues |
+| PoC | Required — must demonstrate actual loss of funds or broken liveness |
+| Nature | Live production protocol (Ethereum CDP stablecoin reUSD + sreUSD vaults) |
+
+### In-scope assets (Smart Contract)
+
+| Asset | Repository | Status |
+| --- | --- | --- |
+| Resupply protocol + DAO contracts | https://github.com/resupplyfi/resupply (pin `bd47cb72a1eee6a5e1927f2636fb92acf7dfde3a`) | REVIEWED |
+
+### Testing restrictions
+
+- Local, offline source review and **local mainnet-fork** reproduction only
+  (`forge test` in-process on a fork; nothing broadcast, no production state
+  touched). No live/campaign testing of a deployed asset.
+- No denial of service, destructive testing, or social engineering.
+
+### Research method
+
+Public-source review of the pinned commit, local static analysis, and local-fork
+Foundry tests (keyless public RPC). No paid infrastructure.
+
+### Authorization status
+
+`AUTHORIZED` for public-source review and local-fork reproduction (MIT-licensed
+public repository, self-hosted program).
+
+### Investigation status
+
+**REVIEWED — no novel finding.** See `research/mission13-resupply/REPORT.md`.
+Every candidate maps to a public audit finding or an accepted-by-design risk.
+
+### Prioritization reason
+
+Explicit scope with a public MIT repository; high bounty ceiling; a
+security-critical accounting surface (CDP solvency, redemption/write-off,
+insurance pool, fee routing) reproducible locally on a fork.
+
+---
+
 ## Programs evaluated but not selected
 
 | Program | Reason not selected |
