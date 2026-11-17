@@ -1,0 +1,122 @@
+{
+  "affected_implementation": "CounterfactualDepositVanillaCCTP / CCTP / OFT / SpokePool",
+  "affected_scope": "all four counterfactual bridge leaves on every chain sharing the beacon (10, 56, 130, 137, 8453, 42161, \u2026)",
+  "affected_version": "beacon impl 0xD4FdB0930AE127721379D128d9896c88526371E2 (repo HEAD, includes #1494 signature nonces)",
+  "alternative_explanations": [
+    "The fee may be intended to be zero in practice (it is ~99% of the time), reducing to a non-issue.",
+    "The signer may always set a recipient equal to msg.sender, making substitution moot."
+  ],
+  "attack_preconditions": [
+    "nonzero executionFee",
+    "signed payload known before inclusion"
+  ],
+  "attack_prerequisites": [
+    "A signed execute payload (params + submitterData) visible before inclusion",
+    "submitterData.executionFee > 0"
+  ],
+  "attack_scenarios": [
+    "front-run a relayer's pending execution",
+    "front-run a pending updateRootAndExecute/execute carrying a signed fee"
+  ],
+  "attack_sequence": [
+    "Observe signed (params, submitterData, proof) for a counterfactual execution with executionFee>0",
+    "Replace executionFeeRecipient with the attacker address; leave all signed fields untouched",
+    "Call factory.deployIfNeededAndExecute(salt, initialRoot, execute(...)) first",
+    "Signature verifies, bridge burn executes, fee is paid to the attacker"
+  ],
+  "attacker_assumptions": [
+    "ordinary unprivileged EOA",
+    "can observe or guess a valid signed payload"
+  ],
+  "authorizations": [],
+  "availability_impact": "none",
+  "before_after": "Before: proxy 0xac8fedba\u2026 has no code and holds 1,000 USDC (block 25642306). After: proxy deployed, 1,000 USDC burned by CCTP, fee 91,600 routed to caller-chosen recipient.",
+  "category": "signature / authorization binding",
+  "component": "contracts/periphery/counterfactual/{CounterfactualDepositVanillaCCTP,CounterfactualDepositCCTP,CounterfactualDepositOFT,CounterfactualDepositSpokePool}.sol",
+  "confidentiality_impact": "none",
+  "consequences": "The intended relayer/executor is not paid; the attacker captures the execution fee.",
+  "created_at": "2026-11-17T19:54:10.813805+00:00",
+  "cvss_score": "",
+  "cvss_vector": "",
+  "cwe": "CWE-347 (Improper Verification of Cryptographic Signature) / CWE-1288",
+  "design_mistake": "The fee destination is treated as an execution-time relayer convenience rather than an authorized parameter, unlike Across's own PeripherySigningLib Fees(uint256,address).",
+  "disclosure_policy": "responsible disclosure; authorized scope only",
+  "discovery_date": "2026-11-17",
+  "duplicate_of": "",
+  "evidence_hashes": [],
+  "evidence_ids": [
+    "research/mission12-across-protocol/evidence/poc-mainnet-fork-run.txt",
+    "research/mission12-across-protocol/evidence/tx-exec-2-raw-input.txt",
+    "research/mission12-across-protocol/evidence/fee_bearing_execute_calldata.txt",
+    "research/mission12-across-protocol/evidence/full-vanilla_new.json",
+    "research/mission12-across-protocol/evidence/full-vanilla_old.json",
+    "research/mission12-across-protocol/evidence/full-spoke.json"
+  ],
+  "execution_result": "3 passed, 0 failed (incl. control proving the fee AMOUNT is bound and reverts when changed)",
+  "expected_behavior": "Fee is paid to the signer-intended recipient.",
+  "exploit_prerequisites": [
+    "nonzero executionFee",
+    "signed payload visible pre-inclusion"
+  ],
+  "exploitability": "high mechanically; low economically (fee-only)",
+  "false_positive_analysis": "Not a false positive: the substitution executes and pays the attacker on the fork. However, it is a duplicate of an acknowledged OpenZeppelin audit issue (root cause identical).",
+  "finding_id": "BH-M12-ACROSS-CF-FEE-RECIPIENT",
+  "hypothesis": "An unprivileged actor who observes a signed counterfactual execute payload can substitute their own address as executionFeeRecipient and land it first; the signature still verifies and the fee is paid to the substitute instead of the intended relayer.",
+  "integrity_impact": "low \u2014 payment destination of the execution fee is attacker-controlled",
+  "invariants_to_restore": [
+    "the execution-fee recipient is exactly the one the signer authorized"
+  ],
+  "logs": [
+    "poc-mainnet-fork-run.txt"
+  ],
+  "observed_behavior": "Fee is paid to the substituted recipient; attacker +91,600 (0.0916 USDC), real relayer +0.",
+  "org_response": "N/A",
+  "poc_code": "harnesses/across-protocol/vendor/test/evm/foundry/local/Blackheart_M12_LiveRouteFeeTheft.t.sol",
+  "privilege_escalation": "none",
+  "recommended_fix": "Include executionFeeRecipient in the EIP-712 Execute* struct, or commit keccak(submitterData) into the Merkle leaf, so the fee destination is authorized. Mirrors Across's own PeripherySigningLib Fees(uint256,address).",
+  "regression_tests": [
+    "Blackheart_CounterfactualFeeTheft.t.sol",
+    "Blackheart_M11_Adversarial.t.sol"
+  ],
+  "related": [],
+  "remaining_uncertainty": "No pending, unexecuted signature was observed (backend key is off-chain), so a live mempool front-run could not be demonstrated; the fork PoC instead proves the contract accepts the substituted recipient.",
+  "report_status": "not reported",
+  "reporting_channel": "security@across.to / bugs@across.to (bounty)",
+  "repro_commands": [
+    "cd harnesses/across-protocol/vendor && NODE_URL_1=<archive-rpc> FOUNDRY_PROFILE=local-test forge test --match-path test/evm/foundry/local/Blackheart_M12_LiveRouteFeeTheft.t.sol -vv"
+  ],
+  "repro_environment": "Foundry mainnet fork (Ethereum, block 25642306), solc 0.8.30, via_ir; FOUNDRY_PROFILE=local-test",
+  "repro_steps": [
+    "forge test --match-path test/evm/foundry/local/Blackheart_M12_LiveRouteFeeTheft.t.sol"
+  ],
+  "repro_success_rate": "3/3 deterministic",
+  "required_permissions": "none",
+  "researcher": "blackheart",
+  "retest_result": "not retested against a patched build (no patch exists)",
+  "reviewer": "blackheart (self-review); independent third-party confirmation not yet obtained",
+  "root_cause_file": "contracts/periphery/counterfactual/CounterfactualDepositVanillaCCTP.sol (and the CCTP/OFT/SpokePool siblings)",
+  "root_cause_location": "EXECUTE_*_TYPEHASH definitions and execute()'s use of submitterData.executionFeeRecipient",
+  "security_boundary": "unprivileged EOA -> counterfactual proxy execute(); fee payment destination",
+  "severity": "low",
+  "severity_justification": "Economic impact bounded to the execution fee (observed 0.048\u20132.32 USDC; ~12.47 USDC lifetime). No user principal at risk (withdrawal path forces the Merkle-committed user). No realised exploitation. Severity low.",
+  "source_refs": [
+    "contracts/periphery/counterfactual/CounterfactualDepositVanillaCCTP.sol",
+    "contracts/periphery/counterfactual/CounterfactualDepositCCTP.sol",
+    "contracts/periphery/counterfactual/CounterfactualDepositOFT.sol",
+    "contracts/periphery/counterfactual/CounterfactualDepositSpokePool.sol",
+    "reports/openzeppelin/2026/deposit-flow-b4ccae14.md (finding d8784b08\u2026, acknowledged)"
+  ],
+  "status": "STRONGLY_SUPPORTED",
+  "submission_reference": "",
+  "submission_status": "NOT SUBMITTED (authorization not granted; likely duplicate of acknowledged audit finding)",
+  "target": "Across Protocol counterfactual deposit system (Ethereum mainnet)",
+  "title": "Counterfactual deposit execution-fee recipient is not signature-authorized and can be redirected by an unprivileged third party",
+  "traces": [
+    "tx 0x2f8578bc5c040cba60933ba96f1253fd7f8e71458fbc357604cdcfaef9cd46d1 block 25642307 (real fee 91,600)"
+  ],
+  "updated_at": "2026-11-17T19:54:10.813855+00:00",
+  "verification_methodology": "Leaf reconstructed from real params+implementation and verified against the live activeRoot(); the real signed submitterData from a fee-bearing mainnet tx was replayed on a mainnet fork with only the recipient word changed; a control test changes the signed fee AMOUNT and reverts, isolating the gap to the recipient.",
+  "verification_result": "Mechanism confirmed on a real mainnet fork against a signature accepted by the live contract; all four deployed leaves verified to correspond to repo HEAD (immutable-only bytecode diff) and to embed recipient-free typehashes.",
+  "vulnerable_implementation": "The EIP-712 Execute* struct binds executionFee but not executionFeeRecipient; the recipient is read verbatim from caller-supplied submitterData, which is not committed in the Merkle leaf.",
+  "why_controls_failed": "Neither the Merkle leaf (keccak(abi.encode(implementation, keccak(params)))) nor the EIP-712 signature constrains the recipient, so signature verification cannot detect substitution."
+}

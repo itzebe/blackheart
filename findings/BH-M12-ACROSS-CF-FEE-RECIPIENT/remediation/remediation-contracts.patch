@@ -1,0 +1,84 @@
+diff --git a/contracts/periphery/counterfactual/CounterfactualDepositCCTP.sol b/contracts/periphery/counterfactual/CounterfactualDepositCCTP.sol
+index 92a9590..22e7e3a 100644
+--- a/contracts/periphery/counterfactual/CounterfactualDepositCCTP.sol
++++ b/contracts/periphery/counterfactual/CounterfactualDepositCCTP.sol
+@@ -86,7 +86,7 @@ contract CounterfactualDepositCCTP is CounterfactualImplementationBase, EIP712 {
+ 
+     /// @notice EIP-712 typehash binding the local fee signature to the route, nonce, runtime fee, and deadline.
+     bytes32 public constant EXECUTE_CCTP_TYPEHASH =
+-        keccak256("ExecuteCCTP(bytes32 routeParamsHash,bytes32 nonce,uint256 executionFee,uint32 signatureDeadline)");
++        keccak256("ExecuteCCTP(bytes32 routeParamsHash,bytes32 nonce,address executionFeeRecipient,uint256 executionFee,uint32 signatureDeadline)");
+ 
+     constructor() EIP712("CounterfactualDepositCCTP", "v2.0.0") {}
+ 
+@@ -137,6 +137,7 @@ contract CounterfactualDepositCCTP is CounterfactualImplementationBase, EIP712 {
+                 EXECUTE_CCTP_TYPEHASH,
+                 routeParamsHash,
+                 submitterData.nonce,
++                submitterData.executionFeeRecipient,
+                 submitterData.executionFee,
+                 submitterData.signatureDeadline
+             )
+diff --git a/contracts/periphery/counterfactual/CounterfactualDepositOFT.sol b/contracts/periphery/counterfactual/CounterfactualDepositOFT.sol
+index 4ac144e..0d082e1 100644
+--- a/contracts/periphery/counterfactual/CounterfactualDepositOFT.sol
++++ b/contracts/periphery/counterfactual/CounterfactualDepositOFT.sol
+@@ -94,7 +94,7 @@ contract CounterfactualDepositOFT is CounterfactualImplementationBase, EIP712 {
+ 
+     /// @notice EIP-712 typehash binding the local fee signature to the route, nonce, runtime fee, and deadline.
+     bytes32 public constant EXECUTE_OFT_TYPEHASH =
+-        keccak256("ExecuteOFT(bytes32 routeParamsHash,bytes32 nonce,uint256 executionFee,uint32 signatureDeadline)");
++        keccak256("ExecuteOFT(bytes32 routeParamsHash,bytes32 nonce,address executionFeeRecipient,uint256 executionFee,uint32 signatureDeadline)");
+ 
+     constructor() EIP712("CounterfactualDepositOFT", "v2.0.0") {}
+ 
+@@ -146,6 +146,7 @@ contract CounterfactualDepositOFT is CounterfactualImplementationBase, EIP712 {
+                 EXECUTE_OFT_TYPEHASH,
+                 routeParamsHash,
+                 submitterData.nonce,
++                submitterData.executionFeeRecipient,
+                 submitterData.executionFee,
+                 submitterData.signatureDeadline
+             )
+diff --git a/contracts/periphery/counterfactual/CounterfactualDepositSpokePool.sol b/contracts/periphery/counterfactual/CounterfactualDepositSpokePool.sol
+index 62b394b..2145ad4 100644
+--- a/contracts/periphery/counterfactual/CounterfactualDepositSpokePool.sol
++++ b/contracts/periphery/counterfactual/CounterfactualDepositSpokePool.sol
+@@ -118,7 +118,7 @@ contract CounterfactualDepositSpokePool is
+     /// @notice EIP-712 typehash for execute deposit signature verification.
+     bytes32 public constant EXECUTE_DEPOSIT_TYPEHASH =
+         keccak256(
+-            "ExecuteDeposit(address clone,bytes32 routeParamsHash,bytes32 nonce,uint256 inputAmount,uint256 outputAmount,bytes32 exclusiveRelayer,uint32 exclusivityDeadline,uint32 quoteTimestamp,uint32 fillDeadline,uint32 signatureDeadline,uint256 executionFee)"
++            "ExecuteDeposit(address clone,bytes32 routeParamsHash,bytes32 nonce,uint256 inputAmount,uint256 outputAmount,bytes32 exclusiveRelayer,uint32 exclusivityDeadline,uint32 quoteTimestamp,uint32 fillDeadline,uint32 signatureDeadline,address executionFeeRecipient,uint256 executionFee)"
+         );
+ 
+     constructor() EIP712("CounterfactualDepositSpokePool", "v2.0.0") {} // solhint-disable-line no-empty-blocks
+@@ -240,6 +240,7 @@ contract CounterfactualDepositSpokePool is
+                 submitterData.quoteTimestamp,
+                 submitterData.fillDeadline,
+                 submitterData.signatureDeadline,
++                submitterData.executionFeeRecipient,
+                 submitterData.executionFee
+             )
+         );
+diff --git a/contracts/periphery/counterfactual/CounterfactualDepositVanillaCCTP.sol b/contracts/periphery/counterfactual/CounterfactualDepositVanillaCCTP.sol
+index b7b585a..1539d2c 100644
+--- a/contracts/periphery/counterfactual/CounterfactualDepositVanillaCCTP.sol
++++ b/contracts/periphery/counterfactual/CounterfactualDepositVanillaCCTP.sol
+@@ -91,7 +91,7 @@ contract CounterfactualDepositVanillaCCTP is CounterfactualImplementationBase, C
+     ///         (executor + Circle), finality threshold, and deadline.
+     bytes32 public constant EXECUTE_VANILLA_CCTP_TYPEHASH =
+         keccak256(
+-            "ExecuteVanillaCCTP(bytes32 routeParamsHash,bytes32 nonce,uint256 amount,uint256 executionFee,uint256 maxFeeCctp,uint32 minFinalityThreshold,uint32 signatureDeadline)"
++            "ExecuteVanillaCCTP(bytes32 routeParamsHash,bytes32 nonce,uint256 amount,address executionFeeRecipient,uint256 executionFee,uint256 maxFeeCctp,uint32 minFinalityThreshold,uint32 signatureDeadline)"
+         );
+ 
+     /// @dev The domain name is intentionally shorter than the contract name: EIP-712 name/version strings
+@@ -172,6 +172,7 @@ contract CounterfactualDepositVanillaCCTP is CounterfactualImplementationBase, C
+                 routeParamsHash,
+                 submitterData.nonce,
+                 submitterData.amount,
++                submitterData.executionFeeRecipient,
+                 submitterData.executionFee,
+                 submitterData.maxFeeCctp,
+                 submitterData.minFinalityThreshold,

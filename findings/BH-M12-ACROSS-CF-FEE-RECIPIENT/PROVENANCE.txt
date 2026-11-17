@@ -1,0 +1,21 @@
+BH-M12-ACROSS-CF-FEE-RECIPIENT — provenance
+==========================================
+Finding ID      : BH-M12-ACROSS-CF-FEE-RECIPIENT
+Archive created : 2026-11-17
+Repository      : itzebe/blackheart (PRIVATE)
+Branch at create: main
+Parent commit   : e5718a037e6f2d2aa4874de53264179b48386732 (pre-archive HEAD)
+Remote          : https://github.com/itzebe/blackheart.git
+
+Source artifacts (preserved verbatim, copied not moved):
+  research/mission12-across-protocol/           -> mission12-original/
+  harnesses/across-protocol/vendor/.../Blackheart_M12_LiveRouteFeeTheft.t.sol -> poc/
+  harnesses/across-protocol/Blackheart_CounterfactualFeeTheft.t.sol           -> poc/
+  harnesses/across-protocol/Blackheart_M11_Adversarial.t.sol                  -> poc/
+  research/mission11-across-protocol/evidence/remediation-contracts.patch     -> remediation/
+  research/private/findings/findings.jsonl  (finding_id above)  -> finding.md/json (exported)
+
+Target (Across Protocol) vendored source: across-protocol/contracts @ 08af0a131502b700030351fd655665e02e377768
+Toolchain: forge 1.7.1 (4072e48705af9d93e3c0f6e29e93b5e9a40caed8); solc 0.8.30; FOUNDRY_PROFILE=local-test
+
+Original-artifact checksums were recorded BEFORE copying and re-verified after; see SHA256SUMS.txt.

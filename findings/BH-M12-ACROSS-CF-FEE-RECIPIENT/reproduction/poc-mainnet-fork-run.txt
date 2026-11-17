@@ -1,0 +1,12 @@
+Warning: Found unknown `zksync` config for profile `zksync` defined in foundry.toml.
+Compiling 1 files with Solc 0.8.30
+Solc 0.8.30 finished in 2.35s
+Compiler run successful!
+
+Ran 3 tests for test/evm/foundry/local/Blackheart_M12_LiveRouteFeeTheft.t.sol:BlackheartM12LiveRouteFeeTheftTest
+[PASS] test_control_changed_fee_amount_reverts() (gas: 238618)
+[PASS] test_live_route_nonzero_fee_redirected() (gas: 376282)
+[PASS] test_precondition_counterfactual_funded_state() (gas: 24964)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 518.67ms (3.36ms CPU time)
+
+Ran 1 test suite in 521.58ms (518.67ms CPU time): 3 tests passed, 0 failed, 0 skipped (3 total tests)
