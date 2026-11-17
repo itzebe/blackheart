@@ -349,3 +349,54 @@ not the deployed contracts; the EVC collateral-vault interaction is not modelled
 here. Next: (a) a fork-based harness against deployed Aave/EVC contracts (local
 fork only); (b) collateral-vault (EVC) interaction during liquidation; (c) the
 wrapper upgrade/initialize path.
+
+## Mission 13 — Resupply Finance (real source, local mainnet fork)
+
+External target: `resupplyfi/resupply` @ `bd47cb72a1eee6a5e1927f2636fb92acf7dfde3a`
+(2026-09-15), MIT, self-hosted bounty (`security@resupply.fi`, up to $250k, bar =
+loss of funds / broken liveness with a PoC). Harness `harnesses/resupply/`, report
+`research/mission13-resupply/REPORT.md`.
+
+**Commands and results.**
+
+```
+harnesses/resupply/fetch.sh
+anvil --fork-url https://eth.drpc.org --fork-block-number 26436900 &
+export MAINNET_URL=http://127.0.0.1:8545
+forge test --match-path 'test/e2e/protocol/*.t.sol'   -> 80 passed, 0 failed
+forge test --match-path 'test/e2e/**'                 -> 300 passed, 3 failed
+forge test --match-path 'test/unit/RouterSwapperRoundTrip.t.sol' -> 2 passed
+```
+
+The 3 e2e failures are **pre-existing on the pinned commit** and unrelated: two
+`test_Reinitialize` tests (`GuardianUpgradeable`, `TreasuryManagerUpgradeable`)
+expect a different `InvalidInitialization` selector than the vendored OZ emits
+(the upstream `codex/fix-upgradeable-operator-reverts` branch fixes the tests),
+and one live-price `TreasuryStableDiversification` fork assertion.
+
+**Hypotheses tested — all negative.**
+
+- Redemption write-off accounting → self-consistent; residual sub-wei dust
+  (CS-RESUPPLY-037, accepted by design).
+- Insurance-pool inflation / dead-share reset → blocked by `minimumHeldAssets` +
+  treasury position (CS-RESUPPLY-034, accepted).
+- **`RouterSwapper.encode`/`decode` lossiness** → **falsified** by a new fuzz +
+  exhaustive-length PoC (round-trip lossless). The open upstream branch
+  `codex/fix-router-swapper-memory` is a *gas* rewrite (old decoder >50M gas near
+  a 14.6 kB payload), not a correctness fix.
+- New unaudited `RedemptionOperator` → `onlyApproved`/`onlyOwnerOrManager`, on-chain
+  profitability floor, flash lender repaid first; no unprivileged path.
+- `TreasuryStableDiversification` Slither `arbitrary-send-erc20` → false positive
+  (immutable `treasury`, clamped pull).
+- `PriceWatcher` infinite loop, `_calculateInterest` rounding, downward ramp, fee
+  double-deduction → public / accepted findings (CS-RESUPPLY-sreUSD-005/002,
+  CS-RESUPPLY-067/068).
+
+**Conclusion.** No novel, bounty-qualifying vulnerability found. Evidence bundle:
+`research/mission13-resupply/evidence/` (+ `SHA256SUMS.txt`).
+
+**Remaining uncertainty.** Two Electisec audit PDFs (`sreUSD`, `Inflation-Fixes`)
+are corrupt and could not be text-extracted by any available tool, so their
+findings are only known second-hand. Deployed bytecode was not diffed against the
+source. Next: stateful fuzzing of `RedemptionHandler ↔ ResupplyPairCore` write-off
+accounting and `FeeDepositController.distribute` epoch arithmetic.
