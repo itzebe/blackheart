@@ -2821,6 +2821,27 @@ def cmd_chrome_run(args: argparse.Namespace) -> int:
 # Parser
 # --------------------------------------------------------------------------- #
 
+def cmd_exploitation(args: argparse.Namespace) -> int:
+    """The autonomous exploitation engine: taxonomy, surface, strategies, loop."""
+    from .exploitation.cli import run_exploitation
+    return run_exploitation(args)
+
+
+def _add_exploitation_target_args(parser: argparse.ArgumentParser) -> None:
+    """Shared target selector: a local fixture, a holdout case, or an EVM case.
+
+    A fixture/holdout target runs in-process (fast, no toolchain); an EVM case
+    runs real bytecode on an ephemeral local anvil node (needs Foundry). The
+    control fixture/case is the differential check for the independent verifier.
+    """
+    src = parser.add_mutually_exclusive_group(required=True)
+    src.add_argument("--fixture", help="a local state-space fixture (e.g. stale-authorization)")
+    src.add_argument("--evm-case", help="an external EVM case (e.g. euler-v1-donate)")
+    parser.add_argument("--control", help="control fixture name (differential check)")
+    parser.add_argument("--evm-control", action="store_true",
+                        help="use the case's patched control as the differential control")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -3600,6 +3621,47 @@ def build_parser() -> argparse.ArgumentParser:
     car.add_argument("--engagement", help="engagement id (default: all)")
     car.add_argument("--json", action="store_true")
     car.set_defaults(func=cmd_cloud_artifacts)
+
+    # -- the autonomous exploitation engine ----------------------------- #
+    exp = sub.add_parser(
+        "exploitation",
+        help="autonomous exploitation engine: taxonomy, surface, open-ended "
+             "strategies, adaptive loop, PoCs, verdicts",
+    )
+    exsub = exp.add_subparsers(dest="sub", required=True)
+
+    ext = exsub.add_parser("taxonomy", help="the 13 attack families and their categories")
+    ext.add_argument("--json", action="store_true")
+    ext.set_defaults(func=cmd_exploitation)
+
+    exi = exsub.add_parser("intelligence", help="target intelligence for a fixture/EVM case")
+    _add_exploitation_target_args(exi)
+    exi.add_argument("--json", action="store_true")
+    exi.set_defaults(func=cmd_exploitation)
+
+    exs = exsub.add_parser("surface", help="the discovered attack surface + applicability")
+    _add_exploitation_target_args(exs)
+    exs.add_argument("--json", action="store_true")
+    exs.set_defaults(func=cmd_exploitation)
+
+    exg = exsub.add_parser("strategies", help="open-ended strategy generation for a target")
+    _add_exploitation_target_args(exg)
+    exg.add_argument("--max-strategies", type=int, default=64)
+    exg.add_argument("--depth", type=int, default=2, help="max composite depth")
+    exg.add_argument("--json", action="store_true")
+    exg.set_defaults(func=cmd_exploitation)
+
+    exr = exsub.add_parser("run", help="run the adaptive exploitation loop against a target")
+    _add_exploitation_target_args(exr)
+    exr.add_argument("--iterations", type=int, default=6)
+    exr.add_argument("--per-iteration", type=int, default=24)
+    exr.add_argument("--max-steps", type=int, default=6)
+    exr.add_argument("--max-sequences", type=int, default=400)
+    exr.add_argument("--max-strategies", type=int, default=64)
+    exr.add_argument("--seed", type=int, default=0)
+    exr.add_argument("--out", help="write the campaign report JSON here")
+    exr.add_argument("--json", action="store_true")
+    exr.set_defaults(func=cmd_exploitation)
 
     # -- Chrome VRP research engagement --------------------------------- #
     chrome_common = argparse.ArgumentParser(add_help=False)

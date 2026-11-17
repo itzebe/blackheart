@@ -111,10 +111,10 @@ independent verification result, and a named reviewer, and the CLI's only path t
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
-  `statespace`, `discovery`.
+  `statespace`, `discovery`, `exploitation`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
-  `docs/STATESPACE.md`, `docs/DISCOVERY.md`.
+  `docs/STATESPACE.md`, `docs/DISCOVERY.md`, `docs/EXPLOITATION.md`.
 - **Adversarial state-machine discovery** lives in `blackheart/statespace/` and is
   driven by `blackheart statespace`. It reuses the invariant engine's `Target`,
   `OpSpec` and `InvariantSpec`; do not introduce a parallel target model. The ten
@@ -132,6 +132,19 @@ independent verification result, and a named reviewer, and the CLI's only path t
   `harnesses/historical-corpus/` (`discovery/foundry_corpus.py`). A "detection" is
   a rediscovery, never a bounty finding. Acceptance bar: `tests/test_discovery.py`
   (full-benchmark tests are marked `slow`). See `docs/DISCOVERY.md`.
+- **Autonomous exploitation engine** lives in `blackheart/exploitation/` and is
+  driven by `blackheart exploitation`. It is a *reasoning layer over the existing
+  execution engines* (it reuses the state-space explorer, the real EVM adapter, the
+  independent verifier and the evidence store; it adds no new search): target
+  intelligence (`intelligence.py`), the evolving attack surface (`surface.py`), the
+  extensible 13-family attack taxonomy with applicability discovery (`taxonomy.py`),
+  open-ended compositional strategies (`strategies.py`: primitives × compose /
+  mutate / reverse / extend / specialise), the attack-research graph (`graph.py`),
+  the adaptive DISCOVER→…→RE-EXPLORE loop with failure diagnosis (`loop.py`),
+  reproducible PoCs (`poc.py`), independent exploit verification (`verify.py`), and
+  the five-verdict system (`verdict.py`). Insufficient evidence is *never* reported
+  as a clean negative. Acceptance bar: `tests/test_exploitation.py` (the EVM test is
+  gated on Foundry — a skip is not a pass). See `docs/EXPLOITATION.md`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 

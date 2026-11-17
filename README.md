@@ -35,6 +35,7 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
 | Adversarial state-machine discovery (model -> falsifiable hypotheses -> minimal invariant-violating sequences -> independent verification; 10 strategies; decoy-immune, benchmarked against the random fuzzer) | `blackheart/statespace/`, `blackheart statespace` | `tests/test_statespace.py` |
 | Historical-rediscovery discovery engine (20 real vulnerability cases -> three-engine benchmark -> parameter-aware search -> attacker P&L -> per-stage miss analysis -> real Foundry PoC; full recall, zero false positives on patched controls) | `blackheart/discovery/`, `blackheart discovery` | `tests/test_discovery.py` |
+| Autonomous exploitation engine (target intelligence -> evolving attack surface -> extensible 13-family taxonomy with applicability discovery -> open-ended compositional strategies -> attack-research graph -> adaptive DISCOVER→…→RE-EXPLORE loop with failure diagnosis -> reproducible PoC -> independent exploit verification -> five-verdict system; real exploit confirmed on Euler V1 production bytecode) | `blackheart/exploitation/`, `blackheart exploitation` | `tests/test_exploitation.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
@@ -189,6 +190,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
 - [docs/STATESPACE.md](docs/STATESPACE.md) — adversarial state-machine discovery: model, hypotheses, explorer, verifier, benchmark
+- [docs/EXPLOITATION.md](docs/EXPLOITATION.md) — the autonomous exploitation engine: intelligence, attack surface, taxonomy, open-ended strategies, adaptive loop, PoC, independent verification, verdicts
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
