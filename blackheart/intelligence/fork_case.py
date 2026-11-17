@@ -92,6 +92,27 @@ def _default_domain(abi_type: str, name: str = "") -> tuple[Any, ...]:
     return (0,)
 
 
+def _lookup_binding(key: str, bindings: dict) -> Any:
+    """Look up a binding, tolerating the Solidity leading-underscore convention.
+
+    ABI parameter names are frequently ``_recipient``/``_owner`` while callers
+    write the binding as ``recipient``/``owner``. Without normalisation the lookup
+    silently misses and an ``address`` parameter falls back to the zero address,
+    so every call that needs a real counterparty reverts before it can be tested.
+    """
+    if not bindings:
+        return None
+    if key in bindings:
+        return bindings[key]
+    stripped = key.lstrip("_")
+    if stripped in bindings:
+        return bindings[stripped]
+    for k, v in bindings.items():
+        if k.lstrip("_") == stripped:
+            return v
+    return None
+
+
 @dataclass
 class ForkContractBinding:
     """One real contract: its key, deployed address, and compiled artifact."""
@@ -193,12 +214,13 @@ def build_fork_case(spec: ForkCaseSpec) -> EvmCase:
                 # a parameter name may collide across ops; keep it local to the op
                 args.append(Param(pname))
                 param_types[pname] = ptype
-                if pname in spec.address_bindings:
-                    domains[pname] = tuple(spec.address_bindings[pname])
+                bound = _lookup_binding(pname, spec.address_bindings)
+                if bound is not None:
+                    domains[pname] = tuple(bound)
                 else:
                     domains[pname] = _default_domain(ptype, pname)
-            overrides = spec.domain_overrides.get(name, {})
-            for pname, vals in overrides.items():
+            overrides = _lookup_binding(name, spec.domain_overrides)
+            for pname, vals in (overrides or {}).items():
                 domains[pname] = tuple(vals)
 
             value_param = ""
