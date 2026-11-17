@@ -116,6 +116,23 @@ def test_steps_executed_is_summed_from_the_graph_not_left_at_zero():
     assert _steps_executed(None) == 0
 
 
+def test_address_binding_tolerates_solidity_underscore_names():
+    """Regression (Defect 5): bindings keyed ``recipient``/``owner`` never matched
+    ABI parameters named ``_recipient``/``_owner``, so every address argument fell
+    back to the zero address and every call that needs a real counterparty reverted
+    before it could be tested. The lookup must normalise the leading underscore."""
+    from blackheart.intelligence.fork_case import _lookup_binding
+
+    bindings = {"recipient": ("0xAAA", "0xBBB"), "owner": ("0xCCC",)}
+    assert _lookup_binding("recipient", bindings) == ("0xAAA", "0xBBB")
+    assert _lookup_binding("_recipient", bindings) == ("0xAAA", "0xBBB")
+    assert _lookup_binding("_owner", bindings) == ("0xCCC",)
+    # an unbound parameter is None (the caller then applies the type default),
+    # never a silent zero-address substitution
+    assert _lookup_binding("_amount", bindings) is None
+    assert _lookup_binding("anything", {}) is None
+
+
 # --------------------------------------------------------------------------- #
 # Model + invariants against the real source (offline; needs the source + solc)
 # --------------------------------------------------------------------------- #

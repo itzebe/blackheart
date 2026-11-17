@@ -221,9 +221,14 @@ class RealTarget:
             contracts=list(self.contracts),
             abi_source=abi_source,
             address_bindings=address_bindings or {
-                "recipient": (VICTIM,), "to": (VICTIM,),
+                # Both the attacker and the victim are candidates for a
+                # counterparty parameter: the attacker-as-recipient case is the
+                # economic one (borrow/enter the queue for yourself), while
+                # victim-as-recipient probes object-level authorization. The
+                # lookup tolerates the Solidity ``_recipient`` naming.
+                "recipient": (ATTACKER, VICTIM), "to": (VICTIM,),
                 "m_address": (VICTIM,), "b_address": (VICTIM,),
-                "receiver": (VICTIM,), "owner": (ATTACKER,),
+                "receiver": (ATTACKER, VICTIM), "owner": (ATTACKER,),
                 "spender": (ATTACKER,),
             },
             invariants=invariants if invariants is not None else (),
