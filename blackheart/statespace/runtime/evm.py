@@ -207,7 +207,9 @@ class AnvilNode:
         "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
     )
 
-    def __init__(self, *, port: Optional[int] = None, timeout: float = 30.0) -> None:
+    def __init__(self, *, port: Optional[int] = None, timeout: float = 30.0,
+                 fork_url: Optional[str] = None,
+                 fork_block: Optional[int] = None) -> None:
         anvil = _foundry_bin("anvil")
         if anvil is None:
             raise ExecutionError("anvil not found on PATH; cannot start a local EVM")
@@ -216,6 +218,11 @@ class AnvilNode:
         self.url = f"http://127.0.0.1:{self.port}"
         self.timeout = timeout
         self._proc: Optional[subprocess.Popen] = None
+        #: When set, the node is a *local* fork of this RPC at (optionally) a pinned
+        #: block. Nothing is broadcast: a fork is a read-only copy of chain state the
+        #: node serves locally, and every write happens on the ephemeral node only.
+        self.fork_url = fork_url
+        self.fork_block = fork_block
         self.rpc = EthRpc(self.url, timeout=timeout)
 
     def start(self) -> None:
@@ -223,10 +230,14 @@ class AnvilNode:
         # first (its Popen handle would be overwritten and the process leaked).
         if self._proc is not None and self._proc.poll() is None:
             return
+        argv = [self._anvil, "--port", str(self.port), "--host", "127.0.0.1",
+                "--accounts", str(len(self.ACCOUNTS)), "--silent"]
+        if self.fork_url:
+            argv += ["--fork-url", self.fork_url]
+            if self.fork_block is not None:
+                argv += ["--fork-block-number", str(self.fork_block)]
         self._proc = subprocess.Popen(
-            [self._anvil, "--port", str(self.port), "--host", "127.0.0.1",
-             "--accounts", str(len(self.ACCOUNTS)), "--silent"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         deadline = time.monotonic() + self.timeout
         last: Optional[Exception] = None
@@ -270,6 +281,11 @@ class ContractSpec:
     #: resolve this contract's address from a getter after deployment, e.g.
     #: ("exchange", "token()") -> the ERC721 the exchange created.
     resolve_from: Optional[tuple[str, str]] = None
+    #: Attach to a contract already present on the fork (a real deployed address)
+    #: instead of deploying it. The artifact is still loaded so its selectors and
+    #: ABI are known; only the *deployment* is skipped. Used for fork cases against
+    #: live in-scope contracts, where re-deploying would not reproduce the target.
+    attach: Optional[str] = None
 
 
 @dataclass
@@ -380,6 +396,11 @@ class EvmCase:
     #: disclosed to the engine), kept beside the case for the report
     ground_truth: str = ""
     reference: str = ""
+    #: Optional local fork: when set, the node forks this RPC (at ``fork_block`` if
+    #: given) and ``attach`` contract specs bind to the real deployed addresses.
+    #: Nothing is broadcast; the fork is a local, read-only copy of chain state.
+    fork_url: Optional[str] = None
+    fork_block: Optional[int] = None
 
 
 # --------------------------------------------------------------------------- #
@@ -396,7 +417,10 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         super().__init__(scope, budget=budget, timeout=timeout)
         self.case = case
         self.name = case.name
-        self.node = node or AnvilNode()
+        self.node = node or AnvilNode(
+            fork_url=getattr(case, "fork_url", None),
+            fork_block=getattr(case, "fork_block", None),
+        )
         self._model: Optional[SystemModel] = None
         self._invariants: list[Any] = []
         self._addresses: dict[str, str] = {}
@@ -491,6 +515,13 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
 
     def _deploy_all(self) -> None:
         for spec in self.case.contracts:
+            # An attach spec binds to a contract that already exists on the fork
+            # (a real deployed address). Only its artifact/selectors are loaded;
+            # nothing is deployed, because re-deploying would not be the target.
+            if spec.attach:
+                self._artifact(spec.artifact)
+                self._addresses[spec.key] = spec.attach
+                continue
             # A spec with resolve_from is created by another contract (e.g. a
             # proxy a factory/diamond core spawns); it has no bytecode of its own
             # to deploy and its address is read back in _resolve_post_deploy. Its

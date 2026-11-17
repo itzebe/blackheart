@@ -905,6 +905,95 @@ def cmd_fork_ledger(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_intake(args: argparse.Namespace) -> int:
+    """Take in a real target: verify deployments, gate the program, build the model."""
+    from .intelligence.intake import TargetContract, TargetDescriptor, take_in
+    from .intelligence.real_targets import get_real_target, program_for
+
+    target = get_real_target(args.target, source_root=args.source_root)
+    descriptor = TargetDescriptor(
+        project=target.project, chain=target.chain, rpc_url=target.rpc_url,
+        source_repo=target.source_repo, source_revision=target.source_revision,
+        local_source=target.source_root,
+        program=program_for(target, checked_at=args.checked_at),
+        contracts=[
+            TargetContract(key=c.key, label=c.label, address=c.address, role=c.role,
+                           address_source="recorded in real_targets registry")
+            for c in target.contracts
+        ],
+    )
+    intake = take_in(descriptor, target_contract=target.model_contract,
+                     source_root=target.source_root)
+    data = intake.to_dict()
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+    if args.json:
+        print(json.dumps(data, indent=2, default=str))
+        return 0
+    print(f"target: {target.project} ({target.key})")
+    print(f"  chain: {target.chain}  rpc: {target.rpc_url}")
+    print(f"  source: {target.source_repo}@{target.source_revision}")
+    for f in intake.deployment_facts:
+        mark = "OK " if f.verified else "MISS"
+        print(f"  [{mark}] {f.label} @ {f.address} ({f.code_size}B)")
+    print(f"  program viable: {intake.eligibility.get('viable')}")
+    for b in intake.eligibility.get("blockers", []):
+        print(f"    blocker: {b}")
+    if intake.built_model:
+        m = intake.built_model
+        print(f"  model: {len(m.model.operations)} operation(s) across "
+              f"{len(m.model.actors)} actor(s)")
+        print(f"  confidence: {m.confidence_summary()}")
+    for u in intake.unknowns:
+        print(f"  unknown: {u}")
+    for e in intake.errors:
+        print(f"  error: {e}")
+    return 0
+
+
+def cmd_fork_campaign(args: argparse.Namespace) -> int:
+    """Run the adaptive exploitation loop against a real target on a local fork."""
+    from .exploitation.loop import LoopBudget
+    from .exploitation.strategies import StrategyBudget
+    from .intelligence.fork_run import run_fork_case
+    from .intelligence.model_builder import build_model
+    from .intelligence.real_targets import get_real_target, system_invariants, system_snapshot
+    from .intelligence.solidity import extract_from_project
+
+    target = get_real_target(args.target, source_root=args.source_root)
+    built = build_model(extract_from_project(target.source_root),
+                        target.model_contract)
+    spec = target.spec(built, invariants=system_invariants(),
+                       snapshot=system_snapshot(),
+                       sensitive=("submit", "submitAndDeposit", "depositEther"))
+    report = run_fork_case(
+        spec,
+        budget=LoopBudget(max_iterations=args.iterations,
+                          strategies_per_iteration=args.per_iteration,
+                          max_steps=args.max_steps,
+                          max_sequences_per_strategy=args.max_sequences),
+        strategy_budget=StrategyBudget(max_strategies=args.max_strategies),
+    )
+    data = report.to_dict()
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+    if args.json:
+        print(json.dumps(data, indent=2, default=str))
+        return 0
+    print(f"fork campaign: {report.case} on {report.fork_url}")
+    print(f"  executed: {report.executed}  operations: {len(report.operations)}")
+    print(f"  sequences tried: {report.sequences_tried}  violations: {report.violations}")
+    print(f"  independently verified exploits: {report.verified_exploits}")
+    print(f"  verdict: {report.verdict}")
+    for n in report.notes:
+        print(f"  note: {n}")
+    for e in report.errors:
+        print(f"  error: {e}")
+    return 0
+
+
 def cmd_gha_analyze(args: argparse.Namespace) -> int:
     """Detect the reachable workflow_run artifact-checkout vulnerability class."""
     from .gha import analyze_file, analyze_tree, render, to_json
@@ -3409,6 +3498,27 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("--ledger-dir", default="research/private/fork/ledger")
     fl.add_argument("--out")
     fl.set_defaults(func=cmd_fork_ledger)
+
+    # -- real-target intake + adaptive fork campaign (Mission 10) --------- #
+    it = sub.add_parser("intake", help="take in a real target: verify deployments, gate the program, build the model")
+    it.add_argument("--target", required=True, help="a real target key (e.g. frax-frxeth)")
+    it.add_argument("--source-root", default="/tmp/frxeth-public")
+    it.add_argument("--checked-at", default="", help="ISO date the bounty scope was retrieved")
+    it.add_argument("--out")
+    it.add_argument("--json", action="store_true")
+    it.set_defaults(func=cmd_intake)
+
+    fc = sub.add_parser("fork-campaign", help="run the adaptive exploitation loop against a real target on a local fork")
+    fc.add_argument("--target", required=True, help="a real target key (e.g. frax-frxeth)")
+    fc.add_argument("--source-root", default="/tmp/frxeth-public")
+    fc.add_argument("--iterations", type=int, default=3)
+    fc.add_argument("--per-iteration", type=int, default=12)
+    fc.add_argument("--max-steps", type=int, default=4)
+    fc.add_argument("--max-sequences", type=int, default=60)
+    fc.add_argument("--max-strategies", type=int, default=24)
+    fc.add_argument("--out")
+    fc.add_argument("--json", action="store_true")
+    fc.set_defaults(func=cmd_fork_campaign)
 
     ga = sub.add_parser("gha-analyze", help="detect reachable GitHub Actions attack chains")
     ga.add_argument("path", help="a workflow file, a repository, or a directory of repositories")
