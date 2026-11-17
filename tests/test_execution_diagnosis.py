@@ -199,3 +199,59 @@ def test_the_two_vocabularies_agree_on_evidentiality():
 def test_more_precondition_wordings_are_matched(reason):
     d = diagnose_step(_Rec("op", "reverted", False, reason))
     assert d.kind == PRECONDITION_UNSATISFIED
+
+
+# --------------------------------------------------------------------------- #
+# Decoded custom errors (the fix for the misclassification)
+# --------------------------------------------------------------------------- #
+
+def test_decode_custom_error_uses_supplied_name_table():
+    # With the target's own error table, a bare selector resolves to the error
+    # name -- the difference between "unknown revert" and "access control".
+    errors = {"0x559bf54c": "NotTimelockOrOperator()"}
+    assert decode_revert_reason("0x559bf54c", errors) == "custom error NotTimelockOrOperator()"
+
+
+def test_decode_custom_error_without_table_is_still_opaque():
+    assert decode_revert_reason("0x559bf54c") == "custom error 0x559bf54c"
+
+
+def test_rpc_error_carries_the_error_table_through():
+    err = {"code": 3, "message": "execution reverted", "data": "0x559bf54c"}
+    errors = {"0x559bf54c": "NotTimelockOrOperator()"}
+    assert _revert_reason_from_error(err, errors) == "custom error NotTimelockOrOperator()"
+
+
+@pytest.mark.parametrize("name,label", [
+    ("NotTimelockOrOperator()", "access control"),
+    ("NotAllowedLiquidator()", "access control"),
+    ("NotEtherRouterOrRedemptionQueue()", "access control"),
+    ("AddressIsNotTimelock(address,address)", "access control"),
+    ("SenderMustBeOwner()", "access control"),
+    ("InsufficientEth(uint120,uint120)", "balance/allowance"),
+    ("ExceedsMaxFrxEthPerNFT()", "amount limit"),
+    ("CannotRedeemZero()", "amount limit"),
+    ("NotMatureYet(uint256,uint64)", "timing"),
+    ("PubKeyAlreadyFinalized()", "state gate"),
+])
+def test_decoded_custom_error_name_is_classified(name, label):
+    d = diagnose_step(_Rec("op", "reverted", False, f"custom error {name}"))
+    assert d.kind == PRECONDITION_UNSATISFIED
+    assert d.precondition == label
+
+
+def test_access_control_revert_is_a_precondition_not_a_logic_revert():
+    """The exact defect this mission found: an unprivileged caller blocked by the
+    timelock guard must NOT be classified as a generic logic revert (which starves
+    the recovery/adaptation machinery)."""
+    d = diagnose_step(_Rec("sweepEther", "reverted", False,
+                           "custom error NotTimelockOrOperator()"))
+    assert d.kind == PRECONDITION_UNSATISFIED
+    assert d.kind != TARGET_REVERTED
+    assert d.kind in NON_EVIDENTIAL_KINDS
+
+
+def test_unrecognised_custom_error_name_is_not_guessed():
+    # A decoded name that matches no category must not be forced into one.
+    d = diagnose_step(_Rec("op", "reverted", False, "custom error SomeOpaqueThing()"))
+    assert d.kind == TARGET_REVERTED

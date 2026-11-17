@@ -51,6 +51,7 @@ from ..model import SystemModel, Actor, Operation
 from .authz import LocalScope
 from .base import BaseExecutionAdapter
 from .interface import ExecRecord, ExecutionError, ScopeError
+from .keccak import selector as _selector_for
 
 
 # --------------------------------------------------------------------------- #
@@ -443,6 +444,7 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         self._invariants: list[Any] = []
         self._addresses: dict[str, str] = {}
         self._selectors: dict[str, str] = {}
+        self._errors: dict[str, str] = {}
         self._snapshot_id: Optional[str] = None
         self._impersonated: set[str] = set()
         self._logs: list[str] = []
@@ -486,6 +488,16 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         # cache the selectors this artifact exposes
         for sig, sel in (data.get("methodIdentifiers") or {}).items():
             self._selectors.setdefault(sig, "0x" + sel)
+        # cache this artifact's custom-error selectors so a revert can be decoded
+        # into the target's own error name (see :meth:`_revert_reason`)
+        for entry in (data.get("abi") or []):
+            if entry.get("type") != "error":
+                continue
+            name = entry.get("name")
+            if not name:
+                continue
+            sig = f"{name}({','.join(i.get('type', '') for i in entry.get('inputs', []))})"
+            self._errors.setdefault(_selector_for(sig), sig)
         return data
 
     def _resolve(self, v: Any) -> Any:
@@ -640,6 +652,14 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
             return decode_address(payload)
         if ret == "bool":
             return decode_bool(payload)
+        # ``uint256[N]`` selects the N-th leading word (0-based) of a multi-value
+        # return, e.g. the second field of a struct-returning getter. Without it a
+        # snapshot can only read the first word, so a getter whose later field is
+        # the invariant-relevant one (ttlEthServed, pricePerShare) would be read as
+        # the wrong value and the invariant would be silently wrong.
+        if ret.startswith("uint") and "[" in ret and ret.endswith("]"):
+            idx = int(ret[ret.index("[") + 1:-1])
+            return decode_uints(payload, idx + 1)[idx]
         if ret.startswith("uint"):
             return decode_uints(payload, 1)[0]
         return decode_uints(payload, 1)[0]
@@ -776,7 +796,7 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
             self.node.rpc.call("eth_call", [call, "latest"])
             return "reverted (no reason returned)"
         except RpcError as exc:
-            reason = _revert_reason_from_error(exc.error)
+            reason = _revert_reason_from_error(exc.error, self._errors)
             return reason or "reverted (no reason returned)"
         except ExecutionError as exc:
             return f"reverted ({exc})"
@@ -787,14 +807,17 @@ ERROR_STRING_SELECTOR = "08c379a0"
 PANIC_SELECTOR = "4e487b71"
 
 
-def decode_revert_reason(data: str) -> str:
+def decode_revert_reason(data: str, errors: Optional[dict[str, str]] = None) -> str:
     """Turn a revert's return data into a human-readable reason.
 
     Handles the two standard encodings -- ``Error(string)`` and ``Panic(uint256)``
-    -- and falls back to the bare selector for a custom error, which is still far
-    more informative than "transaction reverted" because it identifies the exact
-    failure and lets a researcher match it against the target's source. Never
-    raises: an undecodable payload yields a descriptive string, not an exception.
+    -- and, when an ``errors`` map (selector -> canonical signature) is supplied,
+    resolves a **custom error** to the target's own name (``NotTimelockOrOperator()``)
+    rather than an opaque selector. That resolution is what lets the diagnosis
+    tell a precondition (an unprivileged caller blocked by access control) apart
+    from a logic revert; without it every custom error collapses to
+    ``custom error 0x…`` and is misread as a logic failure. Never raises: an
+    undecodable payload yields a descriptive string, not an exception.
     """
     if not data or not isinstance(data, str) or not data.startswith("0x"):
         return ""
@@ -829,16 +852,21 @@ def decode_revert_reason(data: str) -> str:
             return f"panic: {known.get(code, f'0x{code:x}')} (0x{code:x})"
         except (ValueError, IndexError):
             return f"panic 0x{body[:64]}"
+    if errors:
+        sig = errors.get("0x" + selector)
+        if sig:
+            return f"custom error {sig}"
     return f"custom error 0x{selector}"
 
 
-def _revert_reason_from_error(err: dict) -> str:
+def _revert_reason_from_error(err: dict, errors: Optional[dict[str, str]] = None) -> str:
     """Extract the most informative reason from a JSON-RPC error object."""
     if not isinstance(err, dict):
         return ""
     message = str(err.get("message", ""))
     # The revert data lives in ``data`` (a hex string) on anvil/ganache.
-    reason = decode_revert_reason(err.get("data", "") if isinstance(err.get("data"), str) else "")
+    reason = decode_revert_reason(
+        err.get("data", "") if isinstance(err.get("data"), str) else "", errors)
     if reason:
         return reason
     # Some nodes put the reason in the message itself.

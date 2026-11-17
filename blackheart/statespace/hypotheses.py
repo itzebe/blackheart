@@ -235,101 +235,121 @@ def _sensitive(model: SystemModel) -> list[Operation]:
     return model.sensitive_operations() or list(model.operations)
 
 
-def _build_ordering(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _ordered_ops(model: SystemModel) -> list[Operation]:
+    """Every operation, deterministic order.
+
+    The seed builders historically read ``ops[0]``/``ops[1]`` only, so a target
+    with a hundred entry points produced the same handful of shapes and the real
+    attack surface was never exercised -- an accidental ceiling on strategy
+    diversity. Iterating the whole list (the generator bounds how many it keeps)
+    removes that ceiling: a distinct operation is a distinct hypothesis about a
+    distinct entry point.
+    """
+    return list(model.operations) or _sensitive(model)
+
+
+# --------------------------------------------------------------------------- #
+# Seed builders. Each takes an ``op_index`` so the generator can produce one
+# shape per entry point rather than only for ``ops[0]``/``ops[1]``.
+# --------------------------------------------------------------------------- #
+
+def _build_ordering(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     if len(ops) < 2:
         return None
-    a, b = ops[0], ops[1]
+    a, b = ops[op_index % len(ops)], ops[(op_index + 1) % len(ops)]
     return [SequenceStep(atk, b.name), SequenceStep(atk, a.name), SequenceStep(atk, b.name)]
 
 
-def _build_repetition(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_repetition(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     if not ops:
         return None
-    op = ops[0]
+    op = ops[op_index % len(ops)]
     return [SequenceStep(atk, op.name), SequenceStep(atk, op.name)]
 
 
-def _build_cross_user(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_cross_user(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk, vic = _attacker(model), _victim(model)
     if atk == vic:
         return None
     ops = _sensitive(model)
     if not ops:
         return None
-    op = ops[0]
+    op = ops[op_index % len(ops)]
     return [SequenceStep(vic, op.name), SequenceStep(atk, op.name)]
 
 
-def _build_privilege_change(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_privilege_change(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     # find a guarded operation (one whose model guard names a role the attacker lacks)
     guarded = [o for o in ops if o.guard_roles]
     if not guarded:
         return None
-    op = guarded[0]
+    op = guarded[op_index % len(guarded)]
     grant = next((o for o in model.operations if o.name != op.name), None)
     if grant is None:
         return None
     return [SequenceStep(atk, grant.name), SequenceStep(atk, op.name)]
 
 
-def _build_ownership_change(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_ownership_change(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk, vic = _attacker(model), _victim(model)
     ops = _sensitive(model)
     if not ops:
         return None
     transfer = next((o for o in model.operations if "transfer" in o.name or "owner" in o.name), ops[0])
-    act = ops[0]
+    act = ops[op_index % len(ops)]
     return [SequenceStep(vic, transfer.name), SequenceStep(atk, act.name)]
 
 
-def _build_partial_failure(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_partial_failure(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     if len(ops) < 2:
         return None
-    a, b = ops[0], ops[1]
+    a = ops[op_index % len(ops)]
+    b = ops[(op_index + 1) % len(ops)]
     return [SequenceStep(atk, a.name), SequenceStep(atk, b.name), SequenceStep(atk, a.name)]
 
 
-def _build_concurrency(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_concurrency(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk, vic = _attacker(model), _victim(model)
     ops = _sensitive(model)
     if not ops:
         return None
-    op = ops[0]
+    op = ops[op_index % len(ops)]
     return [SequenceStep(atk, op.name), SequenceStep(vic, op.name), SequenceStep(atk, op.name)]
 
 
-def _build_stale_state(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_stale_state(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     if len(ops) < 2:
         return None
-    read, write = ops[0], ops[1]
+    read = ops[op_index % len(ops)]
+    write = ops[(op_index + 1) % len(ops)]
     return [SequenceStep(atk, read.name), SequenceStep(atk, write.name), SequenceStep(atk, read.name)]
 
 
-def _build_replay(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_replay(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     if not ops:
         return None
-    op = ops[0]
+    op = ops[op_index % len(ops)]
     return [SequenceStep(atk, op.name), SequenceStep(atk, op.name), SequenceStep(atk, op.name)]
 
 
-def _build_cross_component(model: SystemModel, inv) -> Optional[list[SequenceStep]]:
+def _build_cross_component(model: SystemModel, inv, op_index: int = 0) -> Optional[list[SequenceStep]]:
     atk = _attacker(model)
     ops = _sensitive(model)
     if not ops:
         return None
-    op = ops[0]
+    op = ops[op_index % len(ops)]
     dep = model.dependencies[0] if model.dependencies else "external"
     return [SequenceStep(atk, op.name, {"dependency": dep}), SequenceStep(atk, op.name)]
 
@@ -396,27 +416,35 @@ class HypothesisGenerator:
             )
         report = GenerationReport()
         seen: dict[tuple, str] = {}
+        n_ops = max(1, len(_ordered_ops(self.model)))
         for sid in self.strategies:
             strat = strategy(sid)
             for inv in self.model.invariants:
-                steps = _BUILDERS[sid](self.model, inv)
-                if not steps:
-                    report.skipped.append((sid, f"no applicable operations for invariant {inv.inv_id}"))
-                    continue
-                hyp = self._materialise(strat, inv, steps)
-                key = hyp.sequence_key()
-                if key in seen:
-                    report.suppressed_duplicates += 1
-                    continue
-                seen[key] = hyp.hyp_id
-                report.hypotheses.append(hyp)
+                # One shape per entry point (bounded by the operation count), so a
+                # target with many entry points is explored across all of them and
+                # not just ops[0]/ops[1].
+                for op_index in range(n_ops):
+                    steps = _BUILDERS[sid](self.model, inv, op_index)
+                    if not steps:
+                        report.skipped.append((sid, f"no applicable operations for invariant {inv.inv_id}"))
+                        break
+                    hyp = self._materialise(strat, inv, steps)
+                    key = hyp.sequence_key()
+                    if key in seen:
+                        report.suppressed_duplicates += 1
+                        continue
+                    seen[key] = hyp.hyp_id
+                    report.hypotheses.append(hyp)
         report.hypotheses.sort(key=lambda h: (-h.priority, h.hyp_id))
         return report
 
     def _materialise(self, strat: Strategy, inv, steps: list[SequenceStep]) -> Hypothesis:
         atk = _attacker(self.model)
         op_names = " -> ".join(f"{s.operation}({s.actor})" for s in steps)
-        hyp_id = f"{self.model.target}:{strat.strategy_id}:{inv.inv_id}"
+        # The entry point is part of the identity: two shapes that differ only in
+        # which operation they drive are two hypotheses, not one.
+        entry = steps[0].operation if steps else "none"
+        hyp_id = f"{self.model.target}:{strat.strategy_id}:{entry}:{inv.inv_id}"
         boundary = self._boundary_for(steps)
         return Hypothesis(
             hyp_id=hyp_id,

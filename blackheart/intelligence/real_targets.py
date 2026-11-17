@@ -61,6 +61,26 @@ FRXETH_MINTER = "0xbAFA44EFe7901E04E39DAd13167d089C559c1138"
 FRAX_SOURCE_REPO = "https://github.com/FraxFinance/frxETH-public"
 FRAX_SOURCE_REVISION = "018eaf4"          # master HEAD at engagement time
 
+# --------------------------------------------------------------------------- #
+# Frax frxETH V2 (the newer lending-pool system) -- real mainnet addresses
+# --------------------------------------------------------------------------- #
+#: The V2 frxETH minter (``FraxEtherMinter``). Read on-chain from the deployed
+#: frxETH's own ``minters_array(2)`` (``minters_array(1)`` is a burned zero
+#: address); confirmed by ``eth_getCode`` and by matching its full selector table.
+FRXETH_MINTER_V2 = "0x7Bc6bad540453360F744666D625fec0ee1320cA3"
+#: Read from the deployed minter's ``etherRouter()`` getter.
+FRAX_ETHER_ROUTER = "0x5acAf61d339dd123e60ba450Ea38fbC49445007C"
+#: Read from the Ether Router's ``lendingPool()`` getter.
+FRAX_LENDING_POOL = "0x24A1d1671a3Bd1C3cABb9B10724a4127d84e1Da0"
+#: Read from the Ether Router's ``redemptionQueue()`` getter.
+FRAX_REDEMPTION_QUEUE_V2 = "0xfDC69e6BE352BD5644C438302DE4E311AAD5565b"
+#: Read from the Ether Router's ``depositToAmoAddr()`` / ``primaryWithdrawFromAmoAddr()``.
+FRAX_CURVE_LSD_AMO = "0xEcb9bBb97BD3C23e8f176075EDB3c68B9a1869Ae"
+#: The V2 source tree was reconstructed from the *verified* Sourcify sources of
+#: each deployed address (``sourcify.dev/server/v2/contract/1/<address>``); the
+#: revision is the deployed bytecode identity, not a git tag.
+FRAX_V2_SOURCE_ROOT = "/tmp/frax-frxeth-v2"
+
 #: The real, self-hosted Frax bounty page and its verbatim scope sentence.
 FRAX_BOUNTY_URL = "https://docs.frax.finance/smart-contracts/bug-bounty"
 FRAX_SCOPE_SENTENCE = (
@@ -256,6 +276,88 @@ def frax_frxeth(*, source_root: str = "/tmp/frxeth-public") -> RealTarget:
     )
 
 
+# --------------------------------------------------------------------------- #
+# frxETH V2 -- candidate invariants and snapshot
+# --------------------------------------------------------------------------- #
+
+def _v2_invariants() -> tuple[tuple[str, str, Callable[[dict], bool]], ...]:
+    """Candidate invariants of the frxETH V2 system, over the snapshot dict.
+
+    Each is a *runtime* property of the deployed contracts, not a model
+    prediction, and each predicate is total (an unreadable value makes it hold, so
+    a decode problem can never masquerade as a finding).
+
+    The core value-conservation property of the V2 redemption queue is that the
+    frxETH it holds must always cover the frxETH it still owes redeemers: a
+    redemption NFT's claim is 1:1 on frxETH, and every NFT that has entered the
+    queue is backed by exactly the frxETH the queue pulled in at entry. If the
+    queue's frxETH balance ever falls below the sum of the outstanding NFT
+    amounts (``ttlEthRequested - ttlEthServed``), a later redeemer's claim is
+    unbacked -- a real loss to a real user, which is exactly what the bounty
+    scope covers.
+    """
+    def queue_frxeth_backs_claims(s: dict) -> bool:
+        requested = _as_int(s.get("rq_ttl_requested"))
+        served = _as_int(s.get("rq_ttl_served"))
+        bal = _as_int(s.get("rq_frxeth_balance"))
+        if requested is None or served is None or bal is None:
+            return True
+        outstanding = requested - served
+        return bal >= outstanding
+
+    def queue_liabilities_tracked(s: dict) -> bool:
+        liab = _as_int(s.get("rq_eth_liabilities"))
+        requested = _as_int(s.get("rq_ttl_requested"))
+        served = _as_int(s.get("rq_ttl_served"))
+        if liab is None or requested is None or served is None:
+            return True
+        return liab == requested - served
+
+    def router_frxeth_not_stuck(s: dict) -> bool:
+        # The router is documented to hold no frxETH ("frxETH/sfrxETH should never
+        # be here"). frxETH stranded in the router is frxETH not backing the
+        # queue or the AMO, i.e. value that has left the accounting.
+        bal = _as_int(s.get("er_frxeth_balance"))
+        return True if bal is None else bal == 0
+
+    return (
+        ("INV-V2-QUEUE-FRXETH-BACKS-CLAIMS",
+         "the V2 redemption queue must hold at least the frxETH it still owes "
+         "outstanding redemption NFTs (1:1 claim)",
+         queue_frxeth_backs_claims),
+        ("INV-V2-QUEUE-LIABILITIES-TRACKED",
+         "redemptionQueueAccounting.etherLiabilities must equal outstanding "
+         "(ttlEthRequested - ttlEthServed)",
+         queue_liabilities_tracked),
+        ("INV-V2-ROUTER-NO-FRXETH",
+         "the Ether Router must never accumulate frxETH",
+         router_frxeth_not_stuck),
+    )
+
+
+def _v2_snapshot() -> tuple[SnapshotRead, ...]:
+    return (
+        SnapshotRead("rq_frxeth_balance", "frxeth", "balanceOf(address)",
+                     (FRAX_REDEMPTION_QUEUE_V2,), "uint256"),
+        SnapshotRead("rq_eth_liabilities", "redemptionqueue",
+                     "redemptionQueueAccounting()", (), "uint256[0]"),
+        SnapshotRead("rq_ttl_requested", "redemptionqueue",
+                     "redemptionQueueState()", (), "uint256[3]"),
+        SnapshotRead("rq_ttl_served", "redemptionqueue",
+                     "redemptionQueueState()", (), "uint256[4]"),
+        SnapshotRead("er_frxeth_balance", "frxeth", "balanceOf(address)",
+                     (FRAX_ETHER_ROUTER,), "uint256"),
+    )
+
+
+def v2_invariants() -> tuple:
+    return _v2_invariants()
+
+
+def v2_snapshot() -> tuple:
+    return _v2_snapshot()
+
+
 def minter_invariants() -> tuple:
     return _minter_invariants()
 
@@ -264,8 +366,80 @@ def minter_snapshot() -> tuple:
     return _minter_snapshot()
 
 
+def frax_frxeth_v2(*, source_root: str = FRAX_V2_SOURCE_ROOT) -> RealTarget:
+    """The Frax frxETH **V2** system: minter, Ether Router, Lending Pool, queue.
+
+    This is the newer, in-scope frxETH deployment (the same bounty scope sentence
+    covers it: it is a contract deployed by the Frax Deployer addresses). It is a
+    different system from the V1 minter/vault target above: a lending pool where
+    validator pools borrow ETH, an Ether Router that consolidates ETH across the
+    pool and Curve AMOs, and a V2 redemption queue that turns frxETH into an ETH
+    claim NFT.
+
+    The model contract is the **Ether Router** because it is the hub every other
+    contract's value flows through (minting deposits ETH into it, redemptions pull
+    ETH from it, borrows request ETH through it). Its ABI is the union of the
+    system's unprivileged entry points.
+    """
+    out = Path(source_root) / "out"
+    return RealTarget(
+        key="frax-frxeth-v2",
+        project="Frax Finance frxETH V2",
+        chain="ethereum",
+        rpc_url=FRAX_RPC,
+        source_repo="sourcify.dev (verified deployed sources)",
+        source_revision="deployed-bytecode",
+        bounty_url=FRAX_BOUNTY_URL,
+        scope_sentence=FRAX_SCOPE_SENTENCE,
+        source_root=source_root,
+        model_contract="EtherRouter",
+        description=(
+            "Frax frxETH V2 lending system: FraxEtherMinter mints frxETH against "
+            "ETH, the Ether Router consolidates ETH across the Lending Pool and "
+            "Curve AMOs, and the V2 redemption queue exchanges frxETH for a "
+            "maturity-bearing ETH claim NFT. Real deployed contracts on a fork."
+        ),
+        max_reward=">$100k",
+        contracts=[
+            ForkContractBinding(
+                key="minter", address=FRXETH_MINTER_V2,
+                artifact=str(out / "FraxEtherMinter.sol" / "FraxEtherMinter.json"),
+                label="FraxEtherMinter (V2)", role="core",
+            ),
+            ForkContractBinding(
+                key="etherrouter", address=FRAX_ETHER_ROUTER,
+                artifact=str(out / "EtherRouter.sol" / "EtherRouter.json"),
+                label="EtherRouter", role="core",
+            ),
+            ForkContractBinding(
+                key="lendingpool", address=FRAX_LENDING_POOL,
+                artifact=str(out / "LendingPool.sol" / "LendingPool.json"),
+                label="LendingPool", role="core",
+            ),
+            ForkContractBinding(
+                key="redemptionqueue", address=FRAX_REDEMPTION_QUEUE_V2,
+                artifact=str(out / "FraxEtherRedemptionQueueV2.sol"
+                              / "FraxEtherRedemptionQueueV2.json"),
+                label="FraxEtherRedemptionQueueV2", role="core",
+            ),
+            ForkContractBinding(
+                key="amo", address=FRAX_CURVE_LSD_AMO,
+                artifact=str(out / "CurveLsdAmo.sol" / "CurveLsdAmo.json"),
+                label="CurveLsdAmo", role="amo",
+            ),
+            ForkContractBinding(
+                key="frxeth", address=FRXETH,
+                artifact=str(out / "frxETH.sol" / "frxETH.json"),
+                label="frxETH token", role="token",
+            ),
+        ],
+        notes="self-hosted bounty; local-fork testing permitted by the program",
+    )
+
+
 REAL_TARGETS: dict[str, Callable[..., RealTarget]] = {
     "frax-frxeth": frax_frxeth,
+    "frax-frxeth-v2": frax_frxeth_v2,
 }
 
 
