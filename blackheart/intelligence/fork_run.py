@@ -22,8 +22,10 @@ the honest list of what could not be reached.
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..exploitation.loop import AdaptiveExploitationLoop, CampaignReport, LoopBudget
@@ -87,6 +89,11 @@ class ForkRunReport:
     campaign: Optional[dict] = None
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    #: source-fidelity check: does the deployed bytecode match the artifact we
+    #: modelled? See :mod:`blackheart.intelligence.reconcile`. Recorded on every
+    #: run so a campaign can never be read as "we attacked the code we modelled"
+    #: unless the reconciliation says so.
+    reconciliation: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -100,6 +107,7 @@ class ForkRunReport:
             "independently_verified": self.independently_verified,
             "campaign": self.campaign, "errors": list(self.errors),
             "notes": list(self.notes),
+            "reconciliation": list(self.reconciliation),
         }
 
 
@@ -120,6 +128,36 @@ def _steps_executed(graph: Optional[dict]) -> int:
     return total
 
 
+def _reconcile_spec(spec: ForkCaseSpec, node) -> list[dict]:
+    """Check every bound contract's deployed code against its artifact.
+
+    Reads the deployed runtime code from the running (fork) node and compares it
+    to the compiled artifact the model was built from. Returns one record per
+    contract. Never raises: a check that cannot run is reported as UNKNOWN, not
+    silently skipped.
+    """
+    from .reconcile import UNKNOWN, reconcile
+    out: list[dict] = []
+    for binding in spec.contracts:
+        try:
+            artifact_path = Path(binding.artifact)
+            data = json.loads(artifact_path.read_text(encoding="utf-8"))
+            deployed = node.rpc.call("eth_getCode", [binding.address, "latest"])
+            rec = reconcile(
+                contract=binding.key, address=binding.address,
+                deployed_hex=deployed or "",
+                artifact_hex=(data.get("deployedBytecode") or {}).get("object", ""),
+                abi=data.get("abi"),
+                method_identifiers=data.get("methodIdentifiers"),
+            )
+            out.append(rec.to_dict())
+        except Exception as exc:  # noqa: BLE001 - a failed check is a recorded fact
+            out.append({"contract": binding.key, "address": binding.address,
+                        "verdict": UNKNOWN, "agrees": False,
+                        "notes": [f"reconciliation could not run: {exc}"]})
+    return out
+
+
 def run_fork_case(spec: ForkCaseSpec, *,
                   budget: Optional[LoopBudget] = None,
                   strategy_budget: Optional[StrategyBudget] = None,
@@ -137,6 +175,18 @@ def run_fork_case(spec: ForkCaseSpec, *,
     try:
         report.operations = list(adapter.operations())
         model = target.model()
+        # Source fidelity: verify the deployed code matches the artifact we model,
+        # before any conclusion is drawn from attacking it.
+        try:
+            report.reconciliation = _reconcile_spec(spec, adapter.node)
+            for rec in report.reconciliation:
+                if not rec.get("agrees", False):
+                    report.notes.append(
+                        f"source fidelity: {rec['contract']} deployed code does NOT "
+                        f"match our artifact ({rec.get('verdict')}); conclusions are "
+                        "about the deployed code, not the modelled source")
+        except Exception as exc:  # noqa: BLE001 - never let a check abort the run
+            report.notes.append(f"source-fidelity check could not run: {exc}")
     except Exception as exc:  # noqa: BLE001 - a build failure is a recorded fact
         report.errors.append(f"could not build the fork target: {exc}")
         return report

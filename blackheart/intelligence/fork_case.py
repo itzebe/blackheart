@@ -56,16 +56,32 @@ VICTIM = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 ZERO = "0x0000000000000000000000000000000000000000"
 
 
-def _default_domain(abi_type: str) -> tuple[Any, ...]:
-    """A conservative candidate domain for an ABI type.
+def _default_domain(abi_type: str, name: str = "") -> tuple[Any, ...]:
+    """A conservative candidate domain for an ABI type (and parameter name).
 
     Deliberately small: the engine's strategy layer varies and composes these, so
-    the bridge supplies *representative* values (zero, one, a large one) rather
-    than an exhaustive grid. ``address`` values are left to the caller through
-    ``address_bindings`` because only the caller knows the real actor addresses.
+    the bridge supplies *representative* values rather than an exhaustive grid.
+    ``address`` values are left to the caller through ``address_bindings`` because
+    only the caller knows the real actor addresses.
+
+    The *name* refines a numeric domain, because a raw ``uint256`` domain of
+    ``(0, 1, 1e18, 32e18)`` is wrong for a parameter whose unit is not wei: a
+    count (``max_deposits``), an index (``from_idx``), or a ratio bounded by a
+    precision constant (``newRatio <= 1e6``). Feeding 32e18 into those either
+    reverts out of range or silently truncates to an unintended value, which
+    blocks exploration for a reason that has nothing to do with the target's
+    security. The value *sets* below are still general -- they are keyed on the
+    parameter's declared role, not on any one protocol's function.
     """
     t = abi_type
+    low = (name or "").lower()
     if t.startswith("uint") or t.startswith("int"):
+        if any(k in low for k in ("index", "_idx", "idx", "nonce", "times",
+                                  "count", "num", "loops")):
+            return (0, 1, 2)
+        if any(k in low for k in ("ratio", "bps", "fee", "precision", "pct",
+                                  "percent", "rate")):
+            return (0, 1, 10 ** 6)
         return (0, 1, E18, 32 * E18)
     if t == "bool":
         return (False, True)
@@ -180,7 +196,7 @@ def build_fork_case(spec: ForkCaseSpec) -> EvmCase:
                 if pname in spec.address_bindings:
                     domains[pname] = tuple(spec.address_bindings[pname])
                 else:
-                    domains[pname] = _default_domain(ptype)
+                    domains[pname] = _default_domain(ptype, pname)
             overrides = spec.domain_overrides.get(name, {})
             for pname, vals in overrides.items():
                 domains[pname] = tuple(vals)

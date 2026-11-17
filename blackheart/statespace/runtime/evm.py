@@ -163,11 +163,29 @@ class EthRpc:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
+        except urllib.error.URLError as exc:
+            raise ExecutionError(f"rpc {method} failed: {exc}") from exc
+        except (socket.timeout, TimeoutError) as exc:
             raise ExecutionError(f"rpc {method} failed: {exc}") from exc
         if "error" in body:
-            raise ExecutionError(f"rpc {method} error: {body['error']}")
+            raise RpcError(method, body["error"])
         return body.get("result")
+
+
+class RpcError(ExecutionError):
+    """A JSON-RPC error, keeping the structured error so a revert reason survives.
+
+    The EVM adapter needs the ``data`` field of a revert to tell *why* a step was
+    rejected. Folding the error into a string (as a plain ``ExecutionError`` would)
+    destroys that, and a reverted step is then indistinguishable from any other
+    failure -- which is exactly how the mission-10 campaign lost the reasons for
+    44 of its 50 steps. Carrying the structured error is the fix.
+    """
+
+    def __init__(self, method: str, error: dict) -> None:
+        self.method = method
+        self.error = error if isinstance(error, dict) else {"message": str(error)}
+        super().__init__(f"rpc {method} error: {self.error}")
 
 
 def _foundry_bin(name: str) -> Optional[str]:
@@ -724,14 +742,109 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         receipt = self._send_function_raw(sender, op.target, op.signature, args, value)
         status = int(receipt.get("status", "0x0"), 16)
         ok = status == 1
+        error = ""
+        if not ok:
+            # The receipt of a mined revert carries no reason, so replay the call
+            # with ``eth_call`` against the *current* state to recover it. That is
+            # the difference between "it failed" and "it failed because of X".
+            error = self._revert_reason(sender, op.target, op.signature, args, value)
         return ExecRecord(
             index=-1, actor=actor, operation=operation, params=dict(params),
             provenance="executed", transport=self.transport,
             status="ok" if ok else "reverted", accepted=ok,
             http_status=None,
-            error="" if ok else "transaction reverted",
+            error=error,
             response={"tx": receipt.get("transactionHash"), "gasUsed": receipt.get("gasUsed")},
         )
+
+    def _revert_reason(self, sender: str, target: str, signature: str, args: tuple,
+                       value: int = 0) -> str:
+        """Recover the reason a call reverted, without changing any state.
+
+        A mined transaction's receipt reports only success/failure; the revert
+        reason is in the ``eth_call`` error. We replay the exact call; on anvil
+        this returns the revert data (``Error(string)``, ``Panic(uint256)`` or a
+        custom-error selector). Never raises -- a failure here degrades to a
+        generic message, it does not mask the original outcome.
+        """
+        addr = self._addresses.get(target, target)
+        call = {"from": sender, "to": addr,
+                "data": self._calldata(signature, tuple(self._resolve(a) for a in args))}
+        if value:
+            call["value"] = hex(value)
+        try:
+            self.node.rpc.call("eth_call", [call, "latest"])
+            return "reverted (no reason returned)"
+        except RpcError as exc:
+            reason = _revert_reason_from_error(exc.error)
+            return reason or "reverted (no reason returned)"
+        except ExecutionError as exc:
+            return f"reverted ({exc})"
+
+
+#: The four-byte selector for ``Error(string)`` and the Solidity ``Panic(uint256)``.
+ERROR_STRING_SELECTOR = "08c379a0"
+PANIC_SELECTOR = "4e487b71"
+
+
+def decode_revert_reason(data: str) -> str:
+    """Turn a revert's return data into a human-readable reason.
+
+    Handles the two standard encodings -- ``Error(string)`` and ``Panic(uint256)``
+    -- and falls back to the bare selector for a custom error, which is still far
+    more informative than "transaction reverted" because it identifies the exact
+    failure and lets a researcher match it against the target's source. Never
+    raises: an undecodable payload yields a descriptive string, not an exception.
+    """
+    if not data or not isinstance(data, str) or not data.startswith("0x"):
+        return ""
+    raw = data[2:]
+    if len(raw) < 8:
+        return ""
+    selector = raw[:8]
+    body = raw[8:]
+    if selector == ERROR_STRING_SELECTOR:
+        try:
+            blob = bytes.fromhex(body)
+            # ABI: offset(32) || length(32) || utf-8 bytes (right-padded)
+            length = int.from_bytes(blob[32:64], "big")
+            text = blob[64:64 + length].decode("utf-8", "replace")
+            return text
+        except (ValueError, IndexError):
+            return f"Error(string) 0x{body[:64]}"
+    if selector == PANIC_SELECTOR:
+        try:
+            code = int.from_bytes(bytes.fromhex(body[:64]), "big")
+            known = {
+                0x01: "assertion failed",
+                0x11: "arithmetic underflow or overflow",
+                0x12: "division or modulo by zero",
+                0x21: "invalid enum conversion",
+                0x22: "storage byte array incorrectly encoded",
+                0x31: "pop on empty array",
+                0x32: "array index out of bounds",
+                0x41: "out of memory",
+                0x51: "call to uninitialized function",
+            }
+            return f"panic: {known.get(code, f'0x{code:x}')} (0x{code:x})"
+        except (ValueError, IndexError):
+            return f"panic 0x{body[:64]}"
+    return f"custom error 0x{selector}"
+
+
+def _revert_reason_from_error(err: dict) -> str:
+    """Extract the most informative reason from a JSON-RPC error object."""
+    if not isinstance(err, dict):
+        return ""
+    message = str(err.get("message", ""))
+    # The revert data lives in ``data`` (a hex string) on anvil/ganache.
+    reason = decode_revert_reason(err.get("data", "") if isinstance(err.get("data"), str) else "")
+    if reason:
+        return reason
+    # Some nodes put the reason in the message itself.
+    if "reverted:" in message:
+        return message.split("reverted:", 1)[1].strip()
+    return message
 
 
 def _parse_types(signature: str) -> list[str]:
