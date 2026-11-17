@@ -63,9 +63,21 @@ class SolFunction:
     #: (i.e. the function body is gated by *something* the parser cannot resolve
     #: to a role). This is an assumption to attack, not a proven guard.
     has_modifier_gate: bool = False
+    #: Names of inline guards found in the body: calls to internal ``_require*``
+    #: helpers, the ``require`` builtin, and explicit ``revert`` statements. A
+    #: function can be gated without any modifier (``_requireSenderIsTimelock()``
+    #: at the top of the body), and a model that records only applied modifiers
+    #: reports such a function as unguarded -- an assumption to attack that is
+    #: really a guard. Recording the guard name keeps it an *assumption about the
+    #: role*, not a proven absence of one.
+    inline_guards: tuple[str, ...] = ()
 
     def signature(self) -> str:
         return f"{self.name}({','.join(self.params)})"
+
+    @property
+    def has_inline_gate(self) -> bool:
+        return bool(self.inline_guards)
 
     def to_dict(self) -> dict:
         return {
@@ -76,6 +88,8 @@ class SolFunction:
             "is_abstract": self.is_abstract, "implemented": self.implemented,
             "provenance": self.provenance, "selector": self.selector,
             "has_modifier_gate": self.has_modifier_gate,
+            "inline_guards": list(self.inline_guards),
+            "has_inline_gate": self.has_inline_gate,
             "signature": self.signature(),
         }
 
@@ -211,6 +225,67 @@ def _is_modifier_gate(modifiers: list[dict]) -> bool:
     return bool(modifiers)
 
 
+#: Internal helpers that are, by convention, access checks. A call to one of
+#: these from a function body gates the function exactly as a modifier would, and
+#: a model that records only applied modifiers calls such a function unguarded.
+_GUARD_HELPER_PREFIXES = ("_require", "_check", "_only", "require", "check")
+
+
+def _is_guard_helper(name: str) -> bool:
+    low = (name or "").lower()
+    return any(low.startswith(p) for p in _GUARD_HELPER_PREFIXES)
+
+
+def _extract_inline_guards(body: Optional[dict]) -> tuple[str, ...]:
+    """Names of inline guards in a function body, in first-seen order.
+
+    Detects three forms that gate a function without any modifier:
+
+      * a call to an internal guard helper (``_requireSenderIsTimelock()``,
+        ``_requireSenderIsLendingPoolOrRedemptionQueue()``);
+      * the ``require(...)`` builtin;
+      * an explicit ``revert`` statement.
+
+    The names are recorded, not resolved to roles: an unresolved guard is an
+    *assumption to attack*, so this makes the assumption visible rather than
+    leaving the function looking unguarded.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(name: str) -> None:
+        if name and name not in seen:
+            seen.add(name)
+            found.append(name)
+
+    def visit(node: dict) -> None:
+        kind = node.get("nodeType")
+        if kind == "FunctionCall":
+            expr = node.get("expression", {}) or {}
+            if isinstance(expr, dict):
+                if expr.get("nodeType") == "Identifier":
+                    nm = expr.get("name", "")
+                    if nm == "require":
+                        add("require")
+                    elif _is_guard_helper(nm):
+                        add(nm)
+                elif expr.get("nodeType") == "MemberAccess":
+                    nm = expr.get("memberName", "")
+                    if _is_guard_helper(nm):
+                        add(nm)
+        elif kind == "RevertStatement":
+            err = node.get("errorCall", {}) or {}
+            expr = err.get("expression", {}) if isinstance(err, dict) else {}
+            nm = ""
+            if isinstance(expr, dict):
+                nm = expr.get("name", "") or expr.get("memberName", "")
+            add(f"revert {nm}".strip())
+
+    if body:
+        _walk(body, visit)
+    return tuple(found)
+
+
 # --------------------------------------------------------------------------- #
 # Compiler invocation
 # --------------------------------------------------------------------------- #
@@ -321,6 +396,7 @@ def _extract_function(fn: dict, contract: str, path: str, line_of) -> SolFunctio
         provenance=f"{path}:{line_of(fn)}",
         selector=fn.get("functionSelector", ""),
         has_modifier_gate=_is_modifier_gate(fn.get("modifiers", [])),
+        inline_guards=_extract_inline_guards(fn.get("body")),
     )
 
 

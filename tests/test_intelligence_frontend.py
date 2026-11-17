@@ -106,6 +106,21 @@ def test_extraction_is_deterministic():
     assert a.contracts["Vault"].functions == b.contracts["Vault"].functions
 
 
+def test_extracts_inline_guards_from_the_body():
+    """Regression: a function gated only in its body (``require(...)``, a call to
+    an internal ``_require*`` helper, or an explicit ``revert``) used to be
+    reported as unguarded because only applied *modifiers* were extracted. An
+    unresolved guard is an assumption to attack; it must not read as 'no guard'."""
+    intel = extract_from_project(FIXTURE)
+    fns = {f.name: f for f in intel.contracts["Vault"].functions}
+    # ``withdraw`` has no access modifier but guards its body with require(...)
+    assert "require" in fns["withdraw"].inline_guards
+    assert fns["withdraw"].has_inline_gate is True
+    # ``poke`` is genuinely unguarded: a call to ``oracle.price()`` is not a guard
+    assert fns["poke"].inline_guards == ()
+    assert fns["poke"].has_inline_gate is False
+
+
 # --------------------------------------------------------------------------- #
 # Model building
 # --------------------------------------------------------------------------- #

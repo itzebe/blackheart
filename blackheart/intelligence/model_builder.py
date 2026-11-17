@@ -259,6 +259,13 @@ def _operation_from_function(fn: SolFunction, contract: str) -> tuple[Operation,
             guard_text = (guard_text + " " + mod).strip()
         elif mod.strip().lower() not in NON_AUTH_MODIFIERS:
             gate_assumed = True
+    # Inline guards (``_requireSenderIsTimelock()`` in the body) gate a function
+    # exactly as a modifier does. Recording them keeps the guard an *assumption
+    # about the role* rather than letting the function read as unguarded.
+    inline = tuple(fn.inline_guards)
+    if inline:
+        guard_text = (guard_text + " " + " ".join(inline)).strip()
+        gate_assumed = True
     sensitive = any(cue in fn.name.lower() for cue in _VALUE_CUES)
     op = Operation(
         name=fn.name,
@@ -280,6 +287,14 @@ def _operation_from_function(fn: SolFunction, contract: str) -> tuple[Operation,
             element=f"{fn.name}.guard", kind="guard", state=CONFIRMED,
             provenance=fn.provenance,
             detail=f"modifier(s) {fn.modifiers} map to role(s) {roles}",
+        ))
+    elif inline:
+        conf.append(ElementConfidence(
+            element=f"{fn.name}.guard", kind="guard", state=ASSUMED,
+            provenance=fn.provenance,
+            detail=f"inline guard(s) {inline} in the function body -- gate exists but "
+                   "the required role is not resolvable from the AST; treated as an "
+                   "assumption to attack, not as 'no guard'",
         ))
     elif gate_assumed:
         conf.append(ElementConfidence(
