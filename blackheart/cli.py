@@ -746,6 +746,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     checks.append(("targets>=10", len(TARGET_SPECS) >= 10, f"{len(TARGET_SPECS)} executable targets"))
 
+    # Attack-class coverage is a *hard* health property, not a setup step: a
+    # category with no executable model is invisible to every search strategy, so
+    # an unmodelled category means the engine is structurally blind to a class it
+    # claims to pursue. It must fail the doctor, not warn.
+    from .invariants.coverage import coverage_summary
+
+    cov = coverage_summary()
+    checks.append((
+        "attack-class coverage",
+        cov["unmodelled"] == 0,
+        f"{cov['modelled']}/{cov['categories']} categories modelled"
+        + (f" (gaps: {', '.join(cov['unmodelled_categories'])})" if cov["unmodelled"] else ""),
+    ))
+
     from .attackdb import verify_all_chains
 
     chain_report = verify_all_chains()

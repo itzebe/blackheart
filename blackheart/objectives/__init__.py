@@ -160,6 +160,62 @@ _OBJECTIVE_CATALOG: dict[str, dict] = {
         "preconditions": ["a privileged operation exists with weak or missing gating"],
         "invariant": "privileged state changes only through an authorized caller",
     },
+    "cross-chain-replay": {
+        "title": "Replay or misdirect a cross-domain message",
+        "description": "Execute an authorized bridge message twice, or on the wrong chain.",
+        "capabilities": ["observe an authorized message", "resubmit it", "choose the domain"],
+        "preconditions": ["a message lacks an executed-marker or a destination binding"],
+        "invariant": "each cross-domain message executes at most once, on its destination",
+    },
+    "slippage-manipulation": {
+        "title": "Extract value through AMM price/slippage math",
+        "description": "Exploit a swap formula or slippage check to trade at a stale/incorrect price.",
+        "capabilities": ["swap", "choose size and direction", "compose a round trip"],
+        "preconditions": ["the swap output uses the wrong reserve or omits the input"],
+        "invariant": "the pool invariant never decreases; a swap never pays out more than the math allows",
+    },
+    "silent-transfer-failure": {
+        "title": "Credit value when the transfer silently failed",
+        "description": "Rely on a transfer that returned false or moved nothing (non-standard token).",
+        "capabilities": ["use a non-standard token", "deposit above a cap"],
+        "preconditions": ["the return value of a transfer is unchecked"],
+        "invariant": "credited balances never exceed the funds actually held",
+    },
+    "governance-manipulation": {
+        "title": "Manipulate governance with transient voting power",
+        "description": "Flash-borrow voting power to pass a proposal you do not hold.",
+        "capabilities": ["flash-borrow", "vote", "repay in one transaction"],
+        "preconditions": ["voting power is read from the current balance, not a snapshot"],
+        "invariant": "a proposal only passes with power held at the snapshot",
+    },
+    "denial-of-service": {
+        "title": "Grief a critical path into a permanent halt",
+        "description": "Block liquidations, withdrawals, or settlement for everyone at low cost.",
+        "capabilities": ["create a position/state", "trigger the shared path"],
+        "preconditions": ["one actor's state can block an operation for all actors"],
+        "invariant": "no single actor can permanently block a critical path",
+    },
+    "reward-manipulation": {
+        "title": "Claim rewards that were never accrued",
+        "description": "Exploit a missing checkpoint to claim rewards distributed before joining.",
+        "capabilities": ["stake", "wait for a distribution", "claim"],
+        "preconditions": ["the staker's reward debt is not checkpointed on stake"],
+        "invariant": "the pool never pays out more rewards than it has distributed",
+    },
+    "storage-collision": {
+        "title": "Overwrite reserved storage through a proxy",
+        "description": "Write the proxy's admin slot from unprivileged implementation logic.",
+        "capabilities": ["call implementation logic", "choose the storage slot"],
+        "preconditions": ["a proxy slot is not reserved against implementation writes"],
+        "invariant": "implementation logic can never overwrite the proxy's admin slot",
+    },
+    "decimals-mismatch": {
+        "title": "Exploit a token-decimals assumption",
+        "description": "Deposit a token whose decimals differ from the assumed value.",
+        "capabilities": ["choose the token", "choose the amount"],
+        "preconditions": ["amounts are scaled by a hard-coded decimals value"],
+        "invariant": "credited value never exceeds the value actually deposited",
+    },
 }
 
 # Keyword -> objective categories, used to select relevant objectives per target.
@@ -169,10 +225,15 @@ _KIND_DEFAULTS: dict[str, list[str]] = {
         "replay-forgery", "signature-bypass", "state-inconsistency", "oracle-manipulation",
         "rounding-precision", "liquidation-bypass", "cross-protocol-trust",
         "ordering-timing", "cross-contract", "callback-reentrancy", "access-control",
+        "cross-chain-replay", "slippage-manipulation", "silent-transfer-failure",
+        "governance-manipulation", "denial-of-service", "reward-manipulation",
+        "storage-collision", "decimals-mismatch",
     ],
-    "web": ["auth-bypass", "privilege-escalation", "info-disclosure", "state-inconsistency", "ordering-timing"],
-    "api": ["auth-bypass", "privilege-escalation", "info-disclosure", "replay-forgery", "ordering-timing"],
-    "infra": ["auth-bypass", "privilege-escalation", "info-disclosure"],
+    "web": ["auth-bypass", "privilege-escalation", "info-disclosure", "state-inconsistency",
+            "ordering-timing", "denial-of-service"],
+    "api": ["auth-bypass", "privilege-escalation", "info-disclosure", "replay-forgery",
+            "ordering-timing", "denial-of-service"],
+    "infra": ["auth-bypass", "privilege-escalation", "info-disclosure", "denial-of-service"],
     "mobile": ["auth-bypass", "info-disclosure", "replay-forgery", "signature-bypass"],
 }
 
@@ -186,32 +247,57 @@ def _categories_for(profile: TargetProfile) -> list[str]:
     text = " ".join(
         [profile.name, profile.notes, *profile.assets, *profile.external_deps]
     ).lower()
-    keyword_map = {
-        "oracle": "oracle-manipulation",
-        "price": "oracle-manipulation",
-        "bridge": "cross-protocol-trust",
-        "vault": "accounting-manipulation",
-        "share": "rounding-precision",
-        "aToken": "accounting-manipulation",
-        "wrapper": "accounting-manipulation",
-        "signature": "signature-bypass",
-        "permit": "replay-forgery",
-        "liquidation": "liquidation-bypass",
-        "collateral": "unbacked-debt",
-        "upgrade": "privilege-escalation",
-        "proxy": "privilege-escalation",
-        "callback": "callback-reentrancy",
-        "hook": "callback-reentrancy",
-        "reentran": "callback-reentrancy",
-        "flashloan": "callback-reentrancy",
-        "owner": "access-control",
-        "admin": "access-control",
-        "role": "access-control",
-        "privileg": "access-control",
+    # A keyword may imply several objectives (a "proxy" is both a privilege-
+    # escalation and a storage-collision surface; a "bridge" is both an external
+    # trust and a cross-domain replay surface).
+    keyword_map: dict[str, list[str]] = {
+        "oracle": ["oracle-manipulation"],
+        "price": ["oracle-manipulation"],
+        "bridge": ["cross-protocol-trust", "cross-chain-replay"],
+        "vault": ["accounting-manipulation"],
+        "share": ["rounding-precision"],
+        "aToken": ["accounting-manipulation"],
+        "wrapper": ["accounting-manipulation"],
+        "signature": ["signature-bypass"],
+        "permit": ["replay-forgery"],
+        "liquidation": ["liquidation-bypass"],
+        "collateral": ["unbacked-debt"],
+        "upgrade": ["privilege-escalation", "storage-collision"],
+        "proxy": ["privilege-escalation", "storage-collision"],
+        "callback": ["callback-reentrancy"],
+        "hook": ["callback-reentrancy"],
+        "reentran": ["callback-reentrancy"],
+        "flashloan": ["callback-reentrancy", "governance-manipulation"],
+        "owner": ["access-control"],
+        "admin": ["access-control"],
+        "role": ["access-control"],
+        "privileg": ["access-control"],
+        "cross-chain": ["cross-chain-replay"],
+        "message": ["cross-chain-replay"],
+        "amm": ["slippage-manipulation"],
+        "swap": ["slippage-manipulation"],
+        "slippage": ["slippage-manipulation"],
+        "liquidity": ["slippage-manipulation"],
+        "token": ["silent-transfer-failure"],
+        "erc20": ["silent-transfer-failure"],
+        "govern": ["governance-manipulation"],
+        "vote": ["governance-manipulation"],
+        "proposal": ["governance-manipulation"],
+        "dao": ["governance-manipulation"],
+        "dos": ["denial-of-service"],
+        "grief": ["denial-of-service"],
+        "pause": ["denial-of-service"],
+        "reward": ["reward-manipulation"],
+        "stake": ["reward-manipulation"],
+        "emission": ["reward-manipulation"],
+        "delegatecall": ["storage-collision"],
+        "decimals": ["decimals-mismatch"],
     }
-    for kw, cat in keyword_map.items():
-        if kw.lower() in text and cat not in cats:
-            cats.append(cat)
+    for kw, mapped in keyword_map.items():
+        if kw.lower() in text:
+            for cat in mapped:
+                if cat not in cats:
+                    cats.append(cat)
     return cats
 
 

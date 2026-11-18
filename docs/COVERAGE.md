@@ -197,26 +197,37 @@ objective category to the executable model that covers it:
 ```bash
 # Which attack classes can the engine actually break?
 python3 -m blackheart coverage
-# 17/17 objective categories have an executable vulnerable/guarded model
+# 25/25 objective categories have an executable vulnerable/guarded model
 # Every objective category has a representative model the engine can break.
 ```
 
 It resolves the claim against the registry rather than asserting it by hand: a
 category is `MODELLED` only when the registry actually holds its vulnerable/guarded
 pair. A category with no model is `UNMODELLED` and reported as a **named gap**, and
-the command exits non-zero so a caller fails closed. The ledger is explicit that a
-model is a **representative, not exhaustive** coverage of the class: one pair proves
-the engine can break the class, not that every instance of it is caught.
+the command exits non-zero so a caller fails closed. The same gate runs in
+`blackheart doctor` (a **hard** failure, not a setup warning) and in CI
+(`.github/workflows/ci.yml`), so an unmodelled category can never merge silently.
+The ledger is explicit that a model is a **representative, not exhaustive** coverage
+of the class: one pair proves the engine can break the class, not that every
+instance of it is caught.
 
-The three classes that were previously prose-only -- `rounding-precision`,
-`ordering-timing`, and `info-disclosure` -- now have executable pairs in
-`blackheart/invariants/logic_targets.py`:
+The classes that were previously prose-only now have executable pairs -- the first
+three in `blackheart/invariants/logic_targets.py`, the next eight in
+`blackheart/invariants/defi_targets.py`:
 
 | category | vulnerable model | the one control the guarded model adds |
 |----------|------------------|----------------------------------------|
 | rounding-precision | deposit mints shares with a **ceiling** | floor the issued shares and refuse a zero-share deposit |
 | ordering-timing | an offer is accepted **after its deadline** | refuse an acceptance once `clock > deadline` |
 | info-disclosure | a read is gated on **authentication** | gate the read on **owning** the object (object-level authz) |
+| cross-chain-replay | a bridge message has no executed-marker or domain binding | refuse a replayed or wrong-domain message |
+| slippage-manipulation | swap output divides by the reserve, not reserve + input | use the correct constant-product formula |
+| silent-transfer-failure | a deposit is credited though the token moved nothing | credit only what the transfer actually moved |
+| governance-manipulation | voting power is the current (flash-loanable) balance | read voting power from the proposal snapshot |
+| denial-of-service | one frozen position blocks the whole liquidation path | skip the frozen position instead of halting |
+| reward-manipulation | a stake does not checkpoint the reward debt | checkpoint `stake * rewardIndex` on stake |
+| storage-collision | implementation logic may write the admin slot | reserve the admin slot against logic writes |
+| decimals-mismatch | every token is scaled as if it had 6 decimals | scale each token by its real decimals |
 
 Each guarded variant differs from its vulnerable twin in exactly one method, so the
 differential isolates the defect and the guarded model is a genuine non-vacuity
