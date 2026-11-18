@@ -63,6 +63,10 @@ _TEMPLATE = """# {title}
 
 {impact}
 
+## Economic account
+
+{economics}
+
 ## Commands and outputs
 
 {commands}
@@ -104,6 +108,34 @@ def _gates_table(finding: Finding) -> str:
     return "\n".join(lines)
 
 
+def _economics_block(finding: Finding) -> str:
+    """Render the finding's priced account, or state honestly that it was not priced."""
+    acct = finding.economic
+    if not acct:
+        return "_Not priced. Run the value engine (`blackheart value analyse`) to price this finding._"
+    rows = [
+        ("Attacker", acct.get("attacker", "")),
+        ("Attacker initial capital", acct.get("attacker_initial_capital")),
+        ("Attacker final capital", acct.get("attacker_final_capital")),
+        ("Attacker profit", acct.get("attacker_profit")),
+        ("Victim loss", acct.get("victim_loss")),
+        ("Protocol loss", acct.get("protocol_loss")),
+        ("Value created (unbacked)", acct.get("value_created")),
+        ("Conservation residual", acct.get("conservation_residual")),
+        ("Repeatable", acct.get("repeatable")),
+        ("Max extraction", acct.get("max_extraction")),
+        ("Financial impact established", acct.get("financial_impact_established")),
+        ("Tracked", acct.get("tracked")),
+    ]
+    lines = ["| Quantity | Value |", "|----------|-------|"]
+    lines += [f"| {name} | `{value}` |" for name, value in rows]
+    notes = acct.get("notes") or []
+    if notes:
+        lines.append("")
+        lines += [f"- {n}" for n in notes]
+    return "\n".join(lines)
+
+
 def render_report(finding: Finding, remediation: str = "") -> str:
     summary = (
         f"{finding.title}. "
@@ -127,6 +159,7 @@ def render_report(finding: Finding, remediation: str = "") -> str:
         expected=finding.expected_behavior or "_not recorded._",
         actual=finding.actual_behavior or "_not recorded._",
         impact=finding.impact or "_not demonstrated._",
+        economics=_economics_block(finding),
         commands=_bullets([f"`{c}`" for c in finding.commands]),
         evidence=_bullets(finding.evidence_ids),
         gates=_gates_table(finding),

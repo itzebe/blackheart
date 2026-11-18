@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..models import AttackStep
+from ..value import ValueModel, analyse, victim_loss
 from .explore import (
     Violation,
     _Budget,
@@ -117,6 +118,14 @@ class AdaptiveConfig:
     #: replayed. This changes no result -- only how many times ``step`` is called.
     #: Off by default for any target that does not declare isolated state.
     reuse_prefix_states: bool = True
+    #: Price every candidate's economic consequence (attacker profit, victim loss,
+    #: value created) and prefer the sequences that move value toward the attacker.
+    #: This is what turns the search from "find a broken invariant" into "find a
+    #: sequence that makes the attacker money": a sequence that profits is explored
+    #: first, and every reported violation carries its priced account. On by
+    #: default because deriving value is the point of the operation; a caller may
+    #: disable it for a target whose snapshot exposes no value fields.
+    profit_guided: bool = True
 
 
 @dataclass
@@ -127,6 +136,16 @@ class Feedback:
     reverted: bool = False             # did any step raise (invalid transaction)?
     pairs: set = field(default_factory=set)        # (actor, operation) exercised
     adjacencies: set = field(default_factory=set)  # (op_i, op_{i+1}) transitions
+    #: The attacker's realised net profit for the sequence (see
+    #: :mod:`blackheart.value`). Zero when the target exposes no value fields or the
+    #: sequence moved nothing toward the attacker.
+    profit: int = 0
+    #: Value absorbed from non-attacker participants by the sequence. Non-zero even
+    #: when the attacker's own net is flat or negative (a sequence can harm a victim
+    #: without enriching the attacker), so it is a second, independent signal that
+    #: value moved. This is what lets the search prefer an extraction on a target
+    #: whose own-account accounting is confounded by nominal-vs-valued holdings.
+    victim_loss: int = 0
 
 
 @dataclass
@@ -171,15 +190,25 @@ class AdaptiveExplorer:
         self._reuse_enabled = bool(fn()) if callable(fn) else False
         self._prefix_cache: dict[tuple, tuple[Any, tuple, bool]] = {}
         self._reset_snapshot_cache: Optional[dict] = None
+        self._start_model_cache: Optional[ValueModel] = None
 
     # -- scoring: a function of *current* coverage, so it changes as we learn -- #
-    def _score(self, seq: list[AttackStep], cov_pairs: set, cov_adj: set) -> int:
+    def _score(self, seq: list[AttackStep], cov_pairs: set, cov_adj: set,
+               profit_pairs: Optional[set] = None) -> int:
         pairs = {(s.actor, s.action) for s in seq}
         new_pairs = len(pairs - cov_pairs)
         adj = {(seq[i].action, seq[i + 1].action) for i in range(len(seq) - 1)}
         new_adj = len(adj - cov_adj)
         actors = len({s.actor for s in seq})
-        return 4 * new_pairs + 2 * new_adj + actors + (2 if _has_small(seq) else 0)
+        # Coverage drives exploration; a (actor, operation) pair already *known*
+        # to move value toward the attacker dominates it. The bonus is on the
+        # discovered-profit pairs, so the controller re-ranks the pending work
+        # toward sequences that use what it has learned pays.
+        profit_bonus = 0
+        if self.config.profit_guided and profit_pairs:
+            profit_bonus = 4 * len(pairs & profit_pairs)
+        return (4 * new_pairs + 2 * new_adj + actors
+                + (2 if _has_small(seq) else 0) + profit_bonus)
 
     def _execute(self, seq: list[AttackStep]) -> tuple[Any, list[str], Feedback]:
         invs = self.target.invariants()
@@ -199,7 +228,59 @@ class AdaptiveExplorer:
             prev_op = step.action
             bad.update(violated(state, invs))
         fb.changed = self.target.snapshot(state) != before
+        if self.config.profit_guided:
+            fb.profit, fb.victim_loss = self._value_signals(state)
         return state, sorted(bad), fb
+
+    def _value_signals(self, state: Any) -> tuple[int, int]:
+        """(attacker net profit, value absorbed from other participants).
+
+        Reuses the state the explorer just produced and the universal value model,
+        so pricing a candidate costs one snapshot read. A target whose snapshot
+        exposes no attacker-identifiable value yields ``(0, 0)`` -- the search then
+        falls back to structural coverage, exactly as before.
+        """
+        start = self._start_model()
+        try:
+            end = ValueModel(self.target.snapshot(state))
+        except Exception:  # noqa: BLE001 -- a target that cannot snapshot has no value
+            return 0, 0
+        attacker = start.attacker_actor() or end.attacker_actor()
+        if attacker is None:
+            return 0, 0
+        return end.attacker_total() - start.attacker_total(), victim_loss(start, end, attacker)
+
+    def _start_model(self) -> ValueModel:
+        """The value model of a fresh reset, computed once and cached.
+
+        The explorer prices many candidates against the same initial state; caching
+        the model avoids a ``reset`` per candidate.
+        """
+        if self._start_model_cache is None:
+            try:
+                self._start_model_cache = ValueModel(
+                    self.target.snapshot(self.target.reset()))
+            except Exception:  # noqa: BLE001 -- a target that cannot snapshot has no value
+                self._start_model_cache = ValueModel({})
+        return self._start_model_cache
+
+    def _extracts(self, seq: list[AttackStep]) -> bool:
+        """True when executing ``seq`` moves value (attacker gain or victim loss)."""
+        try:
+            profit, victim = self._value_signals(self._execute(seq)[0])
+        except Exception:  # noqa: BLE001
+            return False
+        return profit > 0 or victim > 0
+
+    @staticmethod
+    def _moves_value(acct: Any) -> bool:
+        """True when a priced account shows a realised extraction.
+
+        Uses the same definition the search does: the attacker nets a gain, or a
+        counterparty loses value. A pure state change or a positive conservation
+        residual alone does not count (see :mod:`blackheart.value`).
+        """
+        return bool(acct.attacker_profit > 0 or acct.victim_loss > 0)
 
     def _execute_sequence(self, seq: list[AttackStep]) -> tuple[Any, list[str], Feedback]:
         """Execute ``seq``, reusing a cached prefix state when exact and available.
@@ -231,11 +312,15 @@ class AdaptiveExplorer:
         except Exception:  # noqa: BLE001 -- an invalid step is feedback, not a crash
             reverted = True
         bad.update(violated(state, self.target.invariants()))
+        profit, victim = (self._value_signals(state) if self.config.profit_guided
+                          else (0, 0))
         fb = Feedback(
             changed=self.target.snapshot(state) != self._reset_snapshot(),
             reverted=reverted,
             pairs={(s.actor, s.action) for s in seq},
             adjacencies={(seq[i].action, seq[i + 1].action) for i in range(len(seq) - 1)},
+            profit=profit,
+            victim_loss=victim,
         )
         out = (state, sorted(bad), fb)
         self._cache_outcome(seq, out)
@@ -295,6 +380,8 @@ class AdaptiveExplorer:
         per_invariant: dict[str, int] = {}
         cov_pairs: set = set()
         cov_adj: set = set()
+        # (actor, operation) pairs observed to move value toward the attacker.
+        profit_pairs: set = set()
 
         def record(seq: list[AttackStep], bad: list[str], fb: Feedback) -> None:
             for inv_id in bad:
@@ -304,13 +391,32 @@ class AdaptiveExplorer:
                 if fkey in seen_failures:
                     continue
                 seen_failures.add(fkey)
+                # When the sequence moves value, shrink it while *keeping* the
+                # value movement: the smallest sequence that still extracts is the
+                # finding. Fall back to the invariant-only minimum otherwise.
+                preserve = None
+                if cfg.profit_guided and (fb.profit > 0 or fb.victim_loss > 0):
+                    preserve = lambda cand: self._extracts(cand)  # noqa: E731
                 budget = _Budget(cfg.minimize_budget)
-                minimal = minimize(self.target, seq, inv_id, budget)
+                minimal = minimize(self.target, seq, inv_id, budget, preserve=preserve)
                 _, min_bad, _ = self._execute(minimal)
                 if inv_id not in min_bad:
                     continue
                 per_invariant[inv_id] = per_invariant.get(inv_id, 0) + 1
                 min_state, _, _ = self._execute(minimal)
+                economic = None
+                if cfg.profit_guided:
+                    acct = analyse(self.target, minimal, inv_id)
+                    # If shrinking dropped the value movement, price the original
+                    # sequence instead -- never report an "extraction" whose minimal
+                    # form is worthless.
+                    if (fb.profit > 0 or fb.victim_loss > 0) and not self._moves_value(acct):
+                        alt = analyse(self.target, seq, inv_id)
+                        if self._moves_value(alt):
+                            minimal = seq
+                            min_state = self._execute(seq)[0]
+                            acct = alt
+                    economic = acct.to_dict()
                 report.violations.append(Violation(
                     invariant_id=inv_id,
                     sequence=seq,
@@ -321,6 +427,7 @@ class AdaptiveExplorer:
                     reproducible=True,
                     reachable_by_attacker=_reachable_by_attacker(minimal),
                     steps_evaluated=report.steps_evaluated,
+                    economic=economic,
                 ))
 
         # Iterative deepening: complete at each depth (so the shallowest exploit is
@@ -346,12 +453,12 @@ class AdaptiveExplorer:
                     sp += 1
                 return _key(_order[sp]) if sp < len(_order) else ()
 
-            remaining.sort(key=lambda s: (self._score(s, cov_pairs, cov_adj),
+            remaining.sort(key=lambda s: (self._score(s, cov_pairs, cov_adj, profit_pairs),
                                           self._static_rank(s)))
             dirty = False
             while remaining and report.sequences_tried < cfg.max_sequences:
                 if dirty:
-                    remaining.sort(key=lambda s: (self._score(s, cov_pairs, cov_adj),
+                    remaining.sort(key=lambda s: (self._score(s, cov_pairs, cov_adj, profit_pairs),
                                                   self._static_rank(s)))
                     dirty = False
                 # The static pick among what is still pending, versus the adaptive
@@ -376,14 +483,22 @@ class AdaptiveExplorer:
                 cov_adj |= fb.adjacencies
                 report.coverage_pairs = len(cov_pairs)
                 report.coverage_adjacencies = len(cov_adj)
+                # A value-moving step teaches the controller which (actor,
+                # operation) pairs extract value. Re-rank the pending work only
+                # when that *signal* grows -- re-ranking on every such step would
+                # re-sort the whole pool needlessly.
+                if (fb.profit > 0 or fb.victim_loss > 0) and (fb.pairs - profit_pairs):
+                    profit_pairs |= fb.pairs
+                    dirty = True
                 report.decisions.append({
                     "depth": depth,
                     "seq": [s.to_dict() for s in seq],
-                    "score": self._score(seq, cov_pairs, cov_adj),
+                    "score": self._score(seq, cov_pairs, cov_adj, profit_pairs),
                     "changed": fb.changed,
                     "reverted": fb.reverted,
                     "new_pairs": len(new_pairs),
                     "new_adjacencies": len(new_adj),
+                    "profit": fb.profit,
                 })
                 if new_pairs or new_adj:
                     dirty = True

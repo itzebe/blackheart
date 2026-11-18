@@ -111,10 +111,21 @@ independent verification result, and a named reviewer, and the CLI's only path t
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
-  `statespace`, `discovery`.
+  `statespace`, `discovery`, `value`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
-  `docs/STATESPACE.md`, `docs/DISCOVERY.md`.
+  `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`.
+- **Universal value & profitability engine** lives in `blackheart/value/` and is
+  driven by `blackheart value`. It is the single accounting layer every other
+  engine shares: it classifies any target's snapshot value **by structure, not a
+  name allow-list** (asset/liability/permission/protocol/other) and prices a
+  sequence as attacker profit, victim loss, protocol loss, conservation residual,
+  repeatability and max extraction. `discovery/economic.py` is a facade over it.
+  The adaptive explorer prices every candidate when `profit_guided=True` (default),
+  re-ranks its pending work toward value-moving `(actor, operation)` pairs, and
+  minimises a violation while *keeping* the value movement. Never fabricate an
+  impact: an untracked account, not an assumed zero. Acceptance bar:
+  `tests/test_value.py`, `tests/test_adaptive_discovery.py`. See `docs/VALUE.md`.
 - **Adversarial state-machine discovery** lives in `blackheart/statespace/` and is
   driven by `blackheart statespace`. It reuses the invariant engine's `Target`,
   `OpSpec` and `InvariantSpec`; do not introduce a parallel target model. The ten
@@ -122,6 +133,16 @@ independent verification result, and a named reviewer, and the CLI's only path t
   never collide with the hand-written skills) by
   `blackheart statespace skills --write skills/`. A `SystemModel` can be derived
   from a `ThreatModel` via `model_from_threatmodel`.
+- **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
+  `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
+  corpus-vs-random ablation). It is the *third* search strategy beside the
+  enumerating explorer and the random `StatefulFuzzer`: it keeps inputs that reach
+  new *behavioural* coverage, grows the deepest-reaching prefixes one operation at a
+  time to cross ordered state gates, then havoc-mutates the corpus, and prices each
+  hit with the universal value engine. Its claim is deliberately narrow — deep,
+  ordered, gated bugs — and `fuzz-bench` measures it honestly. The `DeepGatedEscalation`
+  fixture lives in a separate `DEEP_PAIRS` list (NOT `HARD_PAIRS`, whose contract is
+  explorer-detectability). See `docs/FUZZING.md`; acceptance bar `tests/test_fuzz.py`.
 - **Historical-rediscovery discovery engine** lives in `blackheart/discovery/` and
   is driven by `blackheart discovery`. It measures the engine against a corpus of
   real, publicly-disclosed vulnerabilities (`discovery/corpus.py`), derives the

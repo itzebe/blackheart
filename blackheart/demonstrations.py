@@ -27,6 +27,7 @@ from .invariants.engine import run_sequence
 from .invariants.registry import DIFFERENTIAL_PAIRS, make_target
 from .models import Classification, Finding, Severity
 from .report import is_submission_ready, write_report
+from .value import analyse
 from .verify import IndependentVerifier, VerificationContext
 
 
@@ -36,6 +37,36 @@ def _steps_text(failure) -> list[str]:
         params = ", ".join(f"{k}={v}" for k, v in s.params.items())
         steps.append(f"{i}. actor '{s.actor}' calls {s.action}({params}) on {s.target_contract}")
     return steps
+
+
+def _impact_text(account, guard_report, moves_value: bool) -> str:
+    """An honest impact statement built from the priced value account.
+
+    Never inflates: when the sequence moves value it is named an extraction with
+    the measured amounts; when it moves none it is named a *state manipulation or
+    restriction bypass* with no measured value movement -- the violation is still
+    one of the three outcomes (a bypassed restriction), but the money is not
+    claimed. ``measurable_impact`` in the verification context stays true because
+    a reachable, reproducible invariant violation is itself the demonstrated
+    consequence.
+    """
+    guard_note = (
+        f"the guarded model with the same operations does not break this invariant "
+        f"(guarded failures={len(guard_report.failures)}), isolating the missing control"
+    )
+    if not moves_value:
+        return (
+            f"State manipulation / restriction bypass with no measured value movement "
+            f"(attacker profit={account.attacker_profit}, victim loss={account.victim_loss}, "
+            f"value created={account.value_created}); {guard_note}. The broken invariant is "
+            f"the demonstrated consequence; no financial extraction is claimed."
+        )
+    return (
+        f"Demonstrated extraction: attacker profit={account.attacker_profit}, "
+        f"victim loss={account.victim_loss}, protocol loss={account.protocol_loss}, "
+        f"value created={account.value_created}, repeatable={account.repeatable}, "
+        f"max extraction={account.max_extraction}; {guard_note}."
+    )
 
 
 def run_class_demonstration(
@@ -97,6 +128,14 @@ def run_class_demonstration(
     steps = _steps_text(failure)
     severity = getattr(inv, "severity_if_broken", Severity.HIGH.value)
 
+    # Price the finding with the universal value engine, so "impact" is an
+    # economic account read from the target's own snapshots -- never an
+    # assumed consequence. A violation that moves no value is reported as a
+    # state manipulation and the impact gate is not asserted on a guess.
+    account = analyse(vuln_target, failure.minimal_sequence, failure.inv_id, vuln_name)
+    summary["economic"] = account.to_dict()
+    moves_value = account.attacker_profit > 0 or account.victim_loss > 0
+
     finding = Finding(
         finding_id=f"demo-{vuln_name}-{failure.inv_id}",
         title=f"{inv.title} (class: {vuln_name})",
@@ -118,10 +157,8 @@ def run_class_demonstration(
             f"sequence [{', '.join(s.action for s in failure.minimal_sequence)}] "
             f"breaks '{failure.inv_id}'; observed={json.dumps(observed, default=str)}"
         ),
-        impact=(
-            f"the guarded model with the same operations does not break this invariant "
-            f"(guarded failures={len(guard_report.failures)}), isolating the missing control"
-        ),
+        impact=_impact_text(account, guard_report, moves_value),
+        economic=account.to_dict(),
         commands=[
             f"python3 -m blackheart reproduce --target {vuln_name} "
             f"--invariant {failure.inv_id} --seed {failure.seed}"

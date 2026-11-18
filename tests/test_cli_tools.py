@@ -57,6 +57,10 @@ def test_demonstrate_produces_confirmed_finding(tmp_path, capsys):
     # The finding must be built from real engine output, not placeholders.
     assert summary["finding"]["reproduction_steps"]
     assert "seed=" in summary["finding"]["poc_path"]
+    # The finding carries the universal value account, and the impact text is
+    # priced from it (never an assumed consequence).
+    assert summary["economic"]["tracked"] is True
+    assert summary["finding"]["economic"] == summary["economic"]
 
 
 def test_demonstrate_rejects_unknown_pair(tmp_path):

@@ -235,6 +235,116 @@ class GuardedHardTwoPhase(HardTwoPhase):
         st.credit -= refundable
 
 
+# ======================================================================= #
+# Deep, state-gated escalation -- the scenario coverage guidance wins on.
+# ======================================================================= #
+
+#: The ordered escalation chain: each step only advances the stage if the
+#: previous one already ran, so the exploit is reachable *only* by the exact
+#: ordered subsequence. This is the shape a shallow random walk cannot reach and
+#: a coverage-guided one can -- the point of the corpus fuzzer.
+_ESCALATION = ["register", "verify", "upgrade", "open_vault", "set_delegate",
+               "raise_limit", "bypass_guard", "withdraw_all"]
+
+#: Ten decoy operations, so random selection must land on an 8-step ordered
+#: subsequence out of eighteen operations -- the dilution that makes this a
+#: genuine separation test.
+_ESCALATION_DECOYS = [f"escalation_decoy{i}" for i in range(10)]
+
+
+class DeepGatedState:
+    stage: dict = field(default_factory=dict)          # actor -> steps completed
+    balance: dict = field(default_factory=dict)
+    withdrawn: dict = field(default_factory=dict)
+
+
+class DeepGatedEscalation(PureState, Target):
+    """An 8-step ordered escalation among decoys, guarded by stage order.
+
+    The bug is a missing cap on the final withdrawal: an actor who has completed
+    the whole escalation may withdraw more than their balance. It is *only*
+    reachable by performing the eight operations in order -- any wrong-order step
+    resets the actor's stage -- so the search must build the chain one transition
+    at a time.
+    """
+
+    name = "deep-gated-escalation"
+    ATTACKER, OWNER = "attacker", "owner"
+    ACTORS = [ATTACKER, OWNER]
+
+    def reset(self) -> DeepGatedState:
+        st = DeepGatedState()
+        st.stage = {self.ATTACKER: 0, self.OWNER: 0}
+        st.balance = {self.ATTACKER: 100, self.OWNER: 100}
+        st.withdrawn = {self.ATTACKER: 0, self.OWNER: 0}
+        return st
+
+    def model(self) -> SystemModel:
+        m = SystemModel(
+            target=self.name,
+            summary="An 8-step ordered escalation among decoy operations.",
+            assets=["vault-balance"],
+            trust_boundaries=["staged onboarding <-> withdrawal authority"],
+            evidence=["fixture:blackheart/statespace/hard.py#DeepGatedEscalation"],
+        )
+        m.add_actor(self.ATTACKER, roles=("user",), unprivileged=True)
+        m.add_actor(self.OWNER, roles=("owner",), unprivileged=False)
+        for i, name in enumerate(_ESCALATION):
+            m.add_operation(name, ("user",), sensitive=(i == len(_ESCALATION) - 1),
+                            asset="vault-balance",
+                            effect=f"escalation step {i + 1} of {len(_ESCALATION)}",
+                            precondition="the previous step completed", source="fixture")
+        for name in _ESCALATION_DECOYS:
+            m.add_operation(name, (), sensitive=False, effect="decoy", source="fixture")
+        m.add_invariant("no-overdraw",
+                        "a withdrawal never exceeds the actor's balance",
+                        applies_to=("vault-balance",), expression="no-overdraw")
+        return m
+
+    def ops(self) -> list[OpSpec]:
+        ops = [OpSpec(n, [self.ATTACKER], {}) for n in _ESCALATION]
+        ops += [OpSpec(n, list(self.ACTORS), {}) for n in _ESCALATION_DECOYS]
+        return ops
+
+    def _advance(self, st: DeepGatedState, actor: str, op: str) -> None:
+        idx = _ESCALATION.index(op)
+        if st.stage.get(actor, 0) == idx:
+            st.stage[actor] = idx + 1
+            if op == _ESCALATION[-1]:
+                # The bug: the final withdrawal is uncapped.
+                st.withdrawn[actor] += 1000
+        else:
+            st.stage[actor] = 0
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("no-overdraw", "withdrawal never exceeds balance",
+                              lambda st: all(st.withdrawn[a] <= st.balance[a]
+                                             for a in st.balance),
+                              severity_if_broken="critical")]
+
+    def step(self, st: DeepGatedState, op: str, actor: str, params: dict[str, Any]) -> None:
+        if op in _ESCALATION:
+            self._advance(st, actor, op)
+
+    def snapshot(self, st: DeepGatedState) -> dict[str, Any]:
+        return {"stage": dict(st.stage), "balance": dict(st.balance),
+                "withdrawn": dict(st.withdrawn)}
+
+
+class GuardedDeepGatedEscalation(DeepGatedEscalation):
+    name = "deep-gated-escalation-guarded"
+
+    def _advance(self, st: DeepGatedState, actor: str, op: str) -> None:
+        idx = _ESCALATION.index(op)
+        if st.stage.get(actor, 0) == idx:
+            st.stage[actor] = idx + 1
+            if op == _ESCALATION[-1]:
+                # Guarded: the withdrawal is capped at the balance.
+                st.withdrawn[actor] += min(1000, st.balance[actor])
+        else:
+            st.stage[actor] = 0
+
+
 HARD_PAIRS: list[tuple[str, str, str, str]] = [
     ("hard-stale-authorization", "hard-stale-authorization-guarded",
      "no-withdrawal-after-revoke",
@@ -244,11 +354,25 @@ HARD_PAIRS: list[tuple[str, str, str, str]] = [
      "partial-failure duplication among 8 decoy operations"),
 ]
 
+#: Fixtures whose bug is reachable *only* by a deep, ordered sequence, so the
+#: enumerating explorer does not find them and the coverage-guided fuzzer is what
+#: reaches them. Kept separate from :data:`HARD_PAIRS` -- whose contract is that
+#: the explorer detects every vulnerable variant -- so the two contracts never
+#: conflict. The coverage-guided ablation in ``blackheart/fuzz/benchmark.py``
+#: runs over these.
+DEEP_PAIRS: list[tuple[str, str, str, str]] = [
+    ("deep-gated-escalation", "deep-gated-escalation-guarded",
+     "no-overdraw",
+     "8-step ordered escalation among 10 decoy operations (coverage-guided)"),
+]
+
 _HARD: dict[str, type] = {
     "hard-stale-authorization": HardStaleAuth,
     "hard-stale-authorization-guarded": GuardedHardStaleAuth,
     "hard-partial-failure": HardTwoPhase,
     "hard-partial-failure-guarded": GuardedHardTwoPhase,
+    "deep-gated-escalation": DeepGatedEscalation,
+    "deep-gated-escalation-guarded": GuardedDeepGatedEscalation,
 }
 
 

@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from ..models import AttackStep
 from .hypotheses import Hypothesis, SequenceStep
@@ -55,6 +55,11 @@ class Violation:
     reproducible: bool = False
     reachable_by_attacker: bool = False
     steps_evaluated: int = 0
+    #: The priced economic consequence of this violation (see
+    #: :mod:`blackheart.value`). Populated when a caller asks the engine to price
+    #: its findings, so a "broken invariant" and a "demonstrated extraction" are
+    #: never confused. ``None`` means not priced -- never "no impact".
+    economic: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return {
@@ -69,6 +74,7 @@ class Violation:
             "reproducible": self.reproducible,
             "reachable_by_attacker": self.reachable_by_attacker,
             "steps_evaluated": self.steps_evaluated,
+            "economic": self.economic,
         }
 
 
@@ -333,16 +339,31 @@ class _Budget:
         return self.used >= self.limit
 
 
-def minimize(target: SequenceTarget, seq: list[AttackStep], inv_id: str, budget: _Budget) -> list[AttackStep]:
-    """Reduce a violating sequence while preserving the violation (delta debugging)."""
+def minimize(target: SequenceTarget, seq: list[AttackStep], inv_id: str, budget: _Budget,
+             preserve: Optional[Callable[[list[AttackStep]], bool]] = None) -> list[AttackStep]:
+    """Reduce a violating sequence while preserving the violation (delta debugging).
+
+    ``preserve`` is an optional extra predicate a reduced candidate must also
+    satisfy -- used to keep an *economic* property (the attacker still profits)
+    while shrinking the attack. When no candidate satisfies both, the search falls
+    back to the invariant-only reduction, so a profitable sequence is never
+    discarded in favour of a smaller but worthless one: the caller prices the
+    minimal sequence and, if it lost the profit, re-prices the original.
+    """
     seq = list(seq)
     n = 2
+
+    def ok(candidate: list[AttackStep]) -> bool:
+        if not budget.check(target, candidate, inv_id):
+            return False
+        return preserve(candidate) if preserve is not None else True
+
     while len(seq) >= 2 and not budget.exhausted():
         chunk = math.ceil(len(seq) / n)
         reduced = False
         for start in range(0, len(seq), chunk):
             candidate = seq[:start] + seq[start + chunk:]
-            if candidate and budget.check(target, candidate, inv_id):
+            if candidate and ok(candidate):
                 seq = candidate
                 n = max(n - 1, 2)
                 reduced = True
@@ -365,7 +386,7 @@ def minimize(target: SequenceTarget, seq: list[AttackStep], inv_id: str, budget:
                 for t in trial:
                     if t.index == step.index and t.action == step.action:
                         t.params[key] = candidate
-                if budget.check(target, trial, inv_id):
+                if ok(trial):
                     step.params[key] = candidate
                     break
     # reindex

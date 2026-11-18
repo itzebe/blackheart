@@ -33,8 +33,11 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | BLACKHEART identity (a wise and dangerous hacker with a black heart; leads every role prompt and every mission) | `blackheart/mindset.py` (`BLACKHEART_PERSONA`), `AGENTS.md` | `tests/test_mindset.py` |
 | Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
+| Coverage-guided corpus fuzzer (AFL-style: keeps inputs that reach new *behaviour*, grows the deepest-reaching prefixes one operation at a time to cross ordered state gates, then havoc-mutates the corpus; prices each hit with the value engine; honestly benchmarked against the random fuzzer) | `blackheart/fuzz/`, `blackheart fuzz --strategy corpus`, `blackheart fuzz-bench` | `tests/test_fuzz.py` |
 | Adversarial state-machine discovery (model -> falsifiable hypotheses -> minimal invariant-violating sequences -> independent verification; 10 strategies; decoy-immune, benchmarked against the random fuzzer) | `blackheart/statespace/`, `blackheart statespace` | `tests/test_statespace.py` |
 | Historical-rediscovery discovery engine (20 real vulnerability cases -> three-engine benchmark -> parameter-aware search -> attacker P&L -> per-stage miss analysis -> real Foundry PoC; full recall, zero false positives on patched controls) | `blackheart/discovery/`, `blackheart discovery` | `tests/test_discovery.py` |
+| Universal value & profitability engine (classifies any target's snapshot value by structure — asset/liability/permission/protocol — and prices every candidate as attacker profit, victim loss, protocol loss, conservation residual, repeatability and max extraction; honest untracked account when no value is exposed) | `blackheart/value/`, `blackheart value` | `tests/test_value.py`, `tests/test_discovery.py` |
+| Profit-guided adaptive search (the state-space explorer prices each candidate and re-ranks its pending work toward value-moving `(actor, operation)` pairs, minimising a violation while *keeping* the value movement) | `blackheart/statespace/adaptive.py` | `tests/test_adaptive_discovery.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
@@ -62,7 +65,7 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Class-aware tool selection (which tool proves which class, with a control) | `blackheart/exploit/toolselect.py` | `tests/test_research_engine.py` |
 | Self-improvement engine + ranking benchmark (historical + negative corpora) | `blackheart/learning/` | `tests/test_research_engine.py` |
 | Resumable research queue (re-checks the authorization gate on every dequeue) | `blackheart/research/queue.py` | `tests/test_research_engine.py` |
-| 15 specialist agents + 9 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
+| 15 specialist agents + 22 skills | `agents/`, `skills/` | `tests/test_acceptance.py` |
 | Multi-engine integration (Strix / Shannon / PentAGI as untrusted evidence sources; authorization-gated, license-isolated) | `blackheart/engines/`, `blackheart engines` | `tests/test_engines.py`, `tests/test_engines_cli.py`, `tests/test_engine_controls.py` |
 | Cross-engine coordination (dedup, corroboration, contradiction, attack-chain correlation, prior-art) + unified md/json/SARIF reporting | `blackheart/engines/orchestrator.py`, `blackheart/engines/report.py` | `tests/test_engines.py` |
 
@@ -110,6 +113,9 @@ python3 -m blackheart chains --profile examples/profile.example.json
 
 # 5. Search for invariant breaks (stateful fuzzing) and minimise counterexamples
 python3 -m blackheart fuzz --target wrapper --runs 500
+# ...or reach a deep, ordered bug the random walk misses (coverage-guided corpus)
+python3 -m blackheart fuzz --strategy corpus --target wrapper --runs 4000 --steps 20
+python3 -m blackheart fuzz-bench                       # corpus vs random, honest ablation
 python3 -m blackheart reproduce --target wrapper --invariant no-material-victim-loss --runs 200
 
 # 5b. Adversarial state-machine discovery (model -> hypotheses -> minimal
@@ -129,6 +135,11 @@ python3 -m blackheart discovery misses                    # classify guided miss
 python3 -m blackheart discovery economic                  # attacker P&L per case
 python3 -m blackheart discovery foundry                   # real Foundry PoC suite (needs forge)
 python3 -m blackheart discovery foundry-invariant         # invariant differential
+
+# 5d. Universal value & profitability engine (classify value, price any candidate)
+python3 -m blackheart value targets                       # which targets expose trackable value
+python3 -m blackheart value classify --target wrapper     # how a snapshot is read as value
+python3 -m blackheart value analyse --target wrapper      # price a target's violations
 
 # 6. Run the full reference engagement (objectives -> chains -> fuzz -> forge -> verify -> report)
 python3 -m blackheart engagement --workdir research/private/reference-engagement
@@ -189,6 +200,8 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the engine is put together
 - [docs/RESEARCH_ENGINE.md](docs/RESEARCH_ENGINE.md) — the evolving research engine (memory, hypotheses, self-improvement)
 - [docs/STATESPACE.md](docs/STATESPACE.md) — adversarial state-machine discovery: model, hypotheses, explorer, verifier, benchmark
+- [docs/FUZZING.md](docs/FUZZING.md) — coverage-guided corpus fuzzing: the behavioural coverage signal, the beam growth, the honest corpus-vs-random ablation
+- [docs/VALUE.md](docs/VALUE.md) — the universal value & profitability engine: structural classification, the priced account, the profit-guided search
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
