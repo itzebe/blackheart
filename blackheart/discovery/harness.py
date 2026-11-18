@@ -39,6 +39,7 @@ from ..statespace.explore import ExploreConfig, StateSpaceExplorer
 from ..statespace.hypotheses import HypothesisGenerator
 from ..statespace.model import SystemModel
 from . import corpus as corpus_mod
+from .certify import certify_exhaustive
 from . import heldout as heldout_mod
 
 
@@ -161,6 +162,11 @@ class CaseResult:
     enhanced_minimal_len: int = 0
     guided_violation_sequence: list[dict] = field(default_factory=list)
     enhanced_violation_sequence: list[dict] = field(default_factory=list)
+    #: Whether a *proof* was produced for this case: the engine found a violation
+    #: and the certifier reproduced it on a minimal witness (T2.4). A detection is
+    #: a lead; a certified detection is evidence.
+    certified: bool = False
+    certificate: dict = field(default_factory=dict)
     note: str = ""
 
     def to_dict(self) -> dict:
@@ -173,6 +179,8 @@ class CaseResult:
             "baseline_detected": self.baseline_detected,
             "guided_detected": self.guided_detected,
             "enhanced_detected": self.enhanced_detected,
+            "certified": self.certified,
+            "certificate": self.certificate,
             "baseline_false_positive": self.baseline_false_positive,
             "guided_false_positive": self.guided_false_positive,
             "enhanced_false_positive": self.enhanced_false_positive,
@@ -277,6 +285,22 @@ def run_case(case: corpus_mod.HistoricalCase,
     e_fp, _, _, _, _ = _enhanced_detect(patched, explore_cfg)
     res.enhanced_false_positive = e_fp
 
+    # Certify: turn the detection into a proof (a minimal, reproduced witness), and
+    # require the same certification to *fail* on the patched control. This is what
+    # separates "we found a sequence" from "we proved a violation".
+    if res.guided_detected or res.enhanced_detected:
+        cert = certify_exhaustive(vuln, max_depth=max(explore_cfg.max_steps, 4))
+        res.certified = cert.proven
+        res.certificate = cert.to_dict()
+        if res.certified:
+            control = certify_exhaustive(patched, max_depth=max(explore_cfg.max_steps, 4))
+            if control.proven:
+                # The witness breaks the patched control too: it is not a
+                # vulnerability, it is an artifact. Downgrade honestly.
+                res.certified = False
+                res.certificate["downgraded"] = (
+                    "witness also broke the patched control; not a real violation")
+
     return res
 
 
@@ -301,11 +325,14 @@ class BenchmarkReport:
         b_fp = sum(c.baseline_false_positive for c in modelled)
         g_fp = sum(c.guided_false_positive for c in modelled)
         e_fp = sum(c.enhanced_false_positive for c in modelled)
+        certified = sum(c.certified for c in modelled)
         return {
             "cases": n,
             "baseline_detected": b_det,
             "guided_detected": g_det,
             "enhanced_detected": e_det,
+            "certified": certified,
+            "certified_rate": round(certified / n, 4),
             "baseline_recall": round(b_det / n, 4),
             "guided_recall": round(g_det / n, 4),
             "enhanced_recall": round(e_det / n, 4),
