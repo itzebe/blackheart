@@ -153,12 +153,20 @@ independent verification result, and a named reviewer, and the CLI's only path t
   objective category to the registered model that covers it (resolved against
   `TARGET_SPECS`, never asserted by hand); an unmodelled category is a **named
   gap** and the command exits non-zero. Honest framing: a model is a
-  *representative, not exhaustive* coverage of the class. The three logic classes
-  that were prose-only now have pairs in `blackheart/invariants/logic_targets.py`
-  (`rounding-precision`, `ordering-timing`, `info-disclosure`); each guarded twin
-  differs from its vulnerable twin in exactly one method. Doctrine:
-  `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bar:
-  `tests/test_logic_classes.py`.
+  *representative, not exhaustive* coverage of the class. The classes that were
+  prose-only now have pairs: the first three in
+  `blackheart/invariants/logic_targets.py` (`rounding-precision`,
+  `ordering-timing`, `info-disclosure`) and the next eight in
+  `blackheart/invariants/defi_targets.py` (`cross-chain-replay`,
+  `slippage-manipulation`, `silent-transfer-failure`, `governance-manipulation`,
+  `denial-of-service`, `reward-manipulation`, `storage-collision`,
+  `decimals-mismatch`); each guarded twin differs from its vulnerable twin in
+  exactly one method. **All 25 objective categories are modelled** (22
+  vulnerable/guarded pairs). The gate is enforced in `blackheart doctor` (a *hard*
+  failure, not a setup warning) and in CI (`.github/workflows/ci.yml`), so a new
+  category with no model cannot merge silently. Doctrine:
+  `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bars:
+  `tests/test_logic_classes.py`, `tests/test_defi_classes.py`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the

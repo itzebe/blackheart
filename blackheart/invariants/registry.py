@@ -55,6 +55,24 @@ from .hyperliquid_targets import (
 )
 from .reference_targets import SafeVault, VulnerableVault
 from .wrapper_targets import GuardedWrapper, WrapperTarget
+from .defi_targets import (
+    CrossDomainBridge,
+    DecimalVault,
+    Governor,
+    GuardedCrossDomainBridge,
+    GuardedDecimalVault,
+    GuardedGovernor,
+    GuardedLiquidator,
+    GuardedProxyStorage,
+    GuardedRewardPool,
+    GuardedSilentFailBridge,
+    GuardedSlippageAmm,
+    Liquidator,
+    ProxyStorage,
+    RewardPool,
+    SilentFailBridge,
+    SlippageAmm,
+)
 
 
 @dataclass(frozen=True)
@@ -97,6 +115,22 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("hl-outcome-guarded", "outcome", GuardedOutcomeMarket, guarded=True),
     TargetSpec("hl-question", "outcome", QuestionMarket),
     TargetSpec("hl-question-guarded", "outcome", GuardedQuestionMarket, guarded=True),
+    TargetSpec("cross-chain-replay", "cross-chain", CrossDomainBridge),
+    TargetSpec("cross-chain-guarded", "cross-chain", GuardedCrossDomainBridge, guarded=True),
+    TargetSpec("amm-slippage", "amm", SlippageAmm),
+    TargetSpec("amm-guarded", "amm", GuardedSlippageAmm, guarded=True),
+    TargetSpec("silent-transfer-failure", "silent-transfer", SilentFailBridge),
+    TargetSpec("silent-transfer-guarded", "silent-transfer", GuardedSilentFailBridge, guarded=True),
+    TargetSpec("flashloan-governance", "governance", Governor),
+    TargetSpec("flashloan-governance-guarded", "governance", GuardedGovernor, guarded=True),
+    TargetSpec("griefing-dos", "griefing", Liquidator),
+    TargetSpec("griefing-guarded", "griefing", GuardedLiquidator, guarded=True),
+    TargetSpec("reward-manipulation", "reward", RewardPool),
+    TargetSpec("reward-guarded", "reward", GuardedRewardPool, guarded=True),
+    TargetSpec("storage-collision", "storage-collision", ProxyStorage),
+    TargetSpec("storage-guarded", "storage-collision", GuardedProxyStorage, guarded=True),
+    TargetSpec("decimals-mismatch", "decimals", DecimalVault),
+    TargetSpec("decimals-guarded", "decimals", GuardedDecimalVault, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -132,6 +166,30 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "HIP-4 outcome merge refunds quote for unmatched Yes/No shares, minting value"),
     ("hl-question", "hl-question-guarded",
      "HIP-4 question merge pays n quote for a full No set instead of n-1, minting value"),
+    ("cross-chain-replay", "cross-chain-guarded",
+     "a cross-domain message is replayed, or executed on the wrong chain, because it "
+     "carries no executed-marker and no destination binding"),
+    ("amm-slippage", "amm-guarded",
+     "a swap output divides by the reserve instead of the reserve plus the input, so "
+     "the pool invariant k = rx*ry decreases and the trader drains value"),
+    ("silent-transfer-failure", "silent-transfer-guarded",
+     "a bridge credits a deposit even when the token transfer silently moved nothing "
+     "(unchecked return / non-standard token)"),
+    ("flashloan-governance", "flashloan-governance-guarded",
+     "governance counts a voter's current balance instead of a proposal snapshot, so a "
+     "flash loan passes a proposal the attacker never held power for"),
+    ("griefing-dos", "griefing-guarded",
+     "one frozen position blocks the entire liquidation path, so an attacker griefs the "
+     "protocol into permanent bad debt"),
+    ("reward-manipulation", "reward-guarded",
+     "a stake fails to checkpoint the staker's reward debt, so an attacker stakes after a "
+     "distribution and claims rewards they never accrued"),
+    ("storage-collision", "storage-guarded",
+     "unprivileged implementation logic can write the proxy's reserved admin slot and "
+     "take ownership"),
+    ("decimals-mismatch", "decimals-guarded",
+     "the vault assumes every token has 6 decimals, so an 18-decimal deposit is credited "
+     "1e12x its real value"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

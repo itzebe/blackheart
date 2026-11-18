@@ -97,13 +97,16 @@ including the certifier. Audit the class coverage first:
 ```bash
 # Which attack classes can the engine actually break?
 python3 -m blackheart coverage
-# 17/17 objective categories have an executable vulnerable/guarded model
+# 25/25 objective categories have an executable vulnerable/guarded model
 ```
 
 - **MODELLED** — a registered vulnerable/guarded pair exists. The engine can break
   the class.
 - **UNMODELLED** — no pair; a **named gap** every search is blind to. The command
   exits non-zero so a caller fails closed. Turn the category into a pair.
+
+The same gate runs in `blackheart doctor` (a hard failure) and in CI, so a new
+objective category with no model cannot merge silently.
 
 A model proves the class is *breakable*, not that every instance is caught: one
 representative pair is never exhaustive coverage of the class. Say "the engine can
