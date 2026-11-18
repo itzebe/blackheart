@@ -1,0 +1,46 @@
+# On-chain verification of Resupply deployed contracts (mainnet, eth.drpc.org)
+# tool: python3 -m blackheart deployed <addr> --rpc https://eth.drpc.org --selectors ...
+# date: 2026-11-17
+
+=== 0x63AF37417932581722c7cEeD80Cc803F018949bb ===
+address      0x63AF37417932581722c7cEeD80Cc803F018949bb
+rpc          https://eth.drpc.org
+chain_id     1  block 26440577
+is_contract  True  size 5610 bytes
+code_sha256  e9543201023bf24f9dbd8cdd2a55e6400520ff826312c45f4e11663e055c7b19
+selector     0xd189cdbe  present  setLiquidateIncentiveShareBps(uint256)
+selector     0x3464e07f  present  setMaxLiquidateIncentive(uint256)
+selector     0xe3ce9a67  present  liquidateIncentiveShareBps()
+selector     0x97440eea  present  maxLiquidateIncentive()
+selector     0xa8431081  absent   setLiquidationIncentive(uint256)
+selector     0xfef6771c  absent   liquidateIncentive()
+verified     True
+
+=== 0x88888888c227c36401493Ed9F3e3Dcc3800B2634 ===
+address      0x88888888c227c36401493Ed9F3e3Dcc3800B2634
+rpc          https://eth.drpc.org
+chain_id     1  block 26440577
+is_contract  True  size 5142 bytes
+code_sha256  7cc7dfc4bd5d2a87958acdc98ba5bca1dc70c7dec7cc10bd9443c32819dc434a
+selector     0xd189cdbe  absent   setLiquidateIncentiveShareBps(uint256)
+selector     0x3464e07f  absent   setMaxLiquidateIncentive(uint256)
+selector     0xe3ce9a67  absent   liquidateIncentiveShareBps()
+selector     0x97440eea  absent   maxLiquidateIncentive()
+selector     0xa8431081  present  setLiquidationIncentive(uint256)
+selector     0xfef6771c  present  liquidateIncentive()
+verified     True
+
+=== 0x5eeB063d0abefBBc78F576E28d762a16b637A025 ===
+address      0x5eeB063d0abefBBc78F576E28d762a16b637A025
+rpc          https://eth.drpc.org
+chain_id     1  block 26440577
+is_contract  True  size 6926 bytes
+code_sha256  de8425ad367bc62211e9140cd7f3d3f70b3d475856365b3f431918f60570e718
+selector     0xd189cdbe  absent   setLiquidateIncentiveShareBps(uint256)
+selector     0x3464e07f  absent   setMaxLiquidateIncentive(uint256)
+selector     0xe3ce9a67  absent   liquidateIncentiveShareBps()
+selector     0x97440eea  absent   maxLiquidateIncentive()
+selector     0xa8431081  absent   setLiquidationIncentive(uint256)
+selector     0xfef6771c  absent   liquidateIncentive()
+verified     True
+
