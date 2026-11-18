@@ -135,6 +135,31 @@ the outcome. Say so.
 - **Never claim what you did not prove.** An unverified attack is reported as
   unverified, never as exploitable.
 
+## Deriving value — the economic bar
+
+A broken invariant is not yet a finding. The question asks about *assets*, so
+every investigation ends in an economic account of who gained, who lost, and
+whether it repeats. The universal value engine (`blackheart.value`) computes it,
+and it says the same thing the prose does:
+
+- **Deriving value is the point.** Every investigation ends in an account of what
+  the attacker gains, what a counterparty or the protocol loses, and whether the
+  sequence repeats.
+- **No value movement, no finding.** A broken invariant that moves nothing is a
+  state manipulation. Prove the money moved before you call it impact.
+- **Quantify against real cost.** A permission is not capital, an obligation is
+  subtracted, and a wraparound is an accounting artifact, not spendable value.
+- **A self-inflicted loss is not an attack.** Only gain beyond entitlement, a
+  bypassed restriction, or a loss pushed onto a non-consenting party counts.
+- **One engine, every target.** Price every candidate with `blackheart.value`, so
+  the same accounting applies everywhere — never a per-target guess.
+
+```bash
+blackheart value targets                 # which targets expose trackable value
+blackheart value classify --target vault # how each snapshot field is read
+blackheart value analyse --target vault  # price a target's discovered violations
+```
+
 ## Using the engine
 
 The question and doctrine are the single source of truth in

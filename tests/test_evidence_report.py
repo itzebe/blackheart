@@ -79,3 +79,29 @@ def test_report_never_presents_a_hypothesis_as_confirmed(tmp_path):
     text = render_report(finding)
     assert "**Classification:** NEEDS_MORE_EVIDENCE" in text
     assert "**Classification:** CONFIRMED" not in text
+
+
+def test_report_renders_the_economic_account_when_priced(tmp_path):
+    """A priced finding must show its value account; an unpriced one says so."""
+    finding = _confirmed_finding()
+    finding.economic = {
+        "attacker": "attacker",
+        "attacker_profit": 42,
+        "victim_loss": 40,
+        "protocol_loss": 2,
+        "value_created": 0,
+        "conservation_residual": 0,
+        "repeatable": True,
+        "max_extraction": 42,
+        "financial_impact_established": True,
+        "tracked": True,
+        "notes": ["value tracked from the target's own snapshot"],
+    }
+    text = render_report(finding)
+    assert "## Economic account" in text
+    assert "Attacker profit" in text and "42" in text
+    assert "value tracked from the target's own snapshot" in text
+
+    unpriced = render_report(_confirmed_finding())
+    assert "Not priced" in unpriced
+

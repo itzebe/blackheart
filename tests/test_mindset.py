@@ -129,6 +129,27 @@ def test_doctrine_states_the_unprivileged_position():
     assert len(DOCTRINE) >= 10
 
 
+def test_value_doctrine_makes_economic_impact_mandatory():
+    from blackheart.mindset import VALUE_DOCTRINE, value_doctrine
+
+    rules = " ".join(VALUE_DOCTRINE).lower()
+    assert "deriving value is the point" in rules
+    assert "state manipulation, not a" in rules
+    assert "blackheart.value" in rules
+    # Returned as a copy, and non-trivial.
+    assert len(VALUE_DOCTRINE) >= 4
+    d = value_doctrine()
+    d.append("mutated")
+    assert len(value_doctrine()) == len(VALUE_DOCTRINE)
+
+
+def test_prompt_block_carries_the_value_doctrine():
+    from blackheart.mindset import prompt_block
+    block = prompt_block()
+    assert "Deriving value is the point" in block
+    assert "blackheart.value" in block
+
+
 def test_question_and_doctrine_are_returned_as_copies():
     q = question()
     d = doctrine()
@@ -288,7 +309,8 @@ def test_module_exports_are_stable():
     # A smoke check that the public surface the rest of the engine imports exists.
     for name in ("ATTACKER_QUESTION", "BLACKHEART_PERSONA", "PERSONA_TRAITS",
                  "PERSONA_TAGLINE", "OUTCOMES", "LEVERS", "LEVER_DETAIL",
-                 "DOCTRINE", "apply_lens", "frame_rationale", "prompt_block",
+                 "DOCTRINE", "VALUE_DOCTRINE", "apply_lens", "frame_rationale",
+                 "prompt_block", "agent_lens_block", "value_doctrine",
                  "outcome_for", "levers_for", "question", "doctrine",
                  "persona", "persona_traits", "skill_document"):
         assert hasattr(mindset, name), name

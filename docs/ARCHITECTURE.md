@@ -38,6 +38,8 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | `blackheart/objectives/` | `TargetProfile` -> attacker `Objective` list, before any function-level review. |
 | `blackheart/chains/` | `Objective` -> multi-operation `AttackChain` hypotheses. |
 | `blackheart/invariants/engine.py` | Generic stateful fuzzer: random op sequences, invariant checks, seed-preserving minimisation, attacker-reachability triage. |
+| `blackheart/fuzz/` | Coverage-guided corpus fuzzer: keeps inputs that reach new *behavioural* coverage, grows the deepest-reaching prefixes one operation at a time (deterministic coverage beam) to cross ordered state gates, then havoc-mutates the corpus; prices each hit with the value engine. `blackheart fuzz --strategy corpus`, `blackheart fuzz-bench`. |
+| `blackheart/value/` | Universal value & profitability engine: classifies any target's snapshot by *structure* (asset/liability/permission/protocol/other) and prices a sequence as attacker profit, victim loss, protocol loss, conservation residual, repeatability and max extraction. `discovery/economic.py` is a facade over it; the account rides on `Finding.economic` and is rendered in every report. `blackheart value`. |
 | `blackheart/invariants/reference_targets.py` | Vulnerable + safe ERC4626 vault models used to validate the engine (non-vacuity). |
 | `blackheart/invariants/wrapper_targets.py` | Aave aToken / wrapper-share accounting models (the priority research question). |
 | `blackheart/invariants/attack_targets.py` | Executable vulnerable/guarded models for the oracle-manipulation, permit-replay, and proxy-initializer classes (each with its guarded control). |

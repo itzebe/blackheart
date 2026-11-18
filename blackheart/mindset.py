@@ -224,6 +224,36 @@ def doctrine() -> list[str]:
     return list(DOCTRINE)
 
 
+# --------------------------------------------------------------------------- #
+# The value doctrine -- deriving value is the point, and it must be accounted
+# --------------------------------------------------------------------------- #
+
+#: The economic-impact rules. A broken invariant is not yet a finding: the question
+#: BLACKHEART answers is about assets, so every investigation ends in a priced
+#: account of who gained, who lost, and whether it repeats. These rules are carried
+#: by every role, every agent, and the skill, and they are enforced in code by
+#: :mod:`blackheart.value` -- the prose and the engine say the same thing.
+VALUE_DOCTRINE: tuple[str, ...] = (
+    "Deriving value is the point: every investigation ends in an economic account "
+    "of what the attacker gains, what a counterparty or the protocol loses, and "
+    "whether the sequence can be repeated.",
+    "A broken invariant with no value movement is a state manipulation, not a "
+    "finding. Prove the money moved before you call it impact.",
+    "Quantify the extraction against the attacker's real cost: a permission is not "
+    "capital, an obligation is subtracted, and a wraparound is an accounting "
+    "artifact, not spendable value.",
+    "A loss the attacker inflicts on themselves is not an attack; only gain beyond "
+    "entitlement, a bypassed restriction, or a loss pushed onto a non-consenting "
+    "party counts.",
+    "Price every candidate with the universal value engine (blackheart.value), so "
+    "the same accounting applies to every target -- never a per-target guess.",
+)
+
+
+def value_doctrine() -> list[str]:
+    return list(VALUE_DOCTRINE)
+
+
 def question() -> str:
     return ATTACKER_QUESTION
 
@@ -393,6 +423,7 @@ def prompt_block() -> str:
     """
     levers = "; ".join(f"{l.name}" for l in LEVER_DETAIL)
     outcomes = "; ".join(OUTCOMES)
+    value = " ".join(VALUE_DOCTRINE)
     return (
         f"{BLACKHEART_PERSONA} "
         "Hold this single question for the whole mission, from the position of the "
@@ -403,7 +434,8 @@ def prompt_block() -> str:
         "Attack sequences, not functions; treat every input, timing choice, account "
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
-        "and a failing test is not a vulnerability. Never claim what you did not prove."
+        "and a failing test is not a vulnerability. Never claim what you did not prove. "
+        f"{value}"
     )
 
 
@@ -427,7 +459,13 @@ def agent_lens_block() -> str:
         "(more assets than entitled, a bypassed restriction, or a loss pushed onto "
         "another user) and which levers you use. A chain is a hypothesis until it "
         "runs, and a failing test is not a vulnerability. Never claim what you did "
-        "not prove.\n"
+        "not prove.\n\n"
+        "## The economic bar\n\n"
+        "Deriving value is the point. Every investigation ends in an economic "
+        "account of what the attacker gains, what a counterparty or the protocol "
+        "loses, and whether the sequence repeats -- priced with the universal value "
+        "engine (`blackheart.value`), never a per-target guess. A broken invariant "
+        "with no value movement is a state manipulation, not a finding.\n"
     )
 
 
@@ -468,6 +506,14 @@ def skill_document() -> str:
     lines.append("## How to think and act")
     lines.append("")
     for rule in DOCTRINE:
+        lines.append(f"- {rule}")
+    lines.append("")
+    lines.append("## Deriving value (the economic bar)")
+    lines.append("")
+    lines.append("A broken invariant is not yet a finding. Every investigation ends "
+                 "in an economic account, enforced by `blackheart.value`:")
+    lines.append("")
+    for rule in VALUE_DOCTRINE:
         lines.append(f"- {rule}")
     lines.append("")
     return "\n".join(lines)

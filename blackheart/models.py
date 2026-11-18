@@ -319,6 +319,13 @@ class Finding:
     # is considered submission-ready; an empty list leaves existing behaviour
     # unchanged.
     evidence_tags: list[str] = field(default_factory=list)
+    #: The priced economic account for this finding's sequence, produced by the
+    #: universal value engine (:mod:`blackheart.value`): attacker profit, victim
+    #: loss, protocol loss, conservation residual, repeatability, max extraction.
+    #: ``None`` means "not priced" -- never "no impact". Carried on every finding
+    #: so the accounting travels with it through the campaign, discovery, engine
+    #: and report layers instead of being re-derived (or forgotten) per pipeline.
+    economic: Optional[dict] = None
     created_at: str = field(default_factory=utcnow)
 
     def to_dict(self) -> dict:

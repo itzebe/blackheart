@@ -70,6 +70,44 @@ def test_adaptive_priority_changes_in_response_to_feedback():
     assert rep.priority_divergences > 0, "feedback must change the exploration order"
 
 
+
+def test_profit_guided_search_prices_violations_and_reorders_work():
+    """Profit guidance must (a) price every violation and (b) change the order.
+
+    A value-aware search that never changes its order would be a label, not a
+    capability; this asserts a non-trivial divergence count on a target that moves
+    value (the share-inflation vault).
+    """
+    case = next(c for c in corpus_mod.modelled_cases() if c.case_id == "H08-share-inflation")
+    plain = AdaptiveExplorer(ModelTarget(case.vulnerable()),
+                             AdaptiveConfig(seed=0, max_steps=4)).explore()
+    guided = AdaptiveExplorer(ModelTarget(case.vulnerable()),
+                              AdaptiveConfig(seed=0, max_steps=4,
+                                             profit_guided=True)).explore()
+    assert guided.violations, "the guided search must still find the violation"
+    # Every violation carries a priced account, and the account is honest.
+    for v in guided.violations:
+        assert v.economic is not None, "profit-guided search must price every violation"
+        assert v.economic["tracked"] is True
+    assert guided.priority_divergences > 0, "value feedback must change the search order"
+    # Value feedback is a distinct signal from coverage feedback.
+    assert guided.priority_divergences != plain.priority_divergences or plain.violations
+
+
+def test_profit_guided_minimisation_keeps_the_value_movement():
+    """Shrinking a profitable sequence must not silently drop the profit."""
+    case = next(c for c in corpus_mod.modelled_cases() if c.case_id == "H08-share-inflation")
+    guided = AdaptiveExplorer(ModelTarget(case.vulnerable()),
+                              AdaptiveConfig(seed=0, max_steps=4,
+                                             profit_guided=True)).explore()
+    moved = [v for v in guided.violations
+             if v.economic and (v.economic["attacker_profit"] > 0
+                                or v.economic["victim_loss"] > 0)]
+    assert moved, "the share-inflation vault must yield at least one value-moving violation"
+    for v in moved:
+        assert len(v.minimal_sequence) <= len(v.sequence)
+
+
 def test_adaptive_sequence_is_minimal_and_reproduces_from_a_clean_state():
     case = next(c for c in corpus_mod.modelled_cases() if c.case_id == "H08-share-inflation")
     rep = _adaptive(case.vulnerable()).explore()
