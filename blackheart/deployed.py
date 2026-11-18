@@ -132,6 +132,8 @@ class DeployedContract:
 
 
 def _strip0x(value: str) -> str:
+    if not isinstance(value, str):
+        return ""
     return value[2:] if value.startswith("0x") else value
 
 
@@ -140,8 +142,30 @@ def _address_from_word(word: str) -> str:
     word = _strip0x(word or "")
     if len(word) < 40:
         return ""
-    addr = "0x" + word[-40:]
-    return "" if int(addr, 16) == 0 else addr
+    try:
+        value = int(word[-40:], 16)
+    except ValueError:
+        return ""
+    return "" if value == 0 else "0x" + word[-40:]
+
+
+def _parse_hex_int(value: Any, what: str) -> int:
+    """Parse a JSON-RPC quantity, failing as a *recorded limitation* if malformed.
+
+    The response is untrusted input: a broken or hostile endpoint must be reported,
+    never crash the caller. Accepts a ``0x``-prefixed hex string (the spec) or a bare
+    integer; anything else raises :class:`RpcUnavailable`.
+    """
+    if isinstance(value, bool):  # bool is an int subclass -- reject it explicitly
+        raise RpcUnavailable(f"{what} returned a boolean, not a quantity: {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(_strip0x(value), 16)
+        except ValueError:
+            raise RpcUnavailable(f"{what} returned a malformed hex quantity: {value!r}") from None
+    raise RpcUnavailable(f"{what} returned a non-quantity: {value!r}")
 
 
 #: EIP-7702 delegation designator prefix: 0xef0100 followed by a 20-byte address.
@@ -267,7 +291,11 @@ class ChainClient:
                 body = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RpcUnavailable(f"{self.url}: {exc}") from exc
-        if "error" in body:
+        if not isinstance(body, dict):
+            raise RpcUnavailable(f"{self.url}: RPC returned a non-object body: {body!r}")
+        # ``error`` is present-and-null on a legal success response, so test for a
+        # *non-null* error rather than the key's mere presence.
+        if body.get("error") is not None:
             raise RpcUnavailable(f"{self.url}: RPC error {body['error']}")
         return body.get("result")
 
@@ -292,12 +320,16 @@ def verify_contract(
 
     try:
         chain_id = client.call("eth_chainId", [])
-        out.chain_id = int(chain_id, 16) if isinstance(chain_id, str) else chain_id
+        out.chain_id = _parse_hex_int(chain_id, "eth_chainId")
         block_hex = client.call("eth_blockNumber", [])
-        out.block_number = int(block_hex, 16)
+        out.block_number = _parse_hex_int(block_hex, "eth_blockNumber")
         code = client.call("eth_getCode", [address, block_tag])
     except RpcUnavailable as exc:
         out.limitations.append(f"RPC unavailable: {exc}")
+        return out
+
+    if not isinstance(code, str):
+        out.limitations.append(f"eth_getCode returned a non-string body: {code!r}")
         return out
 
     out.evidence.append(ContractEvidence("eth_getCode", [address, block_tag], code,

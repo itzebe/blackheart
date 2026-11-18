@@ -183,6 +183,96 @@ def test_at_block_is_used_in_the_request() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Untrusted RPC responses must be recorded, never crash the caller
+# --------------------------------------------------------------------------- #
+
+class _ScriptedClient(ChainClient):
+    """A client whose raw replies are fixed values, to model a hostile/broken RPC."""
+
+    def __init__(self, replies: dict[str, object]):
+        super().__init__("scripted://")
+        self._replies = replies
+
+    def call(self, method: str, params: list) -> object:
+        return self._replies.get(method, "0x")
+
+
+def _base_replies(**over: object) -> dict[str, object]:
+    base: dict[str, object] = {"eth_chainId": "0x1", "eth_blockNumber": "0x10",
+                               "eth_getCode": _CODE, "eth_getStorageAt": _ZERO_WORD}
+    base.update(over)
+    return base
+
+
+def test_malformed_chain_id_is_a_limitation_not_a_crash() -> None:
+    res = verify_contract("0xabc", "fake://",
+                          client=_ScriptedClient(_base_replies(eth_chainId="zzz")))
+    assert res.verified is False
+    assert any("RPC unavailable" in lim for lim in res.limitations)
+
+
+def test_non_quantity_block_number_is_a_limitation_not_a_crash() -> None:
+    res = verify_contract("0xabc", "fake://",
+                          client=_ScriptedClient(_base_replies(eth_blockNumber=None)))
+    assert res.verified is False
+    assert any("RPC unavailable" in lim for lim in res.limitations)
+
+
+def test_non_string_code_is_a_limitation_not_a_crash() -> None:
+    res = verify_contract("0xabc", "fake://",
+                          client=_ScriptedClient(_base_replies(eth_getCode=123)))
+    assert res.verified is False
+    assert any("non-string" in lim for lim in res.limitations)
+
+
+def test_malformed_storage_word_does_not_crash_or_fake_a_proxy() -> None:
+    # A non-hex storage word must not raise, and must not be read as an address.
+    res = verify_contract("0xabc", "fake://", client=_ScriptedClient(
+        _base_replies(eth_getStorageAt="0x" + "zz" * 32)))
+    assert res.proxy is False and res.implementation == ""
+
+
+def test_json_rpc_null_error_is_not_treated_as_an_error() -> None:
+    """A legal success response carries ``"error": null``; it must not fail closed."""
+    import urllib.request
+
+    class _Resp:
+        def __init__(self, body: bytes): self._b = body
+        def read(self): return self._b
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    body = b'{"jsonrpc":"2.0","id":1,"result":"0x1","error":null}'
+    orig = urllib.request.urlopen
+    urllib.request.urlopen = lambda req, timeout=20: _Resp(body)
+    try:
+        assert ChainClient("http://x").call("eth_chainId", []) == "0x1"
+    finally:
+        urllib.request.urlopen = orig
+
+
+def test_json_rpc_non_object_body_is_a_recorded_rpc_error() -> None:
+    import urllib.request
+
+    class _Resp:
+        def read(self): return b"[]"
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    orig = urllib.request.urlopen
+    urllib.request.urlopen = lambda req, timeout=20: _Resp()
+    try:
+        try:
+            ChainClient("http://x").call("eth_chainId", [])
+        except RpcUnavailable:
+            pass
+        else:
+            raise AssertionError("a non-object body must raise RpcUnavailable")
+    finally:
+        urllib.request.urlopen = orig
+
+
+# --------------------------------------------------------------------------- #
 # Keccak-256 and function selectors (pure-Python, no dependency)
 # --------------------------------------------------------------------------- #
 
