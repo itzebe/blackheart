@@ -1,0 +1,16 @@
+No files changed, compilation skipped
+
+Ran 10 tests for test/voting/VotingV2Economic.t.sol:VotingV2EconomicTest
+[PASS] testFuzz_wrongVoteSlashNeverExceedsStake(uint96) (runs: 256, μ: 1422305, ~: 1422294)
+[PASS] test_commitThenStakeInCommitPhaseIsConsistent() (gas: 1331175)
+[PASS] test_delegateSwapDoesNotDoubleCountWeight() (gas: 971209)
+[PASS] test_delegationRequiresTwoWayHandshake() (gas: 629239)
+[PASS] test_requestSpamDoesNotBlockExistingRequest() (gas: 4327411)
+[PASS] test_restakeResetsSlashingCursorToCurrentLength() (gas: 1173319)
+[PASS] test_solvency_balanceEqualsCumulativeStake() (gas: 1443706)
+[PASS] test_unstakeDuringRevealReverts() (gas: 557647)
+[PASS] test_withdrawAndRestakeConservesValue() (gas: 167188)
+[PASS] test_zeroEffectiveStakeVoterIsNeutral() (gas: 1408855)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 71.53ms (78.58ms CPU time)
+
+Ran 1 test suite in 73.91ms (71.53ms CPU time): 10 tests passed, 0 failed, 0 skipped (10 total tests)

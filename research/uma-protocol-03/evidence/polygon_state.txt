@@ -1,0 +1,18 @@
+# Polygon production state (read-only)
+## Finder entries
+Oracle = 0xac60353a54873c446101216829a6A98cDbbC3f3D
+OptimisticOracleV2 = 0xeE3Afe347D5C74317041E2618C49534dAf887c24
+OptimisticOracleV3 = 0x5953f2538F613E05bAED8A5AeFa8e6622467AD3D
+Store = 0xE58480CA74f1A819faFd777BEDED4E2D5629943d
+Registry = 0x5f25B1647FA8EAea0E15EDD413C7afcBe613B6f4
+
+## ManagedOptimisticOracleV2
+defaultProposerWhitelist()(address) = 0x9F35885CE8f67a942D7B2f4Fbf937987DA08c463
+requesterWhitelist()(address) = 0x0f79d0039956D58a7d5d006a6Dd64a35616Aa2c6
+minimumDisputeWindow()(uint256) = 300
+defaultLiveness()(uint256) = 7200
+defaultAdmin()(address) = 0x7FB4492Ff58E4326a99D7d4F66aE1f47c8286Fc6
+
+## defaultProposerWhitelist
+isWhitelistEnabled = true
+owner = 0x6ee4D971142afadEa1828445124D6137080B4146

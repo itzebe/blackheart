@@ -1,0 +1,307 @@
+{
+  "count": 7,
+  "suppressed_duplicates": 53,
+  "skipped": [],
+  "hypotheses": [
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:cross-user:INV-BOND-CONSERVATION",
+      "strategy_id": "cross-user",
+      "category": "cross-user",
+      "title": "Cross-user interaction: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "asserter",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "actor roles",
+        "victim asset balance before/after",
+        "invariant id"
+      ],
+      "falsification": [
+        "the second actor cannot affect the first actor's asset"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 85,
+      "rationale": "Can one actor's operation move or lock another actor's asset? Sequence: assertTruth(asserter) -> assertTruth(attacker). Object-level authorization is often checked at the route but not on the object, so a different principal can act on it.",
+      "created_at": "2026-11-18T19:36:03.908519+00:00"
+    },
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:privilege-change:INV-BOND-CONSERVATION",
+      "strategy_id": "privilege-change",
+      "category": "privilege",
+      "title": "Privilege change between operations: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth, proposePrice in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "proposePrice",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "role/grant state",
+        "gated operation result",
+        "invariant id"
+      ],
+      "falsification": [
+        "the gated operation is refused after the grant, or requires a right the attacker never holds"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 85,
+      "rationale": "Can a privilege be granted, then the gated operation run with stale rights? Sequence: assertTruth(attacker) -> proposePrice(attacker). If a right is checked once and cached, a later revocation or grant does not take effect for the in-flight operation.",
+      "created_at": "2026-11-18T19:36:03.908596+00:00"
+    },
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:replay:INV-BOND-CONSERVATION",
+      "strategy_id": "replay",
+      "category": "replay",
+      "title": "Replay / re-submission: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "both invocations' effects",
+        "single-use marker state",
+        "invariant id"
+      ],
+      "falsification": [
+        "the authorization is bound to a single use (nonce/consumed flag)"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 85,
+      "rationale": "Can a valid authorization be reused for a second effect? Sequence: assertTruth(attacker) -> assertTruth(attacker) -> assertTruth(attacker). Signatures and one-time tokens without single-use binding can be replayed to repeat a privileged effect.",
+      "created_at": "2026-11-18T19:36:03.909044+00:00"
+    },
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:concurrency:INV-BOND-CONSERVATION",
+      "strategy_id": "concurrency",
+      "category": "concurrency",
+      "title": "Interleaved operations: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "asserter",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "interleaved snapshots",
+        "final state",
+        "invariant id"
+      ],
+      "falsification": [
+        "no interleaving produces a state a single-actor sequence could not"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 65,
+      "rationale": "Can two actors' operations interleave to bypass a guard neither bypasses alone? Sequence: assertTruth(attacker) -> assertTruth(asserter) -> assertTruth(attacker). Guards evaluated per-call do not compose; interleaving can violate a system-level invariant no single call violates.",
+      "created_at": "2026-11-18T19:36:03.908857+00:00"
+    },
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:ordering:INV-BOND-CONSERVATION",
+      "strategy_id": "ordering",
+      "category": "state-ordering",
+      "title": "Operation reordering: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth, disputeAssertion in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "disputeAssertion",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "disputeAssertion",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "final state snapshot",
+        "per-step snapshot",
+        "invariant id"
+      ],
+      "falsification": [
+        "the reversed order also violates the invariant (order-independent, so not a sequencing bug)"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 65,
+      "rationale": "Does the outcome change if these two operations run in the other order? Sequence: disputeAssertion(attacker) -> assertTruth(attacker) -> disputeAssertion(attacker). Many guards assume a canonical order; a legal permutation can reach a state the guard never anticipated.",
+      "created_at": "2026-11-18T19:36:03.908303+00:00"
+    },
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:partial-failure:INV-BOND-CONSERVATION",
+      "strategy_id": "partial-failure",
+      "category": "partial-failure",
+      "title": "Partial failure mid-sequence: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth, disputeAssertion in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "disputeAssertion",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "per-step outcome",
+        "state after the failing step",
+        "invariant id"
+      ],
+      "falsification": [
+        "the sequence is atomic, leaving no exploitable partial state"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 65,
+      "rationale": "If an operation fails halfway, is the partial state exploitable? Sequence: assertTruth(attacker) -> disputeAssertion(attacker) -> assertTruth(attacker). Non-atomic multi-step writes can leave a half-applied state that a second sequence finishes into an unauthorized outcome.",
+      "created_at": "2026-11-18T19:36:03.908780+00:00"
+    },
+    {
+      "hyp_id": "uma-protocol-oov3-statespace:repetition:INV-BOND-CONSERVATION",
+      "strategy_id": "repetition",
+      "category": "idempotency",
+      "title": "Repeated operation: INV-BOND-CONSERVATION",
+      "target": "uma-protocol-oov3-statespace",
+      "capability": "Be the unprivileged actor 'attacker' and invoke assertTruth in the stated order; no privileged role required.",
+      "preconditions": [
+        "the target is in its initial state"
+      ],
+      "asset": "assertion-bonds-escrow",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "assertTruth",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-BOND-CONSERVATION' holds after every prefix of the sequence: disputed-assertion payout == total bond paid in (2*bond)",
+      "evidence_needed": [
+        "second-invocation result",
+        "state after the repeat",
+        "invariant id"
+      ],
+      "falsification": [
+        "the second invocation is rejected or has no additional effect"
+      ],
+      "authorization_boundary": "operation 'assertTruth' is guarded by 'bond == getMinimumBond; identifier+currency whitelisted' (the declared guard)",
+      "invariant_id": "INV-BOND-CONSERVATION",
+      "invariant_statement": "disputed-assertion payout == total bond paid in (2*bond)",
+      "transition": "assert",
+      "priority": 65,
+      "rationale": "What happens if the same operation runs twice before any state settles? Sequence: assertTruth(attacker) -> assertTruth(attacker). Operations that assume single invocation (nonces, one-shot init, first-depositor) can be re-entered or replayed.",
+      "created_at": "2026-11-18T19:36:03.908424+00:00"
+    }
+  ]
+}

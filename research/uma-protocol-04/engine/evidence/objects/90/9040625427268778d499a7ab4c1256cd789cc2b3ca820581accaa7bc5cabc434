@@ -1,0 +1,35 @@
+Error: Compiler run failed:
+Error (6275): Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ParserError: Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ --> test/ExploitPoC.t.sol:4:1:
+  |
+4 | import {Test} from "forge-std/Test.sol";
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error (6275): Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ParserError: Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ --> test/Fork.t.sol:4:1:
+  |
+4 | import {Test} from "forge-std/Test.sol";
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error (6275): Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ParserError: Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ --> test/Invariants.t.sol:4:1:
+  |
+4 | import {Test} from "forge-std/Test.sol";
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error (6275): Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ParserError: Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ --> test/Symbolic.t.sol:4:1:
+  |
+4 | import {Test} from "forge-std/Test.sol";
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error (6275): Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ParserError: Source "forge-std/Test.sol" not found: File not found. Searched the following locations: "/workspace/project/blackheart/harnesses/adversarial".
+ --> test/VaultHandler.sol:4:1:
+  |
+4 | import {Test} from "forge-std/Test.sol";
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

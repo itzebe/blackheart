@@ -1,0 +1,36 @@
+UMA PROTOCOL MISSION 01 - MAINNET RECON EVIDENCE (read-only eth_call)
+=====================================================================
+Date: 2026-11-18
+RPC: https://ethereum-rpc.publicnode.com (public, read-only, no transactions sent)
+Method: eth_call only. No eth_sendRawTransaction. No state change. No funds moved.
+
+Contracts queried
+-----------------
+OOv3 (Optimistic Oracle V3) : 0xfb55F43fB9F48F63f9269DB7Dde3BbBe1ebDC0dE
+Finder                      : 0x40f941E48A552bF496B154Af6bf55725f18D77c3
+Store                       : 0x54f44eA3D2e7aA0ac089c4d8F7C93C27844057BF
+CollateralWhitelist         : 0xdBF90434dF0B98219f87d112F37d74B1D90758c7
+Default currency (USDC)     : 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48
+
+Results
+-------
+OOv3.burnedBondPercentage()  = 0x06f05b59d3b20000 = 500000000000000000 = 0.5e18 (50%)
+OOv3.getMinimumBond(USDC)    = 0x000000000000000000000000000000000000000000000000000000001dcd6500 = 500000000 = 500 USDC (6dp)
+Store.computeFinalFee(USDC)  = 0x000000000000000000000000000000000000000000000000000000000ee6b280 = 250000000 = 250 USDC
+  => getMinimumBond = 2 x finalFee = 500 USDC. Consistent.
+
+CollateralWhitelist.getWhitelist() length = 3
+  final fee (wei)         final fee (human)
+  0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 (WETH) 55000000000000000 = 0.055 ETH
+  0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48 (USDC) 250000000 = 250 USDC
+  0xee1dc6bcf1ee967a350e9ac6caaaa236109002ea       55000000000000000 = 0.055 (18dp token)
+
+  => No whitelisted collateral has a zero final fee on Ethereum mainnet.
+     Zero-bond assertion (a consequence of a hypothetical zero final fee) is NOT reachable here.
+
+Deployment status of escalation managers
+----------------------------------------
+No Superbond / WhitelistAsserter / WhitelistCaller / DisputeLimiting / FullPolicy / OwnerSelect /
+OwnerDiscard escalation manager is present in the UMA protocol repo deployment scripts
+(packages/core/deploy, packages/core/scripts) nor in any packages/core/networks/*.json
+manifest. These are library/reference implementations that an integration deploys for itself.

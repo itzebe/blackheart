@@ -1,0 +1,80 @@
+{
+  "target": "uma-protocol-oov3-statespace",
+  "revision": "UMA OOv3 @ 00e96216 (2026-11-14)",
+  "summary": "Optimistic oracle: asserters and disputers bond collateral; the DVM resolves disputes; settlement pays the bond to the winner and a fee to the Store. Modelled for sequence-level attack discovery across OOv3, managed OOv2, VotingV2/Staker, cross-chain delivery and the Oval wrapper.",
+  "assets": [
+    "assertion-bonds-escrow",
+    "proposer-disputer-bonds",
+    "request-rewards",
+    "oracle-fees-store",
+    "staked-UMA",
+    "reporter-reward-float",
+    "deferred-payouts"
+  ],
+  "trust_boundaries": [
+    "optimistic-oracle <-> DVM price resolution",
+    "assertion-escrow <-> collateral ERC20",
+    "callback-recipient <-> oracle state during settlement",
+    "child-chain <-> parent-chain bridge (OracleHub/OracleSpoke)"
+  ],
+  "dependencies": ["Chainlink", "Polygon FxPortal", "USDC/WETH collateral", "Permit2"],
+  "intended_behaviours": [
+    "a losing disputer's bond is burned to the Store on a resolved dispute (by design)",
+    "an undisputed assertion settles truthfully after liveness and returns the bond to the asserter",
+    "a front-run of unlockLatestValue returns a stale Oval price (the OEV-capture design)",
+    "unused SignedProposer batch budget is refunded once at the end of the batch"
+  ],
+  "evidence": [
+    "packages/core/contracts/optimistic-oracle-v3/implementation/OptimisticOracleV3.sol",
+    "packages/core/contracts/optimistic-oracle-v2/implementation/OptimisticOracleV2.sol",
+    "vendor-managed-oracle/src/optimistic-oracle-v2/implementation/ManagedOptimisticOracleV2.sol",
+    "packages/core/contracts/data-verification-mechanism/implementation/VotingV2.sol",
+    "packages/core/contracts/cross-chain-oracle/OracleSpoke.sol"
+  ],
+  "actors": [
+    {"name": "attacker", "roles": ["unprivileged"], "unprivileged": true, "note": "ordinary account, can deploy contracts and compose txs"},
+    {"name": "asserter", "roles": ["asserter"], "unprivileged": true},
+    {"name": "disputer", "roles": ["disputer"], "unprivileged": true},
+    {"name": "proposer", "roles": ["proposer"], "unprivileged": true},
+    {"name": "requester", "roles": ["requester"], "unprivileged": true},
+    {"name": "voter", "roles": ["voter"], "unprivileged": true},
+    {"name": "staker", "roles": ["staker"], "unprivileged": true},
+    {"name": "resolver", "roles": ["resolver"], "unprivileged": false, "note": "RESOLVER_ROLE on managed OOv2"},
+    {"name": "governance", "roles": ["governance"], "unprivileged": false}
+  ],
+  "operations": [
+    {"name": "assertTruth", "actor_roles": [], "asset": "assertion-bonds-escrow", "sensitive": true, "guard": "bond == getMinimumBond; identifier+currency whitelisted", "guard_roles": [], "effect": "pulls bond; stores assertion", "source": "OptimisticOracleV3.sol:138"},
+    {"name": "disputeAssertion", "actor_roles": [], "asset": "proposer-disputer-bonds", "sensitive": true, "guard": "assertion not expired; isDisputeAllowed", "guard_roles": [], "requires": ["assertTruth"], "effect": "pulls 2nd bond; requests DVM", "source": "OptimisticOracleV3.sol:220"},
+    {"name": "settleAssertion", "actor_roles": [], "asset": "assertion-bonds-escrow", "sensitive": true, "guard": "expired OR DVM hasPrice; not settled", "guard_roles": [], "requires": ["assertTruth"], "effect": "pays bond+fee to winner; marks settled", "source": "OptimisticOracleV3.sol:250"},
+    {"name": "requestPrice", "actor_roles": [], "asset": "request-rewards", "sensitive": true, "guard": "identifier+currency whitelisted", "guard_roles": [], "effect": "pulls reward; creates request", "source": "OptimisticOracleV2.sol"},
+    {"name": "proposePrice", "actor_roles": ["proposer"], "asset": "proposer-disputer-bonds", "sensitive": true, "guard": "bond pulled; (managed) proposer+msg.sender whitelisted", "guard_roles": ["proposer"], "requires": ["requestPrice"], "effect": "stores proposed price; sets expiration", "source": "OptimisticOracleV2.sol:304"},
+    {"name": "disputePrice", "actor_roles": [], "asset": "proposer-disputer-bonds", "sensitive": true, "guard": "not expired", "guard_roles": [], "requires": ["proposePrice"], "effect": "pulls bond; requests DVM", "source": "OptimisticOracleV2.sol:382"},
+    {"name": "settle", "actor_roles": [], "asset": "proposer-disputer-bonds", "sensitive": true, "guard": "expired OR DVM resolved; not settled", "guard_roles": [], "requires": ["proposePrice"], "effect": "pays winner; sets settled", "source": "OptimisticOracleV2.sol:498"},
+    {"name": "claimDeferredPayout", "actor_roles": [], "asset": "deferred-payouts", "sensitive": true, "guard": "caller has a recorded deferred balance", "guard_roles": [], "effect": "transfers caller's own deferred balance; zeroes it", "source": "ManagedOptimisticOracleV2.sol"},
+    {"name": "commitVote", "actor_roles": ["voter"], "asset": "staked-UMA", "sensitive": false, "guard": "has stake; in commit phase", "guard_roles": ["voter"], "effect": "records commitment", "source": "VotingV2.sol"},
+    {"name": "revealVote", "actor_roles": ["voter"], "asset": "staked-UMA", "sensitive": false, "guard": "matches commit; in reveal phase", "guard_roles": ["voter"], "requires": ["commitVote"], "effect": "records revealed vote", "source": "VotingV2.sol"},
+    {"name": "withdrawRewards", "actor_roles": ["staker"], "asset": "staked-UMA", "sensitive": true, "guard": "accrued rewards", "guard_roles": ["staker"], "effect": "mints UMA reward to caller", "source": "Staker.sol:withdrawRewards"},
+    {"name": "stake", "actor_roles": ["staker"], "asset": "staked-UMA", "sensitive": true, "guard": "transfers UMA in", "guard_roles": ["staker"], "effect": "increases cumulativeStake and voter balance", "source": "Staker.sol:120"},
+    {"name": "requestUnstake", "actor_roles": ["staker"], "asset": "staked-UMA", "sensitive": true, "guard": "has stake", "guard_roles": ["staker"], "effect": "moves stake to pendingUnstake", "source": "Staker.sol"},
+    {"name": "executeUnstake", "actor_roles": ["staker"], "asset": "staked-UMA", "sensitive": true, "guard": "unstakeCoolDown passed", "guard_roles": ["staker"], "requires": ["requestUnstake"], "effect": "returns UMA", "source": "Staker.sol"},
+    {"name": "proposeTransactions", "actor_roles": [], "asset": "governor-controlled-safe-funds", "sensitive": true, "guard": "proposer approves bond; duplicate proposals rejected", "guard_roles": [], "effect": "asserts a proposal to OOv3; escrows bond", "source": "OptimisticGovernor.sol:240"},
+    {"name": "executeProposal", "actor_roles": [], "asset": "governor-controlled-safe-funds", "sensitive": true, "guard": "live assertion; mapping deleted before exec", "guard_roles": [], "requires": ["proposeTransactions"], "effect": "executes the stored transactions via the Safe", "source": "OptimisticGovernor.sol:314"},
+    {"name": "unlockLatestValue", "actor_roles": ["unlocker"], "asset": "oracle-fees-store", "sensitive": false, "guard": "canUnlock(msg.sender)", "guard_roles": ["unlocker"], "effect": "advances lastUnlockTime; exposes latest source price", "source": "Oval.sol:29"}
+  ],
+  "transitions": [
+    {"name": "assert", "guard": "bond pulled; whitelisted id+currency", "guard_roles": [], "operation": "assertTruth"},
+    {"name": "dispute", "guard": "not expired; 2nd bond pulled", "guard_roles": [], "operation": "disputeAssertion"},
+    {"name": "settle-truthful", "guard": "expirationTime <= now", "guard_roles": [], "operation": "settleAssertion"},
+    {"name": "settle-disputed", "guard": "DVM hasPrice", "guard_roles": [], "operation": "settleAssertion"},
+    {"name": "propose", "guard": "bond pulled; managed whitelist", "guard_roles": ["proposer"], "operation": "proposePrice"},
+    {"name": "osnap-execute", "guard": "live assertion; mapping deleted before exec", "guard_roles": [], "operation": "executeProposal"}
+  ],
+  "invariants": [
+    {"inv_id": "INV-BOND-CONSERVATION", "statement": "disputed-assertion payout == total bond paid in (2*bond)", "applies_to": ["assertion-bonds-escrow", "proposer-disputer-bonds"], "expression": "INV-BOND-CONSERVATION", "severity_if_broken": "high"},
+    {"inv_id": "INV-SETTLE-ONCE", "statement": "no assertion/request is settled, disputed or paid more than once", "applies_to": ["assertion-bonds-escrow", "proposer-disputer-bonds", "request-rewards"], "expression": "INV-SETTLE-ONCE", "severity_if_broken": "high"},
+    {"inv_id": "INV-FEE-DIRECTION", "statement": "oracle fees only flow into the Store on settlement", "applies_to": ["oracle-fees-store"], "expression": "INV-FEE-DIRECTION", "severity_if_broken": "high"},
+    {"inv_id": "INV-STAKE-SOLVENCY", "statement": "balance == cumulativeStake; staked UMA never double-counted", "applies_to": ["staked-UMA"], "expression": "INV-STAKE-SOLVENCY", "severity_if_broken": "high"},
+    {"inv_id": "INV-REPORTER-FUNDING", "statement": "reporter rewards come only from its own float; deferred payouts claimable only by recipient", "applies_to": ["reporter-reward-float", "deferred-payouts"], "expression": "INV-REPORTER-FUNDING", "severity_if_broken": "high"},
+    {"inv_id": "INV-OSNAP-EXECUTION", "statement": "an oSnap proposal executes once, only with a live non-disputed assertion", "applies_to": ["governor-controlled-safe-funds"], "expression": "INV-OSNAP-EXECUTION", "severity_if_broken": "critical"}
+  ]
+}

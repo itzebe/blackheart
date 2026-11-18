@@ -1,0 +1,26 @@
+No files changed, compilation skipped
+
+Ran 9 tests for test/uma/OOv3Lifecycle.t.sol:OOv3LifecycleTest
+[PASS] test_assertionIdIsUniqueAcrossRepeatSameClaim() (gas: 432636)
+[PASS] test_cannotDisputeAfterExpiry() (gas: 266266)
+[PASS] test_cannotDoubleSettle() (gas: 318080)
+[PASS] test_cannotSettleBeforeExpiryUndisputed() (gas: 266078)
+[PASS] test_disputeEscrowsTwoBonds() (gas: 505377)
+[PASS] test_disputedResolvedFalsePaysDisputer() (gas: 742873)
+[PASS] test_disputedResolvedTruePaysAsserter() (gas: 775685)
+[PASS] test_minimumBondIsTwiceFinalFee() (gas: 19796)
+[PASS] test_undisputedResolveReturnsBondToAsserter() (gas: 354449)
+Suite result: ok. 9 passed; 0 failed; 0 skipped; finished in 2.68ms (2.56ms CPU time)
+
+Ran 1 test for test/uma/SuperbondEscalationAttacks.t.sol:SuperbondEscalationAttacks
+[PASS] test_superbondArbitrationHasNoPriceImplementation() (gas: 662058)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.73ms (518.32µs CPU time)
+
+Ran 4 tests for test/uma/EscalationManagerAttacks.t.sol:EscalationManagerAttacks
+[PASS] test_discardOracleDivergesPayoutFromReportedResolution() (gas: 800456)
+[PASS] test_emArbitrationResolutionHandsBondToDisputer() (gas: 644699)
+[PASS] test_maliciousManagerCanBlockAllDisputes() (gas: 428406)
+[PASS] test_policySnapshotAtAssertTime() (gas: 545292)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 4.27ms (2.39ms CPU time)
+
+Ran 3 test suites in 16.48ms (9.69ms CPU time): 14 tests passed, 0 failed, 0 skipped (14 total tests)

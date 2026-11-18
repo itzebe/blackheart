@@ -1,0 +1,197 @@
+Compiling 8 files with Solc 0.8.16
+Solc 0.8.16 finished in 6.28s
+Compiler run successful with warnings:
+Warning (5815): Interface functions are implicitly "virtual"
+  --> vendor/packages/core/contracts/data-verification-mechanism/interfaces/StakerInterface.sol:30:5:
+   |
+30 |     function setDelegate(address delegate) external virtual;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5815): Interface functions are implicitly "virtual"
+  --> vendor/packages/core/contracts/data-verification-mechanism/interfaces/StakerInterface.sol:37:5:
+   |
+37 |     function setDelegator(address delegator) external virtual;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> src/optimistic-oracle-v3/implementation/escalation-manager/BaseEscalationManager.sol:39:33:
+   |
+39 |     function getAssertionPolicy(bytes32 assertionId) public view virtual returns (AssertionPolicy memory) {
+   |                                 ^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> src/optimistic-oracle-v3/implementation/escalation-manager/BaseEscalationManager.sol:56:31:
+   |
+56 |     function isDisputeAllowed(bytes32 assertionId, address disputeCaller) public view virtual returns (bool) {
+   |                               ^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> src/optimistic-oracle-v3/implementation/escalation-manager/BaseEscalationManager.sol:56:52:
+   |
+56 |     function isDisputeAllowed(bytes32 assertionId, address disputeCaller) public view virtual returns (bool) {
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+   --> src/optimistic-oracle-v3/implementation/escalation-manager/FullPolicyEscalationManager.sol:112:31:
+    |
+112 |     function isDisputeAllowed(bytes32 assertionId, address disputeCaller) public view override returns (bool) {
+    |                               ^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:37:9:
+   |
+37 |         uint256 totalStaked,
+   |         ^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:38:9:
+   |
+38 |         uint256 totalVotes,
+   |         ^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:39:9:
+   |
+39 |         uint256 totalCorrectVotes,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:40:9:
+   |
+40 |         uint256 priceRequestIndex
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:54:9:
+   |
+54 |         uint256 totalStaked,
+   |         ^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:55:9:
+   |
+55 |         uint256 totalVotes,
+   |         ^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:56:9:
+   |
+56 |         uint256 totalCorrectVotes,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:57:9:
+   |
+57 |         uint256 priceRequestIndex
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:71:9:
+   |
+71 |         uint256 totalStaked,
+   |         ^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:72:9:
+   |
+72 |         uint256 totalVotes,
+   |         ^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:73:9:
+   |
+73 |         uint256 totalCorrectVotes,
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> vendor/packages/core/contracts/data-verification-mechanism/implementation/FixedSlashSlashingLibrary.sol:74:9:
+   |
+74 |         uint256 priceRequestIndex
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (2018): Function state mutability can be restricted to view
+  --> test/uma/OOv3Lifecycle.t.sol:71:5:
+   |
+71 |     function test_minimumBondIsTwiceFinalFee() public {
+   |     ^ (Relevant source part starts here and spans across multiple lines).
+
+
+Ran 1 test for test/uma/SuperbondEscalationAttacks.t.sol:SuperbondEscalationAttacks
+[PASS] test_superbondArbitrationHasNoPriceImplementation() (gas: 662058)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 1.98ms (565.52µs CPU time)
+
+Ran 4 tests for test/uma/EscalationManagerAttacks.t.sol:EscalationManagerAttacks
+[PASS] test_discardOracleDivergesPayoutFromReportedResolution() (gas: 800456)
+[PASS] test_emArbitrationResolutionHandsBondToDisputer() (gas: 644699)
+[PASS] test_maliciousManagerCanBlockAllDisputes() (gas: 428406)
+[PASS] test_policySnapshotAtAssertTime() (gas: 545292)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 6.29ms (4.87ms CPU time)
+
+Ran 7 tests for test/voting/VotingV2Attacks.t.sol:VotingV2AttacksTest
+[PASS] test_correctVoterRewardEqualsProRataOfSlashed() (gas: 1144203)
+[PASS] test_delegateCannotRedirectRewards() (gas: 459637)
+[PASS] test_nonVoterCannotAvoidSlashByTransferringStake() (gas: 915334)
+[PASS] test_rewardClaimIsNotRepeatable() (gas: 273905)
+[PASS] test_stakeAfterRoundDoesNotVoteRetroactively() (gas: 882652)
+[PASS] test_stakeDuringRevealReducesEffectiveStake() (gas: 1337300)
+[PASS] test_unstakeBeforeSlashEscapesPenalty() (gas: 1403304)
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 6.83ms (4.26ms CPU time)
+
+Ran 2 tests for test/voting/VotingV2Lifecycle.t.sol:VotingV2LifecycleTest
+[PASS] test_requestResolveAndSlashing() (gas: 1943066)
+[PASS] test_stakeAndWithdrawRewards() (gas: 368159)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 3.20ms (1.51ms CPU time)
+
+Ran 2 tests for test/voting/VotingV2PendingStakes.t.sol:VotingV2PendingStakesTest
+[PASS] test_noVoteSlashUsesFullStakeWithoutPending() (gas: 1128708)
+[PASS] test_stalePendingStakeCannotReduceSlash() (gas: 1814365)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 3.88ms (1.91ms CPU time)
+
+Ran 9 tests for test/uma/OOv3Lifecycle.t.sol:OOv3LifecycleTest
+[PASS] test_assertionIdIsUniqueAcrossRepeatSameClaim() (gas: 432636)
+[PASS] test_cannotDisputeAfterExpiry() (gas: 266266)
+[PASS] test_cannotDoubleSettle() (gas: 318080)
+[PASS] test_cannotSettleBeforeExpiryUndisputed() (gas: 266078)
+[PASS] test_disputeEscrowsTwoBonds() (gas: 505377)
+[PASS] test_disputedResolvedFalsePaysDisputer() (gas: 742873)
+[PASS] test_disputedResolvedTruePaysAsserter() (gas: 775685)
+[PASS] test_minimumBondIsTwiceFinalFee() (gas: 19796)
+[PASS] test_undisputedResolveReturnsBondToAsserter() (gas: 354449)
+Suite result: ok. 9 passed; 0 failed; 0 skipped; finished in 3.42ms (2.28ms CPU time)
+
+Ran 2 tests for test/uma/OOv3AncillaryDoS.t.sol:OOv3AncillaryDoS
+[PASS] test_claimLengthDoesNotAffectAncillaryData() (gas: 5378997)
+[PASS] test_undersizedClaimSettlesNormally_control() (gas: 594742)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 27.96ms (27.50ms CPU time)
+
+Ran 10 tests for test/voting/VotingV2Economic.t.sol:VotingV2EconomicTest
+[PASS] testFuzz_wrongVoteSlashNeverExceedsStake(uint96) (runs: 256, μ: 1422304, ~: 1422294)
+[PASS] test_commitThenStakeInCommitPhaseIsConsistent() (gas: 1331175)
+[PASS] test_delegateSwapDoesNotDoubleCountWeight() (gas: 971209)
+[PASS] test_delegationRequiresTwoWayHandshake() (gas: 629239)
+[PASS] test_requestSpamDoesNotBlockExistingRequest() (gas: 4327411)
+[PASS] test_restakeResetsSlashingCursorToCurrentLength() (gas: 1173319)
+[PASS] test_solvency_balanceEqualsCumulativeStake() (gas: 1443706)
+[PASS] test_unstakeDuringRevealReverts() (gas: 557647)
+[PASS] test_withdrawAndRestakeConservesValue() (gas: 167188)
+[PASS] test_zeroEffectiveStakeVoterIsNeutral() (gas: 1408855)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 119.12ms (123.81ms CPU time)
+
+Ran 1 test for test/uma/OOv3Invariants.t.sol:OOv3InvariantsTest
+[PASS] invariant_bondSolvency() (runs: 256, calls: 128000, reverts: 32)
+
+╭-------------+-------------+-------+---------+----------╮
+| Contract    | Selector    | Calls | Reverts | Discards |
++========================================================+
+| OOv3Handler | assertTruth | 32111 | 32      | 0        |
+|-------------+-------------+-------+---------+----------|
+| OOv3Handler | dispute     | 31847 | 0       | 0        |
+|-------------+-------------+-------+---------+----------|
+| OOv3Handler | settle      | 32125 | 0       | 0        |
+|-------------+-------------+-------+---------+----------|
+| OOv3Handler | warp        | 31917 | 0       | 0        |
+╰-------------+-------------+-------+---------+----------╯
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 10.57s (10.57s CPU time)
+
+Ran 9 test suites in 10.57s (10.74s CPU time): 38 tests passed, 0 failed, 0 skipped (38 total tests)

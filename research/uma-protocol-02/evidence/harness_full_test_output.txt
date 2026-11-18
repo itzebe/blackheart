@@ -1,0 +1,88 @@
+No files changed, compilation skipped
+
+Ran 4 tests for test/uma/EscalationManagerAttacks.t.sol:EscalationManagerAttacks
+[PASS] test_discardOracleDivergesPayoutFromReportedResolution() (gas: 800456)
+[PASS] test_emArbitrationResolutionHandsBondToDisputer() (gas: 644699)
+[PASS] test_maliciousManagerCanBlockAllDisputes() (gas: 428406)
+[PASS] test_policySnapshotAtAssertTime() (gas: 545292)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 6.15ms (4.73ms CPU time)
+
+Ran 9 tests for test/uma/OOv3Lifecycle.t.sol:OOv3LifecycleTest
+[PASS] test_assertionIdIsUniqueAcrossRepeatSameClaim() (gas: 432636)
+[PASS] test_cannotDisputeAfterExpiry() (gas: 266266)
+[PASS] test_cannotDoubleSettle() (gas: 318080)
+[PASS] test_cannotSettleBeforeExpiryUndisputed() (gas: 266078)
+[PASS] test_disputeEscrowsTwoBonds() (gas: 505377)
+[PASS] test_disputedResolvedFalsePaysDisputer() (gas: 742873)
+[PASS] test_disputedResolvedTruePaysAsserter() (gas: 775685)
+[PASS] test_minimumBondIsTwiceFinalFee() (gas: 19796)
+[PASS] test_undisputedResolveReturnsBondToAsserter() (gas: 354449)
+Suite result: ok. 9 passed; 0 failed; 0 skipped; finished in 4.37ms (3.18ms CPU time)
+
+Ran 2 tests for test/voting/VotingV2Lifecycle.t.sol:VotingV2LifecycleTest
+[PASS] test_requestResolveAndSlashing() (gas: 1943066)
+[PASS] test_stakeAndWithdrawRewards() (gas: 368159)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 4.36ms (2.19ms CPU time)
+
+Ran 1 test for test/uma/SuperbondEscalationAttacks.t.sol:SuperbondEscalationAttacks
+[PASS] test_superbondArbitrationHasNoPriceImplementation() (gas: 662058)
+Logs:
+  bond: 2000000000
+  asserter delta: 2000000000
+  disputer profit: 1000000000
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.30ms (466.83µs CPU time)
+
+Ran 2 tests for test/voting/VotingV2PendingStakes.t.sol:VotingV2PendingStakesTest
+[PASS] test_noVoteSlashUsesFullStakeWithoutPending() (gas: 1128708)
+[PASS] test_stalePendingStakeCannotReduceSlash() (gas: 1814365)
+Logs:
+  resolved length after round R: 1
+  E cursor after restake: 1
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 6.79ms (2.79ms CPU time)
+
+Ran 7 tests for test/voting/VotingV2Attacks.t.sol:VotingV2AttacksTest
+[PASS] test_correctVoterRewardEqualsProRataOfSlashed() (gas: 1144203)
+Logs:
+  totalSlashed: 160000000000000000000
+  totalCorrectVotes: 3000000000000000000000
+  B gain: 53333333333333333333
+
+[PASS] test_delegateCannotRedirectRewards() (gas: 459637)
+[PASS] test_nonVoterCannotAvoidSlashByTransferringStake() (gas: 915334)
+[PASS] test_rewardClaimIsNotRepeatable() (gas: 273905)
+[PASS] test_stakeAfterRoundDoesNotVoteRetroactively() (gas: 882652)
+[PASS] test_stakeDuringRevealReducesEffectiveStake() (gas: 1337300)
+Logs:
+  A stake after wrong-vote slash: 9840000000000000000000
+
+[PASS] test_unstakeBeforeSlashEscapesPenalty() (gas: 1403304)
+Logs:
+  A stake after slash: 840000000000000000000
+  A token balance after executeUnstake: 840000000000000000000
+
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 16.36ms (13.56ms CPU time)
+
+Ran 2 tests for test/uma/OOv3AncillaryDoS.t.sol:OOv3AncillaryDoS
+[PASS] test_claimLengthDoesNotAffectAncillaryData() (gas: 5378997)
+Logs:
+  stamped ancillary length: 128
+
+[PASS] test_undersizedClaimSettlesNormally_control() (gas: 594742)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 31.45ms (31.70ms CPU time)
+
+Ran 10 tests for test/voting/VotingV2Economic.t.sol:VotingV2EconomicTest
+[PASS] testFuzz_wrongVoteSlashNeverExceedsStake(uint96) (runs: 256, μ: 1422305, ~: 1422294)
+[PASS] test_commitThenStakeInCommitPhaseIsConsistent() (gas: 1331175)
+[PASS] test_delegateSwapDoesNotDoubleCountWeight() (gas: 971209)
+[PASS] test_delegationRequiresTwoWayHandshake() (gas: 629239)
+[PASS] test_requestSpamDoesNotBlockExistingRequest() (gas: 4327411)
+[PASS] test_restakeResetsSlashingCursorToCurrentLength() (gas: 1173319)
+[PASS] test_solvency_balanceEqualsCumulativeStake() (gas: 1443706)
+[PASS] test_unstakeDuringRevealReverts() (gas: 557647)
+[PASS] test_withdrawAndRestakeConservesValue() (gas: 167188)
+[PASS] test_zeroEffectiveStakeVoterIsNeutral() (gas: 1408855)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 84.52ms (87.71ms CPU time)
+
+Ran 8 test suites in 99.87ms (156.29ms CPU time): 37 tests passed, 0 failed, 0 skipped (37 total tests)

@@ -1,0 +1,11 @@
+No files changed, compilation skipped
+
+Ran 2 tests for test/uma/OOv3AncillaryDoS.t.sol:OOv3AncillaryDoS
+[PASS] test_claimLengthDoesNotAffectAncillaryData() (gas: 5378997)
+Logs:
+  stamped ancillary length: 128
+
+[PASS] test_undersizedClaimSettlesNormally_control() (gas: 594742)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 19.75ms (19.12ms CPU time)
+
+Ran 1 test suite in 20.26ms (19.75ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)
