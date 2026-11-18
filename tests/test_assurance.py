@@ -285,3 +285,237 @@ def test_cli_certify_and_portfolio_run(capsys):
                  "--runs", "200", "--random-runs", "60"]) == 0
     out = capsys.readouterr().out
     assert "strategies=" in out
+
+
+def test_cli_oracles_runs_and_reports_verdict(capsys):
+    from blackheart.cli import main
+
+    assert main(["assure", "oracles", "--target", "permit-replay", "--depth", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "ORACLES WIRED" in out
+    assert "discriminating" in out
+
+
+# --------------------------------------------------------------------------- #
+# State-space dedup: the fast path must equal the full-enumeration reference
+# --------------------------------------------------------------------------- #
+
+class _IsolatedWrapper:
+    """Wrap a target and force ``state_is_isolated`` on or off, for the differential."""
+
+    def __init__(self, target, isolated: bool) -> None:
+        self._t = target
+        self.name = target.name
+        self._iso = isolated
+
+    def reset(self):
+        return self._t.reset()
+
+    def ops(self):
+        return self._t.ops()
+
+    def invariants(self):
+        return self._t.invariants()
+
+    def step(self, s, op, actor, params):
+        return self._t.step(s, op, actor, params)
+
+    def snapshot(self, s):
+        return self._t.snapshot(s)
+
+    def state_is_isolated(self) -> bool:
+        return self._iso
+
+
+@pytest.mark.parametrize("target_name", [
+    "permit-replay", "callback-reentrancy", "vulnerable", "safe", "proxy-initializer",
+])
+def test_state_dedup_matches_full_enumeration(target_name):
+    # The state-dedup fast path is a *pure optimisation*: it must reach the same
+    # counterexamples and the same verdict as the full sequence enumeration.
+    base = make_target(target_name)
+    cfg = CertifyConfig(max_depth=4, price_findings=False, max_sequences=2_000_000)
+    full = certify(_IsolatedWrapper(base, False), cfg)
+    fast = certify(_IsolatedWrapper(base, True), cfg)
+    assert fast.method == "state-dedup"
+    assert full.method == "sequences"
+    assert sorted((v["invariant_id"], v["length"], v["reachable_by_attacker"])
+                  for v in fast.violations) == \
+        sorted((v["invariant_id"], v["length"], v["reachable_by_attacker"])
+               for v in full.violations)
+    assert fast.complete_to_depth == full.complete_to_depth
+    assert fast.exhaustive == full.exhaustive
+    assert fast.sequences_in_space == full.sequences_in_space
+
+
+def test_state_dedup_reports_closure_for_all_depths():
+    # On a target whose reachable state space is small and closed, the certificate
+    # may honestly claim completeness for *all* depths.
+    target = make_hard("hard-stale-authorization")
+    cert = certify(target, CertifyConfig(max_depth=10, price_findings=False,
+                                         max_sequences=5_000_000))
+    assert cert.method == "state-dedup"
+    assert cert.exhaustive
+    if cert.complete_for_all_depths:
+        assert "ALL sequence lengths" in cert.verdict_line()
+
+
+# --------------------------------------------------------------------------- #
+# The oracle audit: a clean search is only as good as the oracle it checks
+# --------------------------------------------------------------------------- #
+
+def test_oracle_audit_calls_real_invariants_discriminating():
+    from blackheart.assurance import OracleAuditConfig, audit_oracles
+
+    # The registered targets' invariants are all genuinely live -- the audit must
+    # confirm that, not cry wolf.
+    for name in ["permit-replay", "lending-oracle", "callback-reentrancy", "vulnerable"]:
+        audit = audit_oracles(make_target(name),
+                              OracleAuditConfig(max_depth=3, max_sequences=20000))
+        assert audit.findings, name
+        assert not audit.weak, (name, [f.to_dict() for f in audit.weak])
+        assert "ORACLES WIRED" in audit.verdict_line()
+
+
+def test_oracle_audit_catches_a_vacuous_oracle():
+    from blackheart.assurance import OracleAuditConfig, audit_oracles
+
+    class _Vacuous:
+        name = "vacuous"
+
+        def reset(self):
+            return {"x": 0}
+
+        def ops(self):
+            from blackheart.invariants.engine import OpSpec
+            return [OpSpec("bump", ["attacker"], {})]
+
+        def invariants(self):
+            from blackheart.invariants.engine import InvariantSpec
+            return [InvariantSpec("always-true", "trivially true",
+                                  lambda st: True)]
+
+        def step(self, st, op, actor, params):
+            st["x"] += 1
+
+        def snapshot(self, st):
+            return dict(st)
+
+        def state_is_isolated(self):
+            return True
+
+    audit = audit_oracles(_Vacuous(), OracleAuditConfig(max_depth=3, max_sequences=2000))
+    f = audit.findings[0]
+    assert f.verdict == "vacuous"
+    assert not f.trustworthy
+    assert "WEAK ORACLES" in audit.verdict_line()
+
+
+def test_oracle_audit_catches_an_unevaluable_oracle():
+    from blackheart.assurance import OracleAuditConfig, audit_oracles
+
+    class _Raiser:
+        name = "raiser"
+
+        def reset(self):
+            return {"x": 0}
+
+        def ops(self):
+            from blackheart.invariants.engine import OpSpec
+            return [OpSpec("bump", ["attacker"], {})]
+
+        def invariants(self):
+            from blackheart.invariants.engine import InvariantSpec
+
+            def boom(st):
+                raise RuntimeError("never evaluable")
+
+            return [InvariantSpec("boom", "always raises", boom)]
+
+        def step(self, st, op, actor, params):
+            st["x"] += 1
+
+        def snapshot(self, st):
+            return dict(st)
+
+        def state_is_isolated(self):
+            return True
+
+    audit = audit_oracles(_Raiser(), OracleAuditConfig(max_depth=3, max_sequences=2000))
+    assert audit.findings[0].verdict == "unevaluable"
+
+
+def test_oracle_audit_needs_cross_leaf_probe_for_a_comparison():
+    # A comparison invariant is immune to a *local* perturbation of either side;
+    # only a cross-leaf mutation (set one side to the other's value) flips it. The
+    # audit must find that, or it would wrongly report a live oracle as vacuous.
+    from blackheart.assurance import OracleAuditConfig, audit_oracles
+    from blackheart.invariants.engine import InvariantSpec, OpSpec
+
+    class _Comparison:
+        name = "comparison"
+
+        def reset(self):
+            return {"balance": 100, "withdrawn": 0}
+
+        def ops(self):
+            return [OpSpec("touch", ["attacker"], {})]
+
+        def invariants(self):
+            return [InvariantSpec("no-overdraw", "withdrawn never exceeds balance",
+                                  lambda st: st["withdrawn"] <= st["balance"])]
+
+        def step(self, st, op, actor, params):
+            pass  # state is fixed; only the audit's mutations move it
+
+        def snapshot(self, st):
+            return dict(st)
+
+        def state_is_isolated(self):
+            return True
+
+    audit = audit_oracles(_Comparison(),
+                          OracleAuditConfig(max_depth=2, max_sequences=200))
+    f = audit.findings[0]
+    assert f.verdict == "discriminating", f.to_dict()
+    assert "cross-leaf" in (f.first_flip or "")
+
+
+def test_oracle_doctrine_is_canonical_and_in_every_block():
+    from blackheart.mindset import (
+        ORACLE_DOCTRINE,
+        agent_lens_block,
+        oracle_doctrine,
+        prompt_block,
+        skill_document,
+    )
+
+    rules = " ".join(ORACLE_DOCTRINE).lower()
+    assert "audit" in rules
+    assert "vacuous" in rules or "weak" in rules
+    assert oracle_doctrine() == list(ORACLE_DOCTRINE)
+    assert "## The oracle bar" in agent_lens_block()
+    assert "oracle" in prompt_block().lower()
+    assert "## Oracles" in skill_document()
+
+
+def test_every_agent_carries_the_oracle_bar():
+    agents = sorted((REPO_ROOT / "agents").glob("*.md"))
+    assert agents
+    missing = [p.stem for p in agents if "## The oracle bar" not in p.read_text(encoding="utf-8")]
+    assert not missing, f"agents missing the oracle bar: {missing}"
+
+
+def test_portfolio_includes_oracles_and_reports_weak_oracles():
+    from blackheart.assurance import PortfolioConfig, run_portfolio
+
+    target = make_target("permit-replay")
+    res = run_portfolio(target, PortfolioConfig(
+        certify_depth=3, corpus_sequences=300, random_runs=60, adaptive_sequences=100,
+    ))
+    assert "oracles" in [s.strategy for s in res.stages]
+    assert res.oracle_audit is not None
+    # The real targets have live oracles, so no weak-oracle warning is raised.
+    assert res.weak_oracles == []
+    assert "oracles" in res.to_dict()["stages"][0]["strategy"] or \
+        any(s.strategy == "oracles" for s in res.stages)
