@@ -2114,9 +2114,15 @@ def cmd_discovery(args: argparse.Namespace) -> int:
     from .discovery import foundry_corpus
     from .discovery import heldout as heldout_mod
     from .discovery import missed as missed_mod
-    from .discovery.harness import benchmark, run_case
+    from .discovery.harness import DEFAULT_MEMORY, benchmark, run_case
+    from .learning.transfer import AttackMemory
 
     sub = args.sub
+    # Cross-target memory is opt-in (--memory) so a plain run has no side effects;
+    # the `memory` subcommand always has it. An absent file simply starts empty.
+    memory = None
+    if getattr(args, "memory", False) or sub == "memory":
+        memory = AttackMemory(getattr(args, "memory_dir", None) or DEFAULT_MEMORY)
 
     if sub == "corpus":
         print(json.dumps(corpus_mod.summary(), indent=2))
@@ -2137,17 +2143,51 @@ def cmd_discovery(args: argparse.Namespace) -> int:
         if case is None:
             print(json.dumps({"error": f"unknown case: {args.case_id}"}, indent=2))
             return 2
-        res = run_case(case)
+        res = run_case(case, memory=memory)
         print(json.dumps(res.to_dict(), indent=2))
         return 0
 
     if sub == "benchmark":
-        rep = benchmark()
+        rep = benchmark(memory=memory)
         payload = rep.to_dict()
         if args.out:
             Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
         return 0
+
+    if sub == "memory":
+        from .learning.transfer import AttackMemory
+
+        mem = AttackMemory(args.dir)
+        if args.action == "summary":
+            print(json.dumps(mem.summary(), indent=2))
+            return 0
+        if args.action == "list":
+            print(json.dumps([e.to_dict() for e in mem.entries()], indent=2))
+            return 0
+        if args.action == "seed":
+            # Show what proven attacks transfer onto a corpus/holdout case.
+            case = next((c for c in corpus_mod.corpus() if c.case_id == args.target), None)
+            if case is None:
+                case = next((c for c in heldout_mod.holdout_cases()
+                             if c.case_id == args.target), None)
+            if case is None or case.vulnerable is None:
+                print(json.dumps({"error": f"unknown or unmodelled case: {args.target}"},
+                                 indent=2))
+                return 2
+            target = case.vulnerable()
+            seeds = mem.seeds_for(target, min_score=args.min_score,
+                                  root_cause=case.root_cause)
+            payload = {
+                "target": case.case_id,
+                "root_cause": case.root_cause,
+                "transferred": [
+                    [{"actor": s.actor, "action": s.action, "params": s.params} for s in seq]
+                    for seq in seeds
+                ],
+            }
+            print(json.dumps(payload, indent=2))
+            return 0
 
     if sub == "misses":
         rep = benchmark().to_dict()
@@ -3785,9 +3825,15 @@ def build_parser() -> argparse.ArgumentParser:
     dsub.add_parser("heldout", help="list the blind holdout cases").set_defaults(func=cmd_discovery)
     dc = dsub.add_parser("case", help="run one case through all three engines")
     dc.add_argument("case_id")
+    dc.add_argument("--memory", action="store_true",
+                    help="consume/grow the cross-target attack memory for this case")
+    dc.add_argument("--memory-dir", default=None, help="attack memory JSONL path")
     dc.set_defaults(func=cmd_discovery)
     db = dsub.add_parser("benchmark", help="run the three-configuration benchmark")
     db.add_argument("--out")
+    db.add_argument("--memory", action="store_true",
+                    help="grow and consume the cross-target attack memory across cases")
+    db.add_argument("--memory-dir", default=None, help="attack memory JSONL path")
     db.set_defaults(func=cmd_discovery)
     dm = dsub.add_parser("misses", help="classify every guided-engine miss by failing stage")
     dm.add_argument("--out")
@@ -3816,6 +3862,15 @@ def build_parser() -> argparse.ArgumentParser:
     dcert.add_argument("--rounds", type=int, default=3, help="perturbation rounds (concolic)")
     dcert.add_argument("--out")
     dcert.set_defaults(func=cmd_discovery)
+
+    dmem = dsub.add_parser("memory",
+                           help="cross-target attack memory: summary, list, or seeds for a case")
+    dmem.add_argument("action", choices=["summary", "list", "seed"])
+    dmem.add_argument("target", nargs="?", default="", help="case id (for action=seed)")
+    dmem.add_argument("--dir", default=None, help="attack memory JSONL path")
+    dmem.add_argument("--min-score", type=float, default=0.35,
+                      help="minimum structural similarity to transfer")
+    dmem.set_defaults(func=cmd_discovery)
 
     dcp = dsub.add_parser("campaign",
                           help="adaptive discovery campaign against a local fixture (mission 06)")
