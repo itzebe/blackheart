@@ -38,9 +38,15 @@ from ..invariants.engine import FuzzConfig, StatefulFuzzer, Target
 from ..statespace.explore import ExploreConfig, StateSpaceExplorer
 from ..statespace.hypotheses import HypothesisGenerator
 from ..statespace.model import SystemModel
+from ..learning.transfer import AttackMemory
 from . import corpus as corpus_mod
 from .certify import certify_exhaustive
 from . import heldout as heldout_mod
+
+
+#: Default location of the cross-target attack memory. A certified finding is
+#: appended here and its shape becomes a seed for later targets.
+DEFAULT_MEMORY = "research/private/attack-memory.jsonl"
 
 
 # --------------------------------------------------------------------------- #
@@ -167,6 +173,10 @@ class CaseResult:
     #: a lead; a certified detection is evidence.
     certified: bool = False
     certificate: dict = field(default_factory=dict)
+    #: Cross-target memory: how many proven-attack seeds were transferred in, and
+    #: whether this case's own certified finding was recorded back to the memory.
+    transferred_seeds: int = 0
+    recorded_to_memory: bool = False
     note: str = ""
 
     def to_dict(self) -> dict:
@@ -181,6 +191,8 @@ class CaseResult:
             "enhanced_detected": self.enhanced_detected,
             "certified": self.certified,
             "certificate": self.certificate,
+            "transferred_seeds": self.transferred_seeds,
+            "recorded_to_memory": self.recorded_to_memory,
             "baseline_false_positive": self.baseline_false_positive,
             "guided_false_positive": self.guided_false_positive,
             "enhanced_false_positive": self.enhanced_false_positive,
@@ -226,11 +238,12 @@ def _guided_detect(target: Target, cfg: ExploreConfig) -> tuple[bool, int, int, 
     return detected, rep.sequences_tried, rep.steps_evaluated, min_len, seq
 
 
-def _enhanced_detect(target: Target, cfg: ExploreConfig) -> tuple[bool, int, int, int, list[dict]]:
+def _enhanced_detect(target: Target, cfg: ExploreConfig,
+                     extra_seeds: Optional[list[list]] = None) -> tuple[bool, int, int, int, list[dict]]:
     """Run the parameter-aware enhanced search; return the same tuple shape."""
     from .search import discover
     mt = ModelTarget(target)
-    violations = discover(mt, cfg=cfg)
+    violations = discover(mt, cfg=cfg, extra_seeds=extra_seeds)
     detected = bool(violations)
     seqs = getattr(violations[0], "_seqs_tried", 0) if violations else 0
     min_len = 0
@@ -248,8 +261,17 @@ def _enhanced_detect(target: Target, cfg: ExploreConfig) -> tuple[bool, int, int
 
 def run_case(case: corpus_mod.HistoricalCase,
              *, fuzz_cfg: Optional[FuzzConfig] = None,
-             explore_cfg: Optional[ExploreConfig] = None) -> CaseResult:
-    """Run all three configurations on a case's vulnerable and patched models."""
+             explore_cfg: Optional[ExploreConfig] = None,
+             memory: Optional[AttackMemory] = None,
+             memory_min_score: float = 0.35) -> CaseResult:
+    """Run all three configurations on a case's vulnerable and patched models.
+
+    When ``memory`` is supplied, the enhanced search is *seeded* with proven
+    attacks transferred from structurally similar targets before it enumerates its
+    own candidates, and a newly certified finding is appended back to the memory --
+    so a run both consumes and grows the cross-target knowledge. The seed is a lead
+    only: the same execution and certification gates apply to it as to any candidate.
+    """
     fuzz_cfg = fuzz_cfg or FuzzConfig(runs=300, steps_per_run=10, seed=0)
     explore_cfg = explore_cfg or ExploreConfig(seed=0, max_steps=4)
 
@@ -268,6 +290,22 @@ def run_case(case: corpus_mod.HistoricalCase,
     vuln = case.vulnerable()
     patched = case.patched()
 
+    # Transferred seeds: proven attacks from similar targets, projected onto this
+    # one. Empty when no memory is supplied or nothing is similar enough.
+    transferred: list[list] = []
+    if memory is not None:
+        from ..models import AttackStep
+
+        seeds = memory.seeds_for(vuln, min_score=memory_min_score,
+                                 root_cause=case.root_cause)
+        transferred = [
+            [AttackStep(index=s.index, actor=s.actor, action=s.action, params=s.params,
+                        target_contract=s.target_contract, expected_effect=s.expected_effect)
+             for s in seq]
+            for seq in seeds
+        ]
+        res.transferred_seeds = len(transferred)
+
     # Baseline on the vulnerable model, then the patched control.
     res.baseline_detected, res.baseline_sequences, res.baseline_steps = _baseline_detect(vuln, fuzz_cfg)
     b_fp, _, _ = _baseline_detect(patched, fuzz_cfg)
@@ -281,8 +319,8 @@ def run_case(case: corpus_mod.HistoricalCase,
 
     # Enhanced (parameter-aware) on the vulnerable model, then the patched control.
     (res.enhanced_detected, res.enhanced_sequences, _, res.enhanced_minimal_len,
-     res.enhanced_violation_sequence) = _enhanced_detect(vuln, explore_cfg)
-    e_fp, _, _, _, _ = _enhanced_detect(patched, explore_cfg)
+     res.enhanced_violation_sequence) = _enhanced_detect(vuln, explore_cfg, transferred)
+    e_fp, _, _, _, _ = _enhanced_detect(patched, explore_cfg, transferred)
     res.enhanced_false_positive = e_fp
 
     # Certify: turn the detection into a proof (a minimal, reproduced witness), and
@@ -300,6 +338,23 @@ def run_case(case: corpus_mod.HistoricalCase,
                 res.certified = False
                 res.certificate["downgraded"] = (
                     "witness also broke the patched control; not a real violation")
+            elif memory is not None:
+                # A certified, distinguishing finding becomes a transferable shape
+                # for later targets. Only certified findings are recorded.
+                from ..models import AttackStep
+
+                witness = cert.witness or []
+                seq = [AttackStep(index=s.index, actor=s.actor, action=s.action,
+                                  params=s.params, target_contract=s.target_contract,
+                                  expected_effect=s.expected_effect) for s in witness]
+                inv_id = cert.invariant_id
+                memory.record_from_certificate(
+                    target=vuln, sequence=seq, root_cause=case.root_cause,
+                    invariant_id=inv_id, certificate=res.certificate,
+                    outcome=case.attacker_outcome,
+                    evidence=case.advisory or case.reference,
+                )
+                res.recorded_to_memory = True
 
     return res
 
@@ -313,6 +368,8 @@ class BenchmarkReport:
     cases: list[CaseResult] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     corpus_summary: dict = field(default_factory=dict)
+    #: Cross-target memory state after the run, when a memory was supplied.
+    memory_summary: dict = field(default_factory=dict)
 
     def _agg(self, subset: list[CaseResult]) -> dict:
         modelled = [c for c in subset if c.note == ""]
@@ -362,6 +419,9 @@ class BenchmarkReport:
         return {
             "elapsed_seconds": round(self.elapsed_seconds, 2),
             "corpus_summary": self.corpus_summary,
+            "memory_summary": self.memory_summary,
+            "transferred_seeds_total": sum(c.transferred_seeds for c in self.cases),
+            "recorded_to_memory_total": sum(c.recorded_to_memory for c in self.cases),
             "development": self._agg(dev),
             "holdout": self._agg(ho),
             "all_modelled": self._agg(modelled_dev + modelled_ho),
@@ -378,14 +438,25 @@ class BenchmarkReport:
 
 def benchmark(*, include_holdout: bool = True,
               fuzz_cfg: Optional[FuzzConfig] = None,
-              explore_cfg: Optional[ExploreConfig] = None) -> BenchmarkReport:
-    """Run the full benchmark over the corpus (and optionally the holdout set)."""
+              explore_cfg: Optional[ExploreConfig] = None,
+              memory: Optional[AttackMemory] = None) -> BenchmarkReport:
+    """Run the full benchmark over the corpus (and optionally the holdout set).
+
+    When ``memory`` is supplied, cases are run in order and each certified finding
+    is appended to the shared memory before the next case runs -- a curriculum in
+    which earlier proofs seed later searches. That makes the result *order
+    dependent by construction*; the report records how many seeds each case
+    received so the effect is visible rather than hidden.
+    """
     start = time.monotonic()
     cases = list(corpus_mod.modelled_cases())
     if include_holdout:
         cases += list(heldout_mod.holdout_cases())
-    results = [run_case(c, fuzz_cfg=fuzz_cfg, explore_cfg=explore_cfg) for c in cases]
+    results = [run_case(c, fuzz_cfg=fuzz_cfg, explore_cfg=explore_cfg, memory=memory)
+               for c in cases]
     rep = BenchmarkReport(cases=results)
     rep.elapsed_seconds = time.monotonic() - start
     rep.corpus_summary = corpus_mod.summary()
+    if memory is not None:
+        rep.memory_summary = memory.summary()
     return rep
