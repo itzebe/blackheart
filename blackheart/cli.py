@@ -950,6 +950,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     forge = shutil.which("forge")
     checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
 
+    # External intelligence is how a mission finds the RPC and address of a live
+    # target. You.com is the primary, structured provider; the keyless
+    # fallbacks and the keyless chain registry keep discovery working without it,
+    # so a missing key is a setup warning, not a hard failure.
+    try:
+        from .intelligence.providers import ProviderRegistry
+
+        statuses = ProviderRegistry().status(probe=False)
+        by_name = {s.name: s for s in statuses}
+        yc = by_name.get("you.com")
+        intel_ok = bool(yc and yc.available)
+        checks.append(("intel you.com configured", intel_ok,
+                       "key present" if intel_ok else "YDC_API_KEY not set "
+                       "(keyless fallback + chain registry still work)"))
+    except Exception as exc:  # pragma: no cover - defensive
+        checks.append(("intel you.com configured", False, f"unavailable: {exc}"))
+
     reg_path = Path(args.registry)
     # `blackheart tools verify` without --out writes a repo-local registry, while
     # the global install writes one under $BLACKHEART_HOME. Accept either so the
@@ -985,7 +1002,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # state, so those are reported as setup warnings rather than hard failures.
     setup_checks = {
         "openhands discovery layout", "forge on PATH",
-        "toolchain registry present", "fork source fetched",
+        "toolchain registry present", "fork source fetched", "intel you.com configured",
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
     pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
@@ -1550,6 +1567,39 @@ def cmd_intel(args: argparse.Namespace) -> int:
                     line += f" ({s.live_error_kind or 'error'}: {s.live_error[:60]})"
             print(line)
         return 0
+
+    if sub == "discover":
+        from .intelligence.discover import (
+            discover_chain,
+            discover_contract,
+            discover_rpc_endpoints,
+        )
+
+        c = YouComClient(allow_paid=False)
+        if args.kind == "rpc":
+            payload = discover_rpc_endpoints(
+                args.query, client=c, expect_chain_id=args.chain_id,
+                count=args.count, probe=not args.no_probe, timeout=args.timeout).to_dict()
+        elif args.kind == "contract":
+            payload = discover_contract(
+                args.query, chain=args.chain, rpc_url=args.rpc,
+                client=c, count=args.count).to_dict()
+        else:
+            payload = discover_chain(args.query, client=c, count=args.count).to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0 if payload["ok"] else 1
+        print(f"[discover {payload['kind']}] query={payload['query']!r} "
+              f"ok={payload['ok']}")
+        for v in payload["verified"]:
+            print(f"  VERIFIED  {v}")
+        for cand in payload["candidates"]:
+            print(f"  candidate {cand}")
+        for n in payload["notes"]:
+            print(f"  note: {n}")
+        if payload["error"]:
+            print(f"  error: {payload['error']}")
+        return 0 if payload["ok"] else 1
 
     if sub == "route":
         from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
@@ -3748,6 +3798,24 @@ def build_parser() -> argparse.ArgumentParser:
     ires.add_argument("--timeout", type=int, default=20)
     ires.add_argument("--json", action="store_true")
     ires.set_defaults(func=cmd_intel)
+
+    idis = itsub.add_parser(
+        "discover",
+        help="structured, verified discovery via You.com: RPC endpoints, contract "
+             "addresses, chain ids (external text is a lead; a real call makes it a fact)")
+    idis.add_argument("kind", choices=["rpc", "contract", "chain"])
+    idis.add_argument("query", help="chain name, 'protocol chain', or chain name")
+    idis.add_argument("--chain", default="", help="chain name, for contract lookups")
+    idis.add_argument("--chain-id", type=int, default=None,
+                      help="expected chain id; an endpoint that answers a different id is not verified")
+    idis.add_argument("--rpc", default="",
+                      help="RPC endpoint to verify a contract address against")
+    idis.add_argument("--count", type=int, default=10)
+    idis.add_argument("--no-probe", action="store_true",
+                      help="do not call endpoints; return unverified candidates only")
+    idis.add_argument("--timeout", type=int, default=15)
+    idis.add_argument("--json", action="store_true")
+    idis.set_defaults(func=cmd_intel)
 
     ib = itsub.add_parser(
         "bootstrap",

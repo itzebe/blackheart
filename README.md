@@ -171,6 +171,7 @@ python3 -m blackheart campaign --profile p.json --authz auth.json \
 python3 -m blackheart targets                       # list executable targets
 python3 -m blackheart coverage                      # which attack classes the engine can break
 python3 -m blackheart differential                  # assert every vuln/guarded pair
+python3 -m blackheart statespace mempool sandwich   # ordering (MEV) search: sandwich a victim swap
 python3 -m blackheart demonstrate --pair permit-replay/permit-guarded \
     --workdir research/private/demo-permit
 python3 -m blackheart doctor                        # portability + health check
@@ -281,7 +282,15 @@ blackheart intel search "erc4626 share inflation" --count 5   # snippets (unbill
 blackheart intel contents --url https://… --allow-paid        # page markdown (paid)
 blackheart intel research "how does … work?" --effort lite --allow-paid  # cited answer (paid)
 blackheart intel mcp                           # emit the OpenHands MCP server config
+blackheart intel discover rpc "base" --chain-id 8453   # find + VERIFY live RPC endpoints
+blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>  # verify an address holds code
+blackheart intel discover chain base           # resolve a chain id (keyless registry first)
 ```
+
+`intel discover` turns external text into **verified infrastructure facts**: an RPC
+endpoint is only `verified` once a real `eth_chainId` call answers (and matches the
+expected chain id); a contract address is only `verified` once `eth_getCode` shows
+code. Everything else stays a labelled *candidate*.
 
 ### Multi-engine integration (Strix / Shannon / PentAGI)
 
