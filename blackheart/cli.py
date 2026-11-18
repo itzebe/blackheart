@@ -246,6 +246,44 @@ def cmd_targets(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_coverage(args: argparse.Namespace) -> int:
+    """Report which objective categories the engine has an executable model for.
+
+    The engine can only break an attack class it has a vulnerable/guarded target
+    for, so a category with no model is a class every search is blind to. This
+    renders the class-coverage ledger honestly: a category is ``modelled`` only
+    when the registry actually holds its pair, and an unmodelled category is a
+    named gap, never a silent omission. Exits non-zero when any category is
+    unmodelled, so a caller fails closed on an uncovered class.
+    """
+    from .invariants import coverage_report, coverage_summary
+
+    report = [c.to_dict() for c in coverage_report()]
+    summary = coverage_summary()
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps({"summary": summary, "categories": report}, indent=2),
+            encoding="utf-8",
+        )
+    for c in coverage_report():
+        if c.coverage.value == "modelled":
+            print(f"  [MODELLED]   {c.category:24} kind={c.kind:16} {c.representative}")
+        else:
+            print(f"  [{c.coverage.value.upper():10}] {c.category:24} {c.reason}")
+    print(
+        f"\n{summary['modelled']}/{summary['categories']} objective categories have an "
+        f"executable vulnerable/guarded model"
+    )
+    if summary["unmodelled"]:
+        print(
+            f"GAP: {summary['unmodelled']} categor(ies) unmodelled -- every search is "
+            f"blind to: {', '.join(summary['unmodelled_categories'])}"
+        )
+    else:
+        print("Every objective category has a representative model the engine can break.")
+    return 1 if summary["unmodelled"] else 0
+
+
 def cmd_value(args: argparse.Namespace) -> int:
     """The universal value and profitability engine, from the CLI.
 
@@ -1225,8 +1263,8 @@ def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
         ATTACKER_QUESTION, BLACKHEART_PERSONA, COVERAGE_DOCTRINE, DOCTRINE,
-        LEVER_DETAIL, ORACLE_DOCTRINE, OUTCOMES, PERSONA_TAGLINE, PERSONA_TRAITS,
-        VALUE_DOCTRINE, apply_lens,
+        LEVER_DETAIL, MODEL_DOCTRINE, ORACLE_DOCTRINE, OUTCOMES, PERSONA_TAGLINE,
+        PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
     )
 
     if args.question:
@@ -1253,6 +1291,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
         "value_doctrine": list(VALUE_DOCTRINE),
         "coverage_doctrine": list(COVERAGE_DOCTRINE),
         "oracle_doctrine": list(ORACLE_DOCTRINE),
+        "model_doctrine": list(MODEL_DOCTRINE),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -3164,6 +3203,13 @@ def build_parser() -> argparse.ArgumentParser:
     tg = sub.add_parser("targets", help="list executable invariant-engine targets")
     tg.add_argument("--out")
     tg.set_defaults(func=cmd_targets)
+
+    cov = sub.add_parser(
+        "coverage",
+        help="attack-class model coverage: which objective categories the engine can break",
+    )
+    cov.add_argument("--out")
+    cov.set_defaults(func=cmd_coverage)
 
     val = sub.add_parser(
         "value",
