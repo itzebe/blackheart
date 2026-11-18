@@ -1,0 +1,20 @@
+No files changed, compilation skipped
+
+Ran 1 test for test/uma/OOv3Invariants.t.sol:OOv3InvariantsTest
+[PASS] invariant_bondSolvency() (runs: 256, calls: 128000, reverts: 42)
+
+╭-------------+-------------+-------+---------+----------╮
+| Contract    | Selector    | Calls | Reverts | Discards |
++========================================================+
+| OOv3Handler | assertTruth | 31955 | 42      | 0        |
+|-------------+-------------+-------+---------+----------|
+| OOv3Handler | dispute     | 31991 | 0       | 0        |
+|-------------+-------------+-------+---------+----------|
+| OOv3Handler | settle      | 31974 | 0       | 0        |
+|-------------+-------------+-------+---------+----------|
+| OOv3Handler | warp        | 32080 | 0       | 0        |
+╰-------------+-------------+-------+---------+----------╯
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 10.62s (10.62s CPU time)
+
+Ran 1 test suite in 10.62s (10.62s CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)

@@ -1,0 +1,42 @@
+== MAINNET OOv3 ==
+burnedBondPercentage() 0x00000000000000000000000000000000000000000000000006f05b59d3b20000
+defaultLiveness() 0x0000000000000000000000000000000000000000000000000000000000001c20
+defaultCurrency() 0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
+defaultIdentifier() 0x4153534552545f54525554480000000000000000000000000000000000000000
+getMinimumBond(USDC) 0x000000000000000000000000000000000000000000000000000000001dcd6500
+
+== MAINNET Store/Collateral ==
+collateral 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 finalFee 55000000000000000
+collateral 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48 finalFee 250000000
+collateral 0xee1dc6bcf1ee967a350e9ac6caaaa236109002ea finalFee 55000000000000000
+
+== MAINNET OptimisticGovernor (oSnap) ==
+escalationManager() 0x0000000000000000000000000000000000000000000000000000000000000000
+optimisticOracleV3() 0x000000000000000000000000fb55f43fb9f48f63f9269db7dde3bbbe1ebdc0de
+collateral() 0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
+bondAmount() 0x0000000000000000000000000000000000000000000000000000000000000000
+liveness() 0x0000000000000000000000000000000000000000000000000000000000001c20
+identifier() 0x4153534552545f54525554480000000000000000000000000000000000000000
+
+== POLYGON ManagedOptimisticOracleV2 ==
+defaultProposerWhitelist() None
+requesterWhitelist() None
+minimumDisputeWindow() None
+defaultLiveness() None
+defaultAdmin() None
+Traceback (most recent call last):
+  File "<stdin>", line 39, in <module>
+  File "<stdin>", line 14, in dec_addr
+TypeError: 'NoneType' object is not subscriptable
+== POLYGON ManagedOptimisticOracleV2 (retry) ==
+defaultProposerWhitelist None
+requesterWhitelist None
+minimumDisputeWindow None
+defaultLiveness None
+defaultAdmin None
+dpw isWhitelistEnabled None
+dpw owner None
+Traceback (most recent call last):
+  File "<stdin>", line 33, in <module>
+  File "<stdin>", line 20, in dec_list
+TypeError: 'NoneType' object is not subscriptable

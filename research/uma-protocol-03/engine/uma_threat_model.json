@@ -1,0 +1,381 @@
+{
+  "target": "uma-protocol-oov3",
+  "revision": "UMA OOv3 @ 00e96216 (2026-11-14)",
+  "summary": "UMA is an optimistic oracle: an asserter bonds collateral on a claim, a disputer bonds against it, and the DVM (VotingV2) resolves only disputed claims; undisputed claims settle after liveness. OOv3, OOv2/Managed OOv2, VotingV2/Staker, the cross-chain OracleHub/Spoke, OptimisticGovernor, MerkleDistributor and the Oval price wrapper all hold or move value on the basis of these resolutions.",
+  "architecture": [
+    "OOv3.assertTruth(bytes,address,address,address,uint64,address,uint256,bytes32,bytes32)",
+    "OOv3.assertTruthWithDefaults(bytes,address)",
+    "OOv3.disputeAssertion(bytes32,address)",
+    "OOv3.settleAssertion(bytes32)",
+    "OOv3.settleAndGetAssertionResult(bytes32)",
+    "OOv3.syncUmaParams(bytes32,address)",
+    "OOv2.requestPrice(bytes32,uint256,bytes,address,uint256)",
+    "OOv2.setBond(bytes32,uint256,bytes,uint256)",
+    "OOv2.setCustomLiveness(bytes32,uint256,bytes,uint64)",
+    "OOv2.setRefundOnDispute(bytes32,uint256,bytes)",
+    "OOv2.setCallbacks(bytes32,uint256,bytes,bool,bool,bool)",
+    "OOv2.proposePrice(address,bytes32,uint256,bytes,int256)",
+    "OOv2.proposePriceFor(address,address,bytes32,uint256,bytes,int256)",
+    "OOv2.disputePrice(address,bytes32,uint256,bytes)",
+    "OOv2.disputePriceFor(address,address,address,bytes32,uint256,bytes)",
+    "OOv2.settle(address,bytes32,uint256,bytes)",
+    "OOv2.settleAndGetPrice(address,bytes32,uint256,bytes)",
+    "ManagedOptimisticOracleV2.requestPrice(bytes32,uint256,bytes,address,uint256)",
+    "ManagedOptimisticOracleV2.settle(address,bytes32,uint256,bytes)",
+    "ManagedOptimisticOracleV2.settleAndGetPrice(address,bytes32,uint256,bytes)",
+    "ManagedOptimisticOracleV2.claimDeferredPayout(address,address)",
+    "OOReporter.registerRequest(bytes32,bytes32,bytes,uint64,uint64)",
+    "OOReporter.initializeRequest(bytes32,uint256,uint256,uint64)",
+    "OOReporter.rerequest(bytes32,uint256,uint256,uint64)",
+    "OOReporter.claimDeferredPayout(address)",
+    "SignedProposer.propose(bytes,bytes)",
+    "SignedProposer.proposeBatch(bytes,bytes[])",
+    "VotingV2.commitVote(bytes32,uint256,bytes32)",
+    "VotingV2.revealVote(bytes32,uint256,int256,bytes32)",
+    "VotingV2.withdrawRewards()",
+    "Staker.stake(uint128)",
+    "Staker.requestUnstake(uint128)",
+    "Staker.executeUnstake()",
+    "OptimisticGovernor.proposeTransactions((address,uint8,uint256,bytes)[],bytes)",
+    "OptimisticGovernor.executeProposal((address,uint8,uint256,bytes)[])",
+    "MerkleDistributor.claim((uint256,address,uint256,uint256,bytes32[]))",
+    "Oval.unlockLatestValue()"
+  ],
+  "critical_assets": [
+    "assertion-bonds-escrow",
+    "proposer-disputer-bonds",
+    "request-rewards",
+    "oracle-fees-store",
+    "staked-UMA",
+    "delegated-voting-power",
+    "governor-controlled-safe-funds",
+    "reporter-reward-float",
+    "deferred-payouts"
+  ],
+  "trust_boundaries": [
+    {
+      "name": "optimistic-oracle <-> DVM (VotingV2) price resolution",
+      "from_zone": "optimistic-oracle",
+      "to_zone": "DVM (VotingV2) price resolution",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "assertion-escrow <-> collateral ERC20",
+      "from_zone": "assertion-escrow",
+      "to_zone": "collateral ERC20",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "disputer <-> asserter bond accounting",
+      "from_zone": "disputer",
+      "to_zone": "asserter bond accounting",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "callback-recipient <-> oracle state during settlement",
+      "from_zone": "callback-recipient",
+      "to_zone": "oracle state during settlement",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "Polygon-child <-> Ethereum-parent bridge (OracleHub/OracleSpoke)",
+      "from_zone": "Polygon-child",
+      "to_zone": "Ethereum-parent bridge (OracleHub/OracleSpoke)",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "managed-resolver <-> requester (permissioned settlement)",
+      "from_zone": "managed-resolver",
+      "to_zone": "requester (permissioned settlement)",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "reporter <-> market module (report callback)",
+      "from_zone": "reporter",
+      "to_zone": "market module (report callback)",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "Oval <-> underlying Chainlink/Pyth/Chronicle source",
+      "from_zone": "Oval",
+      "to_zone": "underlying Chainlink/Pyth/Chronicle source",
+      "assumption": "",
+      "data_crossing": []
+    },
+    {
+      "name": "oSnap-assertion <-> Gnosis Safe execution",
+      "from_zone": "oSnap-assertion",
+      "to_zone": "Gnosis Safe execution",
+      "assumption": "",
+      "data_crossing": []
+    }
+  ],
+  "assumptions": [
+    {
+      "statement": "The asserter cannot choose the bond recipient.",
+      "depends_on": "OOv3.settleAssertion",
+      "if_false": "INV-BOND-RECIPIENT",
+      "testable": true
+    },
+    {
+      "statement": "A disputed assertion is resolved only by the DVM price, not by caller input.",
+      "depends_on": "OOv3.disputeAssertion",
+      "if_false": "INV-SETTLE-ONCE",
+      "testable": true
+    },
+    {
+      "statement": "The escrow for a disputed assertion equals 2x the single bond and is fully paid to the winner.",
+      "depends_on": "OOv3 escrow",
+      "if_false": "INV-BOND-CONSERVATION",
+      "testable": true
+    },
+    {
+      "statement": "burnedBondPercentage is in (0,1e18] and collateral finalFee is nonzero, so getMinimumBond > 0.",
+      "depends_on": "OOv3.setAdminProperties / Store",
+      "if_false": "INV-BOND-CONSERVATION",
+      "testable": true
+    },
+    {
+      "statement": "assertionId is a collision-free hash of all identity fields including msg.sender.",
+      "depends_on": "OOv3._getId",
+      "if_false": "INV-SETTLE-ONCE",
+      "testable": true
+    },
+    {
+      "statement": "A settled assertion can never be settled or disputed again.",
+      "depends_on": "OOv3.settled flag",
+      "if_false": "INV-SETTLE-ONCE",
+      "testable": true
+    },
+    {
+      "statement": "Escalation-manager policy is read once at assert time and pinned on the assertion.",
+      "depends_on": "OOv3._getAssertionPolicy",
+      "if_false": "INV-SETTLE-ONCE",
+      "testable": true
+    },
+    {
+      "statement": "Cross-chain price messages are delivered only by the canonical bridge messenger.",
+      "depends_on": "OracleHub/OracleSpoke",
+      "if_false": "INV-FEE-DIRECTION",
+      "testable": true
+    },
+    {
+      "statement": "Only registered contracts may request a DVM price.",
+      "depends_on": "Registry/OracleSpoke",
+      "if_false": "INV-FEE-DIRECTION",
+      "testable": true
+    },
+    {
+      "statement": "Staker reward accrual never mints more UMA than the configured emission supports.",
+      "depends_on": "Staker._updateReward",
+      "if_false": "INV-STAKE-SOLVENCY",
+      "testable": true
+    },
+    {
+      "statement": "An unprivileged caller cannot propose against the managed OOv2 (whitelist on proposer and msg.sender).",
+      "depends_on": "ManagedOptimisticOracleV2",
+      "if_false": "INV-SETTLE-ONCE",
+      "testable": true
+    },
+    {
+      "statement": "Reporter rewards are pulled from the reporter's own float, never from other users' balances.",
+      "depends_on": "OOReporter._prepareReward",
+      "if_false": "INV-REPORTER-FUNDING",
+      "testable": true
+    }
+  ],
+  "invariants": [
+    {
+      "inv_id": "INV-BOND-CONSERVATION",
+      "statement": "For a disputed assertion, total collateral paid out equals total paid in (2*bond).",
+      "applies_to": [
+        "assertion-bonds-escrow",
+        "proposer-disputer-bonds"
+      ],
+      "expression": "assertEq(collateral.balanceOf(winner)+collateral.balanceOf(store), 2*bond)",
+      "severity_if_broken": "high"
+    },
+    {
+      "inv_id": "INV-BOND-RECIPIENT",
+      "statement": "Bond recipient is the asserter iff resolved price == numericalTrue, chosen only from the DVM result.",
+      "applies_to": [
+        "proposer-disputer-bonds"
+      ],
+      "expression": "",
+      "severity_if_broken": "high"
+    },
+    {
+      "inv_id": "INV-REWARD-CONSERVATION",
+      "statement": "Request rewards are funded by the requester and returned on expiry; a reward is never paid twice.",
+      "applies_to": [
+        "request-rewards"
+      ],
+      "expression": "",
+      "severity_if_broken": "medium"
+    },
+    {
+      "inv_id": "INV-FEE-DIRECTION",
+      "statement": "Oracle fees flow only into the Store on settlement; no unprivileged caller moves funds out of the Store.",
+      "applies_to": [
+        "oracle-fees-store"
+      ],
+      "expression": "",
+      "severity_if_broken": "high"
+    },
+    {
+      "inv_id": "INV-STAKE-SOLVENCY",
+      "statement": "For every account balance == cumulativeStake accounting; staked UMA is never double-counted.",
+      "applies_to": [
+        "staked-UMA"
+      ],
+      "expression": "invariant_balanceEqualsCumulativeStake()",
+      "severity_if_broken": "high"
+    },
+    {
+      "inv_id": "INV-DELEGATION-CONSERVATION",
+      "statement": "Delegated voting power moves by two-way handshake and is never counted twice or redirected.",
+      "applies_to": [
+        "delegated-voting-power"
+      ],
+      "expression": "",
+      "severity_if_broken": "medium"
+    },
+    {
+      "inv_id": "INV-OSNAP-EXECUTION",
+      "statement": "An OptimisticGovernor proposal executes once, only with a live non-disputed assertion, only its stored transactions.",
+      "applies_to": [
+        "governor-controlled-safe-funds"
+      ],
+      "expression": "",
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-REPORTER-FUNDING",
+      "statement": "OOReporter funding comes only from its own balance; deferred payouts are claimable only by their recorded recipient.",
+      "applies_to": [
+        "reporter-reward-float",
+        "deferred-payouts"
+      ],
+      "expression": "",
+      "severity_if_broken": "high"
+    },
+    {
+      "inv_id": "INV-SETTLE-ONCE",
+      "statement": "No assertion or price request can be settled, disputed, or paid more than once.",
+      "applies_to": [
+        "assertion-bonds-escrow",
+        "request-rewards"
+      ],
+      "expression": "",
+      "severity_if_broken": "high"
+    }
+  ],
+  "transitions": [
+    {
+      "name": "assert",
+      "from_state": "none",
+      "to_state": "Asserted",
+      "trigger": "assertTruth",
+      "guard": "bond pulled; identifier+currency whitelisted",
+      "authorized_actors": [
+        "asserter"
+      ]
+    },
+    {
+      "name": "dispute",
+      "from_state": "Asserted",
+      "to_state": "Disputed",
+      "trigger": "disputeAssertion",
+      "guard": "not expired; 2nd bond pulled; policy.isDisputeAllowed",
+      "authorized_actors": [
+        "disputer"
+      ]
+    },
+    {
+      "name": "settle-truthful",
+      "from_state": "Asserted",
+      "to_state": "Settled",
+      "trigger": "settleAssertion",
+      "guard": "expirationTime <= now; no dispute",
+      "authorized_actors": [
+        "anyone"
+      ]
+    },
+    {
+      "name": "settle-disputed",
+      "from_state": "Disputed",
+      "to_state": "Settled",
+      "trigger": "settleAssertion",
+      "guard": "DVM hasPrice; payout to bondRecipient",
+      "authorized_actors": [
+        "anyone"
+      ]
+    },
+    {
+      "name": "request-price",
+      "from_state": "none",
+      "to_state": "Requested",
+      "trigger": "requestPrice",
+      "guard": "identifier+currency whitelisted; reward pulled",
+      "authorized_actors": [
+        "anyone"
+      ]
+    },
+    {
+      "name": "propose",
+      "from_state": "Requested",
+      "to_state": "Proposed",
+      "trigger": "proposePrice",
+      "guard": "bond pulled; managed: proposer+msg.sender whitelisted",
+      "authorized_actors": [
+        "proposer"
+      ]
+    },
+    {
+      "name": "dvm-resolve",
+      "from_state": "Disputed",
+      "to_state": "Resolved",
+      "trigger": "VotingV2.resolve",
+      "guard": "voter commit/reveal",
+      "authorized_actors": [
+        "voter"
+      ]
+    },
+    {
+      "name": "osnap-execute",
+      "from_state": "Proposed",
+      "to_state": "Executed",
+      "trigger": "executeProposal",
+      "guard": "live assertion; mapping deleted before exec",
+      "authorized_actors": [
+        "anyone"
+      ]
+    }
+  ],
+  "dependencies": [
+    "Chainlink aggregator",
+    "Pyth price feed",
+    "Chronicle median",
+    "Polygon FxPortal bridge",
+    "Optimism/Arbitrum native bridge",
+    "USDC/WETH ERC20 collateral",
+    "Permit2",
+    "Gnosis Safe (Zodiac module)"
+  ],
+  "selected_impacts": [
+    "theft-or-freeze",
+    "unauthorized-fund-transfer",
+    "unauthorized-execution",
+    "auth-bypass",
+    "state-corruption"
+  ],
+  "notes": "Mission 03. Attacker is unprivileged (no admin key, no governance, no whitelist). Admin-key-dependent bugs are out of bounty scope.",
+  "created_at": "2026-11-18T19:33:27.914763+00:00"
+}

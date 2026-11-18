@@ -1,0 +1,46 @@
+# Live production recon (read-only eth_call) — Mission 04
+# Date: 2026-11-18. RPC: polygon-bor-rpc.publicnode.com, ethereum-rpc.publicnode.com
+# No transactions broadcast; no state mutated.
+
+## Polygon Finder 0x09aea4b2242abc8bb4bb78d537a67a245a7bec64 (getImplementationAddress(bytes32))
+# NOTE: interface-name key is RIGHT-padded to 32 bytes (ASCII name + zero fill).
+Oracle                  = 0xac60353a54873c446101216829a6a98cdbbc3f3d   (OracleChildTunnel)
+OptimisticOracleV2      = 0xee3afe347d5c74317041e2618c49534daf887c24
+OptimisticOracleV3      = 0x5953f2538f613e05baed8a5aefa8e6622467ad3d
+Store                   = 0xe58480ca74f1a819fafd777beded4e2d5629943d
+Registry                = 0x5f25b1647fa8eaea0e15edd413c7afcbe613b6f4
+IdentifierWhitelist     = 0x2271a5e74ea8a29764ab10523575b41aa52455f0
+CollateralWhitelist     = 0x1020ae36548ab28bc0c41fd2a08d24132c82cc55
+Bridge                  = 0xef8b46765ae805537053c59f826c3ad61924db45
+ChildMessenger          = (revert: Implementation not found)
+DisputeRouter           = (revert: Implementation not found)  <-- NOT installed as of 2026-11-18
+
+## Deployed Polygon OptimisticOracleV2 (0xee3afe34...) — PERMISSIONLESS public OOv2
+defaultLiveness()  = 0x1c20 (7200)
+finder()           = 0x09aea4b2242abc8bb4bb78d537a67a245a7bec64
+requesterWhitelist()/defaultProposerWhitelist()/minimumDisputeWindow()/defaultAdmin() -> revert (NOT the managed variant)
+
+## Polygon OOv3 (0x5953f253...)
+burnedBondPercentage() = 0.5e18 (0x06f05b59d3b20000)
+defaultLiveness()      = 0x1c20 (7200)
+finder()               = 0x09aea4b2242abc8bb4bb78d537a67a245a7bec64
+owner()                = 0xb4aead497fcbeaa3c37919032d42c29682f46376
+
+## Across counterfactual periphery on Ethereum mainnet (in-scope: "Across smart contracts deployed to mainnet")
+# Deployment artifacts: broadcast/DeployCounterfactual*.s.sol/1/run-latest.json
+CounterfactualDepositFactory      = 0x9f62dcc4b939485911c4f9b24bdca4324d6b97d1
+CounterfactualDeposit (impl)      = 0x116e1f29138b0a6417189ffdf4a17de223ae27c7
+CounterfactualDepositCCTP (impl)  = 0x26cc007e3d658719f8a44b6109ce6341eb0010cd
+CounterfactualDepositOFT (impl)   = 0x9966fd5432ba1d085d23d4cda8fd6188d796d722
+CounterfactualDepositSpokePool    = 0xcd73a05979a1ff8ca444558bda60e54161117ee2
+CounterfactualDepositVanillaCCTP  = 0x7c91b9d7a20135c597d2c394c9aaf7667f39272e
+# Live beacon resolved via factory.BEACON()
+BEACON                            = 0xb7ebad46ae4ccbd0d9676ee1a34ceb0136388133
+  implementation()  = 0xd4fdb0930ae127721379d128d9896c88526371e2
+  signer()          = 0xddb199ca909901299adcab370c3c8212cea80afe
+  spokePool()       = 0x5c7bcd6e7de5423a257d81b442095a1a6ced35c5
+  usdc()            = 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
+  cctpSrcPeriphery()= 0x78c10059037e245425fa28cf101cdb8c45cca76c
+  oftSrcPeriphery() = 0x13cfbb9d894e98f40f978b184eb7bb1fe6c2f564
+  upgradeRoot()     = 0x00..00
+  owner()           = 0x4c45f70b1d9a7a6d1984daccad74d0e973b73f01

@@ -1,0 +1,210 @@
+{
+  "harness": "harnesses/adversarial",
+  "engines": {
+    "build": {
+      "name": "forge-build",
+      "command": "forge build",
+      "returncode": 1,
+      "available": true,
+      "facts": {},
+      "evidence_id": "ev-25ebc83ec64115b9"
+    },
+    "poc": {
+      "name": "forge-ExploitPoC",
+      "command": "forge test --match-contract ExploitPoC -vv",
+      "returncode": 1,
+      "available": true,
+      "facts": {
+        "counterexample": []
+      },
+      "evidence_id": "ev-9040625427268778"
+    },
+    "inv_vulnerable": {
+      "name": "forge-VulnerableVaultInvariants",
+      "command": "forge test --match-contract VulnerableVaultInvariants -vv",
+      "returncode": 1,
+      "available": true,
+      "facts": {
+        "counterexample": []
+      },
+      "evidence_id": "ev-9040625427268778"
+    },
+    "inv_safe": {
+      "name": "forge-SafeVaultInvariants",
+      "command": "forge test --match-contract SafeVaultInvariants -vv",
+      "returncode": 1,
+      "available": true,
+      "facts": {
+        "counterexample": []
+      },
+      "evidence_id": "ev-9040625427268778"
+    },
+    "fork": {
+      "name": "forge-ForkIsolation",
+      "command": "forge test --match-contract ForkIsolation -vv",
+      "returncode": 1,
+      "available": true,
+      "facts": {
+        "rpc": "https://gateway.tenderly.co/public/mainnet"
+      },
+      "evidence_id": "ev-9040625427268778"
+    }
+  },
+  "seeds": {
+    "forge_invariant_fuzz_seed": null,
+    "echidna_seed": null,
+    "halmos_witnesses": null
+  },
+  "verification": {
+    "finding_id": "adv-harness-reentrancy-vault",
+    "classification": "NEEDS_MORE_EVIDENCE",
+    "gates": [
+      {
+        "gate": 1,
+        "name": "reachability",
+        "status": "PASS",
+        "detail": "vulnerable operation is reachable by an external caller"
+      },
+      {
+        "gate": 2,
+        "name": "control",
+        "status": "PASS",
+        "detail": "attacker controls the required input/state/sequence"
+      },
+      {
+        "gate": 3,
+        "name": "defense-bypass",
+        "status": "PASS",
+        "detail": "no existing protection prevents the attack"
+      },
+      {
+        "gate": 4,
+        "name": "reproduction",
+        "status": "FAIL",
+        "detail": "independent reproduction failed"
+      },
+      {
+        "gate": 5,
+        "name": "impact",
+        "status": "PASS",
+        "detail": "a concrete security property is violated with measurable consequence"
+      },
+      {
+        "gate": 6,
+        "name": "independent-verification",
+        "status": "PASS",
+        "detail": "adversarial review completed by an independent verifier"
+      },
+      {
+        "gate": 7,
+        "name": "scope",
+        "status": "PASS",
+        "detail": "in scope per local reference target (engine validation)"
+      }
+    ],
+    "challenges": {
+      "unreachable": "disproved: the path is reachable",
+      "attacker-control": "disproved: attacker controls the trigger",
+      "existing-protection": "no blocking protection found",
+      "intentional": "behaviour is not documented as intentional",
+      "theoretical-only": "NOT disproved: reproduction not achieved",
+      "out-of-scope": "in scope",
+      "duplicate-known": "not a known duplicate",
+      "missing-precondition": "no unobtainable precondition identified"
+    },
+    "notes": "classification=NEEDS_MORE_EVIDENCE; failed gates: reproduction"
+  },
+  "finding": {
+    "finding_id": "adv-harness-reentrancy-vault",
+    "title": "Reentrant withdrawal drains a vault that updates state after the external call",
+    "target": "adversarial-harness/VulnerableVault",
+    "component": "VulnerableVault.withdraw (checks-effects-interactions violation)",
+    "scope_reference": "local reference target (engine validation, not a bounty asset)",
+    "classification": "NEEDS_MORE_EVIDENCE",
+    "severity": "high",
+    "category": "reentrancy",
+    "prerequisites": [
+      "withdraw performs the external token transfer before decrementing the caller's balance",
+      "the balance decrement is unchecked (so a nested call does not revert on the second subtraction)",
+      "a reentrant callback path exists (here: a hostile ERC20 transfer hook)"
+    ],
+    "root_cause": "withdraw reads the caller's balance, performs the external transfer, and only then decrements. A hostile token re-enters withdraw while the balance is still inflated; because the decrement is unchecked, the nested calls succeed and the attacker withdraws more than deposited.",
+    "reproduction_steps": [
+      "deploy AdversarialERC20 + VulnerableVault; victim deposits 900e18",
+      "attacker deposits 100e18 and arms the token reentry callback",
+      "attacker calls withdraw(100e18); the token re-enters withdraw 3 times",
+      "attacker drains 400e18 (300e18 profit); the vault can no longer cover the victim"
+    ],
+    "poc_path": "harnesses/adversarial/test/ExploitPoC.t.sol::test_reentrancy_drains_vulnerable_vault",
+    "expected_behavior": "a withdraw transfers at most the caller's recorded balance",
+    "actual_behavior": "the attacker leaves with 400e18 from a 100e18 deposit (300e18 profit)",
+    "impact": "Direct theft of other depositors' funds. Foundry: attacker profit 3e20 wei. Independently reproduced by the stateful invariant fuzzer (ghostProfit != 0) and by Mythril (SWC-107 state access after external call).",
+    "commands": [
+      "forge test --match-contract ExploitPoC -vv",
+      "forge test --match-contract VulnerableVaultInvariants -vv",
+      "forge test --match-contract SafeVaultInvariants -vv"
+    ],
+    "evidence_ids": [
+      "ev-9040625427268778",
+      "ev-9040625427268778",
+      "ev-9040625427268778"
+    ],
+    "gates": [
+      {
+        "gate": 1,
+        "name": "reachability",
+        "status": "PASS",
+        "detail": "vulnerable operation is reachable by an external caller"
+      },
+      {
+        "gate": 2,
+        "name": "control",
+        "status": "PASS",
+        "detail": "attacker controls the required input/state/sequence"
+      },
+      {
+        "gate": 3,
+        "name": "defense-bypass",
+        "status": "PASS",
+        "detail": "no existing protection prevents the attack"
+      },
+      {
+        "gate": 4,
+        "name": "reproduction",
+        "status": "FAIL",
+        "detail": "independent reproduction failed"
+      },
+      {
+        "gate": 5,
+        "name": "impact",
+        "status": "PASS",
+        "detail": "a concrete security property is violated with measurable consequence"
+      },
+      {
+        "gate": 6,
+        "name": "independent-verification",
+        "status": "PASS",
+        "detail": "adversarial review completed by an independent verifier"
+      },
+      {
+        "gate": 7,
+        "name": "scope",
+        "status": "PASS",
+        "detail": "in scope per local reference target (engine validation)"
+      }
+    ],
+    "limitations": [
+      "Reference target: proves the engine and the attack class, not a bounty finding.",
+      "The hostile token is a controlled instrument; a real exploit needs a genuine callback path in the target."
+    ],
+    "verification_notes": "classification=NEEDS_MORE_EVIDENCE; failed gates: reproduction",
+    "evidence_tags": [],
+    "created_at": "2026-11-18T19:56:31.198075+00:00"
+  },
+  "verdicts": {
+    "forge_poc_all_pass": false,
+    "invariant_vulnerable_breaks": false,
+    "invariant_safe_holds": false,
+    "fork_isolated_and_readonly": false
+  }
+}

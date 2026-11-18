@@ -1,0 +1,11 @@
+# V5 Gateway deployment check (read-only eth_call, 2026-11-18)
+# A SpokePool exposing the V5 fill path must expose gateway() (immutable IGateway).
+# Deployed SpokePools revert on gateway() -> they are a pre-V5 version. V5 is NOT live.
+#
+# RPC sanity (chainId() succeeds -> calls are valid, contract exists):
+#   Base     SpokePool 0x6C99671B249af73B2847D92123d823Cb3875E399  chainId()=8453   gateway()=execution reverted
+#   Optimism SpokePool 0xD51099ac551350Bf3198c69104B5dc4694b3a536  chainId()=10     gateway()=execution reverted
+#   Mainnet  SpokePool 0xFBc81a18EcDa8E6A91275cFDF5FC6d91A7C5AE80  chainId()=1      gateway()=execution reverted
+# Conclusion: the Across V5 Gateway fill surface (executeAcrossV5 / adapterExecuteAcrossV5) is
+# source-only in this repo and is NOT a deployed, in-scope surface. Canonical V5 Gateway repo
+# (across-protocol/across-v5) is not public to this token (404).

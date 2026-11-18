@@ -1,0 +1,12 @@
+No files changed, compilation skipped
+
+Ran 2 tests for test/voting/VotingV2PendingStakes.t.sol:VotingV2PendingStakesTest
+[PASS] test_noVoteSlashUsesFullStakeWithoutPending() (gas: 1128708)
+[PASS] test_stalePendingStakeCannotReduceSlash() (gas: 1814365)
+Logs:
+  resolved length after round R: 1
+  E cursor after restake: 1
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 3.97ms (2.21ms CPU time)
+
+Ran 1 test suite in 15.42ms (3.97ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

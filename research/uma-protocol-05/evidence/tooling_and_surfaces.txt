@@ -1,0 +1,66 @@
+# Mission 05 — tooling runs + newly-reviewed surfaces (2026-11-18)
+# All read-only. No mainnet transactions. No submission.
+
+## Tooling now available in this environment
+- Foundry installed via foundryup: forge 1.9.0 (anvil/cast 1.9.0).
+- Slither 0.11.6 (pip). Needs `forge` on PATH; use
+  `--exclude pyth-deprecated-functions,pyth-unchecked,uninitialized-state`
+  (the pyth detectors crash on Oval/OVM-era code).
+
+## Slither results
+- UMA OOv3 harness (src/optimistic-oracle-v3 + DVM + common):
+  evidence/uma_oov3_slither.json
+  Only Medium: divide-before-multiply in AncillaryData.toUtf8BytesUint (intended,
+  digit extraction) and incorrect-equality in settleAssertion (resolvedPrice ==
+  numericalTrue — intended). All else Low/Info/Optimization. No new lead.
+- Oval (UMAprotocol/oval-contracts @ 2552ef0):
+  evidence/oval_slither.json
+  Only uninitialized-local (6) = the documented "return earliest round on failed
+  traversal" pattern in Chainlink/Coinbase/Snapshot source adapters. No new lead.
+- Oval builds; `forge test` (non-fork): 76 passed, 3 failed only because FFI is
+  disabled (vm.ffi). No functional failures.
+
+## Oval (OEV auction layer) — audited, no payable find
+- Repo UMAprotocol/oval-contracts; git log shows an OpenZeppelin audit was remediated:
+  M-02 (#18), M-03 (#17), M-04 (#19), L-05 (#20), L-06 (#24), plus N-* — all fixes present
+  at HEAD. Bounty out-of-scope explicitly excludes "points listed in an audit report".
+- Reviewed: Oval.sol, DiamondRootOval, Base/Immutable/MutableUnlockers controllers,
+  all source adapters (Chainlink/Coinbase/Chronicle/Pyth/OSM/Union/BoundedUnion/Snapshot),
+  all destination adapters (Chainlink/OSM/Pyth/UniswapAnchoredView), factories + PermissionProxy,
+  CoinbaseOracle (reporter-signature push).
+- unlockLatestValue is permissioned via controller.canUnlock; price freshness is bounded by
+  lockWindow/maxAge; signature push path is reporter-gated. No unprivileged fund/price abuse.
+
+## UMA cross-chain oracle bridging (commit 177e907a, Apr 2025; audited Apr 30 2025)
+- New AncillaryDataCompression library + OracleSpoke/OracleHub changes reviewed.
+- No value-accounting in these contracts (state = request state + price); the
+  `childRequestIds` mapping and legacy-resolve path were reasoned through; the
+  "resolve wrong child request" case is griefing-only (set state=Resolved to an
+  attacker value), no direct theft, and the trust model requires the child oracle
+  be a registered contract (access-controlled, not unprivileged).
+
+## VotingV2 / Staker (DVM) — reviewed, no payable find
+- Staker reward sync ordering is correct (balance change before reward sync on stake).
+- VotingV2 slashing/reveal logic consistent with prior review; no new lead.
+
+## OptimisticGovernor — reviewed, no payable find
+- Disputed proposals are deleted via assertionDisputedCallback (OOv3 callback gated
+  by msg.sender == optimisticOracleV3); executeProposal requires the settlement result.
+
+## Across counterfactual periphery (deployed mainnet) — reviewed, no payable find
+- CounterfactualDeposit dispatcher, CounterfactualNonces, SpokePool/VanillaCCTP/CCTP/OFT
+  leaves, AdminWithdrawManager. Every fund-moving entry is signature-bound (EIP-712,
+  route-bound via routeParamsHash) + single-use nonce; admin withdraw is role/signer gated.
+
+## MerkleDistributor — reviewed, no payable find
+- claimMulti accumulates per (account, token) and marks claimed per (windowIndex,
+  accountIndex) via a bitmap; cannot double-claim. Note: leaf does not bind windowIndex,
+  but the claimed-bitmap is per-window so a cross-window proof replay reverts "already
+  claimed" — no impact. Roots are owner-set (trusted).
+
+## Bounty policy (verified, docs.uma.xyz/resources/audit-and-bug-bounty-programs.md)
+- In scope: "All UMA, Oval, or Across smart contracts that are deployed to mainnet";
+  "Bot or other offchain code to support deployed smart contracts".
+- Rewards: Low $250 / Medium $3,000 / High $10,000 / Critical up to $1,000,000 (in $UMA).
+- Out of scope: known issues; third-party built-on-top; admin-key bugs; gas; anything
+  "listed in an audit report". Disclosure: bugs@umaproject.org.
