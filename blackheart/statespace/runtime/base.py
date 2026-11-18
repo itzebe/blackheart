@@ -276,6 +276,20 @@ class RuntimeTarget(SequenceTarget):
     def snapshot(self, state: Any) -> dict[str, Any]:
         return self.adapter.snapshot()
 
+    # -- real-instrumentation coverage (optional) ------------------------ #
+
+    def run_coverage_features(self) -> list[tuple]:
+        """Opcode/pc/edge coverage for the run just executed, if the adapter has it.
+
+        This is what lets the coverage-guided fuzzer keep a sequence that drove the
+        contract down a *new code path* even when it reached a state the behavioural
+        signal already saw. An adapter without instrumentation contributes nothing.
+        """
+        oracle = getattr(self.adapter, "coverage", None)
+        if oracle is None or not hasattr(oracle, "features"):
+            return []
+        return oracle.features()
+
     # -- evidence -------------------------------------------------------- #
 
     def execution_trace(self) -> list[dict[str, Any]]:
