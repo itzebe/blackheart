@@ -1,0 +1,26 @@
+Compiling 209 files with Solc 0.8.28
+Solc 0.8.28 finished in 34.68s
+Compiler run successful!
+
+Ran 2 tests for test/e2e/protocol/RemediationLiq.t.sol:RemediationLiqTest
+[PASS] test_Remediated_BadDebtPaysZero() (gas: 2418993)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x47D9b684906c98C86799258A819A7541524C335f
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  remediated bad-debt incentive (assets) 0
+
+[PASS] test_Remediated_HealthyStillPays() (gas: 2453668)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x47D9b684906c98C86799258A819A7541524C335f
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  remediated healthy incentive (assets) 24999999999999999999
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 113.85ms (23.73ms CPU time)
+
+Ran 1 test suite in 114.48ms (113.85ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

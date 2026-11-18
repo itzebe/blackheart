@@ -1,0 +1,48 @@
+# Mission 02 — raw evidence (captured 2026-11-18 UTC)
+# RPC: https://eth.drpc.org (archive)  |  chainid 1
+
+== FINDING A — liquidation incentive (LiquidationHandler) ==
+Defect introduced: commit 03df0ba "liquidation incentive" 2025-02-28 11:48:54 +0900 (C2tP)
+Pinned HEAD commit: bd47cb72a1eee6a5e1927f2636fb92acf7dfde3a (merge PR #159) 2026-09-15 10:32:33 -0400
+Fix commit: 6c050ab0b364 "fix: scale liquidation incentive by realized fee" author C2tP-C2tP 2026-10-16T01:16:40Z (parent bd47cb72)
+Test commit: 43c60e21c9d6 "test: cover liquidation incentive scaling" 2026-10-16T01:55:24Z
+Deploy-script commit: 05f639d24089 "feat: add liquidation handler deploy script" 2026-10-16T04:32:32Z
+PR #161: created 2026-10-17T04:25:44Z, merged 2026-10-17T04:43:24Z, base=liquidation_handler_update, head=codex/fix-liquidation-incentive, merge_commit=ec701f14b92a3b4862f0b67768d14b87b7d2fb80
+   commits in #161: c5ae5a2074a4 (test), fdd445ffce48 (test) -- TESTS ONLY
+PR #162: base=liquidation_handler_update <- codex/fix-upgradeable-operator-reverts, merged 2026-10-19T23:48:06Z
+PR #163 "Liquidation handler update": created 2026-11-17T23:48:05Z, merged 2026-11-17T23:48:20Z, base=main, head=liquidation_handler_update, merge=ecf72c22f883122721363d9d35737f33dacd0d50
+   commits: 6c050ab0b364, 43c60e21c9d6, 05f639d24089, c5ae5a2074a4, fdd445ffce48, ec701f14b92a, ac8df612b92f, 4e02ab77befa, bd06040d31dd, 8a2ef4942763
+   => the FIX commit 6c050ab first reached main only via PR #163 on 2026-11-17T23:48:20Z
+Registry 0x10101010E0C3171D894B71B3400668aF311e7D94 .liquidationHandler():
+   pre-fix handler 0x88888888c227c36401493Ed9F3e3Dcc3800B2634 (liquidateIncentive()=25000000000000000000 = 25e18)
+   first block with new handler: 26298727 (2026-10-29 13:34:23 UTC)
+   new handler 0x63AF37417932581722c7cEeD80Cc803F018949bb (codesize 5610)
+     liquidateIncentiveShareBps() = 5000 ; maxLiquidateIncentive() = 25000000000000000000
+     Sourcify verified: match; source byte-identical to origin/main LiquidationHandler.sol
+
+== FINDING B — keeper skips Convex-staked pairs (RedemptionOperator) ==
+Fix commit: 56f62a83dff9 "fix: quote staked redemption collateral" author wavey0x 2026-08-16T02:30:53Z committer 2026-08-16T02:43:23Z (parent 3fcd20e8ce6b)
+Proxy 0x3F7C15d053Ab332D194D0040815E466d34387E40 = EIP1967Proxy (Sourcify verified), resolves to impl 0x6B7Cde3f1BCeD8E4Cb7150Ba47e20BE71436d8a4 (RedemptionOperator)
+Impl implementation-slot history (slot 0x3608...382bbc):
+   block 24500000..25500000 : 0x67ba21ea5f989a45311fe21e6ebc75f3f39c6f69  (pre-B; codesize 13206; NO convexBooster/totalCollateral/poolInfo selectors)
+   block 25752493 (2026-08-14 09:51:35 UTC) -> 0x127a94cb41be37e0678029be66c72d38c93a8d2b (codesize 17570; still no fix-B selectors)
+   block 25765504 (2026-08-16 05:24:11 UTC) -> 0x6b7cde3f1bced8e4cb7150ba47e20be71436d8a4 (codesize 18258; HAS convexBooster/totalCollateral/poolInfo)
+   impl contract deployed (first code) block 25764710 (2026-08-16 02:44:59 UTC)
+   upgrade tx 0x86d0ad91245be27579ca487ea888e4b059a444def42971418057c912b7243c25 (Safe 0xFE11a5... execTransaction, status 1, emits Upgraded)
+   prior upgrade tx 0x831b6a8c497082902cafa4126b02ebb895a468ddaa161ba3848e36dfcefa1a41 (2026-08-14, to 0x127a94cb)
+Deployed impl 0x6b7cde3f... verified source: byte-identical (diff 0 lines) to fix branch 56f62a8 RedemptionOperator.sol
+   convexBooster() = 0xF403C135812408BFbE8713b5A23a04b3D48AAE31
+   vs pinned HEAD bd47cb72: still uses IERC4626(pair.collateral()).maxRedeem(pairAddress) (buggy form)
+=> fix-B was live on-chain 2026-08-16T05:24:11Z, ~10 weeks BEFORE the pinned commit bd47cb72 (2026-09-15) and ~13 weeks before Mission 01 discovery.
+
+== POLICY VERSIONS ==
+Current (live .md, fetched 2026-11-18): https://docs.resupply.finance/faq/bug-bounties.md  (byte-identical to mission01/evidence/bounty_policy_page.md)
+   Contact: security@resupply.fi ; Eligibility: "You must be the first reporter of the vulnerability"
+   Exclusions: "Already known vulnerabilities"; Submission req: "Already-known issues... Reports of issues already known to the team will not be responded to."
+   Submission req: "No loss-of-funds, no response..."
+Wayback snapshot 20260810191735 (2026-08-10 19:17:35 UTC): https://web.archive.org/web/20260810191735/https://docs.resupply.finance/faq/bug-bounties
+   Exclusions: "Already known vulnerabilities." (NO parenthetical; NO "already-known issues" submission bullet)
+   Contact: contact@resupply.fi  ; Eligibility: "You must be the first reporter of the vulnerability"
+   NO "No loss-of-funds, no response." clause ; NO AI-agent self-identification clause ; NO batch clause
+Wayback CDX snapshots for this page: 20260515040339, 20260720183056, 20260810191735 (only). No snapshot after 2026-08-10.
+=> strict clauses were added to the policy AFTER 2026-08-10 (exact date unresolved: no later archive snapshot).

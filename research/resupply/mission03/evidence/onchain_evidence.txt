@@ -1,0 +1,40 @@
+# Mission 03 on-chain evidence (Ethereum mainnet, chainid 1) — captured 2026-11-17/18
+## Block at capture
+26441023
+
+## Deployed BasicVaultOracle used by live pairs (0xa346BA5E…) — HAS the 1e22 price bound
+require(_price < 1e22, "Price out of bounds") present (verified source, see sourcify evidence file).
+The registry's own copy 0xcb7E25fb… lacks the bound but is not the oracle the pairs use.
+
+## IRC getNewRate returns NON-ZERO newShares (refutes prior 'returns 0' lead)
+IRC 0xD3d5C6fc52f3bc29C3aB017d57D9A94A036Ca90f  version() = 2.1.1 (deployed; the pre-fix v2.1.0
+  body `return _getNewRate(...)` is what yields _newShares = 0 — that revision is NOT deployed)
+collateral.convertToShares(1e18):
+900709972155630975606 [9.007e20]
+IRC.getNewRate(col,3600,prevShares) as pair:
+16063799935 [1.606e10]
+900709972155630975606 [9.007e20]
+
+## Pair core versions live
+0x4A7c64932d1ef0b4a2d430ea10184e3B87095E33 v=3.0.0.
+0x0837E20D15585B4cA5c1a3fCedCCF8f72855Cb56 v=3.0.4.
+0x27AB448a75d548ECfF73f8b4F36fCc9496768797 v=3.0.1.
+0x3F2b20b8E8Ce30bb52239d3dFADf826eCFE6A5f7 v=3.0.0.
+
+## LiquidationHandler (fixed) selectors present + params
+liquidateIncentiveShareBps: 5000
+maxLiquidateIncentive: 25000000000000000000 [2.5e19]
+
+## RouterSwapper live state
+swapper 0x094739c1fE87aadB5C79bf5fa2901E9A5FEF3dB3
+  name="Resupply Swapper: ODOS" approvalsRevoked=true
+  router=0x0D05a7D3448512B78fa8A9e46c4872C88C4a0D05
+  reUSD bal=0
+swapper 0xbdD3daC55ac653b7E07360c7cd6616843479C20f
+  name="Resupply Swapper: LI.FI" approvalsRevoked=false
+  router=0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE
+  reUSD bal=0
+swapper 0x91dD9F4A2ba16b3950103f07CE26313f310E62A1
+  name="Resupply Swapper: ENSO" approvalsRevoked=false
+  router=0xF75584eF6673aD213a685a1B58Cc0330B8eA22Cf
+  reUSD bal=0

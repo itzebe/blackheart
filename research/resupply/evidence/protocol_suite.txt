@@ -1,0 +1,908 @@
+nohup: ignoring input
+Compiling 34 files with Solc 0.8.28
+Solc 0.8.28 finished in 275.03s
+Compiler run successful!
+
+Ran 5 tests for test/e2e/protocol/InsurancePool.t.sol:InsurancePoolTest
+[PASS] test_CancelExit() (gas: 451332)
+[PASS] test_Exit() (gas: 828934)
+[PASS] test_Mint() (gas: 169818)
+[PASS] test_SetWithdrawTimers() (gas: 787112)
+[PASS] test_WithdrawAndRedeem() (gas: 519757)
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 123.41ms (5.06ms CPU time)
+
+Ran 4 tests for test/e2e/protocol/InterestRateCalculatorV2.t.sol:InterestRateCalculatorV2Test
+[PASS] testFuzz_GetNewRateReturnsCurrentVaultShares(uint256) (runs: 256, μ: 69671, ~: 69685)
+Logs:
+  Bound result 9900000000000000169
+
+[PASS] test_GetNewRateReturnsCurrentVaultShares() (gas: 66143)
+[PASS] test_PairStoresCurrentVaultSharesAfterAccrual() (gas: 198184)
+[PASS] test_SecondAccrualUsesStoredSharesToCaptureVaultYield() (gas: 200574)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 15.35ms (14.83ms CPU time)
+
+Ran 3 tests for test/e2e/protocol/DeepDivePoC.t.sol:DeepDivePoC
+[PASS] test_probe_ip_burn() (gas: 458632)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  shares 1000000000000000000000
+  assets 1000000000000000000000
+  maxBurnable 0
+
+[PASS] test_probe_redeem_accounting() (gas: 3210877)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  borrow amount delta 9980975000000000000000
+  borrow shares delta 0
+  collateral shares received 8991392296606835667759650
+  user collateral before 1361661650945644728574601312
+  user collateral after 1352670258649037892906841662
+  user collateral delta 8991392296606835667759650
+  total collateral before 1361661650945644728574601312
+  total collateral after 1352670258649037892906841662
+  total collateral delta 8991392296606835667759650
+  snapshot shares 500000000000000000000000
+  snapshot coll 1352670258649037892906841662
+
+[PASS] test_probe_redeem_no_unwrap() (gas: 2374572)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  handler collateral delta 0
+  receiver collateral delta 8991392296606835667759650
+
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 199.03ms (23.10ms CPU time)
+
+Warning: the following cheatcode(s) are deprecated and will be removed in future versions:
+  snapshotGasLastCall(string): replaced by `snapshotGasLastFrame`
+Ran 9 tests for test/e2e/protocol/PairTest.t.sol:PairTest
+[PASS] test_AddCollateral() (gas: 1391899)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_AddCollateralUnderlying() (gas: 1505805)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_Borrow() (gas: 1404668)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_Pause() (gas: 2255872)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_RedemptionFeesClaimable() (gas: 2924389)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_RedemptionMax() (gas: 2826541)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  totalFeePct 20000000000000000
+  redeemAmount 90000000000000000000000
+  collateralFreed 88200000000000069781974
+  debtWrittenOff 89640000000000000000000
+  underlyingReturned 88200000000000069781974
+  feesPaid (w/ rounding error) 1799999999999930218026
+  amountToStakers 360000000000000000000
+
+[PASS] test_RedemptionPartial() (gas: 30630839)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  redemption token:  0x789867beC53f65Df3c88c71CC8FB2437B283Ce68
+  reward0 token 0x789867beC53f65Df3c88c71CC8FB2437B283Ce68
+  reward0 isclaimable true
+  reward0 rewardsRemaining 0
+  0
+  underlyingBalBefore 0
+  nextFee 9500000000000000
+  real fee 9512500000000000
+  curve price gas:  13856
+  crvusd price:  997043451117752358
+  frxusd price gas:  17848
+  frxusdprice price:  999802120000000000
+  underlying oracle:  0x3Cff5E7eBecb676c3Cb602D0ef2d46710b88854E
+  rweight total:  0
+  rweight pair:  0
+  underlyingGain:  9904875000000007836527
+  previewUnderlying 9904875000000007836527
+  previewCollateral 8991392296606835667759650
+  previewFee 9512500000000000
+  nextFee 9500000000000000
+  real fee 9512500000000000
+  redeemAmount 10000000000000000000000
+  returnedTokenAmount 9904875000000007836527
+  collateralBefore 1361661650945644728574601312
+  collateralAfter 1352670258649037892906841662
+  debtWrittenOff 9980975000000000000000
+  underlyingReturned 9904875000000007836527
+  feesPaid (w/ rounding error) 95124999999992163473
+  amountToStakers 19025000000000000000
+  --- earned ---
+  token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1
+  token name:  Resupply
+  amount:  0
+  token:  0xD533a949740bb3306d119CC777fa900bA034cd52
+  token name:  Curve DAO Token
+  amount:  0
+  token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B
+  token name:  Convex Token
+  amount:  0
+  -----------
+  rweight total:  20000000000000000
+  current pair usage:  20000000000000000
+  continue redemptions...
+  fee used:  19537754606823685
+  nextFee:  19550509213647369
+  rweight total:  40407370917894463
+  current pair usage:  40407370917894463
+  collateral remaining:  1352670258649037892906841662
+  >>>
+  fee used:  19563528471094270
+  nextFee:  19576547728541172
+  rweight total:  61238182832936967
+  current pair usage:  61238182832936967
+  collateral remaining:  1343769873050691577106736195
+  >>>
+  
+  
+   --- redeem from other ---
+  rweight total:  61238182832936967
+  current otherpair usage:  0
+  continue redemptions...
+  fee used:  9512500000000000
+  nextFee:  9525000000000000
+  rweight total:  81238182832936967
+  current original pair usage:  61238182832936967
+  current otherpairUsage usage:  20000000000000000
+  collateral remaining:  1340713957028434256602277454
+  nextFee on original:  19576547728541172
+  >>>
+  fee used:  9537754606823685
+  nextFee:  9550509213647369
+  rweight total:  101645553750831430
+  current original pair usage:  61238182832936967
+  current otherpairUsage usage:  40407370917894463
+  collateral remaining:  1331860887591686241290063365
+  nextFee on original:  19576547728541172
+  >>>
+  fee used:  9563529013520275
+  nextFee:  9576548813393181
+  rweight total:  122477233547481371
+  current original pair usage:  61238182832936967
+  current otherpairUsage usage:  61239050714544404
+  collateral remaining:  1323008043882963877844780458
+  nextFee on original:  9576547728541172
+  >>>
+  fee used:  9589845066771406
+  nextFee:  16993141320149631
+  rweight total:  143751238952641365
+  current original pair usage:  61238182832936967
+  current otherpairUsage usage:  82513056119704398
+  collateral remaining:  1314155430548286796035364027
+  nextFee on original:  9576547728541172
+  >>>
+  fee used:  17006726020215556
+  nextFee:  19630310720281482
+  rweight total:  165486759058122099
+  current original pair usage:  61238182832936967
+  current otherpairUsage usage:  104248576225185132
+  collateral remaining:  1305303052428942298858362766
+  nextFee on original:  9576547728541172
+  >>>
+  warp forward...
+  nextFee:  9500000000000000
+  rweight total:  104460999696470223
+  current pair usage:  212423471285091
+  warp forward...
+  nextFee:  9500265529339107
+  rweight total:  104673468215301154
+  current pair usage:  424891990116022
+  warp forward...
+  nextFee:  9500531114987646
+  rweight total:  104885981800785579
+  current pair usage:  637405575600447
+  warp forward...
+  nextFee:  9500796756969501
+  rweight total:  105098540472043310
+  current pair usage:  849964246858178
+  warp forward...
+  nextFee:  9501062455308573
+  rweight total:  105311144248206330
+  current pair usage:  1062568023021198
+  warp forward...
+  nextFee:  9501328210028777
+  rweight total:  105523793148418801
+  current pair usage:  1275216923233669
+  warp forward...
+  nextFee:  9501594021154043
+  rweight total:  105736487191837077
+  current pair usage:  1487910966651945
+  warp forward...
+  nextFee:  9501859888708315
+  rweight total:  105949226397629710
+  current pair usage:  1700650172444578
+  warp forward...
+  nextFee:  9502125812715556
+  rweight total:  106162010784977466
+  current pair usage:  1913434559792334
+  warp forward...
+  nextFee:  9502391793199741
+  rweight total:  106374840373073330
+  current pair usage:  2126264147888198
+  warp forward...
+  nextFee:  9502657830184861
+  rweight total:  106587715181122519
+  current pair usage:  2339138955937387
+  warp forward...
+  nextFee:  9502923923694922
+  rweight total:  106800635228342494
+  current pair usage:  2552059003157362
+  warp forward...
+  nextFee:  9503190073753947
+  rweight total:  107013600533962966
+  current pair usage:  2765024308777834
+  warp forward...
+  nextFee:  9503456280385973
+  rweight total:  107226611117225911
+  current pair usage:  2978034892040779
+  warp forward...
+  nextFee:  9503722543615051
+  rweight total:  107439666997385578
+  current pair usage:  3191090772200446
+  warp forward...
+  nextFee:  9503988863465251
+  rweight total:  107652768193708499
+  current pair usage:  3404191968523367
+  warp forward...
+  nextFee:  9504255239960655
+  rweight total:  107865914725473502
+  current pair usage:  3617338500288370
+  warp forward...
+  nextFee:  9504521673125361
+  rweight total:  108079106611971718
+  current pair usage:  3830530386786586
+  warp forward...
+  nextFee:  9504788162983484
+  rweight total:  108292343872506594
+  current pair usage:  4043767647321462
+  warp forward...
+  nextFee:  9505054709559152
+  rweight total:  108505626526393902
+  current pair usage:  4257050301208770
+
+[PASS] test_RemoveCollateral() (gas: 1811857)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_RemoveCollateralUnderlying() (gas: 1923671)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+Suite result: ok. 9 passed; 0 failed; 0 skipped; finished in 219.00ms (110.76ms CPU time)
+
+Ran 2 tests for test/e2e/protocol/PairTestFeeFlow.t.sol:PairTestFeeFlow
+[PASS] test_feeFlow() (gas: 9821577)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  interest fees:  0
+  other fees:  0
+  last feedpoist claim epoch:  0
+  last pair claim epoch:  0
+  current epoch:  0
+  interest fees:  0
+  other fees:  0
+  last feedpoist claim epoch:  0
+  last pair claim epoch:  0
+  current epoch:  1
+  
+  borrowed
+  userborrowshares:  50000000000000000000000
+  usercollateral:  47777601787566519505000000
+  claimblefees:  43264079359200000000
+  totalBorrowAmount:  50043264079359200000000
+  totalborrowShares:  50000000000000000000000
+  totalCollateral:  47777601787566519505000000
+  interest fees:  43264079359200000000
+  other fees:  0
+  last feedpoist claim epoch:  1
+  last pair claim epoch:  1
+  current epoch:  2
+  stables on gov staker:  0
+  stables on treasury:  0
+  stables on insurance distribution:  0
+  stables on stakedStable:  0
+  govToken on insurance:  0
+  govToken on insurance distribution:  0
+  govToken on pair emissions:  0
+  govToken on pair:  0
+  stables reward rate on gov staker:  0
+  stables reward rate on insurancepool:  0
+  emission reward rate on insurancepool:  0
+  emission reward rate for all pairs:  0
+  emission reward rate for sreUSD:  0
+  weight of current pair:  661375661375661
+  total pair weight:  661375661375661
+  emissions earned by pair:  0
+  borrow rewards -> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  0
+  borrow rewards -> earned token:  0xD533a949740bb3306d119CC777fa900bA034cd52 , amount:  0
+  borrow rewards -> earned token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B , amount:  0
+  Total Gain:  0
+  
+  claimed fees
+  interest fees:  0
+  other fees:  0
+  last feedpoist claim epoch:  2
+  last pair claim epoch:  2
+  current epoch:  2
+  stables on gov staker:  0
+  stables on treasury:  0
+  stables on insurance distribution:  0
+  stables on stakedStable:  0
+  govToken on insurance:  0
+  govToken on insurance distribution:  84444141474712989268602
+  govToken on pair emissions:  337776565898851957074410
+  govToken on pair:  0
+  stables reward rate on gov staker:  0
+  stables reward rate on insurancepool:  0
+  emission reward rate on insurancepool:  139623249792845551
+  emission reward rate for all pairs:  558492999171382204
+  emission reward rate for sreUSD:  0
+  weight of current pair:  661375661375661
+  total pair weight:  661375661375661
+  emissions earned by pair:  0
+  borrow rewards -> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  0
+  borrow rewards -> earned token:  0xD533a949740bb3306d119CC777fa900bA034cd52 , amount:  0
+  borrow rewards -> earned token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B , amount:  0
+  
+  warp to next week now that these are queued
+  interest fees:  43247265561383277735
+  other fees:  0
+  last feedpoist claim epoch:  2
+  last pair claim epoch:  2
+  current epoch:  3
+  stables on gov staker:  0
+  stables on treasury:  0
+  stables on insurance distribution:  0
+  stables on stakedStable:  0
+  govToken on insurance:  0
+  govToken on insurance distribution:  84444141474712989268602
+  govToken on pair emissions:  337776565898851957074410
+  govToken on pair:  0
+  stables reward rate on gov staker:  0
+  stables reward rate on insurancepool:  0
+  emission reward rate on insurancepool:  139623249792845551
+  emission reward rate for all pairs:  558492999171382204
+  emission reward rate for sreUSD:  0
+  weight of current pair:  661375661375661
+  total pair weight:  661375661375661
+  emissions earned by pair:  337776565898851956979199
+  borrow rewards -> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  337776565898851956979195
+  borrow rewards -> earned token:  0xD533a949740bb3306d119CC777fa900bA034cd52 , amount:  0
+  borrow rewards -> earned token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B , amount:  0
+  Total Gain:  43264079359200000000
+  
+  claimed fees
+  interest fees:  0
+  other fees:  0
+  last feedpoist claim epoch:  3
+  last pair claim epoch:  3
+  current epoch:  3
+  stables on gov staker:  30284855551440000000
+  stables on treasury:  2163203967960000000
+  stables on insurance distribution:  4326407935920000000
+  stables on stakedStable:  6489611903880000000
+  govToken on insurance:  0
+  govToken on insurance distribution:  126888789454335087614401
+  govToken on pair emissions:  169778591918488393478409
+  govToken on pair:  337776565898851956979199
+  stables reward rate on gov staker:  50074165925000
+  stables reward rate on insurancepool:  7153452275000
+  emission reward rate on insurancepool:  70179642823449236
+  emission reward rate for all pairs:  280718571293796946
+  emission reward rate for sreUSD:  0
+  weight of current pair:  661375661375661
+  total pair weight:  661375661375661
+  emissions earned by pair:  0
+  borrow rewards -> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  337776565898851956979195
+  borrow rewards -> earned token:  0xD533a949740bb3306d119CC777fa900bA034cd52 , amount:  0
+  borrow rewards -> earned token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B , amount:  0
+  
+  warp to check claimables
+  stables on gov staker:  30284855551440000000
+  stables on treasury:  2163203967960000000
+  stables on insurance distribution:  4326407935920000000
+  stables on stakedStable:  6489611903880000000
+  govToken on insurance:  0
+  govToken on insurance distribution:  126888789454335087614401
+  govToken on pair emissions:  169778591918488393478409
+  govToken on pair:  337776565898851956979199
+  stables reward rate on gov staker:  50074165925000
+  stables reward rate on insurancepool:  7153452275000
+  emission reward rate on insurancepool:  70179642823449236
+  emission reward rate for all pairs:  280718571293796946
+  emission reward rate for sreUSD:  0
+  weight of current pair:  661375661375661
+  total pair weight:  661375661375661
+  emissions earned by pair:  24254084559784056134399
+  borrow rewards -> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  362030650458636013113590
+  borrow rewards -> earned token:  0xD533a949740bb3306d119CC777fa900bA034cd52 , amount:  0
+  borrow rewards -> earned token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B , amount:  0
+  govToken rewards before claim:  0
+  govToken rewards after claim:  362030650458636013113590
+
+[PASS] test_insurancePoolFees() (gas: 12026757)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  assets in IP:  1000000000000000000
+  
+  borrowed
+  start epoch:  1
+  end epoch:  2
+  
+  claimed fees
+  
+  warp to next week now that these are queued
+  
+  claimed fees
+  interest fees:  0
+  other fees:  0
+  last feedpoist claim epoch:  3
+  last pair claim epoch:  3
+  current epoch:  3
+  stables on gov staker:  30284855551440000000
+  stables on treasury:  2163203967960000000
+  stables on insurance distribution:  4326407935920000000
+  stables on stakedStable:  6489611903880000000
+  govToken on insurance:  0
+  govToken on insurance distribution:  126888789454335087614401
+  govToken on pair emissions:  507555157817340350457608
+  govToken on pair:  0
+  stables reward rate on gov staker:  50074165925000
+  stables reward rate on insurancepool:  7153452275000
+  emission reward rate on insurancepool:  70179642823449236
+  emission reward rate for all pairs:  280718571293796946
+  emission reward rate for sreUSD:  0
+  weight of current pair:  661375661375661
+  total pair weight:  661375661375661
+  emissions earned by pair:  337776565898851956979199
+  borrow rewards -> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  337776565898851956979195
+  borrow rewards -> earned token:  0xD533a949740bb3306d119CC777fa900bA034cd52 , amount:  0
+  borrow rewards -> earned token:  0x4e3FBD56CD56c3e72c1403e103b45Db9da5B9D2B , amount:  0
+  
+  warp to check claimables
+  assets in IP:  1000000000000000000
+  govToken on insurance:  0
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  63444394727167543588800
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  63444394727167543588800
+  assets in IP:  3163203967960000000
+  govToken on insurance:  126888789454335087177600
+  govToken on this:  0
+  govToken on this after exit:  63444394727167543588800
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  0
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  63444394727167543588800
+  
+  warp to check claimables
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  0
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  63444394727167543588800
+  
+  redeemed half
+  assets in IP:  1581601983980000000
+  
+  warp to check claimables
+  govToken on this:  63444394727167543588800
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  2895770822205054297600
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  69235936371577652184000
+  govToken on this:  66340165549372597886400
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  0
+  
+  exit started
+  
+  warp ahead, no new emissions should be claimable
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  0
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  75027478015987760779200
+  withdraw queue:  1798659419
+  
+  exit canceled, new emissions can be claimed now but not ones during exit
+  withdraw queue:  0
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  965256940735018099200
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  76957991897457796977600
+  
+  warp to check claimables
+  insurance rewards this-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  3861027762940072396800
+  insurance rewards burnt-> earned token:  0xc7183455a4C133Ae270771860664b6B7ec320bB1 , amount:  82749533541867905572800
+  withdraw queue:  0
+  final withdraw
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 100.08ms (33.10ms CPU time)
+
+Warning: the following cheatcode(s) are deprecated and will be removed in future versions:
+  snapshotGasLastCall(string): replaced by `snapshotGasLastFrame`
+Ran 6 tests for test/e2e/protocol/LiquidationHandler.t.sol:LiquidationHandlerTest
+[PASS] test_LiquidateBasic() (gas: 2989336)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  5000000000000000000000
+  user borrowshares:  5000000000000000000000
+  user collateral:  4777760178756648170437054
+  liquidate gas:  1127590
+
+[PASS] test_LiquidateSolventBorrowerFails() (gas: 1541517)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_LiquidationCollateralArrivesInIP() (gas: 2526526)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_LiquidationWithIlliquidCollateral() (gas: 3342024)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_distributeCollateralAndClearDebt() (gas: 3418500)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_migrateCollateral() (gas: 1599927)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.22s (1.78s CPU time)
+
+Ran 13 tests for test/e2e/protocol/sreUSD.t.sol:SreUSDTest
+[PASS] test_AirdropDoesntAffectPPS() (gas: 687500)
+[PASS] test_CannotSetMaxDistributionTooHigh() (gas: 51080)
+[PASS] test_Deposit(uint256) (runs: 256, μ: 433547, ~: 433673)
+Logs:
+  Bound result 168
+
+[PASS] test_DonationBeforeDeploy() (gas: 4712263)
+[PASS] test_Initialization() (gas: 36983)
+[PASS] test_LateEpochTransitionAllocatesToNextEpoch() (gas: 1676102)
+[PASS] test_MaxDistributionPerSecondPerAsset() (gas: 51463)
+[PASS] test_NoYieldWhenAddedInCurrentEpoch() (gas: 691020)
+[PASS] test_OFTFunctions() (gas: 416105)
+[PASS] test_OnlyOwnerCanSetMaxDistribution() (gas: 74360)
+[PASS] test_RewardsDistribution(uint256,uint256) (runs: 256, μ: 1047435, ~: 1021929)
+Logs:
+  Bound result 2
+  Bound result 2803761144870766127348
+
+[PASS] test_Withdraw(uint256) (runs: 256, μ: 484547, ~: 484688)
+Logs:
+  Bound result 168
+
+[PASS] test_YieldArrivesInNextEpoch() (gas: 1824079)
+Suite result: ok. 13 passed; 0 failed; 0 skipped; finished in 979.06ms (931.79ms CPU time)
+
+Ran 13 tests for test/e2e/protocol/ResupplyPairDeployer.t.sol:ResupplyPairDeployerTest
+[PASS] test_AtomicRegisterOnDeploy() (gas: 6170331)
+[PASS] test_DeployInfoSet() (gas: 12152299)
+[PASS] test_DeployPermissions(address) (runs: 256, μ: 18286743, ~: 18286743)
+[PASS] test_DeployWithDefaults() (gas: 6211681)
+[PASS] test_PredictPairAddressWithDefaults() (gas: 6204566)
+[PASS] test_SetAndGetValidProtocolData() (gas: 104508)
+[PASS] test_SetDefaultConfigData() (gas: 219967)
+[PASS] test_SetInvalidDefaultConfigData() (gas: 64269)
+[PASS] test_SetInvalidProtocolData() (gas: 37162)
+[PASS] test_ValidGetName() (gas: 67880)
+[PASS] test_deployLendingPair() (gas: 6190227)
+Logs:
+  Name:  Resupply Pair (CurveLend: crvUSD/sfrxUSD) - 2
+  Redemption Fee:  200000000000000000
+
+[PASS] test_predictPairAddress() (gas: 6207316)
+Logs:
+  Predicted Pair Address:  0x613CC05e3b503B19eD8866c5d1396B5dc6017883
+
+[PASS] test_updateProtocolData() (gas: 140505)
+Suite result: ok. 13 passed; 0 failed; 0 skipped; finished in 3.50s (3.44s CPU time)
+
+Ran 2 tests for test/e2e/protocol/ReusdOracle.t.sol:ReusdOracleTest
+[PASS] test_OraclePriceVsClampedPrice() (gas: 66287)
+[PASS] test_ReusdOraclePricesAreNonZero() (gas: 230693)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 115.74s (115.69s CPU time)
+
+Ran 4 tests for test/e2e/protocol/Registry.t.sol:RegistryTest
+[PASS] test_AccessControl() (gas: 102908)
+[PASS] test_CannotAddProtectedKey() (gas: 300397)
+[PASS] test_GetAddress() (gas: 810643)
+Logs:
+  Key 0 VOTER 0xD6BbDE9174b1CdAa358d2Cf4D57D1a9F7178FBfF
+  Key 1 STAKER 0xA4AD4f68d0b91CFD19687c881e50f3A00242828c
+  Key 2 REUSD_ORACLE 0x96d3F6c20EEd2697647F543fE6C08bC2Fbf39758
+  Key 3 TREASURY 0x4444444455bF42de586A88426E5412971eA48324
+  Key 4 FEE_LOGGER 0xD16d567549A2a2a2005aEACf7fB193851603dd70
+  Key 5 PRICE_WATCHER 0x13aa49bAc059d709dd0a18D6bb63290076a702D7
+  Key 6 FEE_DEPOSIT 0x3381cD18e2Fb4dB236BF0525938AB6E43Db0440f
+  Key 7 SREUSD 0x756e0562323ADcDA4430d6cb456d9151f605290B
+  Key 8 BORROW_LIMIT_CONTROLLER 0x1aF7f588A501EA2B5bB3feeFA744892aA2CF00e6
+  Key 9 SWAPPER_ODOS 0x3450a15Dc9cbDD5C0e28cC22474D88AD7e2695A3
+  Key 10 REDEMPTION_HANDLER 0x796f2974e3C1af763252512dd6d521E9E984726C
+  Key 11 LIQUIDATION_HANDLER 0x3C4293F66941ECa00f4950C10d4255d5c271bAeF
+  Key 12 INSURANCE_POOL 0x886D6d1eB8D415b00052828CD6d5B321f072073d
+  Key 13 REWARD_HANDLER 0x883816205341a6ba3C32AE8dAdCEbDD9d59BC2C4
+  Key 14 test 0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496
+  Key 15 STABLECOIN2 0xa0Cb889707d426A7A386870A03bc70d1b0697598
+  Key 16 REDEMPTION_HANDLER2 0x796f2974e3C1af763252512dd6d521E9E984726C
+  Key 17 INSURANCE_POOL2 0x886D6d1eB8D415b00052828CD6d5B321f072073d
+
+[PASS] test_SetAddress() (gas: 176347)
+Logs:
+  key test
+  0x9c22ff5f21f0b81b113e63f7db6da94fedef11b2119b4088b89664fb9a3cb658
+  Key test
+
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 53.09ms (1.55ms CPU time)
+
+Ran 5 tests for test/e2e/protocol/SreUSDIntegration.t.sol:SreUSDIntegrationTest
+[PASS] test_FeeDistributionToSreUSD() (gas: 35591197)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  Total pairs found: 24
+  Number of pairs found: 24
+  ---------- Epoch  1  distributions ----------
+  Total fees distributed: 0
+  ---------- Epoch  2  distributions ----------
+  Total fees distributed: 923407027183330320
+  SreUSD split: 138511054077499548 % 1500
+  Insurance pool split: 0 % 0
+  Staker split: 646384919028331224 % 7000
+  Treasury split: 46170351359166516 % 500
+  ---------- Epoch  3  distributions ----------
+  Total fees distributed: 5466000579251327118
+  SreUSD split: 819900086887699067 % 1499
+  Insurance pool split: 0 % 0
+  Staker split: 3826200405475928985 % 7000
+  Treasury split: 273300028962566355 % 499
+  ---------- Epoch  4  distributions ----------
+  Total fees distributed: 5910910541701032856
+  SreUSD split: 1698943842888117370 % 2874
+  Insurance pool split: 0 % 0
+  Staker split: 3468678457845930401 % 5868
+  Treasury split: 247762746988995028 % 419
+  sreUSD received fees when on peg: 138511054077499548
+  sreUSD received fees when off peg: 2518843929775816437
+
+[PASS] test_InterestRatesIncreaseWhenOffPeg() (gas: 23104149)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  Total pairs found: 24
+  Number of pairs found: 24
+  Step 1 rate: 25821616566240000
+  Step 2 rate: 25821616566240000 ---> 28403778222864000
+  Step 3 rate: 28403778222864000 ---> 30985939879488000
+  Step 4 rate: 30985939879488000 ---> 36150263192736000
+  Step 5 rate: 36150263192736000 ---> 25821616566240000
+  ---------- Epoch  6  distributions ----------
+  Total fees distributed: 0
+  ---------- Epoch  7  distributions ----------
+  Total fees distributed: 29113808855298036860
+  SreUSD split: 4367071328294705529 % 1500
+  Insurance pool split: 0 % 0
+  Staker split: 20379666198708625802 % 7000
+  Treasury split: 1455690442764901843 % 500
+  sreUSD total fees received: 4367071328294705529
+
+[PASS] test_PegBasedInterestRateChanges() (gas: 997824)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  Total pairs found: 24
+  Number of pairs found: 24
+  Initial rate at peg 1.0: 25821616566240000
+  New rate at peg 0.99: 30985939879488000
+  Rate increase: 5164323313248000
+
+[PASS] test_SreUSDYieldGeneration() (gas: 41684035)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  Total pairs found: 24
+  Number of pairs found: 24
+  ---------- Epoch  1  distributions ----------
+  Total fees distributed: 0
+  ---------- Epoch  2  distributions ----------
+  Total fees distributed: 923407027183330320
+  SreUSD split: 138511054077499548 % 1500
+  Insurance pool split: 0 % 0
+  Staker split: 646384919028331224 % 7000
+  Treasury split: 46170351359166516 % 500
+  ---------- Epoch  3  distributions ----------
+  Total fees distributed: 9905239572172898466
+  SreUSD split: 1485785935825934769 % 1499
+  Insurance pool split: 0 % 0
+  Staker split: 6933667700521028928 % 7000
+  Treasury split: 495261978608644923 % 499
+  ---------- Epoch  4  distributions ----------
+  Total fees distributed: 14862536166682894571
+  SreUSD split: 2229380425002434185 % 1499
+  Insurance pool split: 0 % 0
+  Staker split: 10403775316678026201 % 7000
+  Treasury split: 743126808334144728 % 499
+  Price per share gain: 138511054077499
+
+[PASS] test_TimeWeightedFeesAndLogger() (gas: 43949612)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  Total pairs found: 24
+  Number of pairs found: 24
+  ---------- Epoch  1  distributions ----------
+  Total fees distributed: 0
+  ---------- Epoch  2  distributions ----------
+  Total fees distributed: 854991895819210000
+  SreUSD split: 128248784372881500 % 1500
+  Insurance pool split: 0 % 0
+  Staker split: 598494327073447000 % 7000
+  Treasury split: 42749594790960500 % 500
+  ---------- Epoch  3  distributions ----------
+  Total fees distributed: 5590359170268580240
+  SreUSD split: 838553875540287036 % 1500
+  Insurance pool split: 0 % 0
+  Staker split: 3913251419188006168 % 7000
+  Treasury split: 279517958513429012 % 500
+  ---------- Epoch  4  distributions ----------
+  Total fees distributed: 4955282644722858290
+  SreUSD split: 743292396708428743 % 1499
+  Insurance pool split: 0 % 0
+  Staker split: 3468697851306000804 % 7000
+  Treasury split: 247764132236142914 % 499
+  ---------- Epoch  5  distributions ----------
+  Total fees distributed: 6870005929755591052
+  SreUSD split: 2655929258601043725 % 3865
+  Insurance pool split: 0 % 0
+  Staker split: 3470416082127274270 % 5051
+  Treasury split: 247886863009091019 % 360
+  Interest fees for epoch 1 : 5590359170268580240
+  Interest fees for epoch 2 : 4955282644722858290
+  Interest fees for epoch 3 : 6870005929755591052
+
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 293.17s (209.64s CPU time)
+
+Ran 12 tests for test/e2e/protocol/RedemptionHandler.t.sol:RedemptionHandlerTest
+[PASS] test_AccessControl() (gas: 77617)
+[PASS] test_GetRedemptionFeePct() (gas: 71555)
+[PASS] test_GuardSettingsUpdated() (gas: 51014)
+[PASS] test_InvalidFeeSettings() (gas: 59283)
+[PASS] test_PreviewRedeem() (gas: 83811)
+[PASS] test_RedemptionGuard() (gas: 90256)
+[PASS] test_RedemptionGuardAllowsOperator() (gas: 3728573)
+[PASS] test_RedemptionGuardBelowThreshold_AllowsPermissionless() (gas: 3588108)
+[PASS] test_RedemptionGuardDisabled_AllowsPermissionless() (gas: 3535932)
+[PASS] test_SetBaseRedemptionFee() (gas: 47665)
+[PASS] test_SetDiscountInfo() (gas: 66964)
+[PASS] test_SetUnderlyingOracle() (gas: 50239)
+Suite result: ok. 12 passed; 0 failed; 0 skipped; finished in 312.06s (508.66s CPU time)
+
+Ran 2 tests for test/e2e/protocol/PriceManipulation.t.sol:PairTest
+[PASS] test_OraclePriceOutOfBounds() (gas: 221153551)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0xBdDb87D5370e0f967e04EF64D82f4AB80CF72D75
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_PairInvalidExchangeRate() (gas: 221145096)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x343d587D5E185AC6a87332b1A0f40e8834b1c503
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0xBdDb87D5370e0f967e04EF64D82f4AB80CF72D75
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 365.60s (437.42s CPU time)
+
+Ran 13 test suites in 365.60s (1093.98s CPU time): 80 tests passed, 0 failed, 0 skipped (80 total tests)

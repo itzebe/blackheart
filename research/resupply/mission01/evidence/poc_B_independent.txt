@@ -1,0 +1,10 @@
+Compiling 1 files with Solc 0.8.28
+Solc 0.8.28 finished in 6.02s
+Compiler run successful!
+
+Ran 2 tests for test/integration/IndepStakedKeeper.t.sol:IndepStakedKeeperTest
+[PASS] test_Control_UnstakedPairSelected() (gas: 1084657)
+[PASS] test_StakedPairSkipped() (gas: 1095525)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 71.52ms (3.39ms CPU time)
+
+Ran 1 test suite in 72.02ms (71.52ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)
