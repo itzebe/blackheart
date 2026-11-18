@@ -85,11 +85,37 @@ blackheart intel search "…" --extract highlights --allow-paid --max-paid-calls
 blackheart intel contents --url https://… --allow-paid
 blackheart intel research "how does … work?" --effort lite --allow-paid
 blackheart intel mcp                           # emit the OpenHands MCP config
+blackheart intel discover rpc "base" --chain-id 8453   # find + verify RPC endpoints
+blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>
+blackheart intel discover chain base           # resolve a chain id (registry first)
 ```
 
 Every subcommand has `--json`; the JSON carries the attacker lens
 (`attacker_lens`) alongside the result. Exit codes: `0` ok, `1` failure, `2`
 usage error, `3` cost refused.
+
+### Structured, verified discovery (`intel discover`)
+
+The router and `investigate` return *sources*: text a human reads. A mission also
+needs three concrete facts the engine cannot invent -- the RPC endpoint of a
+chain, the on-chain address of a target, and a chain's numeric id. `intel
+discover` produces those as a **structured, verified** result:
+
+- `rpc <chain> [--chain-id N]` -- gathers candidate endpoints from the **keyless
+  authoritative registry** (`chainid.network/chains.json`) and from You.com, then
+  **probes every candidate with a real `eth_chainId` call**. Only endpoints that
+  answer (and match `--chain-id`, when given) land in `verified`; the rest are
+  reported as `candidates` with the error that disqualified them. `--no-probe`
+  returns leads only, honestly labelled.
+- `contract "<protocol> <chain>" [--rpc URL]` -- extracts `0x…` addresses from
+  You.com results and verifies each holds code (`eth_getCode`) on the given RPC.
+- `chain <name>` -- resolves the numeric id, **registry first** (exact), falling
+  back to search only for a chain the registry lacks, and treating several
+  distinct ids as ambiguous rather than guessing one.
+
+The discipline is the project's own: external text is a *lead*, and only a call
+that runs makes it a fact. A caller that wants only facts reads `verified` and
+never `candidates`.
 
 ## 7. MCP (for an agent host)
 
