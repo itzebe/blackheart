@@ -34,7 +34,7 @@ can be attributed to a *class* the engine failed on, not just a case.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace, field
 from typing import Any, Callable, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, Target
@@ -954,6 +954,7 @@ def corpus() -> list[HistoricalCase]:
         reference="The DAO incident post-mortem; OpenZeppelin Reentrancy guidance",
         advisory="The DAO (2016)",
         repository="ethereum/dao-hard-fork",
+        sol_repro="harnesses/historical-corpus:test_reentrancy_drains_vulnerable",
         vulnerable=ReentrantVault, patched=GuardedVault)
     add(case_id="H02-access-parity", title="Ungated privileged setter (Parity wallet class)",
         protocol="Parity Multisig", root_cause="access-control", year=2017, loss_usd=150_000_000,
@@ -962,6 +963,7 @@ def corpus() -> list[HistoricalCase]:
         reference="Parity wallet security alert; OpenZeppelin AccessControl guidance",
         advisory="Parity multisig incidents (2017)",
         repository="paritytech/parity-signer",
+        sol_repro="harnesses/historical-corpus:test_access_control_vulnerable",
         vulnerable=UngatedAccess, patched=GuardedAccess)
     add(case_id="H03-oracle-spot", title="Borrow against a manipulable spot oracle",
         protocol="Cream Finance class", root_cause="oracle-manipulation", year=2021, loss_usd=130_000_000,
@@ -978,6 +980,7 @@ def corpus() -> list[HistoricalCase]:
         reference="EIP-2612; OpenZeppelin ECDSA malleability guidance",
         advisory="ERC-2612 permit-replay class",
         repository="OpenZeppelin/openzeppelin-contracts",
+        sol_repro="harnesses/historical-corpus:test_permit_replay_vulnerable",
         vulnerable=ReplayablePermit, patched=NoncePermit)
     add(case_id="H05-init-reinit", title="Re-callable initializer takes ownership",
         protocol="Proxy pattern class", root_cause="initialization", year=2017, loss_usd=30_000_000,
@@ -1096,7 +1099,19 @@ def corpus() -> list[HistoricalCase]:
         reference="OpenZeppelin ERC4626 donation class", advisory="ERC4626 donation class",
         repository="OpenZeppelin/openzeppelin-contracts")
 
-    return cases
+    # Attach the verified pin (a real, resolvable commit) for each case that
+    # names a repository we have pinned. ``pin_verified`` records that the pin was
+    # resolved from a real release/head via the GitHub API (see ``discovery.pins``),
+    # not that it contains the vulnerable code.
+    from . import pins as _pins
+
+    pinned: list[HistoricalCase] = []
+    for c in cases:
+        pin = _pins.pin_for(c.repository or "")
+        if pin is not None:
+            c = replace(c, pin=pin.sha, pin_verified=True)
+        pinned.append(c)
+    return pinned
 
 
 def modelled_cases() -> list[HistoricalCase]:
@@ -1122,6 +1137,7 @@ def summary() -> dict:
         "repositories": repositories(),
         "holdout_cases": len([c for c in cs if c.holdout]),
         "pinned_cases": len([c for c in cs if c.pin_verified]),
+        "sol_repro_cases": len([c for c in cs if c.sol_repro]),
         "meets_min_cases": len(cs) >= 20,
         "meets_min_root_causes": len(root_cause_categories()) >= 10,
         "meets_min_repos": len(repositories()) >= 5,

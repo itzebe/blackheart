@@ -84,6 +84,56 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tools_run(args: argparse.Namespace) -> int:
+    """Drive a live tool against an AUTHORIZED asset and record the result.
+
+    The tool never starts unless the asset is AUTHORIZED under a verified
+    authorization record -- the gate is enforced by the adapter, not here. The run
+    (command, output, parsed findings) is written to the evidence store so it can
+    be attached to a finding.
+    """
+    from .evidence import EvidenceStore
+    from .scope import load_record
+    from .tools.adapters import ADAPTERS, adapter_for
+
+    spec = adapter_for(args.tool)
+    if spec is None:
+        print(f"unknown tool adapter {args.tool!r}; known: {', '.join(sorted(ADAPTERS))}",
+              file=sys.stderr)
+        return 2
+
+    try:
+        record = load_record(args.authorization)
+    except (OSError, ValueError) as exc:
+        print(f"no readable authorization record at {args.authorization!r}: {exc}", file=sys.stderr)
+        return 2
+
+    kwargs: dict = {"record": record, "asset": args.asset or ""}
+    if spec.requires_wordlist:
+        if not args.wordlist:
+            print(f"{args.tool} requires --wordlist", file=sys.stderr)
+            return 2
+        run = spec.fn(args.target, args.wordlist, **kwargs)
+    else:
+        run = spec.fn(args.target, **kwargs)
+
+    payload = run.to_dict()
+    store = EvidenceStore(Path(args.evidence_dir))
+    ev = store.put_json(payload, name=f"tool-run-{args.tool}", media_type="application/json")
+    print(json.dumps({
+        "tool": run.tool, "target": run.target, "available": run.available,
+        "authorized": run.authorized, "findings": len(run.findings),
+        "evidence_id": ev.evidence_id, "reason": run.reason,
+        "parse_notes": run.parse_notes,
+    }, indent=2))
+    for f in run.findings:
+        print(f"  [{f.severity:8}] {f.kind:24} {f.target} {f.detail}")
+    if not run.available:
+        print(f"\nNOTE: {run.reason}; no scan was performed", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_objectives(args: argparse.Namespace) -> int:
     profile = _load_profile(args.profile)
     objectives = generate_objectives(profile)
@@ -3266,6 +3316,21 @@ def build_parser() -> argparse.ArgumentParser:
     tv = tsub.add_parser("verify", help="verify toolchain")
     tv.add_argument("--out", default="research/private/tools/registry.json")
     tv.set_defaults(func=cmd_tools_verify)
+
+    tr = tsub.add_parser(
+        "run",
+        help="drive a live tool against an AUTHORIZED asset and record the evidence",
+    )
+    tr.add_argument("tool", choices=["ffuf", "gobuster", "nuclei", "sqlmap", "dalfox", "gitleaks"],
+                    help="the tool adapter to drive")
+    tr.add_argument("target", help="the target URL/path (ffuf needs a FUZZ keyword in the URL)")
+    tr.add_argument("--wordlist", help="wordlist path (required for ffuf/gobuster)")
+    tr.add_argument("--asset", default="", help="the authorized asset name the gate checks")
+    tr.add_argument("--authorization", required=True,
+                    help="path to a JSON authorization record (blackheart scope)")
+    tr.add_argument("--evidence-dir", default="research/private/tools/evidence",
+                    help="evidence store directory")
+    tr.set_defaults(func=cmd_tools_run)
 
     dep = sub.add_parser(
         "deployed",
