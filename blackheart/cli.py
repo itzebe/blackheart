@@ -115,16 +115,56 @@ def cmd_chains(args: argparse.Namespace) -> int:
 
 def cmd_fuzz(args: argparse.Namespace) -> int:
     target = _make_target(args.target)
+    strategy = getattr(args, "strategy", "random")
+    if strategy == "corpus":
+        from .fuzz import CorpusConfig, CoverageGuidedFuzzer
+
+        cfg = CorpusConfig(seed=args.seed, max_sequences=args.runs,
+                           max_steps=args.steps)
+        report = CoverageGuidedFuzzer(target, cfg).run()
+        payload = report.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"target={target.name} strategy=corpus sequences={report.sequences_executed} "
+              f"seed={args.seed} coverage={report.coverage_buckets} corpus={report.corpus_size}")
+        print(f"invariant failures found: {len(report.failures)}")
+        for f, at in zip(report.failures, report.detection_at):
+            print(f"  - {f.inv_id}: found_at_sequence={at} minimal_len={len(f.minimal_sequence)} "
+                  f"reproducible={f.reproducible} attacker_reachable={f.reachable_by_attacker}")
+        for acct in report.economic:
+            print(f"    economic: attacker_profit={acct['attacker_profit']} "
+                  f"victim_loss={acct['victim_loss']} repeatable={acct['repeatable']}")
+        return 0
+
     cfg = FuzzConfig(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
     report = StatefulFuzzer(target, cfg).run()
     payload = report.to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    print(f"target={target.name} runs={report.runs} steps={report.steps_per_run} seed={report.base_seed}")
+    print(f"target={target.name} strategy=random runs={report.runs} "
+          f"steps={report.steps_per_run} seed={report.base_seed}")
     print(f"invariant failures found: {len(report.failures)}")
     for f in report.failures:
         print(f"  - {f.inv_id}: seed={f.seed} minimal_len={len(f.minimal_sequence)} "
               f"reproducible={f.reproducible} attacker_reachable={f.reachable_by_attacker}")
+    return 0
+
+
+def cmd_fuzz_bench(args: argparse.Namespace) -> int:
+    """Coverage-guided vs random ablation over the hard/deep fixtures."""
+    from .fuzz.benchmark import run_fuzz_benchmark
+
+    report = run_fuzz_benchmark(budget=args.budget, seed=args.seed, max_steps=args.steps)
+    payload = report.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload["summary"], indent=2))
+    for case in payload["cases"]:
+        print(f"  {case['case_id']}: corpus={case['corpus']['detected']} "
+              f"(at {case['corpus']['seqs_to_detect']}) "
+              f"random={case['random']['detected']} "
+              f"corpus_fp={case['corpus']['false_positive']} "
+              f"random_fp={case['random']['false_positive']}")
     return 0
 
 
@@ -204,6 +244,95 @@ def cmd_targets(args: argparse.Namespace) -> int:
         print(f"  {s['name']:24} kind={s['kind']:8} {role:10} {s['class']}")
     print(f"\n{len(payload)} executable targets")
     return 0
+
+
+def cmd_value(args: argparse.Namespace) -> int:
+    """The universal value and profitability engine, from the CLI.
+
+    ``value classify`` prints how each field of a target's reset snapshot is read
+    (asset / liability / permission / protocol / other) -- the auditable answer to
+    "what does this engine consider value here?". ``value targets`` runs the
+    value model across every executable target and reports which ones expose
+    trackable attacker value. ``value analyse`` prices a target's *discovered*
+    violations (found by the adaptive search) into attacker profit, victim loss,
+    and repeatability, so a broken invariant is told apart from a demonstrated
+    extraction.
+    """
+    from .value import ValueModel, analyse
+    from .invariants.registry import available_targets, make_target
+
+    sub = getattr(args, "sub", "")
+
+    if sub == "classify":
+        target = make_target(args.target)
+        snap = target.snapshot(target.reset())
+        if not isinstance(snap, dict):
+            print(json.dumps({"target": args.target, "snapshot_is_mapping": False}, indent=2))
+            return 0
+        model = ValueModel(snap)
+        payload = {
+            "target": args.target,
+            "fields": {k: v.value for k, v in model.kinds.items()},
+            "actors": sorted(model.actors()),
+            "attacker_actor": model.attacker_actor(),
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "targets":
+        rows = []
+        for name in available_targets():
+            target = make_target(name)
+            model = ValueModel(target.snapshot(target.reset()))
+            rows.append({
+                "target": name,
+                "attacker_actor": model.attacker_actor(),
+                "value_fields": sorted(k for k, v in model.kinds.items()
+                                       if v.value in ("asset", "liability", "permission")),
+            })
+        tracked = [r for r in rows if r["attacker_actor"]]
+        if args.out:
+            Path(args.out).write_text(json.dumps(rows, indent=2), encoding="utf-8")
+        for r in rows:
+            mark = r["attacker_actor"] or "-"
+            print(f"  {r['target']:26} attacker={mark:10} value_fields={','.join(r['value_fields']) or '-'}")
+        print(f"\n{len(tracked)}/{len(rows)} targets expose attacker-identifiable value")
+        return 0
+
+    if sub == "analyse":
+        from .statespace.adaptive import AdaptiveConfig, AdaptiveExplorer
+        from .discovery.harness import ModelTarget
+        target = make_target(args.target)
+        mt = ModelTarget(target)
+        rep = AdaptiveExplorer(mt, AdaptiveConfig(
+            seed=args.seed, max_steps=args.steps, max_sequences=args.budget)).explore()
+        priced = []
+        for v in rep.violations:
+            acct = analyse(mt, v.minimal_sequence, v.invariant_id, target.name)
+            priced.append({"invariant": v.invariant_id, **acct.to_dict()})
+        payload = {
+            "target": target.name,
+            "sequences_executed": rep.sequences_tried,
+            "violations": len(rep.violations),
+            "priced": priced,
+            "note": ("Attacker profit is measured from the target's own snapshots. A "
+                     "violation with no established value movement is a state "
+                     "manipulation, not a demonstrated extraction."),
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        for p in priced:
+            print(f"  {p['invariant']:28} profit={p['attacker_profit']:>24} "
+                  f"victim_loss={p['victim_loss']:>24} impact={p['financial_impact_established']}")
+        if not priced:
+            print("  no violations found within budget")
+        return 0
+
+    print(json.dumps({"error": f"unknown value subcommand: {sub}"}, indent=2))
+    return 2
+
 
 
 def cmd_differential(args: argparse.Namespace) -> int:
@@ -1006,7 +1135,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
         ATTACKER_QUESTION, BLACKHEART_PERSONA, DOCTRINE, LEVER_DETAIL, OUTCOMES,
-        PERSONA_TAGLINE, PERSONA_TRAITS, apply_lens,
+        PERSONA_TAGLINE, PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
     )
 
     if args.question:
@@ -1030,6 +1159,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
             for l in LEVER_DETAIL
         ],
         "doctrine": list(DOCTRINE),
+        "value_doctrine": list(VALUE_DOCTRINE),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -1872,6 +2002,7 @@ def _cmd_discovery_campaign(args: argparse.Namespace) -> int:
             "disposition": res.disposition,
             "minimal_sequence": [s.to_dict() for s in v.minimal_sequence],
             "reachable_by_attacker": v.reachable_by_attacker,
+            "economic": v.economic,
             "reasons": res.reasons,
         })
 
@@ -2911,11 +3042,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
     f.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    f.add_argument("--strategy", choices=["random", "corpus"], default="random",
+                   help="random = blind stateful fuzzer; corpus = coverage-guided "
+                        "(AFL-style) fuzzer that keeps and mutates inputs that reach "
+                        "new behaviour -- stronger on deep, ordered, state-gated bugs")
     f.add_argument("--runs", type=int, default=200)
     f.add_argument("--steps", type=int, default=12)
     f.add_argument("--seed", type=int, default=0)
     f.add_argument("--out")
     f.set_defaults(func=cmd_fuzz)
+
+    fb = sub.add_parser("fuzz-bench",
+                        help="coverage-guided vs random ablation on the hard/deep fixtures")
+    fb.add_argument("--budget", type=int, default=4000)
+    fb.add_argument("--steps", type=int, default=20)
+    fb.add_argument("--seed", type=int, default=0)
+    fb.add_argument("--out")
+    fb.set_defaults(func=cmd_fuzz_bench)
 
     r = sub.add_parser("reproduce", help="reproduce a failing sequence")
     r.add_argument("--target", choices=_target_choices(), default="vulnerable")
@@ -2928,6 +3071,26 @@ def build_parser() -> argparse.ArgumentParser:
     tg = sub.add_parser("targets", help="list executable invariant-engine targets")
     tg.add_argument("--out")
     tg.set_defaults(func=cmd_targets)
+
+    val = sub.add_parser(
+        "value",
+        help="universal value & profitability engine: classify fields, price violations",
+    )
+    vsub = val.add_subparsers(dest="sub", required=True)
+    vc = vsub.add_parser("classify", help="how a target's snapshot fields are read as value")
+    vc.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    vc.add_argument("--out")
+    vc.set_defaults(func=cmd_value)
+    vt = vsub.add_parser("targets", help="which targets expose trackable attacker value")
+    vt.add_argument("--out")
+    vt.set_defaults(func=cmd_value)
+    va = vsub.add_parser("analyse", help="price a target's discovered violations")
+    va.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    va.add_argument("--seed", type=int, default=0)
+    va.add_argument("--steps", type=int, default=6)
+    va.add_argument("--budget", type=int, default=4000)
+    va.add_argument("--out")
+    va.set_defaults(func=cmd_value)
 
     df = sub.add_parser(
         "differential",

@@ -113,15 +113,19 @@ deterministic and deduplicates by canonical state key.
 This is the only capability the enhanced engine adds; it reuses the existing
 sequence runner, delta-debugging minimiser and `Violation` type unchanged.
 
-## 4. Economic accounting (`discovery/economic.py`) — Capability E
+## 4. Economic accounting (`blackheart/value/`, facade in `discovery/economic.py`) — Capability E
 
 A violated invariant is not yet an *economic* finding. `analyse` turns a violating
 sequence into an attacker P&L account: starting capital, per-step profit, final
 profit, victim loss, protocol loss, repeatability and maximum extraction, all read
 from the target's own `snapshot` — never invented. A gain matched by an equal loss
 to another participant is labelled a transfer; only unbacked value is a solvency
-event. The module also catalogues the economic invariants
-(`ECONOMIC_INVARIANTS`) and maps each root cause to the invariants it can violate.
+event. `discovery/economic.py` is now a thin facade: the accounting itself lives in
+the universal engine `blackheart/value/` (see `docs/VALUE.md`), so the discovery
+benchmark, the state-space search, the campaign loop, and the CLI all share one
+definition of "what counts as value". The facade also catalogues the economic
+invariants (`ECONOMIC_INVARIANTS`) and maps each root cause to the invariants it can
+violate.
 
 The account is deliberately conservative, so a permission or an accounting
 artifact is never reported as spendable value:
