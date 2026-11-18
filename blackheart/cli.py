@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -412,6 +413,60 @@ def cmd_engines(args: argparse.Namespace) -> int:
 
     print(f"unknown engines subcommand {sub!r}", file=sys.stderr)
     return 2
+
+
+def cmd_deployed(args: argparse.Namespace) -> int:
+    """Verify a deployed contract's real on-chain facts (read-only).
+
+    Reads runtime bytecode, hashes it, detects standard proxy patterns, and
+    records the block/chain/time. Never sends a transaction. Exits non-zero when
+    the contract could not be verified, so a caller fails closed.
+    """
+    from .deployed import verify_contract
+
+    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC") or "https://eth.drpc.org"
+    result = verify_contract(
+        args.address, rpc,
+        at_block=args.block, detect_proxy=not args.no_proxy,
+    )
+
+    # Optional: fingerprint specific function signatures in the runtime bytecode.
+    selectors: list[dict] = []
+    if args.selectors:
+        from .deployed import function_selector, selector_present
+
+        for sig in args.selectors.split(";"):
+            sig = sig.strip()
+            if not sig:
+                continue
+            sel = function_selector(sig)
+            selectors.append({"signature": sig, "selector": "0x" + sel,
+                              "present": selector_present(result.code, sel)})
+
+    if args.json:
+        payload = result.to_dict()
+        if selectors:
+            payload["selectors"] = selectors
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"address      {result.address}")
+        print(f"rpc          {result.rpc_url}")
+        print(f"chain_id     {result.chain_id}  block {result.block_number}")
+        print(f"is_contract  {result.is_contract}  size {result.code_size} bytes")
+        print(f"code_sha256  {result.code_sha256}")
+        if result.eip7702_delegate:
+            print(f"eip7702      delegates to {result.eip7702_delegate} (EOA, not a contract)")
+        if result.proxy:
+            print(f"proxy        {result.proxy_kind} -> {result.implementation or result.beacon}")
+        if result.admin:
+            print(f"admin        {result.admin}")
+        for sel in selectors:
+            mark = "present" if sel["present"] else "absent "
+            print(f"selector     {sel['selector']}  {mark}  {sel['signature']}")
+        for lim in result.limitations:
+            print(f"limitation   {lim}")
+        print(f"verified     {result.verified}")
+    return 0 if result.verified else 1
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -2830,6 +2885,19 @@ def build_parser() -> argparse.ArgumentParser:
     tv = tsub.add_parser("verify", help="verify toolchain")
     tv.add_argument("--out", default="research/private/tools/registry.json")
     tv.set_defaults(func=cmd_tools_verify)
+
+    dep = sub.add_parser(
+        "deployed",
+        help="verify a deployed contract's real on-chain facts (read-only, no transactions)",
+    )
+    dep.add_argument("address", help="contract address to verify")
+    dep.add_argument("--rpc", help="JSON-RPC endpoint (default: BLACKHEART_ETH_RPC or a public RPC)")
+    dep.add_argument("--block", type=int, help="block number to read at (default: latest)")
+    dep.add_argument("--no-proxy", action="store_true", help="skip proxy-slot detection")
+    dep.add_argument("--selectors",
+                     help="semicolon-separated function signatures to fingerprint in the bytecode")
+    dep.add_argument("--json", action="store_true")
+    dep.set_defaults(func=cmd_deployed)
 
     o = sub.add_parser("objectives", help="generate attacker objectives")
     o.add_argument("--profile", required=True)
