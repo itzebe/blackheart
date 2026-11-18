@@ -345,13 +345,31 @@ def cmd_assure(args: argparse.Namespace) -> int:
     """
     from .assurance import (
         CertifyConfig,
+        OracleAuditConfig,
         PortfolioConfig,
+        audit_oracles,
         certify,
         run_portfolio,
     )
 
     target = _make_target(args.target)
     sub = getattr(args, "sub", "")
+
+    if sub == "oracles":
+        audit = audit_oracles(target, OracleAuditConfig(
+            max_depth=args.depth,
+            max_sequences=args.max_sequences,
+        ))
+        payload = audit.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"target={target.name} states_sampled={audit.states_sampled} "
+              f"numeric_paths={audit.numeric_paths} invariants={len(audit.findings)}")
+        for f in audit.findings:
+            print(f"  {f.inv_id:32} verdict={f.verdict:15} evals={f.evaluations:5} "
+                  f"raised={f.raised:5} flips={f.mutation_flips:4}")
+        print(audit.verdict_line())
+        return 0
 
     if sub == "certify":
         cert = certify(target, CertifyConfig(
@@ -393,6 +411,8 @@ def cmd_assure(args: argparse.Namespace) -> int:
             err = f" ERROR={s.error}" if s.error else ""
             print(f"  {s.strategy:10} sequences={s.sequences:>7} "
                   f"found={','.join(s.invariants_found) or '-'}{note}{err}")
+        if res.oracle_audit is not None:
+            print(res.oracle_audit.verdict_line())
         print(res.verdict_line())
         for v in res.violations:
             acct = v.get("economic") or {}
@@ -1205,8 +1225,8 @@ def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
         ATTACKER_QUESTION, BLACKHEART_PERSONA, COVERAGE_DOCTRINE, DOCTRINE,
-        LEVER_DETAIL, OUTCOMES, PERSONA_TAGLINE, PERSONA_TRAITS, VALUE_DOCTRINE,
-        apply_lens,
+        LEVER_DETAIL, ORACLE_DOCTRINE, OUTCOMES, PERSONA_TAGLINE, PERSONA_TRAITS,
+        VALUE_DOCTRINE, apply_lens,
     )
 
     if args.question:
@@ -1232,6 +1252,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
         "doctrine": list(DOCTRINE),
         "value_doctrine": list(VALUE_DOCTRINE),
         "coverage_doctrine": list(COVERAGE_DOCTRINE),
+        "oracle_doctrine": list(ORACLE_DOCTRINE),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -3169,6 +3190,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="bounded-exhaustive certification + the search portfolio (can't-miss discipline)",
     )
     asub = asr.add_subparsers(dest="sub", required=True)
+    ao = asub.add_parser(
+        "oracles",
+        help="audit the declared invariants: can each one catch anything at all?",
+    )
+    ao.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    ao.add_argument("--depth", type=int, default=3, help="state-sampling depth")
+    ao.add_argument("--max-sequences", type=int, default=4000)
+    ao.add_argument("--out")
+    ao.set_defaults(func=cmd_assure)
     ac = asub.add_parser(
         "certify",
         help="exhaustively enumerate every sequence up to a depth; prove absence within the bound",
@@ -3190,7 +3220,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--random-runs", type=int, default=400)
     ap.add_argument("--strategies", default="",
                     help="comma-separated subset (default: all) of "
-                         "exhaustive,adaptive,guided,corpus,random")
+                         "oracles,exhaustive,adaptive,guided,corpus,random")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out")
     ap.set_defaults(func=cmd_assure)

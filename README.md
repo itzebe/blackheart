@@ -38,7 +38,7 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Historical-rediscovery discovery engine (20 real vulnerability cases -> three-engine benchmark -> parameter-aware search -> attacker P&L -> per-stage miss analysis -> real Foundry PoC; full recall, zero false positives on patched controls) | `blackheart/discovery/`, `blackheart discovery` | `tests/test_discovery.py` |
 | Universal value & profitability engine (classifies any target's snapshot value by structure — asset/liability/permission/protocol — and prices every candidate as attacker profit, victim loss, protocol loss, conservation residual, repeatability and max extraction; honest untracked account when no value is exposed) | `blackheart/value/`, `blackheart value` | `tests/test_value.py`, `tests/test_discovery.py` |
 | Profit-guided adaptive search (the state-space explorer prices each candidate and re-ranks its pending work toward value-moving `(actor, operation)` pairs, minimising a violation while *keeping* the value movement) | `blackheart/statespace/adaptive.py` | `tests/test_adaptive_discovery.py` |
-| Completeness assurance (a **bounded-exhaustive certifier** that enumerates every sequence to a depth over the declared alphabet — the only search allowed to say "no counterexample exists", up to its bound — and a **search portfolio** that runs every strategy, unions the counterexamples into a strict superset of any single search, and reports a coverage ledger) | `blackheart/assurance/`, `blackheart assure certify`, `blackheart assure portfolio` | `tests/test_assurance.py` |
+| Completeness assurance (an **oracle audit** that decides whether each declared invariant can catch anything at all — a clean result on a weak oracle proves nothing — a **bounded-exhaustive certifier** that enumerates every sequence to a depth over the declared alphabet, the only search allowed to say "no counterexample exists" up to its bound, and a **search portfolio** that runs every strategy, unions the counterexamples into a strict superset of any single search, and reports a coverage ledger) | `blackheart/assurance/`, `blackheart assure oracles`, `blackheart assure certify`, `blackheart assure portfolio` | `tests/test_assurance.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
@@ -119,9 +119,10 @@ python3 -m blackheart fuzz --strategy corpus --target wrapper --runs 4000 --step
 python3 -m blackheart fuzz-bench                       # corpus vs random, honest ablation
 python3 -m blackheart reproduce --target wrapper --invariant no-material-victim-loss --runs 200
 
-# 5a. Completeness assurance: certify absence to a bound, or run every strategy
+# 5a. Completeness assurance: audit the oracles, certify absence to a bound, run every strategy
+python3 -m blackheart assure oracles --target permit-replay --depth 3   # can the invariants fire?
 python3 -m blackheart assure certify --target permit-replay --depth 5   # exhaustive to depth 5
-python3 -m blackheart assure portfolio --target lending-oracle --depth 3 # union of all 5 strategies
+python3 -m blackheart assure portfolio --target lending-oracle --depth 3 # union of all 6 strategies
 
 # 5b. Adversarial state-machine discovery (model -> hypotheses -> minimal
 #     invariant-violating sequences -> independent verification)
@@ -207,7 +208,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/STATESPACE.md](docs/STATESPACE.md) — adversarial state-machine discovery: model, hypotheses, explorer, verifier, benchmark
 - [docs/FUZZING.md](docs/FUZZING.md) — coverage-guided corpus fuzzing: the behavioural coverage signal, the beam growth, the honest corpus-vs-random ablation
 - [docs/VALUE.md](docs/VALUE.md) — the universal value & profitability engine: structural classification, the priced account, the profit-guided search
-- [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the bounded-exhaustive certifier (proving absence to a bound) and the search portfolio (the union of every strategy, with a coverage ledger)
+- [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound) and the search portfolio (the union of every strategy, with a coverage ledger)
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
