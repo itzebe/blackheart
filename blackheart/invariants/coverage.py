@@ -54,6 +54,14 @@ CATEGORY_KIND: dict[str, str] = {
     "info-disclosure": "info",
     "liquidation-bypass": "portfolio-margin",
     "cross-protocol-trust": "outcome",
+    "cross-chain-replay": "cross-chain",
+    "slippage-manipulation": "amm",
+    "silent-transfer-failure": "silent-transfer",
+    "governance-manipulation": "governance",
+    "denial-of-service": "griefing",
+    "reward-manipulation": "reward",
+    "storage-collision": "storage-collision",
+    "decimals-mismatch": "decimals",
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -71,6 +79,14 @@ KIND_NOTE: dict[str, str] = {
     "info": "object read gated on authentication, not ownership (IDOR)",
     "portfolio-margin": "cross-margin solvency / liquidation LTV",
     "outcome": "prediction-market merge accounting",
+    "cross-chain": "replay / wrong-domain execution of a bridge message",
+    "amm": "swap output that ignores the input, decreasing k = rx*ry",
+    "silent-transfer": "credit issued although the token transfer moved nothing",
+    "governance": "flash-loaned voting power against a live (un-snapshotted) balance",
+    "griefing": "one actor's state blocks a shared critical path",
+    "reward": "reward claimed without a stake-time debt checkpoint",
+    "storage-collision": "implementation logic overwriting a reserved proxy slot",
+    "decimals": "amounts scaled by a hard-coded (wrong) decimals value",
 }
 
 # Categories that deliberately have **no** executable model, with the reason. Empty
