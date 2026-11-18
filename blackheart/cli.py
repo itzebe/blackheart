@@ -2178,6 +2178,56 @@ def cmd_discovery(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
+    if sub == "certify":
+        from .discovery import certify as certify_mod
+        from .discovery.harness import model_from_target
+
+        # Resolve the target: a corpus/holdout case id, or a fixture name.
+        case = None
+        for c in list(corpus_mod.corpus()) + list(heldout_mod.holdout_cases()):
+            if c.case_id == args.target:
+                case = c
+                break
+        if case is not None and case.vulnerable is not None:
+            target = case.vulnerable()
+        else:
+            make, _, _ = _fixture_by_name(args.target)
+            if make is None:
+                print(json.dumps({"error": f"unknown target: {args.target}"}, indent=2))
+                return 2
+            target = make()
+
+        if args.mode == "exhaustive":
+            cert = certify_mod.certify_exhaustive(
+                target, max_depth=args.depth, max_states=args.max_states)
+        elif args.mode == "concolic":
+            # Build a seed path from the model's operations (one step each).
+            from .models import AttackStep
+            seed = []
+            for i, op in enumerate(target.ops()):
+                actor = (getattr(op, "actors", []) or ["attacker"])[0]
+                domain = getattr(op, "param_domain", {}) or {}
+                params = {k: (v[0] if v else 0) for k, v in domain.items()}
+                seed.append(AttackStep(index=i, actor=actor, action=op.name,
+                                       params=params, target_contract=target.name))
+            cert = certify_mod.certify_concolic(target, seed, max_rounds=args.rounds)
+        else:
+            print(json.dumps({"error": f"unknown mode: {args.mode}"}, indent=2))
+            return 2
+
+        payload = cert.to_dict()
+        # A certificate is only trustworthy if the patched control does not share
+        # the violation; when a case supplies a control, certify it too.
+        if case is not None and case.patched is not None and cert.proven:
+            control = certify_mod.certify_exhaustive(
+                case.patched(), max_depth=args.depth, max_states=args.max_states)
+            payload["control_proven"] = control.proven
+            payload["distinguishing"] = not control.proven
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
     if sub == "economic-invariants":
         print(json.dumps(economic_mod.ECONOMIC_INVARIANTS, indent=2))
         return 0
@@ -3755,6 +3805,17 @@ def build_parser() -> argparse.ArgumentParser:
                           help="four-engine comparison over the blind hold-out corpus")
     dbb.add_argument("--out")
     dbb.set_defaults(func=cmd_discovery)
+
+    dcert = dsub.add_parser("certify",
+                            help="prove (or bound) a candidate violation on a case or fixture")
+    dcert.add_argument("target", help="a corpus/holdout case id, or a fixture name")
+    dcert.add_argument("--mode", choices=["exhaustive", "concolic"], default="exhaustive",
+                       help="bounded-exhaustive search, or guided concrete perturbation")
+    dcert.add_argument("--depth", type=int, default=4, help="max sequence length (exhaustive)")
+    dcert.add_argument("--max-states", type=int, default=200_000, help="state budget (exhaustive)")
+    dcert.add_argument("--rounds", type=int, default=3, help="perturbation rounds (concolic)")
+    dcert.add_argument("--out")
+    dcert.set_defaults(func=cmd_discovery)
 
     dcp = dsub.add_parser("campaign",
                           help="adaptive discovery campaign against a local fixture (mission 06)")
