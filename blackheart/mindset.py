@@ -288,6 +288,38 @@ def coverage_doctrine() -> list[str]:
     return list(COVERAGE_DOCTRINE)
 
 
+#: The oracle rules. Every search -- including the bounded-exhaustive certifier --
+#: checks a target's *declared* invariants, so the whole engine is only as strong
+#: as those oracles. A vacuous, unevaluable, or inert oracle makes every search
+#: report "clean", and the hunter walks away from a real bug with a green result.
+#: The audit is enforced in code by :mod:`blackheart.assurance.oracles`. These
+#: rules are carried by every role, every agent, and the skill.
+ORACLE_DOCTRINE: tuple[str, ...] = (
+    "An oracle you did not audit is an assumption, not a check. Before trusting a "
+    "clean result, audit every declared invariant with `blackheart.assurance.oracles`: "
+    "is it ever evaluated, can it ever be false, does any mutation of a reachable "
+    "state flip it?",
+    "A vacuous or unevaluable invariant proves nothing. An invariant that is true on "
+    "every reachable state, or that raises on every state it is asked about, cannot "
+    "report a violation -- its 'no violation' is not evidence of safety, and it must "
+    "be reported as weak, never counted as a pass.",
+    "A declared invariant you did not run is a search you did not do. Name the "
+    "invariants a search actually checked, and treat an unaudited invariant as an "
+    "unsearched property -- the gap between what the target declares and what the "
+    "search proved.",
+    "Strengthen the oracle before strengthening the search. When the invariants are "
+    "thin, the strongest engine still finds nothing; the highest-value work is a "
+    "property that can be false, not another run of a search against a dead oracle.",
+    "Never report 'clean' as 'secure'. Report it as 'no violation of these audited "
+    "invariants within the stated bound', and name the invariants that were weak, "
+    "unaudited, or outside the alphabet.",
+)
+
+
+def oracle_doctrine() -> list[str]:
+    return list(ORACLE_DOCTRINE)
+
+
 def question() -> str:
     return ATTACKER_QUESTION
 
@@ -459,6 +491,7 @@ def prompt_block() -> str:
     outcomes = "; ".join(OUTCOMES)
     value = " ".join(VALUE_DOCTRINE)
     coverage = " ".join(COVERAGE_DOCTRINE)
+    oracle = " ".join(ORACLE_DOCTRINE)
     return (
         f"{BLACKHEART_PERSONA} "
         "Hold this single question for the whole mission, from the position of the "
@@ -470,7 +503,7 @@ def prompt_block() -> str:
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
         "and a failing test is not a vulnerability. Never claim what you did not prove. "
-        f"{value} {coverage}"
+        f"{value} {coverage} {oracle}"
     )
 
 
@@ -510,7 +543,17 @@ def agent_lens_block() -> str:
         "budget' and nothing stronger. A clean result is bounded, not final: it "
         "covers nothing longer than the bound, nothing outside the declared "
         "alphabet, and no undeclared property -- state the bound with the result. "
-        "Never present a sampled sequence as length-minimal.\n"
+        "Never present a sampled sequence as length-minimal.\n\n"
+        "## The oracle bar\n\n"
+        "Every search checks the target's *declared* invariants, so the whole "
+        "engine is only as strong as those oracles. Audit them with "
+        "`blackheart.assurance.oracles` before trusting a clean result: an invariant "
+        "that is true on every reachable state, or that raises on every state, or "
+        "that no mutation of a reachable state ever flips, is weak -- its 'no "
+        "violation' is not evidence of safety. Strengthen the oracle before "
+        "strengthening the search, and never report 'clean' as 'secure': report 'no "
+        "violation of these audited invariants within the stated bound', naming the "
+        "invariants that were weak or unaudited.\n"
     )
 
 
@@ -567,6 +610,15 @@ def skill_document() -> str:
                  "and its coverage stated, enforced by `blackheart.assurance`:")
     lines.append("")
     for rule in COVERAGE_DOCTRINE:
+        lines.append(f"- {rule}")
+    lines.append("")
+    lines.append("## Oracles (the strength of the check)")
+    lines.append("")
+    lines.append("Every search checks the target's *declared* invariants, so the "
+                 "engine is only as strong as those oracles. Audit them, enforced by "
+                 "`blackheart.assurance.oracles`:")
+    lines.append("")
+    for rule in ORACLE_DOCTRINE:
         lines.append(f"- {rule}")
     lines.append("")
     return "\n".join(lines)

@@ -4,10 +4,11 @@ A hunter that misses a bug and reports the target clean is worse than useless. T
 hard part of offensive research is not finding *a* bug -- it is being honest about
 the bugs you did **not** find. BLACKHEART's other searches sample the space, and a
 sample can only ever say "found" or "not found within budget". This layer adds the
-two things that make the hunt as complete and as honest as it can be:
+three things that make the hunt as complete and as honest as it can be:
 
 | tool | what it does | what its negative result means |
 |------|--------------|-------------------------------|
+| **oracle audit** (`blackheart.assurance.oracles`) | for every declared invariant, decides whether it can catch anything at all | **no clean result on a weak oracle may be trusted** -- the oracle, not the search, is the gap |
 | **bounded-exhaustive certifier** (`blackheart.assurance.certify`) | enumerates *every* sequence up to a depth over the declared alphabet and runs all of them | **no declared invariant is broken by any sequence of length <= D over the declared alphabet** (bounded) |
 | **search portfolio** (`blackheart.assurance.portfolio`) | runs every strategy, unions the counterexamples, prices them once | **not found within budget by any strategy** -- never "secure" |
 
@@ -16,12 +17,18 @@ counterexample exists", and only up to its declared bound. Every stochastic sear
 -- the random fuzzer, the coverage-guided corpus fuzzer, the adaptive explorer, the
 model-guided explorer -- reports "not found within budget" and nothing stronger.
 
+But *every* search, including the certifier, checks the target's **declared
+invariants** -- so the whole engine is only as strong as those oracles. The oracle
+audit runs first and asks whether each declared invariant is *able* to catch
+anything at all.
+
 ## Why "can't miss" means "union", not "one magic search"
 
 No single strategy dominates. Each is strong where the others are weak:
 
 | strategy | strong at | weak at |
 |----------|-----------|---------|
+| **oracle audit** | deciding whether the declared invariants can catch anything at all | not a search -- it finds no bugs itself |
 | **bounded-exhaustive** | shallow bugs; the only *complete* search, to a depth; length-optimal counterexamples | exponential in depth |
 | **adaptive** | iterative deepening + parameter-boundary variation + profit-guided feedback | deep ordered gates |
 | **model-guided** | hypothesis-shaped multi-step sequences | bugs outside the hypothesis shapes |
@@ -33,6 +40,51 @@ Running one and trusting it is exactly how a bug is missed. The portfolio runs
 superset** of any single strategy: it can only ever find *more*. That is the honest
 sense of "can't miss" -- it does not, and cannot, promise to find everything, and
 it says so on every result.
+
+## The oracle audit: a clean search is only as good as the oracle it checks
+
+Every strategy above -- including the bounded-exhaustive certifier -- checks the
+target's **declared invariants**. A search can be perfect and still find nothing,
+because the oracle it checks can never fire. So before any clean result is trusted,
+`audit_oracles(target)` asks, for every declared invariant, whether it is *able* to
+catch anything:
+
+1. **Evaluation census** -- evaluate the predicate on every sampled reachable state;
+   record how often it was evaluable and how often it was false.
+2. **Mutation sensitivity** -- deep-copy each reachable state, perturb its numeric
+   leaves, and ask whether the predicate ever flips. Two families are tried: *local*
+   (`+1, -1, +2, *2` -- a rounding / off-by-one / fee bug) and *cross-leaf* (set one
+   leaf to a sibling's value, or to that value plus one -- the shape of a
+   `withdrawn <= balance` or `shares * price >= underlying` comparison).
+
+The verdicts, and what each entitles you to claim:
+
+| verdict | meaning | what a clean search on it proves |
+|---------|---------|----------------------------------|
+| **DISCRIMINATING** | a perturbation of a reachable state flips it | a bounded negative on a live oracle |
+| **VACUOUS** | evaluable everywhere in the sample, never false, nothing flips it | *nothing* -- the oracle was not shown to be able to fire |
+| **INERT** | it fired on a sample but no perturbation flips it | *nothing* -- it reacts to a flag or an unreached path, not the numeric state |
+| **UNEVALUABLE** | it raised on every state probed | *nothing* -- it was never checked |
+| **NO_STATES** | no reachable state could be sampled | *nothing* |
+
+Every weak verdict is a **bounded, sample-relative** statement and is reported as
+one: "VACUOUS" means "vacuous within the sampled states under the tried
+perturbations", never "this oracle is dead". The audit never asserts a
+vulnerability (that is the verifier's job) and never claims an oracle is *good* --
+only *demonstrably live* or *not demonstrably live*.
+
+```bash
+# Audit the declared invariants before trusting any clean result.
+python3 -m blackheart assure oracles --target permit-replay --depth 3
+```
+
+```python
+from blackheart.assurance import audit_oracles, OracleAuditConfig
+audit = audit_oracles(make_target("lending-oracle"), OracleAuditConfig(max_depth=3))
+print(audit.verdict_line())
+for f in audit.weak:                     # not shown to be live -- trust nothing here
+    print(f.inv_id, f.verdict, f.note)
+```
 
 ## The certifier: exact, breadth-first, and honest about its bound
 
@@ -46,6 +98,16 @@ it says so on every result.
    **breadth-first**;
 3. runs each one from a fresh state and checks every declared invariant;
 4. reports a :class:`CoverageCertificate` with the exact space size it covered.
+
+**State-space dedup.** When a target declares a self-contained state
+(`state_is_isolated`, via the `PureState` mixin), the certifier explores the *state
+space* instead of the raw sequence space: a state already reached is never
+re-expanded, because the target's future depends only on its state. This is sound
+-- a violation is a function of state, so no violation is lost -- and it is what
+makes a deeper bound affordable. It is a pure optimisation: a differential test
+asserts the certificate is identical to the full sequence enumeration. If the
+reachable state space **closes** before the depth bound, the certificate is then
+complete for *every* sequence length, not merely the bound, and says so.
 
 Two properties follow directly from "exhaustive" and "breadth-first":
 
@@ -84,18 +146,21 @@ for v in cert.violations:               # already length-optimal
 
 ## The portfolio: the union, with a coverage ledger
 
-`run_portfolio(target, PortfolioConfig(...))` runs every strategy (bounded-
-exhaustive, adaptive, model-guided, coverage-guided, random), **unions** the
+`run_portfolio(target, PortfolioConfig(...))` runs every strategy (oracle audit,
+bounded-exhaustive, adaptive, model-guided, coverage-guided, random), **unions** the
 counterexamples (deduplicated by invariant, actor, operation and parameters),
 prices each once with the universal value engine, and returns a
 :class:`PortfolioResult` whose `stages` list is the **coverage ledger**: how many
-sequences each strategy ran and which invariants it broke.
+sequences each strategy ran and which invariants it broke. The result also carries
+`oracle_audit` and a `weak_oracles` list; when any declared invariant was not shown
+to be live, the portfolio's verdict says so **before** it says anything about a
+clean result.
 
 ```bash
 # Run every strategy and show the ledger.
 python3 -m blackheart assure portfolio --target lending-oracle --depth 3 --runs 4000
 
-# Restrict to a subset (default: all five).
+# Restrict to a subset (default: all six).
 python3 -m blackheart assure portfolio --target wrapper --strategies exhaustive,corpus
 ```
 
@@ -119,8 +184,9 @@ The one sentence each result is entitled to state:
 
 ## The doctrine
 
-The rules are in `blackheart.mindset.COVERAGE_DOCTRINE` and are carried by every
-role prompt, every agent (`## The coverage bar`) and the mindset skill:
+The rules are in `blackheart.mindset.COVERAGE_DOCTRINE` and
+`blackheart.mindset.ORACLE_DOCTRINE`, and are carried by every role prompt, every
+agent (`## The coverage bar` and `## The oracle bar`) and the mindset skill:
 
 1. Run every search, not one; the portfolio's result is a superset of any single
    search.
@@ -131,14 +197,23 @@ role prompt, every agent (`## The coverage bar`) and the mindset skill:
    sequence as minimal.
 5. Coverage is proven, not assumed; "every strategy found nothing" is an honest
    bounded negative, never proof the target is secure.
+6. An oracle you did not audit is an assumption, not a check. Audit every declared
+   invariant before trusting a clean result, and treat a weak oracle as an
+   unsearched property.
+7. Strengthen the oracle before strengthening the search: when the invariants are
+   thin, the strongest engine still finds nothing.
 
 ## What this does *not* claim
 
 - It does **not** guarantee a target has no bug. No tool can. It guarantees that
-  everything up to the stated bound was covered, and that the union of every
-  strategy was run.
+  everything up to the stated bound was covered, that the union of every strategy
+  was run, and that the declared invariants were audited.
 - The alphabet is the **declared** one. A bug that needs an operation or parameter
   the target does not declare is outside it -- which is why declaring a complete
   `OpSpec.param_domain` matters.
 - A clean certificate is about **declared invariants**. A property nobody wrote
   down is a property nobody checked.
+- The oracle audit's weak verdicts are **sample-relative**: "VACUOUS" means "not
+  shown to be live under the sampled states and tried perturbations", never "this
+  oracle is dead". A predicate that reacts to a shape outside the perturbation
+  families, or a value reachable only beyond the sample, may be reported weak.

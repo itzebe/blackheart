@@ -18,9 +18,22 @@ statement the stochastic searches cannot make:
     of length <= D over the declared alphabet** -- and the certificate says so
     verbatim, with the exact space size it covered.
 
+Two enumeration methods, chosen automatically and reported on the certificate:
+
+  * **state-dedup** -- for a target that declares a self-contained state
+    (``state_is_isolated``), the *state space* is explored breadth-first and a
+    state already reached is never re-expanded, because the target's future
+    depends only on its state. This is sound (a violation is a function of state)
+    and it collapses the sequence explosion, so a deeper bound is affordable. If
+    the reachable state space closes before the depth bound, the certificate is
+    then complete for **every** sequence length, not merely the bound.
+  * **sequences** -- for any other target (a real-runtime adapter with external
+    effects), every sequence is enumerated in full. This is the reference
+    semantics the state-dedup path is asserted equal to.
+
 It is equally honest about the bound. A clean certificate is **not** a proof that
 the target is secure. It says nothing about:
-  * bugs that need a sequence *longer* than D;
+  * bugs that need a sequence *longer* than D (unless the state space closed);
   * operations or parameter values *outside* the declared alphabet;
   * properties that are not expressed as a declared invariant.
 
@@ -34,6 +47,8 @@ Nothing here touches a network or a real system: it drives a local ``Target``.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import itertools
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
@@ -106,6 +121,15 @@ class CoverageCertificate:
     sequences_in_space: int = 0
     exhaustive: bool = False
     truncated_reason: str = ""
+    #: ``"state-dedup"`` when the target declared isolated state and the *state*
+    #: space was explored (``sequences_tested`` then counts step-executions, and
+    #: ``states_reached`` the distinct states); ``"sequences"`` when every sequence
+    #: was enumerated in full (``sequences_tested`` counts sequences).
+    method: str = "sequences"
+    states_reached: int = 0
+    #: True when the reachable state space closed before the depth bound, so the
+    #: result is complete for *every* sequence length, not merely the bound.
+    complete_for_all_depths: bool = False
     per_invariant: dict[str, int] = field(default_factory=dict)
     violations: list[dict] = field(default_factory=list)
     economic: list[dict] = field(default_factory=list)
@@ -126,6 +150,9 @@ class CoverageCertificate:
             "sequences_in_space": self.sequences_in_space,
             "exhaustive": self.exhaustive,
             "truncated_reason": self.truncated_reason,
+            "method": self.method,
+            "states_reached": self.states_reached,
+            "complete_for_all_depths": self.complete_for_all_depths,
             "per_invariant": self.per_invariant,
             "violations": self.violations,
             "economic": self.economic,
@@ -141,9 +168,17 @@ class CoverageCertificate:
                 f"{self.sequences_tested} sequences (depth <= {self.complete_to_depth})."
             )
         if self.exhaustive:
+            if self.complete_for_all_depths:
+                return (
+                    f"CERTIFIED CLEAN for ALL sequence lengths: no declared invariant "
+                    f"is broken by any reachable sequence, over the declared alphabet "
+                    f"of {self.alphabet_size} symbols (the reachable state space "
+                    f"closed at {self.states_reached} distinct states). This does NOT "
+                    f"cover undeclared operations/parameters or undeclared properties."
+                )
             return (
                 f"CERTIFIED CLEAN to depth {self.complete_to_depth}: no declared "
-                f"invariant is broken by any of the {self.sequences_tested} sequences "
+                f"invariant is broken by any of the {self.sequences_in_space} sequences "
                 f"of length <= {self.complete_to_depth} over the declared alphabet "
                 f"(of {self.alphabet_size} symbols). This does NOT cover longer "
                 f"sequences, undeclared operations/parameters, or undeclared properties."
@@ -228,6 +263,72 @@ def _enumerate(alphabet: list[AlphabetEntry], depth: int) -> Iterator[list[Alpha
         yield list(combo)
 
 
+def _check(target: Any, state: Any, invs: list[Any]) -> set[str]:
+    """Every invariant that does not hold on ``state`` (un-evaluable ones ignored)."""
+    bad: set[str] = set()
+    for inv in invs:
+        try:
+            if not inv.holds(state):
+                bad.add(inv.inv_id)
+        except Exception:  # noqa: BLE001 -- un-evaluable predicate is not a hit
+            continue
+    return bad
+
+
+def _replay(target: Any, symbols: list[AlphabetEntry], invs: list[Any]) -> tuple[Any, set[str]]:
+    """Run ``symbols`` from a fresh state; return the final state and violations.
+
+    Checks every invariant after every step, so a violation that is transient (a
+    state that breaks and then recovers) is still caught. This is the reference
+    semantics the prefix-reuse fast path must reproduce exactly.
+    """
+    state = target.reset()
+    bad: set[str] = set()
+    for s in symbols:
+        try:
+            target.step(state, s.op, s.actor, dict(s.params))
+        except Exception:  # noqa: BLE001 -- an invalid step is a dead branch
+            continue
+        bad |= _check(target, state, invs)
+    return state, bad
+
+
+def _supports_state_dedup(target: Any) -> bool:
+    """True when the target declares a self-contained state, so dedup is sound.
+
+    A target that opts in (via ``state_is_isolated``) reads and writes only its
+    state argument, so the final state of a sequence is a pure function of the
+    sequence -- which means a search that *deduplicates states* still reaches
+    exactly the same set of states, and a violation (a function of state) is never
+    lost. A real-runtime adapter never opts in, so it always enumerates sequences
+    in full. Dedup is a pure optimisation: the differential test asserts the
+    deduplicated and full-enumeration certificates are identical.
+    """
+    fn = getattr(target, "state_is_isolated", None)
+    try:
+        return bool(fn()) if callable(fn) else False
+    except Exception:  # noqa: BLE001 -- a target that errors on the probe enumerates in full
+        return False
+
+
+def _state_key(state: Any) -> Any:
+    """A hashable canonical key for a state value (dataclass/dict/list/scalar).
+
+    Two structurally equal states hash identically, so the frontier collapses to
+    the distinct states. Only ever used when the target declares isolated state.
+    """
+    if isinstance(state, bool) or state is None or isinstance(state, (int, str, float)):
+        return state
+    if dataclasses.is_dataclass(state) and not isinstance(state, type):
+        return (type(state).__name__,
+                tuple((f.name, _state_key(getattr(state, f.name))) for f in dataclasses.fields(state)))
+    if isinstance(state, dict):
+        return tuple(sorted((str(k), _state_key(v)) for k, v in state.items()))
+    if isinstance(state, (list, tuple)):
+        return tuple(_state_key(v) for v in state)
+    return repr(state)
+
+
 def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCertificate:
     """Exhaustively enumerate the attack space up to ``max_depth`` and check it.
 
@@ -235,6 +336,14 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     the target, breadth-first (so a found counterexample is length-optimal), and
     returns a :class:`CoverageCertificate` stating exactly what was covered and
     what was found. Honest by construction: it never claims more than the bound.
+
+    When the target declares isolated state, the *state space* is explored instead
+    of the raw sequence space: a state already reached at a shorter or equal
+    sequence length is never expanded again, because the target's future depends
+    only on its state. This is sound (a violation is a function of state, so no
+    violation is lost) and it is what makes a deeper bound affordable -- it is a
+    pure optimisation, and the differential test asserts the certificate is
+    identical to the full sequence enumeration.
     """
     cfg = config or CertifyConfig()
     name = getattr(target, "name", "target")
@@ -254,70 +363,141 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
         keep = set(cfg.invariant_filter)
         invs = [i for i in invs if i.inv_id in keep]
 
-    seen_failures: set[tuple] = set()
-    budget_hit = False
-    complete_to = 0
+    if _supports_state_dedup(target):
+        cert.method = "state-dedup"
+        _certify_states(target, cert, cfg, alphabet, invs)
+    else:
+        cert.method = "sequences"
+        _certify_sequences(target, cert, cfg, alphabet, invs)
 
-    for depth in range(1, cfg.max_depth + 1):
-        if budget_hit:
-            break
-        for symbols in _enumerate(alphabet, depth):
-            if cert.sequences_tested >= cfg.max_sequences:
-                budget_hit = True
-                break
-            steps = _sequence_of(symbols, name)
-            state = target.reset()
-            violated: set[str] = set()
-            for step in steps:
-                try:
-                    target.step(state, step.action, step.actor, dict(step.params))
-                except Exception:  # noqa: BLE001 -- an invalid step is a dead branch
-                    continue
-                for inv in invs:
-                    try:
-                        if not inv.holds(state):
-                            violated.add(inv.inv_id)
-                    except Exception:  # noqa: BLE001 -- un-evaluable predicate is not a hit
-                        continue
-            cert.sequences_tested += 1
-            for inv_id in sorted(violated):
-                cert.per_invariant[inv_id] = cert.per_invariant.get(inv_id, 0) + 1
-                if len([v for v in cert.violations if v["invariant_id"] == inv_id]) \
-                        >= cfg.max_failures_per_invariant:
-                    continue
-                key = (inv_id, tuple((s.actor, s.action) for s in steps))
-                if key in seen_failures:
-                    continue
-                seen_failures.add(key)
-                # Breadth-first: the first time we see this invariant, this is the
-                # shortest sequence that breaks it, so it is already length-optimal.
-                observed = target.snapshot(state)
-                entry: dict[str, Any] = {
-                    "invariant_id": inv_id,
-                    "minimal_sequence": [s.to_dict() for s in steps],
-                    "length": len(steps),
-                    "observed": observed,
-                    "reachable_by_attacker": any(s.actor == "attacker" for s in steps),
-                }
-                if cfg.price_findings:
-                    acct = analyse(target, steps, inv_id, name)
-                    entry["economic"] = acct.to_dict()
-                    cert.economic.append(acct.to_dict())
-                cert.violations.append(entry)
-        if budget_hit:
-            break
-        complete_to = depth
-
-    cert.complete_to_depth = complete_to
-    cert.sequences_in_space = sum(cert.alphabet_size ** d for d in range(1, complete_to + 1))
-    cert.exhaustive = (complete_to == cfg.max_depth) and not budget_hit
-    if budget_hit:
-        cert.truncated_reason = (
-            f"sequence budget {cfg.max_sequences} reached at depth {complete_to + 1}"
-        )
+    cert.sequences_in_space = sum(cert.alphabet_size ** d
+                                  for d in range(1, cert.complete_to_depth + 1))
+    cert.exhaustive = (cert.complete_to_depth == cfg.max_depth) and not cert.truncated_reason
     if not cert.violations:
         cert.notes.append(
             "no declared invariant broken within the enumerated bound; see the "
             "bound's limits on the certificate before reading this as secure"
         )
     return cert
+
+
+def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any,
+                      inv_id: str, symbols: list[AlphabetEntry], state: Any,
+                      seen_failures: set[tuple], name: str) -> None:
+    cert.per_invariant[inv_id] = cert.per_invariant.get(inv_id, 0) + 1
+    if len([v for v in cert.violations if v["invariant_id"] == inv_id]) \
+            >= cfg.max_failures_per_invariant:
+        return
+    key = (inv_id, tuple((s.actor, s.op) for s in symbols))
+    if key in seen_failures:
+        return
+    seen_failures.add(key)
+    # Breadth-first: the first time we see this invariant, this is the shortest
+    # sequence that breaks it, so it is already length-optimal.
+    steps = _sequence_of(symbols, name)
+    entry: dict[str, Any] = {
+        "invariant_id": inv_id,
+        "minimal_sequence": [s.to_dict() for s in steps],
+        "length": len(steps),
+        "observed": target.snapshot(state),
+        "reachable_by_attacker": any(s.actor == "attacker" for s in steps),
+    }
+    if cfg.price_findings:
+        acct = analyse(target, steps, inv_id, name)
+        entry["economic"] = acct.to_dict()
+        cert.economic.append(acct.to_dict())
+    cert.violations.append(entry)
+
+
+def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
+                    alphabet: list[AlphabetEntry], invs: list[Any]) -> None:
+    """Breadth-first exploration of the *state* space (isolated targets only).
+
+    The frontier holds distinct states at the current depth; a state already seen
+    at a shorter-or-equal length is never re-expanded, because the target's future
+    depends only on its state. Each frontier entry carries the shortest symbol
+    sequence that reaches it, so a found counterexample is length-optimal. The
+    initial state is checked, so a depth-0 violation (a target that starts broken)
+    is reported too.
+    """
+    name = getattr(target, "name", "target")
+    seen_failures: set[tuple] = set()
+    start = target.reset()
+    seen = {_state_key(start)}
+    frontier: list[tuple[Any, list[AlphabetEntry]]] = [(start, [])]
+    cert.states_reached = 1
+
+    for inv_id in sorted(_check(target, start, invs)):
+        _record_violation(cert, cfg, target, inv_id, [], start, seen_failures, name)
+
+    for depth in range(1, cfg.max_depth + 1):
+        nxt: list[tuple[Any, list[AlphabetEntry]]] = []
+        budget_hit = False
+        for state, seq in frontier:
+            for entry in alphabet:
+                if cert.sequences_tested >= cfg.max_sequences:
+                    budget_hit = True
+                    break
+                child = copy.deepcopy(state)
+                cert.sequences_tested += 1
+                try:
+                    target.step(child, entry.op, entry.actor, dict(entry.params))
+                except Exception:  # noqa: BLE001 -- an invalid step is a dead branch
+                    continue
+                child_seq = seq + [entry]
+                for inv_id in sorted(_check(target, child, invs)):
+                    _record_violation(cert, cfg, target, inv_id, child_seq, child,
+                                      seen_failures, name)
+                key = _state_key(child)
+                if key in seen:
+                    continue
+                seen.add(key)
+                cert.states_reached = len(seen)
+                nxt.append((child, child_seq))
+            if budget_hit:
+                break
+        if budget_hit:
+            cert.truncated_reason = (
+                f"sequence budget {cfg.max_sequences} reached at depth {depth}")
+            return
+        frontier = nxt
+        cert.complete_to_depth = depth
+        if not frontier:
+            # The reachable state space is closed before the depth bound: every
+            # sequence of any length leads only to states already enumerated, so
+            # the certificate is complete for *all* depths, not merely this one.
+            cert.complete_to_depth = cfg.max_depth
+            cert.complete_for_all_depths = True
+            cert.notes.append(
+                f"the reachable state space closed at depth {depth} "
+                f"({len(seen)} distinct states); the result is complete for all "
+                f"sequence lengths, not only the bound")
+            return
+
+
+def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
+                       alphabet: list[AlphabetEntry], invs: list[Any]) -> None:
+    """Full enumeration of every sequence of length 1..max_depth (the reference path).
+
+    Used for any target that does not declare isolated state (a real-runtime
+    adapter with external effects). It is the reference semantics the state-dedup
+    fast path must reproduce exactly.
+    """
+    name = getattr(target, "name", "target")
+    seen_failures: set[tuple] = set()
+    for depth in range(1, cfg.max_depth + 1):
+        budget_hit = False
+        for symbols in _enumerate(alphabet, depth):
+            if cert.sequences_tested >= cfg.max_sequences:
+                budget_hit = True
+                break
+            state, violated = _replay(target, symbols, invs)
+            cert.sequences_tested += 1
+            for inv_id in sorted(violated):
+                _record_violation(cert, cfg, target, inv_id, symbols, state,
+                                  seen_failures, name)
+        if budget_hit:
+            cert.truncated_reason = (
+                f"sequence budget {cfg.max_sequences} reached at depth {depth}")
+            return
+        cert.complete_to_depth = depth
