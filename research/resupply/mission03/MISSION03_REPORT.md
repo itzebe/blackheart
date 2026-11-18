@@ -23,8 +23,11 @@ Three concrete contributions:
 1. **Refuted the strongest prior lead.** Prior work flagged `InterestRateCalculatorV2.getNewRate`
    as "returns `_newShares = 0`" and "the strongest current lead". It does **not**: a live call
    (simulating the pair's context) returns a correct non-zero `_newShares` equal to
-   `collateral.convertToShares(1e18)`. The earlier observation was a mis-encoded `cast` call (the
-   ABI declares `(uint64,uint128)`; a bare call mis-decodes). Interest accrual is correct.
+   `collateral.convertToShares(1e18)`. The earlier "returns 0" reading came from the **older,
+   superseded source revision** of the calculator (repo commit `6ec4c6c`, where the named-return
+   body was `return _getNewRate(...)` and `_newShares` was never assigned); that revision was
+   fixed by commit `1934f35` ("fix calc return") and is **not** deployed. The live contract is
+   `InterestRateCalculatorV2` v2.1.1. Interest accrual is correct.
 
 2. **Closed the deployed-source differential for the core contracts.** For 24 live registry
    contracts plus the pair core, deployed Sourcify-verified source was diffed against the repo.
@@ -58,14 +61,19 @@ Three concrete contributions:
 
 ### 2.1 `InterestRateCalculatorV2.getNewRate` does NOT return `_newShares = 0` (REFUTED)
 
-- Live IRC `0xD3d5C6fc52f3bc29C3aB017d57D9A94A036Ca90f` is shared by all live pairs.
+- Live IRC `0xD3d5C6fc52f3bc29C3aB017d57D9A94A036Ca90f` is shared by all live pairs (verified:
+  `rateCalculator()` returns it for **22/22** pairs). `version()` = **2.1.1** on-chain.
 - `getNewRate(collateral, 3600, prevShares)` called **as the pair** returns
   `(16063799935, 900709972155630975606)` — i.e. a correct `newShares` equal to
   `collateral.convertToShares(1e18)`.
-- Root cause of the earlier "returns 0" reading: `getNewRate` returns `(uint64, uint128)`; a call
-  whose decoded types do not match mis-decodes the second word to 0. The deployed code sets
-  `_newShares` **before** the `return _getNewRate(...)` (which discards only `_newRatePerSec`, not
-  `_newShares`). No interest-accrual defect.
+- Root cause of the earlier "returns 0" reading: it was taken from the **older source revision**
+  of the calculator (`_PATCH = 0`, body `return _getNewRate(msg.sender, difference)`), in which
+  the declared named return `_newShares` is set but then **overwritten by the returned tuple's
+  second word**, which `_getNewRate` never assigns → `_newShares = 0`. Commit `1934f35`
+  ("fix calc return", 2026-05-30) changed the body to `(_newRatePerSec,) = _getNewRate(...)`,
+  preserving the earlier `_newShares` assignment. The **deployed** contract is the fixed
+  **v2.1.1** (`_PATCH = 1`, `(_newRatePerSec,) = _getNewRate(...)`). No interest-accrual defect
+  on the live protocol.
 
 ### 2.2 `LiquidationHandler` deployed == repo source (fixed)
 
@@ -140,9 +148,13 @@ narrowed them — with the required AI-agent subject prefix. Not recommended.
 
 ## 8. Evidence index (`evidence/`)
 
-- `onchain_evidence.txt` — block, IRC `getNewRate` (non-zero), live pair versions, handler params,
-  swapper state.
+- `onchain_evidence.txt` — block, IRC `getNewRate` (non-zero, v2.1.1), live pair versions, handler
+  params, swapper state.
 - `deployed_BasicVaultOracle_0xa346BA5E.sol` — verified oracle used by live pairs (has 1e22 bound).
 - `deployed_RegistryBasicVaultOracle_0xcb7E25fb.sol` — registry oracle copy (no bound).
-- `deployed_InterestRateCalculatorV2_0xD3d5C6fc.sol` — verified live calculator.
+- `deployed_InterestRateCalculatorV2_0xD3d5C6fc.sol` — verified live calculator (v2.1.1, Sourcify
+  matchId 32131158, `_PATCH = 1`).
 - `deployed_RouterSwapper_ENSO_0x91dD9F4A.sol` — verified live RouterSwapper.
+
+All evidence artifacts were re-verified against Sourcify on 2026-11-18 by the Mission-03 final
+verification pass; `SHA256SUMS.txt` covers every file in this directory and all checksums pass.

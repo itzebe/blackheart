@@ -2,11 +2,13 @@
 ## Block at capture
 26441023
 
-## Deployed BasicVaultOracle (all live pairs) — NO price bound
-Error: Broken pipe (os error 32)
-(see sourcify evidence file)
+## Deployed BasicVaultOracle used by live pairs (0xa346BA5E…) — HAS the 1e22 price bound
+require(_price < 1e22, "Price out of bounds") present (verified source, see sourcify evidence file).
+The registry's own copy 0xcb7E25fb… lacks the bound but is not the oracle the pairs use.
 
 ## IRC getNewRate returns NON-ZERO newShares (refutes prior 'returns 0' lead)
+IRC 0xD3d5C6fc52f3bc29C3aB017d57D9A94A036Ca90f  version() = 2.1.1 (deployed; the pre-fix v2.1.0
+  body `return _getNewRate(...)` is what yields _newShares = 0 — that revision is NOT deployed)
 collateral.convertToShares(1e18):
 900709972155630975606 [9.007e20]
 IRC.getNewRate(col,3600,prevShares) as pair:
