@@ -1,0 +1,45 @@
+Compiling 1 files with Solc 0.8.28
+Solc 0.8.28 finished in 28.68s
+Compiler run successful!
+
+Ran 4 tests for test/e2e/protocol/IndepLiqIncentive.t.sol:IndepLiqIncentiveTest
+[PASS] test_BadDebtLiquidation_StillPaysFlatIncentive() (gas: 2604975)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x47D9b684906c98C86799258A819A7541524C335f
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  bad-debt: user collateral shares  4777760178756648170437054
+  bad-debt: principal collateral    5308622427851369714696256
+  bad-debt: incentive paid (assets) 24999999999999999999
+
+[PASS] test_HealthyLiquidation_IncentiveEqualsCap() (gas: 2442605)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x47D9b684906c98C86799258A819A7541524C335f
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  healthy: incentive paid (assets) 24999999999999999999
+
+[PASS] test_NegControl_SolventBorrowerNoIncentive() (gas: 1511320)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x47D9b684906c98C86799258A819A7541524C335f
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+
+[PASS] test_SmallFeeOverpays() (gas: 2443775)
+Logs:
+  pair:  Resupply Pair (CurveLend: crvUSD/WETH) - 1
+  address 0x47D9b684906c98C86799258A819A7541524C335f
+  collateral 0x8fb1c7AEDcbBc1222325C39dd5c1D2d23420CAe3
+  underlying 0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E
+  totalBorrowAmount:  0
+  small-fee: incentive paid (assets) 24999999999999999999
+
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 128.81ms (68.21ms CPU time)
+
+Ran 1 test suite in 129.87ms (128.81ms CPU time): 4 tests passed, 0 failed, 0 skipped (4 total tests)
