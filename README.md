@@ -48,6 +48,7 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
 | External-source EVM validation (unchanged engine discovers + independently verifies real bugs in three independently-maintained third-party codebases on a local anvil node; differential controls; fair guided-vs-random-vs-upstream benchmark) | `blackheart/statespace/runtime/evm*.py`, `harnesses/dvdf-external/`, `harnesses/ethernaut-external/`, `harnesses/euler-v1/` | `tests/test_statespace_evm*.py`, `blackheart statespace evm`, `blackheart statespace evm-bench` |
 | Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
+| Deployed-code monitor (polls live UMA/Oval/Across mainnet bytecode, pins keccak fingerprints, flags code changes and proxy re-pointings — read-only, stdlib-only) | `blackheart/monitor.py`, `blackheart monitor` | `tests/test_monitor.py` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
 | Content-addressed evidence store | `blackheart/evidence/` | `tests/test_evidence_report.py` |
@@ -152,6 +153,15 @@ python3 -m blackheart value analyse --target wrapper      # price a target's vio
 
 # 6. Run the full reference engagement (objectives -> chains -> fuzz -> forge -> verify -> report)
 python3 -m blackheart engagement --workdir research/private/reference-engagement
+
+# 6b. Monitor live mainnet contracts for post-audit code drift (read-only).
+#     On an audited protocol the payable bug is usually in a change shipped
+#     after the audit; this pins each deployed contract's keccak fingerprint and
+#     reports the moment it moves (or a proxy is re-pointed).
+python3 -m blackheart monitor targets                        # the watched registry
+python3 -m blackheart monitor baseline --out /tmp/mon.json    # pin current code
+python3 -m blackheart monitor run --baseline /tmp/mon.json    # report drift (exit 1 if changed)
+# RPC defaults to BLACKHEART_ETH_RPC or a free public archive endpoint.
 
 # 7. Gate a real engagement on authorization (blocks if not AUTHORIZED)
 python3 -m blackheart campaign --profile p.json --authz auth.json \
