@@ -469,6 +469,110 @@ def cmd_deployed(args: argparse.Namespace) -> int:
     return 0 if result.verified else 1
 
 
+def _monitor_rpc(args: argparse.Namespace) -> str:
+    from .monitor import DEFAULT_RPC
+
+    return getattr(args, "rpc", None) or os.environ.get("BLACKHEART_ETH_RPC") or DEFAULT_RPC
+
+
+def cmd_monitor_targets(args: argparse.Namespace) -> int:
+    """List the watched-contract registry (no network access)."""
+    from .monitor import TARGETS
+
+    if args.json:
+        print(json.dumps([t.to_dict() for t in TARGETS], indent=2))
+        return 0
+    for t in TARGETS:
+        proxy = " [proxy]" if t.proxy else ""
+        print(f"{t.key:26} {t.chain_id:>3}  {t.address}{proxy}")
+        print(f"{'':26} {t.kind:8} {t.name}")
+        if t.note:
+            print(f"{'':26} note: {t.note}")
+    return 0
+
+
+def _select_targets(keys: list[str] | None) -> tuple:
+    from .monitor import TARGETS
+
+    if not keys:
+        return TARGETS
+    wanted = set(keys)
+    known = {t.key for t in TARGETS}
+    unknown = wanted - known
+    if unknown:
+        raise SystemExit(f"unknown target key(s): {', '.join(sorted(unknown))}")
+    return tuple(t for t in TARGETS if t.key in wanted)
+
+
+def cmd_monitor_run(args: argparse.Namespace) -> int:
+    """Poll targets and report deployed-code drift against a baseline (read-only)."""
+    from .monitor import DriftKind, load_state, run_monitor, save_state
+
+    rpc = _monitor_rpc(args)
+    targets = _select_targets(args.targets)
+    baseline = load_state(args.baseline) if args.baseline else None
+    report, drifts = run_monitor(rpc, targets=targets, baseline=baseline)
+
+    changed = [k for k, d in drifts.items()
+               if d in (DriftKind.CODE_CHANGED, DriftKind.IMPL_CHANGED)]
+    gaps = [k for k, d in drifts.items() if d == DriftKind.UNVERIFIED]
+
+    if args.json:
+        payload = report.to_dict()
+        payload["drift"] = drifts
+        payload["changed"] = changed
+        payload["unverified"] = gaps
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"rpc   {rpc}")
+        print(f"when  {report.retrieved_at}")
+        for obs in report.observations:
+            drift = drifts[obs.key]
+            mark = "!!" if drift in changed else "  "
+            impl = f" -> {obs.implementation}" if obs.proxy and obs.implementation else ""
+            print(f"{mark} {obs.key:26} {drift:16} blk {obs.block_number} "
+                  f"fp {obs.fingerprint()[:18] or '(none)'}{impl}")
+            for lim in obs.limitations:
+                print(f"{'':29} limitation: {lim}")
+        if changed:
+            print(f"\nDRIFT in {len(changed)} target(s): {', '.join(changed)}")
+            print("Investigate: re-diff deployed source vs audited HEAD and fork-test.")
+        elif gaps:
+            print(f"\nINCOMPLETE: {len(gaps)} target(s) unreadable: {', '.join(gaps)}")
+            print("This is an RPC/availability gap, NOT a clean result. Retry.")
+        else:
+            print("\nno code drift detected")
+
+    if args.save:
+        save_state(report, args.save)
+        if not args.json:
+            print(f"saved baseline -> {args.save}")
+    # 1 = code drift (investigate), 2 = could not read the chain (retry),
+    # 0 = every target read and unchanged. A gap is never reported as clean.
+    if changed:
+        return 1
+    return 2 if gaps else 0
+
+
+def cmd_monitor_baseline(args: argparse.Namespace) -> int:
+    """Write a pinned baseline of the current deployed code (read-only)."""
+    from .monitor import run_monitor, save_state
+
+    rpc = _monitor_rpc(args)
+    report, _ = run_monitor(rpc)
+    save_state(report, args.out)
+    unverified = [o.key for o in report.observations if not o.verified]
+    if args.json:
+        print(json.dumps({"out": args.out, "observations": report.to_dict()["observations"],
+                          "unverified": unverified}, indent=2))
+    else:
+        print(f"wrote baseline -> {args.out} ({len(report.observations)} targets)")
+        if unverified:
+            print(f"unverified (no code / RPC gap): {', '.join(unverified)}")
+    # A baseline with unreadable targets is not a trustworthy baseline.
+    return 2 if unverified else 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Portability and health check: python, package, agents/skills, forge, registry."""
     import shutil
@@ -2898,6 +3002,32 @@ def build_parser() -> argparse.ArgumentParser:
                      help="semicolon-separated function signatures to fingerprint in the bytecode")
     dep.add_argument("--json", action="store_true")
     dep.set_defaults(func=cmd_deployed)
+
+    mon = sub.add_parser(
+        "monitor",
+        help="watch live UMA/Oval/Across contracts for post-audit code drift (read-only)",
+    )
+    msub = mon.add_subparsers(dest="sub", required=True)
+
+    mt = msub.add_parser("targets", help="list the watched contract registry")
+    mt.add_argument("--json", action="store_true")
+    mt.set_defaults(func=cmd_monitor_targets)
+
+    mr = msub.add_parser("run", help="poll every target and report code drift")
+    mr.add_argument("--rpc", help="JSON-RPC endpoint (default: BLACKHEART_ETH_RPC or a public archive RPC)")
+    mr.add_argument("--target", action="append", dest="targets",
+                    help="limit to a target key (repeatable)")
+    mr.add_argument("--baseline", help="path to a pinned baseline to compare against")
+    mr.add_argument("--save", help="write this run's observations as a new baseline")
+    mr.add_argument("--json", action="store_true")
+    mr.set_defaults(func=cmd_monitor_run)
+
+    mb = msub.add_parser("baseline", help="write a pinned baseline of current deployed code")
+    mb.add_argument("--rpc", help="JSON-RPC endpoint (default: BLACKHEART_ETH_RPC or a public archive RPC)")
+    mb.add_argument("--out", default="research/private/monitor-baseline.json",
+                    help="path to write the baseline JSON")
+    mb.add_argument("--json", action="store_true")
+    mb.set_defaults(func=cmd_monitor_baseline)
 
     o = sub.add_parser("objectives", help="generate attacker objectives")
     o.add_argument("--profile", required=True)
