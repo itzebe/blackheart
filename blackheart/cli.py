@@ -2018,6 +2018,25 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     if sub == "runtime":
         return _cmd_statespace_runtime(args)
 
+    if sub == "mempool":
+        from .statespace.mempool import make_scenario, scenario_names, search_ordering
+
+        if args.scenario == "list" or args.scenario is None:
+            print(json.dumps(scenario_names(), indent=2))
+            return 0
+        try:
+            scenario = make_scenario(args.scenario)
+        except KeyError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 2
+        report = search_ordering(scenario, max_attacker_steps=args.max_attacker_steps,
+                                 max_orderings=args.max_orderings)
+        payload = report.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
     if sub == "evm":
         return _cmd_statespace_evm(args)
 
@@ -3814,6 +3833,19 @@ def build_parser() -> argparse.ArgumentParser:
     sseb.add_argument("--steps", type=int, default=6)
     sseb.add_argument("--out")
     sseb.set_defaults(func=cmd_statespace)
+
+    ssm = sssub.add_parser(
+        "mempool",
+        help="ordering (MEV) search: front-run / sandwich interleavings against a victim flow",
+    )
+    ssm.add_argument("scenario", nargs="?", default="list",
+                     help="scenario name, or 'list' to enumerate")
+    ssm.add_argument("--max-attacker-steps", type=int, default=3,
+                     help="most attacker operations a candidate interleaving may use")
+    ssm.add_argument("--max-orderings", type=int, default=4000,
+                     help="budget on candidate interleavings to execute")
+    ssm.add_argument("--out")
+    ssm.set_defaults(func=cmd_statespace)
 
     disc = sub.add_parser(
         "discovery",
