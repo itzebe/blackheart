@@ -35,6 +35,14 @@ from .class_targets import (
     GuardedAccessRegistry,
     GuardedCallbackVault,
 )
+from .logic_targets import (
+    ExpiringOffer,
+    GuardedExpiringOffer,
+    GuardedObjectStore,
+    GuardedRoundingVault,
+    ObjectStore,
+    RoundingVault,
+)
 from .hyperliquid_targets import (
     GuardedOutcomeMarket,
     GuardedPortfolioMarginLiquidation,
@@ -73,6 +81,12 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
     TargetSpec("access-control", "access-control", AccessRegistry),
     TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
+    TargetSpec("rounding-precision", "rounding", RoundingVault),
+    TargetSpec("rounding-guarded", "rounding", GuardedRoundingVault, guarded=True),
+    TargetSpec("timing-expiry", "timing", ExpiringOffer),
+    TargetSpec("timing-guarded", "timing", GuardedExpiringOffer, guarded=True),
+    TargetSpec("info-disclosure", "info", ObjectStore),
+    TargetSpec("info-guarded", "info", GuardedObjectStore, guarded=True),
     TargetSpec("hl-pm-supply", "portfolio-margin", PortfolioMarginSupply),
     TargetSpec("hl-pm-supply-guarded", "portfolio-margin",
                GuardedPortfolioMarginSupply, guarded=True),
@@ -101,6 +115,15 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "reentrant withdrawal drains the vault before state is updated"),
     ("access-control", "access-guarded",
      "ungated privileged setter lets a non-owner overwrite protected state"),
+    ("rounding-precision", "rounding-guarded",
+     "deposit mints shares with a ceiling, so a dust deposit buys a whole share and "
+     "redeems for far more (rounding-direction bug)"),
+    ("timing-expiry", "timing-guarded",
+     "an offer is accepted after its deadline because the clock is never checked "
+     "(ordering/timing bug)"),
+    ("info-disclosure", "info-guarded",
+     "object read is gated on authentication, not ownership, so any caller reads "
+     "another principal's record (IDOR / object-level authorization)"),
     ("hl-pm-supply", "hl-pm-supply-guarded",
      "portfolio-margin supplier withdraws lent-out funds, leaving debt unbacked"),
     ("hl-pm-liquidation", "hl-pm-liquidation-guarded",

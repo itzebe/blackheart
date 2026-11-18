@@ -18,6 +18,15 @@ from .registry import (
     get_spec,
     make_target,
 )
+from .coverage import (
+    CATEGORY_KIND,
+    Coverage,
+    CategoryCoverage,
+    coverage_report,
+    coverage_summary,
+    modelled_categories,
+    unmodelled_categories,
+)
 
 __all__ = [
     "FuzzConfig",
@@ -34,4 +43,11 @@ __all__ = [
     "available_targets",
     "get_spec",
     "make_target",
+    "CATEGORY_KIND",
+    "Coverage",
+    "CategoryCoverage",
+    "coverage_report",
+    "coverage_summary",
+    "modelled_categories",
+    "unmodelled_categories",
 ]
