@@ -2,6 +2,10 @@
 
 BLACKHEART has several search strategies, each strong where the others are weak:
 
+  * **oracle audit** (:mod:`blackheart.assurance.oracles`) -- not a search: it asks
+    whether the target's *declared invariants* can catch anything at all. Every
+    other strategy is bounded by those oracles, so a weak oracle is reported here
+    before any clean result can be trusted;
   * **bounded-exhaustive** (:mod:`blackheart.assurance.certify`) -- complete to a
     depth, the only one that can certify absence within a bound;
   * **coverage-guided corpus** (:mod:`blackheart.fuzz`) -- strongest on deep,
@@ -42,10 +46,13 @@ from ..statespace.adaptive import AdaptiveConfig, AdaptiveExplorer
 from ..statespace.hypotheses import HypothesisGenerator
 from ..value import analyse
 from .certify import CertifyConfig, CoverageCertificate, certify
+from .oracles import OracleAudit, OracleAuditConfig, audit_oracles
 
 #: The strategies the portfolio runs, in the order it runs them (cheapest and
 #: most-certain first, so the certificate is known before the sampling begins).
-STRATEGIES: tuple[str, ...] = ("exhaustive", "adaptive", "guided", "corpus", "random")
+#: ``oracles`` is not a search: it audits whether the declared invariants can
+#: catch anything at all, because every other stage is bounded by them.
+STRATEGIES: tuple[str, ...] = ("oracles", "exhaustive", "adaptive", "guided", "corpus", "random")
 
 
 @dataclass
@@ -118,19 +125,29 @@ class PortfolioResult:
     violations: list[dict] = field(default_factory=list)
     stages: list[StageResult] = field(default_factory=list)
     certificate: Optional[CoverageCertificate] = None
+    oracle_audit: Optional[OracleAudit] = None
     config: Optional[PortfolioConfig] = None
 
     @property
     def invariants_found(self) -> list[str]:
         return sorted({v["invariant_id"] for v in self.violations})
 
+    @property
+    def weak_oracles(self) -> list[str]:
+        """Declared invariants the audit could not establish as trustworthy."""
+        if self.oracle_audit is None:
+            return []
+        return [f.inv_id for f in self.oracle_audit.weak]
+
     def to_dict(self) -> dict:
         return {
             "target": self.target,
             "violations": self.violations,
             "invariants_found": self.invariants_found,
+            "weak_oracles": self.weak_oracles,
             "stages": [s.to_dict() for s in self.stages],
             "certificate": self.certificate.to_dict() if self.certificate else None,
+            "oracle_audit": self.oracle_audit.to_dict() if self.oracle_audit else None,
             "verdict": self.verdict_line(),
             "config": self.config.to_dict() if self.config else None,
         }
@@ -138,18 +155,31 @@ class PortfolioResult:
     def verdict_line(self) -> str:
         """The honest one-line verdict for the whole portfolio run."""
         found = self.invariants_found
+        weak = self.weak_oracles
         if found:
-            return (
+            line = (
                 f"FOUND: {len(found)} invariant(s) broken by the portfolio "
                 f"({', '.join(found)}); union of {len(self.stages)} strategies."
             )
+            if weak:
+                line += (f" NOTE: {len(weak)} declared invariant(s) are weak or "
+                         f"unaudited ({', '.join(weak)}); a clean result on those "
+                         f"proves nothing.")
+            return line
         cert = self.certificate
+        if weak:
+            return (
+                f"NO FINDING, BUT WEAK ORACLES: no strategy found a violation, but "
+                f"{len(weak)} declared invariant(s) could not be shown to catch "
+                f"anything ({', '.join(weak)}). A clean result on a weak oracle is "
+                f"not evidence of safety -- strengthen the oracle before trusting it."
+            )
         if cert is not None and cert.exhaustive:
             return (
                 f"CERTIFIED CLEAN to depth {cert.complete_to_depth} by exhaustive "
-                f"enumeration, and no other strategy found anything either. Bounded: "
-                f"does NOT cover longer sequences, undeclared operations/parameters, "
-                f"or undeclared properties."
+                f"enumeration, and no other strategy found anything either, and every "
+                f"declared invariant is live. Bounded: does NOT cover longer sequences, "
+                f"undeclared operations/parameters, or undeclared properties."
             )
         return (
             "NOT FOUND within budget by any strategy. This is 'not found within "
@@ -228,7 +258,17 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
     for strategy in cfg.strategies:
         stage = StageResult(strategy=strategy)
         try:
-            if strategy == "exhaustive":
+            if strategy == "oracles":
+                audit = audit_oracles(target, OracleAuditConfig(
+                    max_depth=min(cfg.certify_depth, 3),
+                ))
+                result.oracle_audit = audit
+                stage.ran = True
+                stage.sequences = audit.states_sampled
+                stage.invariants_found = [f.inv_id for f in audit.weak]
+                stage.note = (f"{len(audit.findings)} invariant(s) audited, "
+                              f"{len(audit.weak)} weak")
+            elif strategy == "exhaustive":
                 cert = certify(target, CertifyConfig(
                     max_depth=cfg.certify_depth,
                     max_sequences=cfg.certify_max_sequences,
