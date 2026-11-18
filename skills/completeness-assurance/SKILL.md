@@ -87,6 +87,28 @@ under the sampled states and tried perturbations", never "this oracle is dead".
 Strengthen the oracle before you strengthen the search — when the invariants are
 thin, the strongest engine still finds nothing.
 
+## Audit class coverage before you trust the target
+
+Beneath the oracle sits the model. The engine can only break a class it has an
+executable **vulnerable/guarded pair** for; a class that exists only as prose has no
+state, no operation, and no invariant, so it is invisible to *every* strategy —
+including the certifier. Audit the class coverage first:
+
+```bash
+# Which attack classes can the engine actually break?
+python3 -m blackheart coverage
+# 17/17 objective categories have an executable vulnerable/guarded model
+```
+
+- **MODELLED** — a registered vulnerable/guarded pair exists. The engine can break
+  the class.
+- **UNMODELLED** — no pair; a **named gap** every search is blind to. The command
+  exits non-zero so a caller fails closed. Turn the category into a pair.
+
+A model proves the class is *breakable*, not that every instance is caught: one
+representative pair is never exhaustive coverage of the class. Say "the engine can
+break this class", never "this class is covered".
+
 ## How to run it
 
 ```bash
@@ -155,3 +177,6 @@ print(res.verdict_line(), res.invariants_found, res.weak_oracles)
 - Do not present a sampled sequence as length-minimal.
 - Do not let one strategy's crash hide another's finding — the portfolio isolates
   each stage.
+- Do not trust a clean result for a class the engine has no model for; an
+  unmodelled category is a class every search is blind to. Audit coverage with
+  `blackheart coverage` and close the gap first.
