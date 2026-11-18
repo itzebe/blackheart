@@ -8,6 +8,8 @@ actually authorizes can ever become testable.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from blackheart.authz import authorize_active_testing
 from blackheart.models import AssetStatus, AuthorizationRecord
 from blackheart.scope import check_asset
@@ -33,12 +35,17 @@ OUT_OF_SCOPE = [
 
 
 def _record(**checks) -> AuthorizationRecord:
+    # A *fresh* timestamp: these tests exercise the scope/eligibility gate, not the
+    # staleness gate. A hardcoded date would make them pass only inside the 7-day
+    # evidence window and fail afterwards (a time-bomb test). The staleness gate has
+    # its own dedicated test below.
+    checked_at = datetime.now(timezone.utc).isoformat()
     return AuthorizationRecord(
         program="Hyperliquid Bug Bounty Program",
         platform="vendor",
         target_url="https://hyperliquid.gitbook.io/hyperliquid-docs/bug-bounty-program",
         scope_url="https://hyperliquid.gitbook.io/hyperliquid-docs/bug-bounty-program",
-        checked_at="2026-11-10T19:29:00Z",
+        checked_at=checked_at,
         retrieved_scope={"text": SCOPE_TEXT, "source_url": "https://hyperliquid.gitbook.io/"},
         asset_classes={a: "AUTHORIZED" for a in AUTHORIZED}
         | {a: "OUT_OF_SCOPE" for a in OUT_OF_SCOPE},
@@ -82,3 +89,25 @@ def test_check_asset_matches_authorize_active_testing():
                   nigerian_eligible=True, payout_feasible=True)
     for asset in AUTHORIZED + OUT_OF_SCOPE:
         assert check_asset(rec, asset).allowed == authorize_active_testing(rec, asset).allowed
+
+
+def test_stale_evidence_blocks_active_testing():
+    """The 7-day evidence window is enforced: an old record must fail closed.
+
+    This is the gate the rest of the file deliberately avoids tripping, so it is
+    covered explicitly here with a record that is provably older than the limit.
+    """
+    from datetime import timedelta
+
+    from blackheart.authz import MAX_EVIDENCE_AGE, evidence_age
+
+    rec = _record(program_active=True, safe_harbor=True, poc_required=True, zero_cost=True,
+                  nigerian_eligible=True, payout_feasible=True)
+    # Back-date the record beyond the limit.
+    stale = datetime.now(timezone.utc) - (MAX_EVIDENCE_AGE + timedelta(days=1))
+    rec.checked_at = stale.isoformat()
+    assert evidence_age(rec) > MAX_EVIDENCE_AGE
+    for asset in AUTHORIZED:
+        decision = authorize_active_testing(rec, asset)
+        assert not decision.allowed, asset
+        assert any("stale" in b for b in decision.blockers)

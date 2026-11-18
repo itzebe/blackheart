@@ -1,0 +1,34 @@
+# Resupply refresh — build & test reproduction
+# date: 2026-11-17
+# foundry: 1.9.0 (installed via foundryup)
+# upstream: origin/main ecf72c22f883
+
+## Build
+$ cd /tmp/resupply-refresh
+$ npm config set allow-git all   # sandbox npm blocks git deps (EALLOWGIT)
+$ npm install --no-audit --no-fund --ignore-scripts   # 496 packages
+$ forge build
+=> Compiler run successful with warnings (452 files, Solc 0.8.28, via_ir=true)
+
+## LiquidationHandler suite (the changed contract)
+$ anvil --fork-url https://eth.drpc.org --fork-block-number 26440582 &
+$ MAINNET_URL=http://127.0.0.1:8545 forge test --match-path 'test/e2e/protocol/LiquidationHandler.t.sol'
+
+Ran 14 tests for test/e2e/protocol/LiquidationHandler.t.sol:LiquidationHandlerTest
+[PASS] test_LiquidateBasic() (gas: 2948930)
+[PASS] test_LiquidateSolventBorrowerFails() (gas: 1541671)
+[PASS] test_LiquidationCollateralArrivesInIP() (gas: 2486208)
+[PASS] test_LiquidationIncentiveCappedAtConfiguredMaximum() (gas: 3831892)
+[PASS] test_LiquidationIncentiveCappedAtDefaultMaximum() (gas: 3801655)
+[PASS] test_LiquidationIncentiveIgnoresExistingHandlerCollateral() (gas: 4012575)
+[PASS] test_LiquidationIncentiveIsZeroForBadDebt() (gas: 3736176)
+[PASS] test_LiquidationIncentiveIsZeroWhenMaximumIsZero() (gas: 3778183)
+[PASS] test_LiquidationIncentiveIsZeroWhenShareIsZero() (gas: 3778243)
+[PASS] test_LiquidationIncentivePaysUncappedShareOfFullFee() (gas: 3827827)
+[PASS] test_LiquidationIncentivePaysUncappedShareOfPartialFee() (gas: 3781550)
+[PASS] test_LiquidationWithIlliquidCollateral() (gas: 3333198)
+[PASS] test_distributeCollateralAndClearDebt() (gas: 3392382)
+[PASS] test_migrateCollateral() (gas: 1730368)
+Suite result: ok. 14 passed; 0 failed; 0 skipped; finished in 99.24s (209.79s CPU time)
+
+Ran 1 test suite in 99.24s (99.24s CPU time): 14 tests passed, 0 failed, 0 skipped (14 total tests)
