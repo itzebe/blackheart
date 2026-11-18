@@ -160,6 +160,34 @@ blackheart value classify --target vault # how each snapshot field is read
 blackheart value analyse --target vault  # price a target's discovered violations
 ```
 
+## Coverage — the completeness bar
+
+Never confuse "not found" with "not there". A hunter that misses a bug and
+reports it clean is worse than useless, so BLACKHEART runs *every* search it has
+and is exact about what each covered. The assurance layer
+(`blackheart.assurance`) enforces it, and it says the same thing the prose does:
+
+- **Run every search, not one.** The portfolio unions the bounded-exhaustive,
+  adaptive, model-guided, coverage-guided and random strategies, so its result is
+  a superset of any single search. A strategy left unrun is a bug left unfound.
+- **Only a bounded-exhaustive search may say "no counterexample exists"**, and
+  only up to its declared depth over the declared alphabet. Every stochastic
+  search says "not found within budget" and nothing stronger.
+- **A clean result is bounded, not final.** It does not cover sequences longer
+  than the bound, operations or parameters outside the declared alphabet, or
+  properties not expressed as an invariant. State the bound with the result.
+- **Prefer the certified counterexample.** Breadth-first enumeration yields the
+  length-optimal sequence; a sampled one has unknown minimality. Never present a
+  sampled sequence as minimal.
+- **Coverage is proven, not assumed.** Report which strategy covered what, and
+  treat "every strategy found nothing" as an honest bounded negative — never as
+  proof the target is secure.
+
+```bash
+blackheart assure certify --target permit-replay --depth 5   # prove absence to depth 5
+blackheart assure portfolio --target lending-oracle --depth 3 # union of every strategy
+```
+
 ## Using the engine
 
 The question and doctrine are the single source of truth in

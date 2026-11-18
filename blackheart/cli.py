@@ -334,6 +334,76 @@ def cmd_value(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_assure(args: argparse.Namespace) -> int:
+    """The assurance layer: bounded-exhaustive certification and the search portfolio.
+
+    ``assure certify`` enumerates *every* sequence up to a depth over the target's
+    declared alphabet and checks every invariant -- the only search allowed to say
+    "no counterexample exists" (up to the bound, which it prints with its limits).
+    ``assure portfolio`` runs every strategy on one target, unions the
+    counterexamples, prices them, and reports which strategy covered what.
+    """
+    from .assurance import (
+        CertifyConfig,
+        PortfolioConfig,
+        certify,
+        run_portfolio,
+    )
+
+    target = _make_target(args.target)
+    sub = getattr(args, "sub", "")
+
+    if sub == "certify":
+        cert = certify(target, CertifyConfig(
+            max_depth=args.depth,
+            max_sequences=args.max_sequences,
+            price_findings=not args.no_price,
+        ))
+        payload = cert.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"target={target.name} alphabet={cert.alphabet_size} "
+              f"depth={cert.complete_to_depth}/{cert.max_depth} "
+              f"tested={cert.sequences_tested} space={cert.sequences_in_space} "
+              f"exhaustive={cert.exhaustive}")
+        print(cert.verdict_line())
+        for v in cert.violations:
+            print(f"  - {v['invariant_id']}: length={v['length']} "
+                  f"attacker_reachable={v['reachable_by_attacker']} "
+                  f"sequence={[s['action'] for s in v['minimal_sequence']]}")
+        return 0
+
+    if sub == "portfolio":
+        strategies = tuple(args.strategies.split(",")) if args.strategies else None
+        cfg = PortfolioConfig(
+            seed=args.seed,
+            certify_depth=args.depth,
+            certify_max_sequences=args.max_sequences,
+            corpus_sequences=args.runs,
+            random_runs=args.random_runs,
+            **({"strategies": strategies} if strategies else {}),
+        )
+        res = run_portfolio(target, cfg)
+        payload = res.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"target={target.name} strategies={len(res.stages)}")
+        for s in res.stages:
+            note = f" ({s.note})" if s.note else ""
+            err = f" ERROR={s.error}" if s.error else ""
+            print(f"  {s.strategy:10} sequences={s.sequences:>7} "
+                  f"found={','.join(s.invariants_found) or '-'}{note}{err}")
+        print(res.verdict_line())
+        for v in res.violations:
+            acct = v.get("economic") or {}
+            print(f"  - {v['invariant_id']}: length={v['length']} strategy={v['strategy']} "
+                  f"profit={acct.get('attacker_profit', '?')} "
+                  f"victim_loss={acct.get('victim_loss', '?')}")
+        return 0
+
+    print(json.dumps({"error": f"unknown assure subcommand: {sub}"}, indent=2))
+    return 2
+
 
 def cmd_differential(args: argparse.Namespace) -> int:
     """Run each vulnerable/guarded pair and assert the expected contrast.
@@ -1134,8 +1204,9 @@ def cmd_agents(args: argparse.Namespace) -> int:
 def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
-        ATTACKER_QUESTION, BLACKHEART_PERSONA, DOCTRINE, LEVER_DETAIL, OUTCOMES,
-        PERSONA_TAGLINE, PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
+        ATTACKER_QUESTION, BLACKHEART_PERSONA, COVERAGE_DOCTRINE, DOCTRINE,
+        LEVER_DETAIL, OUTCOMES, PERSONA_TAGLINE, PERSONA_TRAITS, VALUE_DOCTRINE,
+        apply_lens,
     )
 
     if args.question:
@@ -1160,6 +1231,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
         ],
         "doctrine": list(DOCTRINE),
         "value_doctrine": list(VALUE_DOCTRINE),
+        "coverage_doctrine": list(COVERAGE_DOCTRINE),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -3091,6 +3163,37 @@ def build_parser() -> argparse.ArgumentParser:
     va.add_argument("--budget", type=int, default=4000)
     va.add_argument("--out")
     va.set_defaults(func=cmd_value)
+
+    asr = sub.add_parser(
+        "assure",
+        help="bounded-exhaustive certification + the search portfolio (can't-miss discipline)",
+    )
+    asub = asr.add_subparsers(dest="sub", required=True)
+    ac = asub.add_parser(
+        "certify",
+        help="exhaustively enumerate every sequence up to a depth; prove absence within the bound",
+    )
+    ac.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    ac.add_argument("--depth", type=int, default=3, help="max sequence length enumerated")
+    ac.add_argument("--max-sequences", type=int, default=200000)
+    ac.add_argument("--no-price", action="store_true", help="skip value pricing of hits")
+    ac.add_argument("--out")
+    ac.set_defaults(func=cmd_assure)
+    ap = asub.add_parser(
+        "portfolio",
+        help="run every strategy, union the counterexamples, report which covered what",
+    )
+    ap.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    ap.add_argument("--depth", type=int, default=3, help="exhaustive-certificate depth")
+    ap.add_argument("--max-sequences", type=int, default=100000)
+    ap.add_argument("--runs", type=int, default=4000, help="coverage-guided corpus budget")
+    ap.add_argument("--random-runs", type=int, default=400)
+    ap.add_argument("--strategies", default="",
+                    help="comma-separated subset (default: all) of "
+                         "exhaustive,adaptive,guided,corpus,random")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out")
+    ap.set_defaults(func=cmd_assure)
 
     df = sub.add_parser(
         "differential",

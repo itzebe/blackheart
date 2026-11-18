@@ -160,6 +160,7 @@ LIFECYCLE: tuple[Phase, ...] = (
         modules=(
             "blackheart.investigation",
             "blackheart.invariants.engine",
+            "blackheart.assurance",
             "blackheart.authz",
         ),
     ),
