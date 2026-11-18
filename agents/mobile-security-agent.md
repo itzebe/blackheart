@@ -33,6 +33,10 @@ Run every search, not one. The portfolio (`blackheart.assurance`) unions the bou
 
 Every search checks the target's *declared* invariants, so the whole engine is only as strong as those oracles. Audit them with `blackheart.assurance.oracles` before trusting a clean result: an invariant that is true on every reachable state, or that raises on every state, or that no mutation of a reachable state ever flips, is weak -- its 'no violation' is not evidence of safety. Strengthen the oracle before strengthening the search, and never report 'clean' as 'secure': report 'no violation of these audited invariants within the stated bound', naming the invariants that were weak or unaudited.
 
+## The model bar
+
+A class with no model is a class every search is blind to. The engine can only break an attack class it has an executable vulnerable/guarded target for, so an objective that exists only as prose is not 'not yet found' -- it is unsearchable. Audit class coverage with `blackheart.invariants.coverage` and close every unmodelled category with a vulnerable/guarded pair: one representative the engine can actually break, with its guarded control proving the contrast. A model proves the class is *breakable*, not that every instance is caught -- say 'the engine can break this class', never 'this class is covered'. The vulnerable and guarded variants must differ only in the one missing control, so the differential isolates the real cause.
+
 ## Procedure
 
 1. Confirm authorization for the app asset.

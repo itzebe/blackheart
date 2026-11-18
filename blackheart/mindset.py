@@ -320,6 +320,39 @@ def oracle_doctrine() -> list[str]:
     return list(ORACLE_DOCTRINE)
 
 
+#: The model rules. The deepest way a hunter misses a bug is not a weak search --
+#: it is **no model at all**: the engine can only break an attack class it has an
+#: executable vulnerable/guarded target for, so a class that exists only as prose
+#: is invisible to every strategy, including the bounded-exhaustive certifier.
+#: This is the rule that keeps class coverage honest and visible, enforced in code
+#: by :mod:`blackheart.invariants.coverage`. These rules are carried by every role,
+#: every agent, and the skill.
+MODEL_DOCTRINE: tuple[str, ...] = (
+    "A class with no model is a class every search is blind to. The engine can "
+    "only break a class it has an executable vulnerable/guarded target for, so an "
+    "objective that exists only as prose is not 'not yet found' -- it is "
+    "unsearchable. Turn it into a model before you trust a clean result against it.",
+    "Cover the class, then the instance. Audit class coverage with "
+    "`blackheart.invariants.coverage` and close every unmodelled category with a "
+    "vulnerable/guarded pair -- one representative the engine can actually break, "
+    "with its guarded control proving the contrast.",
+    "A model proves the class is breakable, not that every instance is caught. "
+    "One vulnerable/guarded pair is a representative, never exhaustive coverage; "
+    "say 'the engine can break this class', not 'this class is covered'.",
+    "Model the defect, not a symptom: the vulnerable and guarded variants must "
+    "differ only in the one missing control, so the differential isolates the real "
+    "cause and the guarded model is a genuine non-vacuity control.",
+    "Keep the ledger honest: a category is 'modelled' only when the registry "
+    "actually holds its vulnerable/guarded pair, and a category with no model is "
+    "reported as a gap, never omitted. An unmodelled category is a named gap, not "
+    "a silent miss.",
+)
+
+
+def model_doctrine() -> list[str]:
+    return list(MODEL_DOCTRINE)
+
+
 def question() -> str:
     return ATTACKER_QUESTION
 
@@ -492,6 +525,7 @@ def prompt_block() -> str:
     value = " ".join(VALUE_DOCTRINE)
     coverage = " ".join(COVERAGE_DOCTRINE)
     oracle = " ".join(ORACLE_DOCTRINE)
+    model = " ".join(MODEL_DOCTRINE)
     return (
         f"{BLACKHEART_PERSONA} "
         "Hold this single question for the whole mission, from the position of the "
@@ -503,7 +537,7 @@ def prompt_block() -> str:
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
         "and a failing test is not a vulnerability. Never claim what you did not prove. "
-        f"{value} {coverage} {oracle}"
+        f"{value} {coverage} {oracle} {model}"
     )
 
 
@@ -553,7 +587,19 @@ def agent_lens_block() -> str:
         "violation' is not evidence of safety. Strengthen the oracle before "
         "strengthening the search, and never report 'clean' as 'secure': report 'no "
         "violation of these audited invariants within the stated bound', naming the "
-        "invariants that were weak or unaudited.\n"
+        "invariants that were weak or unaudited.\n\n"
+        "## The model bar\n\n"
+        "A class with no model is a class every search is blind to. The engine can "
+        "only break an attack class it has an executable vulnerable/guarded target "
+        "for, so an objective that exists only as prose is not 'not yet found' -- it "
+        "is unsearchable. Audit class coverage with `blackheart.invariants.coverage` "
+        "and close every unmodelled category with a vulnerable/guarded pair: one "
+        "representative the engine can actually break, with its guarded control "
+        "proving the contrast. A model proves the class is *breakable*, not that "
+        "every instance is caught -- say 'the engine can break this class', never "
+        "'this class is covered'. The vulnerable and guarded variants must differ "
+        "only in the one missing control, so the differential isolates the real "
+        "cause.\n"
     )
 
 
@@ -619,6 +665,16 @@ def skill_document() -> str:
                  "`blackheart.assurance.oracles`:")
     lines.append("")
     for rule in ORACLE_DOCTRINE:
+        lines.append(f"- {rule}")
+    lines.append("")
+    lines.append("## Models (the class the engine can break)")
+    lines.append("")
+    lines.append("The deepest miss is not a weak search -- it is no model at all. "
+                 "The engine can only break a class it has an executable "
+                 "vulnerable/guarded target for; audit class coverage, enforced by "
+                 "`blackheart.invariants.coverage`:")
+    lines.append("")
+    for rule in MODEL_DOCTRINE:
         lines.append(f"- {rule}")
     lines.append("")
     return "\n".join(lines)

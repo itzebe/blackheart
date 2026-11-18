@@ -40,6 +40,8 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Profit-guided adaptive search (the state-space explorer prices each candidate and re-ranks its pending work toward value-moving `(actor, operation)` pairs, minimising a violation while *keeping* the value movement) | `blackheart/statespace/adaptive.py` | `tests/test_adaptive_discovery.py` |
 | Completeness assurance (an **oracle audit** that decides whether each declared invariant can catch anything at all — a clean result on a weak oracle proves nothing — a **bounded-exhaustive certifier** that enumerates every sequence to a depth over the declared alphabet, the only search allowed to say "no counterexample exists" up to its bound, and a **search portfolio** that runs every strategy, unions the counterexamples into a strict superset of any single search, and reports a coverage ledger) | `blackheart/assurance/`, `blackheart assure oracles`, `blackheart assure certify`, `blackheart assure portfolio` | `tests/test_assurance.py` |
 | Executable attack classes beyond share accounting (oracle, permit, proxy) | `blackheart/invariants/attack_targets.py` | `tests/test_attack_targets.py` |
+| Logic attack classes the engine can break, not just describe (**rounding precision** — share issuance that rounds up, **ordering/timing** — an offer accepted after its deadline, **info disclosure** — a read gated on authentication not ownership) | `blackheart/invariants/logic_targets.py` | `tests/test_logic_classes.py` |
+| Class-coverage ledger (every objective category → the executable vulnerable/guarded model that covers it, or a **named gap** — a category with no model is a class every search is blind to; honest "representative, not exhaustive" framing) | `blackheart/invariants/coverage.py`, `blackheart coverage` | `tests/test_logic_classes.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
 | Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
@@ -156,6 +158,7 @@ python3 -m blackheart campaign --profile p.json --authz auth.json \
 
 # 8. Drive any attack class end to end (fuzz -> finding -> verify -> report)
 python3 -m blackheart targets                       # list executable targets
+python3 -m blackheart coverage                      # which attack classes the engine can break
 python3 -m blackheart differential                  # assert every vuln/guarded pair
 python3 -m blackheart demonstrate --pair permit-replay/permit-guarded \
     --workdir research/private/demo-permit
@@ -208,7 +211,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/STATESPACE.md](docs/STATESPACE.md) — adversarial state-machine discovery: model, hypotheses, explorer, verifier, benchmark
 - [docs/FUZZING.md](docs/FUZZING.md) — coverage-guided corpus fuzzing: the behavioural coverage signal, the beam growth, the honest corpus-vs-random ablation
 - [docs/VALUE.md](docs/VALUE.md) — the universal value & profitability engine: structural classification, the priced account, the profit-guided search
-- [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound) and the search portfolio (the union of every strategy, with a coverage ledger)
+- [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound), the search portfolio (the union of every strategy, with a coverage ledger) and the class-coverage ledger (which attack classes the engine can break)
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are

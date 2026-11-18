@@ -111,7 +111,8 @@ independent verification result, and a named reviewer, and the CLI's only path t
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
-  `statespace`, `discovery`, `value`, `assure`.
+  `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
+  `differential`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
@@ -145,6 +146,19 @@ independent verification result, and a named reviewer, and the CLI's only path t
   bar" in every agent, `skills/completeness-assurance/`) is that a stochastic
   negative is "not found within budget", never "clean". Acceptance bar:
   `tests/test_assurance.py`. See `docs/COVERAGE.md`.
+- **Attack-class model coverage** lives in `blackheart/invariants/coverage.py` and
+  is driven by `blackheart coverage`. The engine can only break a class it has an
+  executable **vulnerable/guarded pair** for, so a category with no model is
+  invisible to *every* strategy including the certifier. The ledger maps every
+  objective category to the registered model that covers it (resolved against
+  `TARGET_SPECS`, never asserted by hand); an unmodelled category is a **named
+  gap** and the command exits non-zero. Honest framing: a model is a
+  *representative, not exhaustive* coverage of the class. The three logic classes
+  that were prose-only now have pairs in `blackheart/invariants/logic_targets.py`
+  (`rounding-precision`, `ordering-timing`, `info-disclosure`); each guarded twin
+  differs from its vulnerable twin in exactly one method. Doctrine:
+  `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bar:
+  `tests/test_logic_classes.py`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the
