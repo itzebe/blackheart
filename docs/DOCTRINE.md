@@ -100,7 +100,7 @@ Test the hypothesis with the most appropriate method.
 
 - **Produces:** a reproduction (or a documented, honest non-reproduction)
 - **Gate:** the authorization gate classifies the asset AUTHORIZED before any active test
-- **Implemented by:** `blackheart.investigation`, `blackheart.invariants.engine`, `blackheart.authz`
+- **Implemented by:** `blackheart.investigation`, `blackheart.invariants.engine`, `blackheart.assurance`, `blackheart.authz`
 
 ### Phase 5 -- Exploit validation
 

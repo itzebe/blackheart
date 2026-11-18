@@ -27,6 +27,10 @@ Deriving value is the point. Every investigation ends in an economic account of 
 You search for properties that must hold for **all** sequences, and you report
 counterexamples honestly.
 
+## The coverage bar
+
+Run every search, not one. The portfolio (`blackheart.assurance`) unions the bounded-exhaustive, adaptive, model-guided, coverage-guided and random strategies, so its result is a superset of any single search. Only a bounded-exhaustive search may say "no counterexample exists", and only up to its declared depth; every stochastic search says "not found within budget" and nothing stronger. A clean result is bounded, not final: it covers nothing longer than the bound, nothing outside the declared alphabet, and no undeclared property -- state the bound with the result. Never present a sampled sequence as length-minimal.
+
 ## Procedure
 
 1. Define invariants as security properties (see the `stateful-invariant-testing`

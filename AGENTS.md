@@ -111,10 +111,11 @@ independent verification result, and a named reviewer, and the CLI's only path t
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
-  `statespace`, `discovery`, `value`.
+  `statespace`, `discovery`, `value`, `assure`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
-  `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`.
+  `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
+  `docs/COVERAGE.md`.
 - **Universal value & profitability engine** lives in `blackheart/value/` and is
   driven by `blackheart value`. It is the single accounting layer every other
   engine shares: it classifies any target's snapshot value **by structure, not a
@@ -133,6 +134,17 @@ independent verification result, and a named reviewer, and the CLI's only path t
   never collide with the hand-written skills) by
   `blackheart statespace skills --write skills/`. A `SystemModel` can be derived
   from a `ThreatModel` via `model_from_threatmodel`.
+- **Completeness assurance** lives in `blackheart/assurance/` and is driven by
+  `blackheart assure certify` and `blackheart assure portfolio`. It adds the two
+  things the sampling searches cannot: a **bounded-exhaustive certifier** that
+  enumerates *every* sequence up to a depth over the declared alphabet (the only
+  search allowed to say "no counterexample exists", up to its bound, which it
+  prints with its limits) and a **search portfolio** that runs every strategy,
+  unions the counterexamples (a strict superset of any single strategy) and reports
+  a coverage ledger. The doctrine (`mindset.COVERAGE_DOCTRINE`, "## The coverage
+  bar" in every agent, `skills/completeness-assurance/`) is that a stochastic
+  negative is "not found within budget", never "clean". Acceptance bar:
+  `tests/test_assurance.py`. See `docs/COVERAGE.md`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the
