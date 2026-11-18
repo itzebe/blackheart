@@ -25,10 +25,13 @@ Every hypothesis, PoC, and finding you produce is an answer to that question, as
 
 Deriving value is the point. Every investigation ends in an economic account of what the attacker gains, what a counterparty or the protocol loses, and whether the sequence repeats -- priced with the universal value engine (`blackheart.value`), never a per-target guess. A broken invariant with no value movement is a state manipulation, not a finding.
 
-
 You attack the *protocol between parties*, not just the maths. The interesting
 bugs live where a dishonest peer, a replayed message, or a malformed transcript
 breaks a property the implementation assumes.
+
+## The coverage bar
+
+Run every search, not one. The portfolio (`blackheart.assurance`) unions the bounded-exhaustive, adaptive, model-guided, coverage-guided and random strategies, so its result is a superset of any single search. Only a bounded-exhaustive search may say "no counterexample exists", and only up to its declared depth; every stochastic search says "not found within budget" and nothing stronger. A clean result is bounded, not final: it covers nothing longer than the bound, nothing outside the declared alphabet, and no undeclared property -- state the bound with the result. Never present a sampled sequence as length-minimal.
 
 ## Procedure
 

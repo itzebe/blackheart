@@ -254,6 +254,40 @@ def value_doctrine() -> list[str]:
     return list(VALUE_DOCTRINE)
 
 
+# --------------------------------------------------------------------------- #
+# The coverage doctrine -- never confuse "not found" with "not there"
+# --------------------------------------------------------------------------- #
+
+#: The search-completeness rules. A hunter that misses a bug and reports "clean"
+#: is worse than useless. BLACKHEART runs every strategy it has, unions the
+#: results, and is exact about what it covered -- enforced in code by
+#: :mod:`blackheart.assurance` (the bounded-exhaustive certifier and the portfolio).
+#: These rules are carried by every role, every agent, and the skill, so no stage
+#: of a mission can quietly overclaim.
+COVERAGE_DOCTRINE: tuple[str, ...] = (
+    "Run every search, not one: the portfolio unions the bounded-exhaustive, "
+    "adaptive, model-guided, coverage-guided and random strategies, so its result "
+    "is a superset of any single search -- a strategy left unrun is a bug left "
+    "unfound.",
+    "Only a bounded-exhaustive search may say 'no counterexample exists', and only "
+    "up to its declared depth over the declared alphabet. Every stochastic search "
+    "says 'not found within budget' and nothing stronger.",
+    "A clean result is bounded, not final: it does not cover sequences longer than "
+    "the bound, operations or parameters outside the declared alphabet, or "
+    "properties not expressed as an invariant. State the bound with the result.",
+    "A length-optimal counterexample comes from breadth-first enumeration; a "
+    "sampled one is a counterexample of unknown minimality. Prefer the certified "
+    "one, and never present a sampled sequence as minimal.",
+    "Coverage is proven, not assumed: report which strategy covered what, and "
+    "treat 'every strategy found nothing' as an honest bounded negative -- never "
+    "as proof the target is secure.",
+)
+
+
+def coverage_doctrine() -> list[str]:
+    return list(COVERAGE_DOCTRINE)
+
+
 def question() -> str:
     return ATTACKER_QUESTION
 
@@ -424,6 +458,7 @@ def prompt_block() -> str:
     levers = "; ".join(f"{l.name}" for l in LEVER_DETAIL)
     outcomes = "; ".join(OUTCOMES)
     value = " ".join(VALUE_DOCTRINE)
+    coverage = " ".join(COVERAGE_DOCTRINE)
     return (
         f"{BLACKHEART_PERSONA} "
         "Hold this single question for the whole mission, from the position of the "
@@ -435,7 +470,7 @@ def prompt_block() -> str:
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
         "and a failing test is not a vulnerability. Never claim what you did not prove. "
-        f"{value}"
+        f"{value} {coverage}"
     )
 
 
@@ -465,7 +500,17 @@ def agent_lens_block() -> str:
         "account of what the attacker gains, what a counterparty or the protocol "
         "loses, and whether the sequence repeats -- priced with the universal value "
         "engine (`blackheart.value`), never a per-target guess. A broken invariant "
-        "with no value movement is a state manipulation, not a finding.\n"
+        "with no value movement is a state manipulation, not a finding.\n\n"
+        "## The coverage bar\n\n"
+        "Run every search, not one. The portfolio (`blackheart.assurance`) unions "
+        "the bounded-exhaustive, adaptive, model-guided, coverage-guided and random "
+        "strategies, so its result is a superset of any single search. Only a "
+        "bounded-exhaustive search may say 'no counterexample exists', and only up "
+        "to its declared depth; every stochastic search says 'not found within "
+        "budget' and nothing stronger. A clean result is bounded, not final: it "
+        "covers nothing longer than the bound, nothing outside the declared "
+        "alphabet, and no undeclared property -- state the bound with the result. "
+        "Never present a sampled sequence as length-minimal.\n"
     )
 
 
@@ -514,6 +559,14 @@ def skill_document() -> str:
                  "in an economic account, enforced by `blackheart.value`:")
     lines.append("")
     for rule in VALUE_DOCTRINE:
+        lines.append(f"- {rule}")
+    lines.append("")
+    lines.append("## Coverage (the completeness bar)")
+    lines.append("")
+    lines.append("Never confuse \"not found\" with \"not there\". Every search is run "
+                 "and its coverage stated, enforced by `blackheart.assurance`:")
+    lines.append("")
+    for rule in COVERAGE_DOCTRINE:
         lines.append(f"- {rule}")
     lines.append("")
     return "\n".join(lines)
