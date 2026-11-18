@@ -1,0 +1,5 @@
+# Upstream head at refresh time
+repo: https://github.com/resupplyfi/resupply
+head: ecf72c22f883122721363d9d35737f33dacd0d50
+pinned (mission 13): bd47cb72a1eee6a5e1927f2636fb92acf7dfde3a
+date: 2026-11-17

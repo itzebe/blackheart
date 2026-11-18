@@ -193,6 +193,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
+- [docs/CAPABILITIES.md](docs/CAPABILITIES.md) — deployed-contract intelligence (read-only on-chain verification)
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/INTEGRITY.md](docs/INTEGRITY.md) — log integrity: threat model, hash chain, HMAC, checkpoints
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes

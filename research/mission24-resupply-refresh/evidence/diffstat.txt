@@ -1,0 +1,12 @@
+ deployment/contracts.json                          |   3 +-
+ deployment/verification/verification_data.json     |  12 ++
+ script/actions/DeployLiquidationHandler.s.sol      |  42 +++++
+ script/proposals/SetLiquidationHandler.s.sol       |  87 +++++++++++
+ src/Constants.sol                                  |   3 +-
+ src/protocol/LiquidationHandler.sol                |  58 ++++---
+ test/e2e/Resupply.t.sol                            |   6 +-
+ test/e2e/protocol/LiquidationHandler.t.sol         | 171 +++++++++++++++++++++
+ test/integration/Keeper.t.sol                      |   7 +-
+ .../proposals/SetLiquidationHandler.t.sol          | 123 +++++++++++++++
+ test/utils/BaseUpgradeableOperator.sol             |   7 +-
+ 11 files changed, 489 insertions(+), 30 deletions(-)
