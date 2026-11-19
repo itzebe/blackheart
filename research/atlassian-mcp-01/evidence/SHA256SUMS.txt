@@ -1,0 +1,2 @@
+a74a675fbbc16656aa9cf8513c8d2b01fab803f69c508812813101d5b2f9d27f  scope-verification.txt
+b91d961d3ba54a28c77817d13c5ad4dda76c1d6a68fcb88dbd90af1b130133df  protocol-recon.txt

@@ -74,6 +74,12 @@ from .defi_targets import (
     SlippageAmm,
 )
 from .mev_targets import GuardedSandwichPool, SandwichPool
+from .mcp_targets import (
+    AudienceConfusedVerifier,
+    CorsResource,
+    GuardedAudienceVerifier,
+    GuardedCorsResource,
+)
 
 
 @dataclass(frozen=True)
@@ -134,6 +140,11 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("decimals-guarded", "decimals", GuardedDecimalVault, guarded=True),
     TargetSpec("sandwich-slippage", "ordering", SandwichPool),
     TargetSpec("sandwich-guarded", "ordering", GuardedSandwichPool, guarded=True),
+    TargetSpec("mcp-cors", "mcp-cors", CorsResource),
+    TargetSpec("mcp-cors-guarded", "mcp-cors", GuardedCorsResource, guarded=True),
+    TargetSpec("mcp-audience", "mcp-audience", AudienceConfusedVerifier),
+    TargetSpec("mcp-audience-guarded", "mcp-audience", GuardedAudienceVerifier,
+               guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -196,6 +207,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("sandwich-slippage", "sandwich-guarded",
      "a front-run / victim-swap / back-run sandwich extracts the victim's price impact "
      "because the victim's slippage limit is not enforced (ordering / MEV)"),
+    ("mcp-cors", "mcp-cors-guarded",
+     "an MCP protected resource reflects any Origin (including 'null') while allowing "
+     "credentials, so an attacker page reads the user's authenticated cross-origin response"),
+    ("mcp-audience", "mcp-audience-guarded",
+     "an MCP token verifier checks signature and expiry but not audience or tenant, so a "
+     "token minted for one resource or site is accepted by another (cross-tenant read)"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

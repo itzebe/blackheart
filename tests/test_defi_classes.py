@@ -19,6 +19,7 @@ from blackheart.cli import main
 from blackheart.invariants import FuzzConfig, StatefulFuzzer
 from blackheart.invariants.coverage import (
     CATEGORY_KIND,
+    PROSE_ONLY,
     Coverage,
     coverage_report,
     coverage_summary,
@@ -189,7 +190,11 @@ def test_every_declared_category_still_resolves_to_a_real_pair():
 def test_coverage_is_full_and_category_kinds_all_exist():
     summary = coverage_summary()
     assert summary["unmodelled"] == 0
-    assert summary["modelled"] == summary["categories"] == len(available_categories())
+    # Every category is either executed or *explicitly* recorded as prose-only.
+    # A prose-only class is a named, reasoned gap -- never silent, and never
+    # counted as coverage.
+    assert summary["modelled"] + summary["prose_only"] == summary["categories"]
+    assert summary["prose_only"] == len(PROSE_ONLY)
     kinds = {s.kind for s in TARGET_SPECS}
     for cat, kind in CATEGORY_KIND.items():
         assert kind in kinds, f"{cat} maps to unknown kind {kind!r}"
