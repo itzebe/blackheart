@@ -138,11 +138,11 @@ See `docs/MULTI_MODEL.md` §7.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
-  `differential`, `hunt`, `intel`, `tools`.
+  `differential`, `hunt`, `intel`, `tools`, `schedule`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
-  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`.
+  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
@@ -150,6 +150,16 @@ See `docs/MULTI_MODEL.md` §7.
   own verdict. It never upgrades a lead: only a fully verified attack
   (`INDEPENDENTLY_VERIFIED`) is written back to the cross-target memory. Acceptance
   bar: `tests/test_hunt.py`. See `docs/HUNT.md`.
+- **Durable autonomous execution** lives in `blackheart/scheduler/` and is driven
+  by `blackheart schedule`. It is the *dispatcher* the research engine lacked
+  (`docs/RESEARCH_ENGINE.md` §8): an append-only, hash-chained job log rebuilt by
+  replay, a `TRANSITIONS` lifecycle, lease ownership fenced by a **monotonic
+  epoch** (so a stale worker can never complete a job it no longer owns),
+  stale-lease recovery, deterministic bounded-exponential retry with dead-letter,
+  misfire recovery, idempotent dedupe, and authorization re-checked at claim, in
+  the executor, and on recovery. It adds reliability, not research insight: every
+  job runs an existing engine and records its verdict verbatim. Acceptance bar:
+  `tests/test_scheduler.py`. See `docs/SCHEDULER.md`.
 - **Universal RPC resolution** lives in `blackheart/rpc.py`. No fork test or
   `deployed` check hardcodes an endpoint any more: `resolve_rpc` honours the
   operator's `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then the keyless

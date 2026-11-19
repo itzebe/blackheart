@@ -3096,6 +3096,143 @@ def cmd_queue(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_schedule(args: argparse.Namespace) -> int:
+    """Durable autonomous execution: enqueue, run, recover, and inspect jobs."""
+    from .authz import AuthorizationRecord
+    from .integrity import resolve_key
+    from .scheduler import JobStore, Scheduler, SchedulerConfig
+
+    key = resolve_key(key_path=getattr(args, "key_path", None))
+    store = JobStore(args.dir, args.name, key=key)
+    config = SchedulerConfig(
+        lease_seconds=float(getattr(args, "lease_seconds", 1800.0)),
+        default_max_attempts=int(getattr(args, "max_attempts", 5)),
+    )
+    sched = Scheduler(store, config=config, workdir=str(Path(args.dir) / "work"))
+
+    sub = args.sub
+    if sub == "add":
+        if not (args.target and args.asset and args.authz):
+            print("add requires --kind, --target, --asset and --authz", file=sys.stderr)
+            return 2
+        try:
+            record = AuthorizationRecord.from_dict(
+                json.loads(Path(args.authz).read_text(encoding="utf-8"))
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"cannot read authorization record: {exc}", file=sys.stderr)
+            return 2
+        payload = json.loads(Path(args.payload).read_text(encoding="utf-8")) if args.payload else {}
+        job = sched.enqueue(
+            kind=args.kind, target=args.target, asset=args.asset, authz=record,
+            payload=payload, idempotency_key=args.key or "",
+            priority=args.priority, scope_reference=args.scope_reference or "",
+        )
+        print(json.dumps({"job_id": job.job_id, "state": job.state,
+                          "idempotency_key": job.dedupe_key()}, indent=2))
+        return 0
+
+    if sub == "run":
+        recovered = sched.recover_stale()
+        done = sched.run_pending(args.owner, max_jobs=args.max_jobs)
+        print(json.dumps({
+            "owner": args.owner, "recovered": recovered,
+            "processed": [{"job_id": j.job_id, "state": j.state,
+                           "attempts": j.attempts,
+                           "error": j.last_error} for j in done],
+        }, indent=2))
+        return 0
+
+    if sub == "once":
+        job = sched.run_once(args.owner)
+        print(json.dumps(job.to_dict() if job else None, indent=2, default=str))
+        return 0 if job else 2
+
+    if sub == "list":
+        jobs = store.all()
+        if args.state:
+            jobs = [j for j in jobs if j.state == args.state]
+        print(json.dumps([{
+            "job_id": j.job_id, "kind": j.kind, "target": j.target, "asset": j.asset,
+            "state": j.state, "attempts": j.attempts, "max_attempts": j.max_attempts,
+            "misfires": j.misfires, "last_error": j.last_error,
+            "idempotency_key": j.dedupe_key(),
+        } for j in jobs], indent=2))
+        return 0
+
+    if sub == "show":
+        job = store.get(args.job)
+        if job is None:
+            print(f"no job {args.job!r}", file=sys.stderr)
+            return 2
+        print(json.dumps(job.to_dict(), indent=2, default=str))
+        return 0
+
+    if sub == "history":
+        job = store.get(args.job)
+        if job is None:
+            print(f"no job {args.job!r}", file=sys.stderr)
+            return 2
+        print(json.dumps(job.history, indent=2))
+        return 0
+
+    if sub == "recover":
+        print(json.dumps({"recovered": sched.recover_stale()}, indent=2))
+        return 0
+
+    if sub == "misfire":
+        fired = sched.handle_misfire(args.job)
+        print(json.dumps({"job_id": args.job, "misfire_recorded": fired}, indent=2))
+        return 0
+
+    if sub == "cancel":
+        try:
+            job = sched.cancel(args.job, reason=args.reason or "cancelled by operator")
+        except KeyError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"job_id": job.job_id, "state": job.state}, indent=2))
+        return 0
+
+    if sub == "summary":
+        print(json.dumps(sched.summary(), indent=2))
+        return 0
+
+    if sub == "verify":
+        from .integrity import Checkpoint
+
+        checkpoint = None
+        if args.checkpoint:
+            cp_file = Path(args.checkpoint)
+            if cp_file.exists():
+                checkpoint = Checkpoint.read(cp_file)
+        result = store.verify_integrity(
+            key=key, require_signatures=bool(args.require_signatures),
+            checkpoint=checkpoint,
+        )
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    if sub == "checkpoint":
+        from .integrity import Checkpoint
+
+        seq, chain = store.head()
+        if seq < 0:
+            print("no job records to checkpoint", file=sys.stderr)
+            return 2
+        cp = Checkpoint(log_path=str(store.path), head_seq=seq, head_chain=chain)
+        if key is not None:
+            cp.sign(key)
+        out = Path(args.out) if args.out else store.root / f"{args.name}.checkpoint.json"
+        cp.write(out)
+        print(json.dumps({"checkpoint": str(out), "head_seq": seq,
+                          "signed": key is not None}, indent=2))
+        return 0
+
+    print("unknown schedule subcommand", file=sys.stderr)
+    return 2
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     """Multi-model provider layer: list, health, benchmark, route, usage."""
     from .providers import BENCHMARK_CASES, DataClass, all_providers, benchmark_router
@@ -4541,6 +4678,71 @@ def build_parser() -> argparse.ArgumentParser:
     qqs.add_parser("summary", help="queue state counts").set_defaults(func=cmd_queue)
     qqs.add_parser("plan", help="what would run next, and why").set_defaults(func=cmd_queue)
     qqs.add_parser("next", help="dequeue the next authorized entry").set_defaults(func=cmd_queue)
+
+    sc = sub.add_parser("schedule", help="durable autonomous execution scheduler")
+    sc.add_argument("--dir", default="research/private/scheduler")
+    sc.add_argument("--name", default="jobs")
+    sc.add_argument("--lease-seconds", type=float, default=1800.0,
+                    help="how long a claim owns a job before it may be reclaimed; "
+                         "must exceed the slowest expected job, since run_once does "
+                         "not heartbeat a running executor")
+    sc.add_argument("--max-attempts", type=int, default=5,
+                    help="default execution attempt budget for new jobs")
+    sc.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    scs = sc.add_subparsers(dest="sub", required=True)
+
+    sa = scs.add_parser("add", help="enqueue a job (deduplicated by --key)")
+    sa.add_argument("--kind", required=True, choices=["hunt", "investigate"])
+    sa.add_argument("--target", required=True)
+    sa.add_argument("--asset", required=True)
+    sa.add_argument("--authz", required=True, help="authorization record JSON")
+    sa.add_argument("--payload", help="executor payload JSON")
+    sa.add_argument("--key", default="", help="idempotency key (dedupe repeated triggers)")
+    sa.add_argument("--priority", type=int, default=0)
+    sa.add_argument("--scope-reference", default="")
+    sa.set_defaults(func=cmd_schedule)
+
+    sr = scs.add_parser("run", help="recover stale leases, then drain runnable jobs")
+    sr.add_argument("--owner", default="blackheart-scheduler")
+    sr.add_argument("--max-jobs", type=int, default=100)
+    sr.set_defaults(func=cmd_schedule)
+
+    so = scs.add_parser("once", help="claim and run a single job")
+    so.add_argument("--owner", default="blackheart-scheduler")
+    so.set_defaults(func=cmd_schedule)
+
+    sl = scs.add_parser("list", help="list jobs, optionally filtered by state")
+    sl.add_argument("--state")
+    sl.set_defaults(func=cmd_schedule)
+
+    ssh = scs.add_parser("show", help="show a job's full record")
+    ssh.add_argument("job")
+    ssh.set_defaults(func=cmd_schedule)
+
+    shy = scs.add_parser("history", help="show a job's event history")
+    shy.add_argument("job")
+    shy.set_defaults(func=cmd_schedule)
+
+    scs.add_parser("recover", help="reclaim every expired lease").set_defaults(func=cmd_schedule)
+    scs.add_parser("summary", help="job counts by state").set_defaults(func=cmd_schedule)
+
+    sm = scs.add_parser("misfire", help="record and clear a missed scheduled moment")
+    sm.add_argument("job")
+    sm.set_defaults(func=cmd_schedule)
+
+    scl = scs.add_parser("cancel", help="cancel a non-terminal job")
+    scl.add_argument("job")
+    scl.add_argument("--reason", default="")
+    scl.set_defaults(func=cmd_schedule)
+
+    sv = scs.add_parser("verify", help="verify the job log's hash chain")
+    sv.add_argument("--require-signatures", action="store_true")
+    sv.add_argument("--checkpoint")
+    sv.set_defaults(func=cmd_schedule)
+
+    scp = scs.add_parser("checkpoint", help="write a signed head checkpoint for the job log")
+    scp.add_argument("--out", help="where to write the checkpoint (default: <dir>/<name>.checkpoint.json)")
+    scp.set_defaults(func=cmd_schedule)
 
     nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
     nv.add_argument("--file", required=True, help="novelty review JSON")

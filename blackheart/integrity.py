@@ -298,6 +298,19 @@ def verify_chain(
 
     res.checked = len(records)
     if not records:
+        # The head of an empty chain is GENESIS; keep it consistent with
+        # ``JobStore.head`` so an empty-log checkpoint can round-trip.
+        res.head_seq, res.head_chain = -1, GENESIS
+        # An empty log is internally consistent, but if a checkpoint pinned a
+        # non-empty head then the whole log was truncated away -- the one case
+        # the in-band chain can never see. Honour the checkpoint before returning.
+        if checkpoint is not None:
+            res.checkpoint_checked = True
+            cp_ok, why = checkpoint.matches(res.head_seq, res.head_chain, key=key)
+            res.checkpoint_ok = cp_ok
+            if not cp_ok:
+                res.reasons.append(why)
+                res.status = FAILED
         return res  # empty log: nothing to verify, still VERIFIED
 
     for seq, ev in records:

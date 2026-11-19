@@ -339,8 +339,11 @@ non-zero when submission is blocked.
   the target, not a proof about it.
 - The learning engine adopts improvements as reviewed *values*. It does not edit
   source, and it cannot modify the authorization or verification modules.
-- Continuous operation needs a scheduled runner; BLACKHEART provides the
-  resumable state and the CLI, not the scheduler itself.
+- Continuous operation is provided by the durable scheduler
+  (`blackheart/scheduler/`, `blackheart schedule`): an append-only, hash-chained,
+  lease-fenced job queue that dispatches the engines with bounded retry, misfire
+  recovery and authorization re-checked at every boundary. It adds reliability,
+  not research insight — see `docs/SCHEDULER.md`.
 
 ## 9. Commands
 
