@@ -1,0 +1,21 @@
+# Scope verification — Bugcrowd Atlassian program
+URL: https://bugcrowd.com/engagements/atlassian
+Retrieved: 2026-11-19T06:04:04Z (UTC)
+HTTP: 200 (page rendered, JS SPA; scope read from rendered Targets section)
+
+PROGRAM: Bugcrowd — Atlassian
+STATUS: In progress (started 2023-11-06); Last Updated 05 Oct 2026 13:57:28 GMT+0
+SAFE HARBOR: yes (program tag)
+
+ASSET (verbatim from Targets > 'Rovo, Rovo Dev and other AI Features'):
+  Atlassian MCP Server — https://mcp.atlassian.com
+
+REWARD CHART for that tier: P1 $12000 / P2 $6000 / P3 $325 / P4 $250
+
+HARD CONSTRAINTS (verbatim excerpts):
+  - 'Use of any automated tools/scanners is strictly prohibited'
+  - 'Denial of Service (DoS) reports on cloud products are specifically out of scope'
+  - 'Any customer instance ... Do not test customer instances or affect customer data ... Test only your own instances.'
+  - 'No pivoting or post exploitation attacks ... are allowed on this program.'
+  - Out of scope for AI tier: 'Trivial jailbreak prompt injections', 'Vulnerabilities exposed through multi-turn attacks', 'Supply Chain Vulnerabilities', 'Vulnerabilities related to GraphQL'
+  - 'do not attempt to validate or authenticate with these credentials'

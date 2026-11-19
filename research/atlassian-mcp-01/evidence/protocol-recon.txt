@@ -1,0 +1,19 @@
+# Passive protocol recon — mcp.atlassian.com (read-only, no attack traffic)
+Date: 2026-11-19T06:04:04Z (UTC)
+
+## Endpoints reachable (unauthenticated)
+GET  /v1/mcp                          -> 401, WWW-Authenticate: Bearer realm="OAuth", error=invalid_token  (LEGACY form: no resource_metadata)
+GET  /v2/mcp                          -> 401, WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/v2/mcp" (RFC 9728)
+GET  /v1/mcp and /v2/mcp?tools=all    -> both 401 (same challenge per version)
+GET  /                                -> 404
+GET  /v1/register (GET)               -> 405 Method not allowed
+
+## Discovery documents
+GET /.well-known/oauth-authorization-server          -> 200 issuer=https://mcp.atlassian.com (v1 endpoints)
+GET /.well-known/oauth-protected-resource/v1/mcp     -> 404  (no RFC 9728 doc for the legacy resource)
+GET /.well-known/oauth-protected-resource/v2/mcp     -> 200 resource=https://mcp.atlassian.com/v2/mcp, authorization_servers=[https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3]
+
+## CORS behaviour (single request each, read-only)
+GET /v2/mcp  Origin: https://evil.example -> access-control-allow-origin: https://evil.example ; access-control-allow-credentials: true
+GET /v2/mcp  Origin: null                -> access-control-allow-origin: null ; access-control-allow-credentials: true
+GET /v1/mcp  Origin: https://evil.example -> access-control-allow-origin: https://evil.example ; access-control-allow-headers: 'Authorization, *' ; allow-methods: '*' (no allow-credentials seen)
