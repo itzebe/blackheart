@@ -572,3 +572,35 @@ def test_attempts_counted_at_claim_not_completion(tmp_path, fake_executor):
         clock.advance(done.retry.delay_for(done.attempts) + 1)
     assert seen == [1, 2, 3]
     assert done.state == JobState.FAILED and done.attempts == 3
+
+
+@pytest.mark.slow
+def test_concurrent_writers_keep_the_hash_chain_valid(tmp_path):
+    """Several workers on one store must not corrupt the chain.
+
+    ``save`` reads the chain head and then appends. Without serialisation two
+    processes both chain onto the same head and the log stops verifying. The
+    lease/fencing design exists so workers *may* share a store, so this must hold.
+    Uses real processes because the race is between processes, not threads.
+    """
+    import subprocess
+    import sys
+    import textwrap
+
+    script = tmp_path / "writer.py"
+    script.write_text(textwrap.dedent(f"""
+        import sys
+        sys.path.insert(0, {str(__import__("pathlib").Path(__file__).parents[1])!r})
+        from blackheart.scheduler import JobStore, Job
+        store = JobStore({str(tmp_path)!r})
+        pid = __import__("os").getpid()
+        for i in range(25):
+            store.save(Job(f"J-{{pid}}-{{i}}", "fake", "t", "v", {{}}))
+    """))
+    procs = [subprocess.Popen([sys.executable, str(script)]) for _ in range(4)]
+    for p in procs:
+        assert p.wait() == 0
+
+    report = JobStore(str(tmp_path)).verify_integrity()
+    assert report["status"] == "VERIFIED"
+    assert report["checked"] == 100

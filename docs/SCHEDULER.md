@@ -85,6 +85,16 @@ blackheart schedule verify [--require-signatures] [--checkpoint cp.json]
 - **Misfire runs the job once, now.** It does not attempt to reconstruct how many
   intervals were missed. A research job is not a billing job; running it once on
   recovery is the correct semantics, and it is recorded (`misfires`).
+- **Multiple workers may share one store.** The lease/fencing design exists so
+  that several workers can dispatch from the same log. The append is serialised
+  with an advisory `fcntl` lock across the read-head-then-append step, so
+  concurrent writers keep the hash chain valid (covered by
+  `test_concurrent_writers_keep_the_hash_chain_valid`). On a platform without
+  `fcntl` (Windows) the lock is skipped and a single worker is assumed.
+- **Replay is O(n) per save.** Every `save` replays the whole log to find the
+  chain head, so appending is O(n) and a run of N saves is O(N²). For a research
+  queue (hundreds to low thousands of events) this is milliseconds; it is not a
+  high-throughput queue, and a future change could cache the head under the lock.
 - **A clock is injected, not trusted.** Tests drive a controllable clock; in
   production the wall clock is used. A large clock jump forward reclaims live
   leases -- the fence still protects correctness (the old worker cannot complete),
