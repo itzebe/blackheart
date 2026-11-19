@@ -208,7 +208,15 @@ class AdversarialHarness:
         Network-gated: if the keyless RPC is unreachable the run is reported as
         unavailable (returncode 127) rather than as a pass.
         """
-        rpc = os.environ.get("BLACKHEART_ETH_RPC", "https://gateway.tenderly.co/public/mainnet")
+        rpc = os.environ.get("BLACKHEART_ETH_RPC", "")
+        if not rpc:
+            from .rpc import resolve_mainnet_rpc
+
+            rpc = resolve_mainnet_rpc()
+        if not rpc:
+            return EngineResult("forge-fork", "resolve RPC", 127,
+                                "no live RPC endpoint could be resolved; fork test skipped",
+                                {"rpc": ""})
         probe_rc, _ = _run(["cast", "block-number", "--rpc-url", rpc], self.harness, 30)
         if probe_rc != 0:
             return EngineResult("forge-fork", f"cast block-number --rpc-url {rpc}", 127,

@@ -100,6 +100,11 @@ independent verification result, and a named reviewer, and the CLI's only path t
 8. **Respect the safety rules** in `skills/blackheart/SKILL.md` and
    `docs/ARCHITECTURE.md`: authorization first, local/forks only, no destructive
    production testing, no fabricated evidence.
+9. **The operator's word is the mission.** It is a directive to act, not a topic to
+   discuss — do the work it names and report the result. This rule lives in
+   `blackheart/mindset.py` (`OPERATOR_AUTHORITY`) and reaches every layer: the role
+   prompts, every agent (`agent_lens_block`, `agents/*.md`), and the skills. The
+   only thing it cannot override is the safety floor in item 8.
 
 ## Repository facts (avoid re-learning these)
 
@@ -112,11 +117,24 @@ independent verification result, and a named reviewer, and the CLI's only path t
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
-  `differential`.
+  `differential`, `hunt`, `intel`, `tools`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
-  `docs/COVERAGE.md`.
+  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`.
+- **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
+  It is the single composition of every engine, in the order the doctrine requires
+  (recall → search → certify → verify → order → remember), and introduces **no new
+  engine** — every stage calls a tested module and the result carries that module's
+  own verdict. It never upgrades a lead: only a fully verified attack
+  (`INDEPENDENTLY_VERIFIED`) is written back to the cross-target memory. Acceptance
+  bar: `tests/test_hunt.py`. See `docs/HUNT.md`.
+- **Universal RPC resolution** lives in `blackheart/rpc.py`. No fork test or
+  `deployed` check hardcodes an endpoint any more: `resolve_rpc` honours the
+  operator's `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then the keyless
+  `chainid.network` registry, then **You.com** discovery
+  (`blackheart.intelligence.discover`), then a probed fallback list — and returns
+  only an endpoint that *answered* `eth_chainId`. Acceptance bar: `tests/test_rpc.py`.
 - **Universal value & profitability engine** lives in `blackheart/value/` and is
   driven by `blackheart value`. It is the single accounting layer every other
   engine shares: it classifies any target's snapshot value **by structure, not a

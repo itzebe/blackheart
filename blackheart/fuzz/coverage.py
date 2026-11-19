@@ -113,6 +113,36 @@ def _state_features(snapshot: Any) -> Iterable[tuple]:
             yield ("other", str(name), type(value).__name__)
 
 
+def _target_coverage_features(target: Any, when: str) -> Iterable[tuple]:
+    """Extra coverage features a target opts into, via an optional hook.
+
+    A target may expose a *real instrumentation* signal the universal behavioural
+    map cannot see -- for example an EVM contract's opcode/pc coverage from
+    ``debug_traceTransaction`` (:mod:`blackheart.statespace.runtime.evm_coverage`).
+    The hook is deliberately optional and duck-typed, so every existing target is
+    unaffected and a target without it simply contributes nothing:
+
+      * ``step_coverage_features()`` -- features for the most recent step (called
+        after each step);
+      * ``run_coverage_features()`` -- features for the whole run (called once).
+
+    The features must already be hashable tuples; they fold into the same bitmap as
+    the behavioural features. A hook that raises contributes nothing rather than
+    failing the run -- coverage is feedback, never a reason to abort a search.
+    """
+    if when == "step":
+        fn = getattr(target, "step_coverage_features", None)
+    else:
+        fn = getattr(target, "run_coverage_features", None)
+    if not callable(fn):
+        return ()
+    try:
+        feats = fn()
+    except Exception:  # noqa: BLE001 -- optional instrumentation is best-effort
+        return ()
+    return feats or ()
+
+
 def behaviour_features(target: Any, sequence: list[Any]) -> tuple[list[int], Any, list[str]]:
     """Execute ``sequence`` and return (bitmap buckets, final state, violations).
 
@@ -148,6 +178,12 @@ def behaviour_features(target: Any, sequence: list[Any]) -> tuple[list[int], Any
             snap = None
         for feat in _state_features(snap):
             buckets.add(_hash_feature(feat))
+        # Real instrumentation the target opts into (e.g. EVM opcode/pc coverage).
+        for feat in _target_coverage_features(target, "step"):
+            buckets.add(_hash_feature(feat))
+
+    for feat in _target_coverage_features(target, "run"):
+        buckets.add(_hash_feature(feat))
 
     violated: list[str] = []
     for inv in target.invariants():

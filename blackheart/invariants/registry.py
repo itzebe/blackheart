@@ -73,6 +73,7 @@ from .defi_targets import (
     SilentFailBridge,
     SlippageAmm,
 )
+from .mev_targets import GuardedSandwichPool, SandwichPool
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("storage-guarded", "storage-collision", GuardedProxyStorage, guarded=True),
     TargetSpec("decimals-mismatch", "decimals", DecimalVault),
     TargetSpec("decimals-guarded", "decimals", GuardedDecimalVault, guarded=True),
+    TargetSpec("sandwich-slippage", "ordering", SandwichPool),
+    TargetSpec("sandwich-guarded", "ordering", GuardedSandwichPool, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -190,6 +193,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("decimals-mismatch", "decimals-guarded",
      "the vault assumes every token has 6 decimals, so an 18-decimal deposit is credited "
      "1e12x its real value"),
+    ("sandwich-slippage", "sandwich-guarded",
+     "a front-run / victim-swap / back-run sandwich extracts the victim's price impact "
+     "because the victim's slippage limit is not enforced (ordering / MEV)"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

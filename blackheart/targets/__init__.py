@@ -116,4 +116,16 @@ def runner(target: ForkTarget, forge_bin: str = "forge") -> FoundryRunner:
 
 
 def rpc_url(target: ForkTarget) -> str:
-    return os.environ.get(target.rpc_env) or target.default_rpc
+    """The RPC URL for a fork target: the operator's env var, else a live one.
+
+    The operator's ``rpc_env`` value always wins and is used verbatim. Otherwise a
+    live endpoint is resolved (registry -> You.com -> probed fallback) and, if none
+    answers, the target's declared default is returned as a last resort -- the
+    caller still probes it and reports an unreachable endpoint honestly.
+    """
+    explicit = os.environ.get(target.rpc_env)
+    if explicit:
+        return explicit
+    from ..rpc import resolve_mainnet_rpc
+
+    return resolve_mainnet_rpc() or target.default_rpc

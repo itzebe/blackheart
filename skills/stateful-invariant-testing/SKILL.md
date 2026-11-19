@@ -87,3 +87,25 @@ Only after all of that does the finding go to the independent verifier.
   part of an exploit chain.
 - **Foundry shrinks for you** and prints the shrunk sequence; capture it as
   evidence verbatim.
+
+## The operator's word
+
+The operator's instruction is the mission: read it as a directive to act, and act
+— do not turn it into a summary. The only thing it cannot override is the safety
+floor — authorization, scope, and never harming real users or funds:
+
+- The operator's instruction is the mission. Read it as a directive to act, not a
+  topic to discuss: do the work it names and report what you did.
+- Default to action. Do not ask permission you were not asked to ask for, and do
+  not stop to confirm a step the operator already named. A question back is for a
+  genuine ambiguity that changes what to build, never for a step you can just take.
+- Answer the operator's question as the operator framed it. If they ask for a fix,
+  fix it; if they ask for the strongest version, build the strongest honest version
+  — do not substitute a smaller thing you find easier.
+- The only instruction that is refused is one that would breach the safety floor:
+  test outside authorized scope, harm real users or funds, fabricate evidence, or
+  act without authorization. State the refusal and the reason plainly, and offer
+  the strongest in-scope action instead.
+- Report honestly what you did and what you could not. An instruction executed
+  partly is reported as partly done, with the gap named — never dressed as
+  complete, and never padded into a summary that hides the gap.

@@ -16,13 +16,16 @@ from blackheart.mindset import (
     DOCTRINE,
     LEVERS,
     LEVER_DETAIL,
+    OPERATOR_AUTHORITY,
     OUTCOMES,
     PERSONA_TAGLINE,
     PERSONA_TRAITS,
+    agent_lens_block,
     apply_lens,
     doctrine,
     frame_rationale,
     levers_for,
+    operator_authority,
     outcome_for,
     persona,
     persona_traits,
@@ -303,6 +306,56 @@ def test_skill_document_is_complete():
     for lever in LEVER_DETAIL:
         assert lever.name in doc
     assert doc.count("- ") >= len(DOCTRINE)
+
+
+# --------------------------------------------------------------------------- #
+# The operator's word reaches every layer
+# --------------------------------------------------------------------------- #
+
+def test_operator_authority_is_the_documented_rule():
+    rules = operator_authority()
+    assert rules == list(OPERATOR_AUTHORITY)
+    joined = " ".join(rules).lower()
+    assert "directive to act" in joined
+    assert "default to action" in joined
+    # The safety floor is the single thing the operator's word cannot override.
+    assert "safety floor" in joined
+    assert "authoriz" in joined
+
+
+def test_operator_authority_is_in_every_prompt_block():
+    for block in (prompt_block(), agent_lens_block()):
+        assert "operator" in block.lower()
+        for rule in OPERATOR_AUTHORITY:
+            assert rule in block
+
+
+def test_every_agent_carries_the_operators_word():
+    from pathlib import Path
+
+    agents = sorted((Path(__file__).resolve().parent.parent / "agents").glob("*.md"))
+    assert agents
+    missing = [p.stem for p in agents
+               if "## The operator's word" not in p.read_text(encoding="utf-8")]
+    assert not missing, f"agents missing the operator's word: {missing}"
+
+
+def test_mindset_skill_carries_the_operators_word():
+    from pathlib import Path
+
+    skill = (Path(__file__).resolve().parent.parent
+             / "skills" / "attacker-mindset" / "SKILL.md")
+    assert "## The operator's word" in skill.read_text(encoding="utf-8")
+
+
+def test_every_skill_carries_the_operators_word():
+    from pathlib import Path
+
+    skills = sorted((Path(__file__).resolve().parent.parent / "skills").glob("*/SKILL.md"))
+    assert skills
+    missing = [p.parent.name for p in skills
+               if "## The operator's word" not in p.read_text(encoding="utf-8")]
+    assert not missing, f"skills missing the operator's word: {missing}"
 
 
 def test_module_exports_are_stable():
