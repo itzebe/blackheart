@@ -150,9 +150,6 @@ class JobStore:
                 event["key_id"] = self.key.key_id
             self._append(event)
 
-    def append_note(self, job_id: str, line: str) -> None:
-        self._append({"type": "note", "id": job_id, "line": line})
-
     # -- replay --------------------------------------------------------- #
     def all(self) -> list[Job]:
         """Replay the log into the current state of every job."""
@@ -161,8 +158,6 @@ class JobStore:
             if ev.get("type") == "state" and ev.get("content"):
                 job = Job.from_dict(ev["content"])
                 state[job.job_id] = job
-            elif ev.get("type") == "note" and ev.get("id") in state:
-                state[ev["id"]].history.append(ev["line"])
         return list(state.values())
 
     def get(self, job_id: str) -> Optional[Job]:
