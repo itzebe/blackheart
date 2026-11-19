@@ -281,25 +281,50 @@ def test_router_skips_unconfigured_and_uses_keyless(monkeypatch, mock_server):
     assert skipped and skipped[0]["provider"] == "you.com"
 
 
-def test_router_falls_back_on_provider_outage(mock_server):
-    # You.com is configured but the service is down (503 after retries).
+def test_router_enforces_primary_and_skips_generic_by_default(mock_server):
+    # You.com is configured and up: it is the *only* provider used, so a technical
+    # query is never silently answered by a thin keyless provider.
+    _Handler.routes["/v1/search"] = _SEARCH_OK
+    _Handler.routes["/ddg"] = _DDG_OK
+    _Handler.routes["/wiki"] = _WIKI_OK
+    reg = ProviderRegistry(youcom_client=YouComClient("test-key"))
+    out = SearchRouter(reg).search("reentrancy")
+    assert out.ok and out.provider == "you.com"
+    assert [a["provider"] for a in out.attempts if not a.get("skipped")] == ["you.com"]
+    assert "/ddg" not in _Handler.counters and "/wiki" not in _Handler.counters
+
+
+def test_router_falls_back_on_provider_outage_when_opted_in(mock_server):
+    # You.com is configured but the service is down (503 after retries). Falling
+    # back is *opt-in*: the caller asks for it explicitly.
     _Handler.routes["/v1/search"] = (503, {"detail": "down"})
     _Handler.routes["/ddg"] = _DDG_OK
     reg = ProviderRegistry(youcom_client=YouComClient("test-key", max_retries=1))
-    out = SearchRouter(reg).search("reentrancy")
+    out = SearchRouter(reg).search("reentrancy", allow_fallback=True)
     assert out.ok and out.provider == "duckduckgo"
     first = out.attempts[0]
     assert first["provider"] == "you.com" and first["ok"] is False
     assert first["error_kind"] == ErrorKind.SERVER_ERROR
 
 
-def test_router_prefers_provider_with_results_over_empty(mock_server):
-    # You.com returns a valid but empty result set; Wikipedia has results, so the
+def test_router_primary_outage_is_honest_without_fallback(mock_server):
+    # The enforced default does NOT silently substitute a generic provider: with
+    # You.com down and no opt-in, the routed search reports the failure.
+    _Handler.routes["/v1/search"] = (503, {"detail": "down"})
+    _Handler.routes["/ddg"] = _DDG_OK
+    reg = ProviderRegistry(youcom_client=YouComClient("test-key", max_retries=1))
+    out = SearchRouter(reg).search("reentrancy")
+    assert out.ok is False
+    assert "/ddg" not in _Handler.counters
+
+
+def test_router_prefers_provider_with_results_over_empty_when_opted_in(mock_server):
+    # You.com returns a valid but empty result set; with fallback opted in, the
     # router keeps looking rather than returning the empty answer.
     _Handler.routes["/v1/search"] = (200, {"results": {"web": []}})
     _Handler.routes["/ddg"] = (200, {"RelatedTopics": []})
     _Handler.routes["/wiki"] = _WIKI_OK
-    out = SearchRouter(ProviderRegistry()).search("reentrancy")
+    out = SearchRouter(ProviderRegistry()).search("reentrancy", allow_fallback=True)
     assert out.ok and out.provider == "wikipedia"
 
 

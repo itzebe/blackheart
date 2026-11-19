@@ -158,11 +158,10 @@ is blocked. Do not read a `403` 1010 as a bad key.
   `output_schema`-shaped research output. These are documented but were not
   exercised in this engagement; treat them as unproven until a mission runs them.
 
-## 9. Provider layer and graceful fallback
+## 9. Provider layer and primary-first policy
 
-You.com is the **primary** provider, but BLACKHEART must not depend on a single
-provider. `blackheart/intelligence/providers.py` adds a small provider registry
-and a deterministic router:
+You.com is the **primary** provider. `blackheart/intelligence/providers.py` adds a
+small provider registry and a deterministic router:
 
 | Provider | Key needed | What it is | Billed |
 | --- | --- | --- | --- |
@@ -172,12 +171,18 @@ and a deterministic router:
 
 `blackheart intel providers` reports each provider's real availability (a keyless
 provider is always available; You.com is `UNAVAILABLE` without a key — it does
-not pretend to work). `blackheart intel route "<query>"` searches in
-`DEFAULT_ORDER` (You.com → DuckDuckGo → Wikipedia), **skips** an unconfigured
-provider, tries the next on failure, and keeps looking past a provider that
-returned an empty-but-ok result. It never substitutes a fabricated or cached
-result for a failed live request: if every provider fails, the routed result is
-`ok: False` with no sources.
+not pretend to work).
+
+`blackheart intel route "<query>"` enforces the primary: **when You.com is
+configured it is the whole order by default**, so a hunt never silently answers a
+technical query with a thin keyless result. The keyless providers are preserved as
+an explicit, opt-in capability (`--allow-fallback` on `blackheart intel route` /
+`investigate`, or `SearchRouter.search(..., allow_fallback=True)`); they are used
+automatically only when the primary is *not configured* — honest degradation beats
+no context at all. The router **skips** an unconfigured provider, tries the next on
+failure, and keeps looking past a provider that returned an empty-but-ok result.
+It never substitutes a fabricated or cached result for a failed live request: if
+every provider fails, the routed result is `ok: False` with no sources.
 
 Each attempt records **provenance**: the provider that answered, the error kind
 on failure, and — with `--cross-check` — the per-provider disagreement

@@ -513,6 +513,80 @@ def cmd_assure(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_hunt(args: argparse.Namespace) -> int:
+    """The universal hunt: one command that runs every engine, in order.
+
+    Composes the existing stages -- cross-target recall, the search portfolio,
+    path certification, independent verification, the ordering search, and the
+    memory write-back -- into a single operation with one honest verdict. It
+    introduces no new engine: every stage calls a tested module and the result
+    carries that module's own verdict.
+    """
+    from .hunt import HuntConfig, hunt
+
+    stages = tuple(s.strip() for s in args.stages.split(",") if s.strip()) if args.stages else None
+    strategies = tuple(s.strip() for s in args.strategies.split(",") if s.strip()) if args.strategies else ()
+
+    def control_factory() -> object:
+        return _make_target(args.control)
+
+    cfg = HuntConfig(
+        **({"stages": stages} if stages else {}),
+        seed=args.seed,
+        certify_depth=args.depth,
+        certify_max_sequences=args.max_sequences,
+        corpus_sequences=args.runs,
+        random_runs=args.random_runs,
+        strategies=strategies,
+        concolic_rounds=args.concolic_rounds,
+        scenario=args.scenario or "",
+        max_attacker_steps=args.max_attacker_steps,
+        max_orderings=args.max_orderings,
+        memory=args.memory,
+        memory_path=args.memory_path,
+        control_factory=control_factory if args.control else None,
+        in_scope=(True if args.in_scope else None),
+        scope_reference=args.scope_reference or "",
+        authorization_gate_passed=(True if args.authorized else None),
+    )
+    result = hunt(args.target, cfg)
+    payload = result.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"hunt target={result.target} stages={len(result.stages)}")
+    for s in result.stages:
+        mark = "ran " if s.ran else "skip"
+        err = f" ERROR={s.error}" if s.error else ""
+        print(f"  {s.stage:9} {mark} {s.summary}{err}")
+    print(f"  candidates={len(result.candidates)} certified={len(result.certified)} "
+          f"verified={len(result.verified)} reproduced={len(result.reproduced)} "
+          f"recalled_seeds={result.recalled_seeds} remembered={result.remembered}")
+    print(result.verdict_line())
+    for v in result.verified:
+        acct = v.get("economic") or {}
+        print(f"  + VERIFIED {v['invariant_id']} profit={acct.get('attacker_profit', '?')} "
+              f"victim_loss={acct.get('victim_loss', '?')}")
+    for v in result.reproduced:
+        print(f"  ~ REPRODUCED {v['invariant_id']} (supply --control to establish the twin)")
+    for c in result.certified:
+        print(f"  - CERTIFIED {c['invariant_id']} witness_len={len(c['witness'])}")
+    if result.ordering:
+        prof = result.ordering.get("most_profitable")
+        viol = result.ordering.get("violating")
+        print(f"  ordering: tried={result.ordering.get('orderings_tried')} "
+              f"violating={'yes' if viol else 'no'} "
+              f"most_profitable={prof.get('attacker_profit') if prof else 0}")
+    # Non-zero exit only when nothing was proven AND nothing was even found, so a
+    # caller can gate on it; a lead still exits 0 (it is a real result).
+    return 0 if (result.candidates or result.certified or result.verified
+                 or result.ordering) else 1
+
+
 def cmd_differential(args: argparse.Namespace) -> int:
     """Run each vulnerable/guarded pair and assert the expected contrast.
 
@@ -730,8 +804,15 @@ def cmd_deployed(args: argparse.Namespace) -> int:
     the contract could not be verified, so a caller fails closed.
     """
     from .deployed import verify_contract
+    from .rpc import resolve_mainnet_rpc
 
-    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC") or "https://eth.drpc.org"
+    # Resolve a *live* endpoint (operator override -> keyless registry -> You.com
+    # discovery -> probed fallback). Never assume a hardcoded URL is up.
+    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC") or resolve_mainnet_rpc()
+    if not rpc:
+        print("no live RPC endpoint could be resolved for mainnet; supply --rpc or "
+              "set BLACKHEART_ETH_RPC", file=sys.stderr)
+        return 1
     result = verify_contract(
         args.address, rpc,
         at_block=args.block, detect_proxy=not args.no_proxy,
@@ -921,6 +1002,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "executable chains verify",
         chain_report["passed"] == chain_report["total"],
         f"{chain_report['passed']}/{chain_report['total']} chains break vuln, hold guarded",
+    ))
+
+    # The operator's word must be universal: it reaches every agent and the
+    # mindset/adversarial skills. A layer that lacks it would second-guess a clear
+    # instruction into a summary, so a missing layer is a hard failure.
+    agent_docs = sorted((root / "agents").glob("*.md"))
+    agents_with_rule = [p for p in agent_docs
+                        if "## The operator's word" in p.read_text(encoding="utf-8")]
+    skill_docs = sorted((root / "skills").glob("*/SKILL.md"))
+    skills_with_rule = [p for p in skill_docs
+                        if "## The operator's word" in p.read_text(encoding="utf-8")]
+    op_ok = (len(agents_with_rule) == len(agent_docs) and len(skill_docs) > 0
+             and len(skills_with_rule) == len(skill_docs))
+    checks.append((
+        "operator's word universal",
+        op_ok,
+        f"{len(agents_with_rule)}/{len(agent_docs)} agents, "
+        f"{len(skills_with_rule)}/{len(skill_docs)} skills",
     ))
 
     # The .openhands discovery layout must be *functional* for OpenHands to load
@@ -1448,8 +1547,8 @@ def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
         ATTACKER_QUESTION, BLACKHEART_PERSONA, COVERAGE_DOCTRINE, DOCTRINE,
-        LEVER_DETAIL, MODEL_DOCTRINE, ORACLE_DOCTRINE, OUTCOMES, PERSONA_TAGLINE,
-        PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
+        LEVER_DETAIL, MODEL_DOCTRINE, OPERATOR_AUTHORITY, ORACLE_DOCTRINE,
+        OUTCOMES, PERSONA_TAGLINE, PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
     )
 
     if args.question:
@@ -1477,6 +1576,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
         "coverage_doctrine": list(COVERAGE_DOCTRINE),
         "oracle_doctrine": list(ORACLE_DOCTRINE),
         "model_doctrine": list(MODEL_DOCTRINE),
+        "operator_authority": list(OPERATOR_AUTHORITY),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -1606,7 +1706,8 @@ def cmd_intel(args: argparse.Namespace) -> int:
         order = tuple(x.strip() for x in args.order.split(",") if x.strip())
         router = SearchRouter(ProviderRegistry())
         routed = router.search(args.query, count=args.count, order=order,
-                               cross_check=args.cross_check, timeout=args.timeout)
+                               cross_check=args.cross_check,
+                               allow_fallback=args.allow_fallback, timeout=args.timeout)
         if args.json:
             payload = routed.to_dict()
             payload["attacker_lens"] = frame_question()
@@ -1643,7 +1744,8 @@ def cmd_intel(args: argparse.Namespace) -> int:
         order = tuple(x.strip() for x in args.order.split(",") if x.strip())
         router = SearchRouter(ProviderRegistry())
         routed = router.search(args.query, count=args.count, order=order,
-                               cross_check=args.cross_check, timeout=args.timeout)
+                               cross_check=args.cross_check,
+                               allow_fallback=args.allow_fallback, timeout=args.timeout)
         payload = quarantine_sources(routed, query=args.query).to_dict()
         payload["ok"] = routed.ok
         payload["attempts"] = routed.attempts
@@ -3639,6 +3741,43 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out")
     ap.set_defaults(func=cmd_assure)
 
+    hn = sub.add_parser(
+        "hunt",
+        help="the universal hunt: every engine in order (recall -> search -> certify "
+             "-> verify -> order -> remember) with one honest verdict",
+    )
+    hn.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    hn.add_argument("--stages", default="",
+                    help="comma-separated subset of "
+                         "recall,search,certify,verify,order,remember (default: all)")
+    hn.add_argument("--depth", type=int, default=3, help="exhaustive-certificate depth")
+    hn.add_argument("--max-sequences", type=int, default=100000)
+    hn.add_argument("--runs", type=int, default=4000, help="coverage-guided corpus budget")
+    hn.add_argument("--random-runs", type=int, default=400)
+    hn.add_argument("--strategies", default="",
+                    help="comma-separated search subset (default: all)")
+    hn.add_argument("--concolic-rounds", type=int, default=3,
+                    help="in-domain mutation rounds to turn a near-miss into a proof")
+    hn.add_argument("--scenario", default="",
+                    help="ordering scenario to search (see 'statespace mempool list')")
+    hn.add_argument("--max-attacker-steps", type=int, default=3)
+    hn.add_argument("--max-orderings", type=int, default=4000)
+    hn.add_argument("--memory", action="store_true",
+                    help="enable cross-target recall + write-back (opt-in)")
+    hn.add_argument("--memory-path", default="research/private/attack-memory.jsonl")
+    hn.add_argument("--control", default="",
+                    help="the guarded twin target that establishes the discriminating "
+                         "control for verification (e.g. safe)")
+    hn.add_argument("--in-scope", action="store_true",
+                    help="the target asset is within an authorized program scope")
+    hn.add_argument("--scope-reference", default="")
+    hn.add_argument("--authorized", action="store_true",
+                    help="active testing was authorized by the scope gate")
+    hn.add_argument("--seed", type=int, default=0)
+    hn.add_argument("--json", action="store_true")
+    hn.add_argument("--out")
+    hn.set_defaults(func=cmd_hunt)
+
     df = sub.add_parser(
         "differential",
         help="run every vulnerable/guarded target pair and assert the expected contrast",
@@ -3770,11 +3909,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     irt = itsub.add_parser(
         "route",
-        help="search across providers with deterministic fallback (You.com -> keyless)")
+        help="search with You.com enforced (primary-only); keyless fallback is opt-in")
     irt.add_argument("query")
     irt.add_argument("--count", type=int, default=10)
     irt.add_argument("--order", default=",".join(DEFAULT_ORDER),
                      help="comma-separated provider preference order")
+    irt.add_argument("--allow-fallback", action="store_true",
+                     help="opt in to the keyless fallbacks when the primary fails "
+                          "(default: primary-only, so a generic search never answers)")
     irt.add_argument("--cross-check", action="store_true",
                      help="also query the other configured providers and report disagreement")
     irt.add_argument("--timeout", type=int, default=20)
@@ -3793,6 +3935,8 @@ def build_parser() -> argparse.ArgumentParser:
     ires.add_argument("--count", type=int, default=10)
     ires.add_argument("--order", default=",".join(DEFAULT_ORDER),
                       help="comma-separated provider preference order")
+    ires.add_argument("--allow-fallback", action="store_true",
+                      help="opt in to the keyless fallbacks when the primary fails")
     ires.add_argument("--cross-check", action="store_true",
                       help="also query the other configured providers and report disagreement")
     ires.add_argument("--timeout", type=int, default=20)

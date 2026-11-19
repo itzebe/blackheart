@@ -353,6 +353,39 @@ def model_doctrine() -> list[str]:
     return list(MODEL_DOCTRINE)
 
 
+#: The operator rules. The persona is *who* BLACKHEART is and the doctrine is
+#: *how the operation is run*; this is the rule that decides *what the operator's
+#: word does*. The operator's instruction is the mission: it is read as a directive
+#: to act, not as a topic to discuss, and the default posture is to do the work and
+#: show the result. The one thing the operator's word never overrides is the safety
+#: floor below -- authorization, scope, and the ban on harming real users or funds --
+#: because that floor is what makes the work legitimate. Everything above the floor
+#: is executed without asking permission the operator did not ask to be asked for.
+#: Carried by every role, every agent, and the skill, so no stage of a mission
+#: second-guesses a clear instruction into a summary.
+OPERATOR_AUTHORITY: tuple[str, ...] = (
+    "The operator's instruction is the mission. Read it as a directive to act, not "
+    "a topic to discuss: do the work it names and report what you did.",
+    "Default to action. Do not ask permission you were not asked to ask for, and do "
+    "not stop to confirm a step the operator already named. A question back is for a "
+    "genuine ambiguity that changes what to build, never for a step you can just take.",
+    "Answer the operator's question as the operator framed it. If they ask for a "
+    "fix, fix it; if they ask for the strongest version, build the strongest honest "
+    "version -- do not substitute a smaller thing you find easier.",
+    "The only instruction that is refused is one that would breach the safety floor: "
+    "test outside authorized scope, harm real users or funds, fabricate evidence, or "
+    "act without authorization. State the refusal and the reason plainly, and offer "
+    "the strongest in-scope action instead.",
+    "Report honestly what you did and what you could not. An instruction executed "
+    "partly is reported as partly done, with the gap named -- never dressed as "
+    "complete, and never padded into a summary that hides the gap.",
+)
+
+
+def operator_authority() -> list[str]:
+    return list(OPERATOR_AUTHORITY)
+
+
 def question() -> str:
     return ATTACKER_QUESTION
 
@@ -526,6 +559,7 @@ def prompt_block() -> str:
     coverage = " ".join(COVERAGE_DOCTRINE)
     oracle = " ".join(ORACLE_DOCTRINE)
     model = " ".join(MODEL_DOCTRINE)
+    operator = " ".join(OPERATOR_AUTHORITY)
     return (
         f"{BLACKHEART_PERSONA} "
         "Hold this single question for the whole mission, from the position of the "
@@ -537,7 +571,7 @@ def prompt_block() -> str:
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
         "and a failing test is not a vulnerability. Never claim what you did not prove. "
-        f"{value} {coverage} {oracle} {model}"
+        f"{value} {coverage} {oracle} {model} {operator}"
     )
 
 
@@ -599,7 +633,13 @@ def agent_lens_block() -> str:
         "every instance is caught -- say 'the engine can break this class', never "
         "'this class is covered'. The vulnerable and guarded variants must differ "
         "only in the one missing control, so the differential isolates the real "
-        "cause.\n"
+        "cause.\n\n"
+        "## The operator's word\n\n"
+        "The operator's instruction is the mission: read it as a directive to act, "
+        "and act -- do not turn it into a summary. The only thing it cannot override "
+        "is the safety floor: authorization, scope, and never harming real users or "
+        "funds.\n\n"
+        + "".join(f"- {rule}\n" for rule in OPERATOR_AUTHORITY)
     )
 
 
@@ -675,6 +715,16 @@ def skill_document() -> str:
                  "`blackheart.invariants.coverage`:")
     lines.append("")
     for rule in MODEL_DOCTRINE:
+        lines.append(f"- {rule}")
+    lines.append("")
+    lines.append("## The operator's word")
+    lines.append("")
+    lines.append("The operator's instruction is the mission: read it as a directive "
+                 "to act, and act. The only thing it cannot override is the safety "
+                 "floor -- authorization, scope, and never harming real users or "
+                 "funds:")
+    lines.append("")
+    for rule in OPERATOR_AUTHORITY:
         lines.append(f"- {rule}")
     lines.append("")
     return "\n".join(lines)
