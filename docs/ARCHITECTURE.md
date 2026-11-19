@@ -53,7 +53,7 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 | `blackheart/agentverify.py` | Load the project's skills and agents from the real OpenHands agent-server and report what is discoverable (never fabricates success). |
 | `blackheart/provision.py` | Create the `.openhands/{skills,agents}` discovery layout (relative symlinks, copy fallback). |
 | `blackheart/demonstrations.py` | Drive any registered pair through the full pipeline (fuzz -> finding -> verify -> report). |
-| `blackheart/verify/` | The independent verifier: seven quality gates + adversarial challenges. |
+| `blackheart/verify/` | The independent verifier: seven quality gates + adversarial challenges. Gate 6 records the reviewer's real provenance (`INDEPENDENT_MODEL` / `SAME_MODEL` / `UNRECORDED`) and fails a same-model review rather than calling it independent. |
 | `blackheart/evidence/` | Content-addressed, immutable, tamper-evident evidence store. |
 | `blackheart/ledger/` | Append-only engagement ledger + hypothesis database (never re-runs disproven hypotheses). |
 | `blackheart/report/` | Report renderer that refuses to present a hypothesis as a vulnerability. |
@@ -84,7 +84,20 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
 4. **The Foundry harness** provides a real EVM-level PoC and stateful invariant
    tests for contract targets.
 5. **The independent verifier** re-derives a verdict from evidence and the seven
-   gates; it may downgrade a finding at any point.
+   gates; it may downgrade a finding at any point. Gate 6 states *who* reviewed
+   the finding: a separately authenticated model (`INDEPENDENT_MODEL`), the same
+   model in a fresh adversarial context (`SAME_MODEL`), or an unrecorded
+   provenance. A same-model review is real but is **not** independent
+   verification, so it fails gate 6 and can never be read back as CONFIRMED. The
+   reviewer model is optional: `resolve_reviewer_model` separates `configured`
+   (a key is present) from `verified` (a liveness probe proved it works), so an
+   invalid or expired credential is never mistaken for an independent reviewer.
+   With no verified reviewer the workflow falls back to a same-model review and
+   records that honestly. Provenance is a claim, so it is checked against the
+   gate-6 result it describes: a finding whose gate-6 detail contradicts an
+   `INDEPENDENT_MODEL` claim is not submission-ready, and a record whose reviewer
+   label contradicts it is refused at `CONFIRMED`. `blackheart.models.gate6_detail`
+   is the one definition the verifier and every consumer share.
 6. **Evidence** for every claim is written to the content-addressed store; the
    ledger records hypothesis status so disproven hypotheses are not re-run.
 
