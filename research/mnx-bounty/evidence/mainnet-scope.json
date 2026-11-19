@@ -1,0 +1,137 @@
+{
+  "chainId": 4326,
+  "network": "MegaETH mainnet",
+  "checkedAt": "2026-10-02T21:46:19.905Z",
+  "blockNumber": 28180568,
+  "blockHash": "0x364e68b70a22876c65593e933f922bd009b4a943169eedaaac65f9519071d870",
+  "sources": {
+    "rpc": "https://mainnet.megaeth.com/rpc",
+    "sharedContracts": "https://api.app.mnx.fi/v0/contracts/shared",
+    "markets": "https://api.app.mnx.fi/v0/markets",
+    "vault": "https://api.app.mnx.fi/v0/vault/status"
+  },
+  "verification": "Public API discovery; contract bytecode and ERC-1967 implementation slots read at the recorded block; MarginBank withdrawal-verifier wiring checked; vault accounts enumerated and controller bindings checked. Market contracts are in scope by rule and are not listed. This is an address inventory, not a source-bytecode attestation or security audit.",
+  "sharedContracts": [
+    {
+      "name": "MarginBank",
+      "address": "0xfdd082882cf346751f56e8441fbbadffa476d6fa",
+      "runtimeCodeHash": "0x19cf61374c6c161464f81f5f77885a9f0e590ed2b8d2c466ca046caf91fb188c",
+      "implementation": "0xc1ca551b63faa43f03cfbcdecbb09883b202c8df",
+      "implementationRuntimeCodeHash": "0x98227dd1d331569f0c61e6021b24bc3a79c5f1be972af701a2fc167cbe9d96ea"
+    },
+    {
+      "name": "LiquidityVault",
+      "address": "0x18fec719baad03391cc791b20989e9f4d69e3ca4",
+      "runtimeCodeHash": "0x552516848ab64a1913ff3a202f977e11a150f1fe79f4291974d6cd01854bca30",
+      "implementation": "0x9d08c158b6655c5e3fdc005ef8e072c287876df2",
+      "implementationRuntimeCodeHash": "0x0f047d8b67e4d8463bc8715564f2b108335b25945380d643f3bb01778d25782d"
+    },
+    {
+      "name": "AccountManager",
+      "address": "0x259b637dd649e59583c4094c1ab13be494e5114b",
+      "runtimeCodeHash": "0xe951b28987bd3e174df44e6de95b6b45a8569905ae1ee19f04f3ced0ebbbb85c",
+      "implementation": "0x6c7fc4b30440d22cca96f83f8e2673be39b0e8ba",
+      "implementationRuntimeCodeHash": "0xcaf7febc4197340b3d3c7d6b1494b4e3da1729cf3a38692be2d658dd210f4d0a"
+    },
+    {
+      "name": "SignatureVerifier",
+      "address": "0x5e2be2467011d4035acde53d610df67516c48c6e",
+      "runtimeCodeHash": "0xd632e7f5416dcc3e307fc8c70aa62158516ed8a3b0479d8d94d9ea3f5fae4e2c",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null
+    },
+    {
+      "name": "MarginBank withdrawal SignatureVerifier",
+      "address": "0xd1bed9ff7d14dad059e124645b86dc5d5463c2ed",
+      "runtimeCodeHash": "0x65d300a2c6e0072b6ded345b6a9d036942db62e6bf9a909508dfd89cc8ed2ae7",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null
+    },
+    {
+      "name": "MNXMinimalForwarder",
+      "address": "0xf6c226e9ec2e8e502ba5e67b8fe05c2a14688c0a",
+      "runtimeCodeHash": "0x7eb3f8449834677a2cb450393848a772c58237aa6451f1c2d574dbb4d18c205d",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null
+    },
+    {
+      "name": "Guardian",
+      "address": "0x1a6042cffb83139db77cfce3ca72aa95bd1047a2",
+      "runtimeCodeHash": "0xd6610ccd5304d8af714ff5a839c79d996aa2840a9217be5920d52e7682a31054",
+      "implementation": "0xd0050bb5682960ad36d06b0e708c3cdd1ca0741d",
+      "implementationRuntimeCodeHash": "0xd90dc9e7b624090745f473ff00e6e825102dd1c66fbfe36f8e7f7c8220562799"
+    },
+    {
+      "name": "MarginMath",
+      "address": "0xe546ae0e1e62a9f847f373b705b663a9991e4c32",
+      "runtimeCodeHash": "0x001adc0eb55d12c629231a183543b637e937961254593ee92247e8d2393a4a7a",
+      "implementation": "0xf94477585ef236c7c3daf37867a021f90f43fab1",
+      "implementationRuntimeCodeHash": "0xd85bc5ba71d1f6d74350cc7c74879e6b82ad84ced5a64d30ff3a01c575d15cfe"
+    },
+    {
+      "name": "GlobalIndexUpdater",
+      "address": "0xbca1a45bb461d79b1985f6a3f0340a46e0613488",
+      "runtimeCodeHash": "0x3451b6be708c223a78687bebe8087cb49b1ef55e6a07a36ee30d0aebc1270077",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null
+    },
+    {
+      "name": "OracleFactory",
+      "address": "0x18b7b0d04e631a8d0d113e9f2455b5de065a71b1",
+      "runtimeCodeHash": "0xf01b26dc188d2ba0aab1a809421c2436c35771140ce3531bd162e071fe658f8d",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null
+    }
+  ],
+  "vaultAccounts": [
+    {
+      "role": "Main vault account",
+      "address": "0x134f35e00292dffaff45db8e87efe55c8082e042",
+      "runtimeCodeHash": "0x0d2eb49175efa70f3ae243a6bca37024ad6e14d27f66a8ac789e046ae65f4e55",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null,
+      "controller": "0x18fec719baad03391cc791b20989e9f4d69e3ca4"
+    },
+    {
+      "role": "Child vault account 1",
+      "address": "0xbb52320a646e172aad2cbbfa9df2c09bbca59d41",
+      "runtimeCodeHash": "0x0d2eb49175efa70f3ae243a6bca37024ad6e14d27f66a8ac789e046ae65f4e55",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null,
+      "controller": "0x18fec719baad03391cc791b20989e9f4d69e3ca4"
+    },
+    {
+      "role": "Child vault account 2",
+      "address": "0xb57e7b58eb4adbcc6066bb981d8ec498148950e5",
+      "runtimeCodeHash": "0x0d2eb49175efa70f3ae243a6bca37024ad6e14d27f66a8ac789e046ae65f4e55",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null,
+      "controller": "0x18fec719baad03391cc791b20989e9f4d69e3ca4"
+    },
+    {
+      "role": "Child vault account 3",
+      "address": "0x172944fbaffca9ee88dac74997f915b4b8a378e8",
+      "runtimeCodeHash": "0x0d2eb49175efa70f3ae243a6bca37024ad6e14d27f66a8ac789e046ae65f4e55",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null,
+      "controller": "0x18fec719baad03391cc791b20989e9f4d69e3ca4"
+    },
+    {
+      "role": "Child vault account 4",
+      "address": "0x8f385dd59ad557dfeb965fc6278a551559408545",
+      "runtimeCodeHash": "0x0d2eb49175efa70f3ae243a6bca37024ad6e14d27f66a8ac789e046ae65f4e55",
+      "implementation": null,
+      "implementationRuntimeCodeHash": null,
+      "controller": "0x18fec719baad03391cc791b20989e9f4d69e3ca4"
+    }
+  ],
+  "externalDependencies": [
+    {
+      "name": "USDM collateral token (integration only; token implementation excluded)",
+      "address": "0xfafddbb3fc7688494971a79cc65dca3ef82079e7",
+      "runtimeCodeHash": "0xfdf85d183a122fe611bc878683b722b2b22633e13900c4b13767742b9f5f5a90",
+      "implementation": "0xac37677261885fdb372a37ac8d5d47044196073c",
+      "implementationRuntimeCodeHash": "0x781c9c39ab69e9b7d099ec75e5a28df41dc891c8fffbe0148c94ed5adc8b0c09"
+    }
+  ]
+}

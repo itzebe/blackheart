@@ -1,0 +1,28 @@
+MNX bounty policy — verbatim extracts relevant to this report
+URL: https://docs.mnx.fi/security/bug-bounty
+retrieved: 2026-11-19 (UTC)
+sha256 of retrieved page: aa215c0b0051ff39ab7898ce2b2a2f27c3de94cdf0e1bdf9a5b6385168c56091
+==============================================================================
+
+>>> The contract source is public
+The contract source is public in
+mnx-markets/contracts
+. A build from that repository reproduces the code of every in-scope contract implementation, including the market contracts; the proxies and ProxyAdmins are standard OpenZeppelin contracts. Its README lists which build matches which contract and includes a script that compares a build with mainnet bytecode.
+Shared custody and authorization contracts
+These contracts are priority research targets because they hold collateral or enforce permissions and calculatio
+
+>>> Production deployment:
+Production deployment:
+MNX-controlled build workflows, deployment configuration, and release credentials for the private
+mnx-markets/exchange
+repository where an exploit can change the listed production services or in-scope contract implementations. An unused script or development-only configuration without a production attack path does not qualify.
+Bugs in MNX's configuration or integration of cloud, hosting, source-control, and identity providers are eligible when they affect these assets. Provider platforms them
+
+>>> A build from that repository reproduces
+A build from that repository reproduces the code of every in-scope contract implementation, including the market contracts; the proxies and ProxyAdmins are standard OpenZeppelin contracts. Its README lists which build matches which contract and includes a script that compares a build with mainnet bytecode.
+Shared custody and authorization contracts
+These contracts are priority research targets because they hold collateral or enforce permissions and calculations used across markets. The MarginBank and LiquidityVault
+
+==============================================================================
+mainnet-scope.json 'verification' field (verbatim):
+Public API discovery; contract bytecode and ERC-1967 implementation slots read at the recorded block; MarginBank withdrawal-verifier wiring checked; vault accounts enumerated and controller bindings checked. Market contracts are in scope by rule and are not listed. This is an address inventory, not a source-bytecode attestation or security audit.

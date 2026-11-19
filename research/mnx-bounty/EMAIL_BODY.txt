@@ -1,0 +1,215 @@
+Subject: MNX security report - deployed Perpetual (all 68 markets) no longer enforces the uniform clearing price
+
+To: bounty@mnx.fi
+
+Summary
+-------
+The Perpetual implementation serving all 68 markets, deployed 2026-11-11 23:31 UTC
+(0x53b72b412923879878c9fe27458c98f3a0e95275), does not contain the check that
+enforces a single uniform clearing price per batch.
+
+The published source contains it. Your own scripts/verify-mainnet.py reports
+"Perpetual 68x NO MATCH". The removed check is the only on-chain enforcement of
+the uniform clearing price in the codebase, and your documentation states:
+"Orders collected in each window execute at a single uniform clearing price."
+
+I am not claiming Critical. I have not demonstrated fund loss. Details in
+"Severity" below - I would rather be accurate than flattering to the report.
+
+What was removed
+----------------
+contracts/Perpetual.sol, trade() batch loop:
+
+    if (isRegularTrade) {
+      if (!hasClearingPrice) {
+        hasClearingPrice = true;
+        clearingPrice = tradeResult.price;
+      } else {
+        require(tradeResult.price == clearingPrice, 'P39');
+      }
+    }
+
+clearingPrice has exactly one consumer in the tree - that require. Your own
+source comment names the rule: "First regular fill's price, then the price every
+later regular fill in this batch must match ('P39' - the uniform clearing price
+invariant)." The order struct repeats it: "uint128 price; // Batch clearing
+price (same for all trades)". Nothing else enforces per-batch price uniformity.
+
+Evidence 1 - the check is absent, and it is not merely messageless
+-----------------------------------------------------------------
+Revert codes are emitted as PUSH32 "P##". In the deployed runtime:
+
+    'P38' present once      'P40' present once      'P39' absent
+    raw search 0x503339 in deployed runtime: 0 hits
+
+The neighbouring codes are intact, so this is specific, not an encoding artefact.
+
+To rule out the check surviving as a messageless require, I counted masked
+equality sites (PUSH16 0xffff...ffff ... EQ ... JUMPI) and how many terminate in
+a revert:
+
+    published source                    17 sites   2 revert-terminated
+    rebuild with require() messageless  18 sites   2 revert-terminated
+    DEPLOYED                            16 sites   1 revert-terminated
+
+The deployed build has the fewest sites of the three. If the invariant survived
+messagelessly it would show 18/2, as my rebuild does. It does not. The one
+surviving revert-terminated site is byte-identical (modulo jump destinations) in
+all three builds and is the solc 0.8.26 arithmetic panic path
+(PUSH32 0x6dfcc650 = Panic(uint256)) - not a price check.
+
+Evidence 2 - every previous implementation had it; one release removed it
+-----------------------------------------------------------------------
+From the proxies' Upgraded(address) events:
+
+    2026-07-22  0xa0edf0c6...   39,504  P39 present
+    2026-07-29  0x113770c3...   57,572  P39 present
+    2026-08-02  0x97fd4622...   70,749  P39 present
+    2026-08-06  0x68d3c33e...   76,219  P39 present
+    2026-08-10  0x57a3586a...   81,166  P39 present
+    2026-09-14  0x45b0a3b9...   82,592  P39 present
+    2026-10-16  0xb4071275...   83,104  P39 present
+    2026-11-11  0x53b72b41...   82,850  P39 ABSENT
+
+The 2026-11-11 upgrade is a single transaction,
+0xe73a8634f4c2fc6c4f2dc06b870541f3b9e2756c9e44f5b181c624bf838c1a38,
+upgrading every market at once. That is a deliberate release, not a compromise
+and not a one-market mistake.
+
+The immediately preceding implementation, 0xb4071275..., matches the published
+source under your own comparison (metadata stripped, immutables masked -
+matches() returns True; the only differing bytes are 60 immutable-value slots).
+So on 2026-10-16 source and deployment agreed and the check was live on-chain.
+It was then removed.
+
+Evidence 3 - all 68 markets, no exemptions
+-----------------------------------------
+Resolving each market's ERC-1967 implementation slot yields two addresses
+(0x53b72b41... for 67 markets, 0xa9af5b1b... for ANT). They are byte-identical,
+sha256 8ecd4ed5b51e6fcaeab50ca80e27e6cdcd0f8bca7a20c1ac9d65649ed0d4f748.
+Both lack P39. ANT, created 2026-11-19, was deployed straight to it and never
+had the check.
+
+Evidence 4 - your own tooling already reports this
+-------------------------------------------------
+python3 scripts/verify-mainnet.py (run as your README documents):
+  IsolatedTrader 68x NO MATCH, Perpetual 68x NO MATCH, 287 of 423 match.
+
+The verify script detects the drift; it evidently does not gate releases.
+
+Where I could not fully close the arithmetic
+-------------------------------------------
+Honesty over tidiness: the size delta does not fully reconcile.
+
+    published source as-is                        83,104
+    published source with the P39 require deleted  82,397
+    published source with require messageless      82,751
+    DEPLOYED                                       82,850
+
+The deployed build is 453 bytes larger than "published minus P39" and 99 bytes
+larger than the messageless variant. So the deployed build is not simply the
+published source with this one check removed - at least one further source
+difference exists that I have not identified. I did not decompile the whole
+contract, and I am not going to claim the numbers balance when they do not.
+
+This strengthens the central point rather than weakening it: the deployment
+diverges from the published source by more than one removed check.
+
+One additional selector exists in the deployed build that the Oct-16 build lacks:
+0x2c498b71. I disassembled its handler: it reads no storage, writes none, and
+returns the constant 2. Benign, and not an explanation for the size gap.
+
+Severity - what I claim and what I do not
+-----------------------------------------
+I am not claiming Critical. Critical requires demonstrated loss or theft of
+principal. I have not demonstrated that.
+
+trade() is gated on settlementOperators[msgSender()] (P10/P11), and
+setSettlementOperator is onlyOwner. An unprivileged account cannot submit a
+batch. Turning the missing check into a loss needs the settlement operator to
+submit mismatched per-fill prices - by compromise, off-chain matcher defect, or
+an operator acting against users. I have shown none of those.
+
+What is demonstrated: the deployed settlement engine no longer enforces a
+guarantee you publish, and the deployment no longer reproduces the source you
+publish - for the two contracts that settle every trade.
+
+On scope: your policy's "Production deployment" category covers MNX-controlled
+build workflows, deployment configuration and release credentials for the private
+mnx-markets/exchange repository, where an exploit can change in-scope contract
+implementations. The Perpetual implementation is an in-scope contract that path
+deployed, so I read the deployment-integrity angle as in scope. I am not
+stretching that clause further than it goes.
+
+Why it matters
+--------------
+tradeResult.price is tradeData.fill.price, i.e. the operator's calldata.
+IsolatedTrader verifies the user's signature against the order's limit price and
+then substitutes the fill price. Evaluator.verifyMinMaxPriceChecks bounds it only
+by the market's static min/max, and verifyMarketTakeBoundChecks bounds it against
+the oracle. Nothing constrained one fill against another within a batch - that
+was P39's whole job.
+
+Without P39 the single-price auction rests entirely on the off-chain matcher,
+with no on-chain backstop. Your audit was a "differential review, limited to
+changes introduced in the audit commit" (commit 8f4cebe4), and the source it
+reviewed is no longer the deployed logic.
+
+Novelty
+-------
+Your published known-issues commitment list
+(docs.mnx.fi/security/known-issues-hashes.json, sha256 82942d37...) was last
+updated 2026-10-29, thirteen days before the 2026-11-11 upgrade. It cannot have
+disclosed this. I found no entry in it relating to clearing price, batch
+uniformity, or deployment reproduction.
+
+Please check
+------------
+- Whether removing P39 was intended. If so, the source, README, bounty policy
+  and verify script should say so, and the uniform-price guarantee should be
+  restated as an off-chain-only property.
+- If not intended: the deployed build is not the build you believe you shipped,
+  and the release process behind the 2026-11-11 transaction needs review.
+- Whether the off-chain matcher can produce a batch whose fills differ in price.
+  With P39 live that was harmless. Without it, it settles.
+
+Reproduction (read-only, no keys)
+---------------------------------
+git clone --recurse-submodules https://github.com/mnx-markets/contracts
+cd contracts && forge build
+FOUNDRY_PROFILE=forwarder forge build contracts/MinimalForwarder.sol
+FOUNDRY_PROFILE=deployed-2026-08-06 forge build
+FOUNDRY_PROFILE=deployed-2026-07-18 forge build
+python3 scripts/verify-mainnet.py
+  -> Perpetual 68x NO MATCH, IsolatedTrader 68x NO MATCH, 287 of 423 match
+
+R=https://mainnet.megaeth.com/rpc
+# count occurrences of each revert code in the runtime bytecode
+count() { cast code "$1" --rpc-url $R | python3 -c \
+  "import sys;h=sys.argv[1].encode().hex();print(h,sys.stdin.read().count(h))" "$2"; }
+count 0x53b72b412923879878c9fe27458c98f3a0e95275 P38   # 1
+count 0x53b72b412923879878c9fe27458c98f3a0e95275 P39   # 0
+count 0x53b72b412923879878c9fe27458c98f3a0e95275 P40   # 1
+count 0xb4071275fe217914b6bbe9a18a2004feb004a011 P39   # 1
+
+Limitations, stated plainly
+---------------------------
+- No fund loss demonstrated. trade() is operator-gated; I did not test against
+  production settlement.
+- I did not decompile the deployed Perpetual in full. The 453-byte size gap above
+  means other semantic differences exist and I have not enumerated them.
+- IsolatedTrader is also NO MATCH on all 68 markets, but its divergence is not a
+  removed check: its full string set (73) and selector set (35) are identical to
+  the build's, and only 43 bytes differ. I am not claiming a defect there.
+- The proxy admin (0x1549d8f8...) is not a stock Gnosis Safe
+  (getThreshold()/getOwners() revert), so I could not read its signer policy and
+  did not try. Whether one key or several authorised the upgrade is unknown to me.
+- The public RPC does not serve archive state at your documented verification
+  block (29,066,074). The 2026-10-16 conclusion rests on the implementation
+  address in the Upgraded event and its code.
+
+This report was prepared with AI assistance (OpenHands) as a research tool; all
+findings above were verified against mainnet bytecode and are reproducible with
+the commands given.
+
+No attachments, as requested.

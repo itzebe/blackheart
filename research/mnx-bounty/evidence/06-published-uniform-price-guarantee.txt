@@ -1,0 +1,9 @@
+MNX published statement of the uniform clearing price guarantee
+URL: https://docs.mnx.fi/
+retrieved: 2026-11-19 (UTC)
+sha256 of retrieved page: 7d70f69c2a360665ebe05f4f460d8389bdd94d918e9d79f58d5a6a548514b1aa
+==========================================================================
+
+>>> MNX is a decentralized futures exchange focused on the AI economy. Trade the full AI value chain from one account, with non-custodial settlement on MegaETH and institutional-grade execution through 200ms batch auctions. Orders collected in each window execute at a single uniform clearing price.
+
+>>> The order lifecycle, order types, batch auctions, cancellations, and fills.
