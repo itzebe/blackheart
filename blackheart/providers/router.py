@@ -485,48 +485,62 @@ def resolve_reviewer_model(
             reason=f"no separately authenticated reviewer model: {why}",
             independence=ReviewIndependence.SAME_MODEL,
         )
-    chosen = candidates[0]
-    try:
-        model = get_spec(chosen).default_model
-    except KeyError:  # an injected test provider has no registry entry
-        model = ""
-
-    # A distinct provider serving the *same weights* is not a second model: the
-    # blind spots are identical, so this can never be independent verification.
-    # An unidentifiable model is treated the same way: if the weights cannot be
-    # named, independence cannot be proven, so the answer is "not independent".
-    if primary and model:
+    # Select the first candidate that is genuinely a *different* model. A distinct
+    # provider serving the same weights is not a second model: the blind spots are
+    # identical, so it can never be independent verification. Skipping to the next
+    # candidate matters -- with ``preferred=["cerebras", "gemini"]`` and a groq
+    # primary, cerebras serves the same llama-3.3-70b weights, but gemini does not,
+    # and refusing the whole resolution would deny a review the architecture grants.
+    primary_model = ""
+    if primary:
         try:
             primary_model = get_spec(primary).default_model
         except KeyError:
             primary_model = ""
-        if primary_model and _same_model_family(primary_model, model):
-            return ReviewerModel(
-                False, provider=chosen, model=model, configured=True,
-                verified=False,
-                reason=f"reviewer provider {chosen!r} serves the same model family "
-                       f"({model!r}) as the primary ({primary_model!r}); a different "
-                       "provider is not a different model, so this is not an "
-                       "independent reviewer",
-                independence=ReviewIndependence.SAME_MODEL,
-            )
-        # ``local`` is the rule-based engine, not a model, so a remote model is
-        # genuinely independent of it. Any other primary whose weights cannot be
-        # named is the same hole as an unidentifiable reviewer: independence from
-        # an unknown model cannot be proven, so it fails closed.
-        if not primary_model and primary != LOCAL_PROVIDER:
-            return ReviewerModel(
-                False, provider=chosen, model=model, configured=True,
-                verified=False,
-                reason=f"the primary provider {primary!r} has no identifiable model, "
-                       "so independence from it cannot be established",
-                independence=ReviewIndependence.SAME_MODEL,
-            )
-    if not model:
+    if not primary_model and primary and primary != LOCAL_PROVIDER:
         return ReviewerModel(
-            False, provider=chosen, configured=True, verified=False,
-            reason=f"reviewer provider {chosen!r} has no identifiable model, so "
-                   "independence from the primary model cannot be established",
+            False,
+            reason=f"the primary provider {primary!r} has no identifiable model, "
+                   "so independence from it cannot be established",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+
+    chosen = ""
+    model = ""
+    first_rejection = None  # the most informative reason if nothing qualifies
+    for candidate in candidates:
+        try:
+            candidate_model = get_spec(candidate).default_model
+        except KeyError:  # an injected test provider has no registry entry
+            candidate_model = ""
+        if not candidate_model:
+            first_rejection = first_rejection or (
+                candidate, "",
+                f"reviewer provider {candidate!r} has no identifiable model, so "
+                "independence from the primary model cannot be established",
+            )
+            continue
+        # ``local`` is the rule-based engine, not a model, so a remote model is
+        # genuinely independent of it.
+        if primary_model and _same_model_family(primary_model, candidate_model):
+            first_rejection = first_rejection or (
+                candidate, candidate_model,
+                f"reviewer provider {candidate!r} serves the same model family "
+                f"({candidate_model!r}) as the primary ({primary_model!r}); a "
+                "different provider is not a different model, so this is not an "
+                "independent reviewer",
+            )
+            continue
+        chosen, model = candidate, candidate_model
+        break
+
+    if not chosen:
+        if first_rejection is None:
+            first_rejection = (candidates[0], "", "no candidate reviewer model")
+        provider, rejected_model, reason = first_rejection
+        return ReviewerModel(
+            False, provider=provider, model=rejected_model, configured=True,
+            verified=False, reason=reason,
             independence=ReviewIndependence.SAME_MODEL,
         )
 

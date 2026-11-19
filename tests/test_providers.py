@@ -569,3 +569,30 @@ def test_sambanova_cannot_review_groq_though_both_serve_llama_3_3_70b():
     assert resolution.available is False
     assert resolution.independence is ReviewIndependence.SAME_MODEL
     assert "same model family" in resolution.reason
+
+
+def test_a_same_family_preferred_candidate_is_skipped_not_fatal():
+    """A same-weights candidate must not deny a genuinely independent one.
+
+    ``preferred=["cerebras", "gemini"]`` with a groq primary: cerebras serves the
+    same llama-3.3-70b weights, gemini does not. Refusing the whole resolution on
+    the first candidate would deny a review the architecture legitimately grants.
+    """
+    router = ModelRouter(providers={"groq": MockProvider("groq"),
+                                    "cerebras": MockProvider("cerebras"),
+                                    "gemini": MockProvider("gemini")})
+    resolution = resolve_reviewer_model(
+        router, primary="groq", preferred=["cerebras", "gemini"], probe=True
+    )
+    assert resolution.available is True
+    assert resolution.provider == "gemini"
+    assert resolution.independence is ReviewIndependence.INDEPENDENT_MODEL
+
+
+def test_when_every_candidate_is_the_same_weights_it_fails_closed():
+    router = ModelRouter(providers={"groq": MockProvider("groq"),
+                                    "cerebras": MockProvider("cerebras")})
+    resolution = resolve_reviewer_model(router, primary="groq", probe=True)
+    assert resolution.available is False
+    assert resolution.independence is ReviewIndependence.SAME_MODEL
+    assert "same model family" in resolution.reason
