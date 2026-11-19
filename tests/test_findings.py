@@ -815,3 +815,36 @@ def test_a_forged_independence_claim_cannot_reach_a_confirmed_record():
     assert record.reviewer != "independent-verifier"
     assert record.reviewer == "same-model-adversarial-reviewer"
     assert not record.is_confirmed()
+
+
+def test_a_hand_set_confirmed_status_cannot_read_back_as_a_vulnerability():
+    """``is_confirmed`` re-applies the evidence gate, not just the status flag.
+
+    A record can be hand-built, loaded from an edited file, or carry a review whose
+    provenance does not support independence. If ``is_confirmed`` trusted the
+    status flag, ``may_be_read_as_vulnerability`` would report such a record as a
+    live vulnerability.
+    """
+    from blackheart.findings import FindingRecord, FindingVerdict
+
+    def record(**kwargs) -> FindingRecord:
+        base = dict(finding_id="X", title="t", target="T", severity="high",
+                    status=FindingVerdict.CONFIRMED.value, evidence_ids=["e"],
+                    reviewer="independent-verifier", verification_result="n",
+                    review_independence="INDEPENDENT_MODEL")
+        base.update(kwargs)
+        return FindingRecord(**base)
+
+    # Genuine: every gate field is present and the provenance is independent.
+    assert record().is_confirmed()
+
+    # A same-model reviewer label contradicts the independence claim.
+    forged_label = record(reviewer="same-model-adversarial-reviewer")
+    assert not forged_label.is_confirmed()
+    assert not forged_label.may_be_read_as_vulnerability()
+
+    # An unreadable provenance fails closed to SAME_MODEL, never independent.
+    assert not record(review_independence="TRUST_ME").is_confirmed()
+
+    # Missing evidence is still missing evidence.
+    assert not record(evidence_ids=[]).is_confirmed()

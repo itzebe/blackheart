@@ -253,7 +253,11 @@ def submission_blockers(finding: Finding) -> list[str]:
                         "that is not independent verification")
     conflict = _provenance_conflict(finding)
     if conflict:
-        blockers.append(f"claimed an independent-model review, but {conflict}")
+        if ReviewIndependence.coerce(finding.review_independence) \
+                == ReviewIndependence.INDEPENDENT_MODEL:
+            blockers.append(f"claimed an independent-model review, but {conflict}")
+        else:
+            blockers.append(f"the recorded review provenance is inconsistent: {conflict}")
     if not finding.gates_pass():
         blockers.append("not all seven quality gates passed")
     if not finding.scope_reference:

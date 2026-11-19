@@ -258,7 +258,17 @@ class FindingRecord:
             return DEFAULT_VERDICT
 
     def is_confirmed(self) -> bool:
-        return self.status == FindingVerdict.CONFIRMED.value
+        """Is this a confirmed finding, with the evidence gate satisfied?
+
+        The status flag alone is not enough: a record can be hand-built, loaded
+        from an edited file, or carry a review whose provenance does not support
+        independence. :meth:`missing_confirmation_fields` is the gate
+        :meth:`confirm` enforces, so re-applying it here means a status flag set
+        by any other route cannot make the record read back as confirmed. This is
+        what :meth:`may_be_read_as_vulnerability` relies on.
+        """
+        return (self.status == FindingVerdict.CONFIRMED.value
+                and not self.missing_confirmation_fields())
 
     def may_be_read_as_vulnerability(self) -> bool:
         """Only a CONFIRMED finding may be read back as a real vulnerability."""

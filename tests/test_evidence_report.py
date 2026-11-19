@@ -207,3 +207,37 @@ def test_report_states_the_reviewer_provenance_honestly():
 
     finding.review_independence = ReviewIndependence.INDEPENDENT_MODEL
     assert "an independently authenticated reviewer model" in render_report(finding)
+
+
+def test_a_same_model_claim_contradicting_an_independent_gate6_detail_is_refused():
+    """The reverse contradiction also fails closed.
+
+    A finding that claims ``SAME_MODEL`` while its own gate-6 detail records an
+    independent-model review is inconsistent. It is already blocked (a same-model
+    review is never submission-ready), and the blocker must describe the real
+    problem rather than misreport it as an independence claim.
+    """
+    from blackheart.models import (
+        Classification, Finding, GateResult, GateStatus, ReviewIndependence,
+        gate6_detail,
+    )
+    from blackheart.report import is_submission_ready, submission_blockers
+
+    gates = [GateResult(n, name, GateStatus.PASS, "ok")
+             for n, name in enumerate(
+                 ["reachability", "control", "defense-bypass", "reproduction",
+                  "impact", "independent-verification", "scope"], start=1)]
+    gates[5] = GateResult(
+        6, "independent-verification", GateStatus.PASS,
+        gate6_detail(ReviewIndependence.INDEPENDENT_MODEL)[1],
+    )
+    finding = Finding(
+        finding_id="BH-REV", title="t", target="Vault",
+        classification=Classification.CONFIRMED, gates=gates,
+        evidence_ids=["ev-1"], scope_reference="https://example.test/scope",
+        review_independence=ReviewIndependence.SAME_MODEL,
+    )
+    assert not is_submission_ready(finding)
+    blockers = submission_blockers(finding)
+    assert any("inconsistent" in b for b in blockers)
+    assert not any(b.startswith("claimed an independent-model review") for b in blockers)
