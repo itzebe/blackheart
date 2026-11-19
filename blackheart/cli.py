@@ -329,8 +329,17 @@ def cmd_coverage(args: argparse.Namespace) -> int:
             f"GAP: {summary['unmodelled']} categor(ies) unmodelled -- every search is "
             f"blind to: {', '.join(summary['unmodelled_categories'])}"
         )
-    else:
-        print("Every objective category has a representative model the engine can break.")
+    if summary["prose_only"]:
+        print(
+            f"{summary['prose_only']} categor(ies) are deliberately prose-only (a live "
+            f"system is required; named in PROSE_ONLY, not claimed as coverage): "
+            f"{', '.join(summary['prose_only_categories'])}"
+        )
+    if not summary["unmodelled"]:
+        print(
+            "Every category that can be executed has a representative model the engine "
+            "can break; prose-only classes are reported as gaps, never as coverage."
+        )
     return 1 if summary["unmodelled"] else 0
 
 

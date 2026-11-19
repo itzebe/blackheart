@@ -216,6 +216,51 @@ _OBJECTIVE_CATALOG: dict[str, dict] = {
         "preconditions": ["amounts are scaled by a hard-coded decimals value"],
         "invariant": "credited value never exceeds the value actually deposited",
     },
+    "cors-credential-leak": {
+        "title": "Read authenticated cross-origin responses",
+        "description": "Exploit a reflected Origin paired with allow-credentials to read a "
+                       "user's authenticated response from an attacker page.",
+        "capabilities": ["host a web origin", "get the victim's browser to load it",
+                         "use a sandboxed iframe (Origin: null)"],
+        "preconditions": ["the resource reflects Origin into Access-Control-Allow-Origin",
+                          "the response allows credentials"],
+        "invariant": "no origin outside the allowlist can read an authenticated response",
+    },
+    "token-audience-confusion": {
+        "title": "Reuse a token against the wrong resource or tenant",
+        "description": "Present a bearer token to a resource or tenant it was not minted "
+                       "for, because the verifier checks signature but not audience/tenant.",
+        "capabilities": ["obtain a token for one resource/tenant", "present it to another"],
+        "preconditions": ["two resources or issuers coexist (e.g. a legacy and a current "
+                          "version)", "the verifier does not bind audience and tenant"],
+        "invariant": "a token is only accepted by the resource and tenant it was minted for",
+    },
+    "mcp-cross-tenant-disclosure": {
+        "title": "Read another tenant's data through MCP tool calls",
+        "description": "Use a tool that resolves data by an attacker-supplied cloudId or "
+                       "identifier instead of the token's bound tenant.",
+        "capabilities": ["call tools", "supply a cloudId or object id"],
+        "preconditions": ["a tool trusts a caller-supplied tenant identifier",
+                          "object-level authorization is not re-checked"],
+        "invariant": "a tool only returns data from the tenant bound to the token",
+    },
+    "mcp-scope-overreach": {
+        "title": "Reach data beyond a granted scope",
+        "description": "Use a granted scope to read or write a resource the scope should not "
+                       "cover (e.g. search: returns titles of unreadable documents).",
+        "capabilities": ["hold one narrow scope", "call tools that fan out across apps"],
+        "preconditions": ["a tool enforces the scope name but not the underlying permission"],
+        "invariant": "no response contains content the caller cannot read at the source",
+    },
+    "mcp-consent-bypass": {
+        "title": "Obtain or escalate a grant without informed consent",
+        "description": "Cause a grant, a scope, or a tenant binding to be issued that the "
+                       "user did not knowingly authorize.",
+        "capabilities": ["drive the authorization flow", "control a redirect or client"],
+        "preconditions": ["the consent screen omits the granted tenant or scopes",
+                          "a redirect or client binding is not enforced"],
+        "invariant": "a grant covers only what the user saw and approved",
+    },
 }
 
 # Keyword -> objective categories, used to select relevant objectives per target.
@@ -235,6 +280,10 @@ _KIND_DEFAULTS: dict[str, list[str]] = {
             "ordering-timing", "denial-of-service"],
     "infra": ["auth-bypass", "privilege-escalation", "info-disclosure", "denial-of-service"],
     "mobile": ["auth-bypass", "info-disclosure", "replay-forgery", "signature-bypass"],
+    "mcp": ["auth-bypass", "info-disclosure", "cors-credential-leak",
+            "token-audience-confusion", "mcp-cross-tenant-disclosure",
+            "mcp-scope-overreach", "mcp-consent-bypass", "privilege-escalation",
+            "denial-of-service"],
 }
 
 
