@@ -1,0 +1,218 @@
+{
+  "target": "mnx-perpetual",
+  "summary": "MNX isolated-margin perpetual: unprivileged trader signs orders; settlement operator settles batches at one clearing price; margin lives in MarginBank; liquidation is operator-driven.",
+  "revision": "mainnet-4326",
+  "actors": [
+    {
+      "name": "attacker",
+      "roles": [
+        "user"
+      ],
+      "unprivileged": true,
+      "note": "EOA with a funded account; may sign any order and call every OPEN entry point"
+    },
+    {
+      "name": "victim",
+      "roles": [
+        "user"
+      ],
+      "unprivileged": true,
+      "note": "another trader holding a position"
+    },
+    {
+      "name": "operator",
+      "roles": [
+        "settlement-operator"
+      ],
+      "unprivileged": false,
+      "note": "off-chain matching engine; settles trades/liquidations"
+    },
+    {
+      "name": "owner",
+      "roles": [
+        "owner"
+      ],
+      "unprivileged": false
+    }
+  ],
+  "operations": [
+    {
+      "name": "deposit",
+      "actor_roles": [],
+      "asset": "usdm",
+      "sensitive": false,
+      "precondition": "caller holds USDM",
+      "effect": "credit bankBalance, increase liabilities",
+      "entry_point": "MarginBank.depositToBank",
+      "guard": "transfer succeeds",
+      "guard_roles": [],
+      "requires": [],
+      "source": "MarginBank.sol"
+    },
+    {
+      "name": "sign_order",
+      "actor_roles": [],
+      "asset": "",
+      "sensitive": false,
+      "precondition": "maker permission ACTIVE",
+      "effect": "create a signed Order",
+      "entry_point": "offchain",
+      "guard": "",
+      "guard_roles": [],
+      "requires": [],
+      "source": "IsolatedTrader.sol"
+    },
+    {
+      "name": "trade",
+      "actor_roles": [
+        "settlement-operator"
+      ],
+      "asset": "position-equity",
+      "sensitive": true,
+      "precondition": "sender is settlementOperator",
+      "effect": "apply fill at clearing price, charge fee, move margin",
+      "entry_point": "Perpetual.trade",
+      "guard": "settlementOperators[sender]",
+      "guard_roles": [
+        "settlement-operator"
+      ],
+      "requires": [],
+      "source": "Perpetual.sol"
+    },
+    {
+      "name": "remove_margin",
+      "actor_roles": [
+        "settlement-operator"
+      ],
+      "asset": "usdm",
+      "sensitive": true,
+      "precondition": "account signs removeMargin auth with fresh nonce",
+      "effect": "move margin out of position to bank balance",
+      "entry_point": "Perpetual.removeMargin",
+      "guard": "onlySettlementOperator + signature",
+      "guard_roles": [
+        "settlement-operator"
+      ],
+      "requires": [],
+      "source": "Perpetual.sol"
+    },
+    {
+      "name": "settle_funding",
+      "actor_roles": [],
+      "asset": "position-equity",
+      "sensitive": true,
+      "precondition": "global index advanced",
+      "effect": "credit/debit margin and adjust oiOpen for ANY account",
+      "entry_point": "Perpetual.settleFundingForAccounts",
+      "guard": "",
+      "guard_roles": [],
+      "requires": [],
+      "source": "Perpetual.sol"
+    },
+    {
+      "name": "update_global_index",
+      "actor_roles": [],
+      "asset": "",
+      "sensitive": false,
+      "precondition": "tradingStatus ALLOWED",
+      "effect": "advance funding index by rate*dt*price",
+      "entry_point": "Perpetual.updateGlobalIndex",
+      "guard": "",
+      "guard_roles": [],
+      "requires": [],
+      "source": "Perpetual.sol"
+    },
+    {
+      "name": "withdraw",
+      "actor_roles": [],
+      "asset": "usdm",
+      "sensitive": true,
+      "precondition": "owner signs EIP-712 withdraw; caller is withdrawal relayer",
+      "effect": "transfer USDM out, decrement liabilities",
+      "entry_point": "MarginBank.withdrawFromBankWithAuth",
+      "guard": "relayer + owner signature",
+      "guard_roles": [],
+      "requires": [],
+      "source": "MarginBank.sol"
+    },
+    {
+      "name": "liquidate",
+      "actor_roles": [
+        "settlement-operator"
+      ],
+      "asset": "position-equity",
+      "sensitive": true,
+      "precondition": "account margin ratio < mmr; forced order reduce-only",
+      "effect": "close position at market, realize loss",
+      "entry_point": "IsolatedTrader.trade(forced)",
+      "guard": "settlement operator batch",
+      "guard_roles": [
+        "settlement-operator"
+      ],
+      "requires": [],
+      "source": "IsolatedTrader.sol"
+    },
+    {
+      "name": "set_sub_account",
+      "actor_roles": [],
+      "asset": "",
+      "sensitive": false,
+      "precondition": "",
+      "effect": "approve an operator for the caller's OWN account only",
+      "entry_point": "AccountManager.setSubAccount",
+      "guard": "self-scoped",
+      "guard_roles": [],
+      "requires": [],
+      "source": "AccountManager.sol"
+    },
+    {
+      "name": "register_system_account",
+      "actor_roles": [
+        "owner"
+      ],
+      "asset": "",
+      "sensitive": true,
+      "precondition": "caller is approved controller; holder.controller()==caller",
+      "effect": "bind a contract account",
+      "entry_point": "AccountManager.registerSystemAccount",
+      "guard": "approved controller + holder check",
+      "guard_roles": [
+        "owner"
+      ],
+      "requires": [],
+      "source": "AccountManager.sol"
+    }
+  ],
+  "invariants": [
+    {
+      "statement": "a fill never creates or destroys position equity; sum of participant equity changes is zero modulo fees",
+      "inv_id": "equity-conservation"
+    },
+    {
+      "statement": "removeMargin never leaves an account below initial margin",
+      "inv_id": "margin-withdraw-bounded"
+    },
+    {
+      "statement": "token.balanceOf(bank) >= totalBankLiabilities at all times",
+      "inv_id": "bank-solvency"
+    },
+    {
+      "statement": "an unprivileged actor cannot move, open, close or settle value for another user's account",
+      "inv_id": "unprivileged-cannot-act-for-other"
+    }
+  ],
+  "assets": [
+    {
+      "asset_id": "usdm",
+      "description": "USDM collateral held by MarginBank"
+    },
+    {
+      "asset_id": "position-equity",
+      "description": "per-account perpetual position equity"
+    },
+    {
+      "asset_id": "vault-nav",
+      "description": "LiquidityVault share value"
+    }
+  ]
+}

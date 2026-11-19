@@ -1,0 +1,40 @@
+{
+  "name": "MNX derivatives exchange (MegaETH 4326)",
+  "kind": "smart-contract",
+  "assets": [
+    "MarginBank collateral (USDM) 0xfdd082882cf346751f56e8441fbbadffa476d6fa",
+    "LiquidityVault principal + child SystemAccountHolder collateral",
+    "per-account Perpetual position equity",
+    "accrued fee pool / unclaimed yield",
+    "vault backstop exposure"
+  ],
+  "entry_points": [
+    "Perpetual.trade (batch settlement, settlementOperators-gated)",
+    "Perpetual.deposit/withdraw margin, removeMargin, closePosition",
+    "IsolatedTrader.executeSignedTrade / liquidate / liquidateWithOrder",
+    "IsolatedADL.autoDeleverage",
+    "Evaluator risk checks (take bounds, margin ratio)",
+    "MarginBank.withdraw (relayer + EIP-712)",
+    "LiquidityVault.deposit/withdraw (CLOSED to external depositors)",
+    "AccountManager session-key permissions",
+    "PythAnchoredOracle / ImmutableBinaryBackendPriceOracle writes",
+    "delist claim registration/settlement"
+  ],
+  "trust_boundaries": [
+    "off-chain matching engine -> on-chain trade()",
+    "oracle publisher -> price oracle",
+    "session key -> account",
+    "relayer -> MarginBank withdrawal",
+    "user-signed order -> IsolatedTrader"
+  ],
+  "roles": [
+    "unprivileged trader (our attacker)",
+    "settlement operator",
+    "oracle updater/publisher",
+    "relayer",
+    "owner/admin (ProxyAdmin)",
+    "liquidity vault (system account)"
+  ],
+  "external_deps": ["USDM token", "Pyth Lazer", "MegaETH chain"],
+  "notes": "Orders matched off-chain, settled on-chain in batch auctions at a single clearing price. Binary futures have distinct risk fractions (binRiskFrac/binTakeFrac). Vault closed to external depositors; vault-depositor exploits explicitly ineligible."
+}

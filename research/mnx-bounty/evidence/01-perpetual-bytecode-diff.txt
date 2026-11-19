@@ -1,0 +1,28 @@
+MNX Perpetual — deployed vs published-source build
+RPC: https://mainnet.megaeth.com/rpc  block: latest at run
+Perpetual implementation (all 68 markets): 0x53b72b412923879878c9fe27458c98f3a0e95275
+
+deployed runtime bytes : 82850
+deployed sha256        : 8ecd4ed5b51e6fcaeab50ca80e27e6cdcd0f8bca7a20c1ac9d65649ed0d4f748
+build    runtime bytes : 83104
+build    sha256        : 4221d11619b9261e27f707500aa3503b2a7f629695e3cf42480f6f6fe918d6a1
+code (metadata stripped): deployed 82797 build 83051 delta 254
+
+revert-code set difference:
+  present in build, ABSENT in deployed : ['P39']
+  present in deployed, absent in build : []
+
+raw byte search for the missing code:
+  P38: deployed occurrences=1  build occurrences=1
+  P39: deployed occurrences=0  build occurrences=1
+  P40: deployed occurrences=1  build occurrences=1
+
+source of 'P39' (contracts/Perpetual.sol, trade batch loop):
+      if (isRegularTrade) {
+        if (!hasClearingPrice) {
+          hasClearingPrice = true;
+          clearingPrice = tradeResult.price;
+        } else {
+          require(tradeResult.price == clearingPrice, 'P39');   <-- ABSENT from deployed bytecode
+        }
+      }

@@ -1,0 +1,46 @@
+MNX Perpetual — size reconciliation and masked-EQ site counts
+retrieved 2026-11-19 from https://mainnet.megaeth.com/rpc
+==============================================================================
+
+Question: does removing P39 explain the 254-byte gap between the published
+build (83,104) and the live implementation (82,850)?
+
+NO. Measured directly:
+
+  published source as-is                     83,104
+  rebuild, P39 require() line DELETED        82,397
+  rebuild, require() made messageless        82,751
+  LIVE 0x53b72b41...                         82,850
+
+  LIVE is 453 bytes LARGER than "published minus P39",
+  and  99 bytes LARGER than the messageless variant.
+
+So the Nov-11 build is NOT the published source with P39 removed. At least one
+further source difference exists that I cannot identify without decompiling.
+
+Decisive check that the price-equality comparison is genuinely ABSENT from live
+(not merely messageless) — count masked-equality sites and how many terminate
+in a revert:
+
+  build (published)      total sites 17   revert-terminated 2
+  rebuild messageless    total sites 18   revert-terminated 2
+  LIVE                   total sites 16   revert-terminated 1
+
+Live has the fewest sites of all three and only ONE revert-terminated site. If
+live were the messageless variant it would show 18/2. It does not.
+
+The single surviving revert-terminated site in live is byte-identical (modulo
+jump destinations) to the same site in every build:
+  PUSH16 0xffff...ffff DUP4 AND LT PUSH0 EQ PUSH3 <t> JUMPI POP SWAP1 JUMP
+  ... JUMPDEST PUSH32 0x6dfcc650... PUSH0 MSTORE ... REVERT
+0x6dfcc650 is the Solidity 0.8.26 Panic(uint256) selector, i.e. the compiler's
+own arithmetic-panic path. It is not a replacement for P39.
+
+Controls: P38 and P40 are each present exactly once in both builds, so the
+absence of P39 is specific and not an encoding artefact.
+
+Getter delta (measured, not inferred): live exposes selector 0x2c498b71 which
+returns the constant 2 and is absent from the Oct-16 implementation. Its handler
+body (JUMPDEST POP CALLVALUE ... PUSH1 0x20 PUSH1 0x40 MLOAD PUSH1 0x02 DUP2
+MSTORE RETURN) reads no storage and writes none. Benign.
+

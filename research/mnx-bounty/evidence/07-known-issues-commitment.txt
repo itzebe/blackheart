@@ -1,0 +1,15 @@
+MNX published known-issues commitment list
+URL: https://docs.mnx.fi/security/known-issues-hashes.json
+retrieved: 2026-11-19 (UTC)
+sha256 of retrieved bytes: 82942d375de1914b13ec1dc7fe2e70f0fa182d59f0cb6cf4977c37a84ee59c2a
+==========================================================================
+algorithm: sha256
+entryFormat: <salt>|<id>|<first-known>|<reach>|<root-cause>
+verify: tr -d '\r\n' < entry.txt | shasum -a 256
+updatedAt: 2026-10-29
+current entries: 92
+history entries: 17
+
+Relevance: the commitment was last updated 2026-10-29, BEFORE the 2026-11-11 upgrade
+that removed P39. It cannot have disclosed this finding. No entry's published plaintext
+relates to clearing price, batch uniformity, or deployment reproduction.
