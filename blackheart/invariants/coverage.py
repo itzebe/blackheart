@@ -62,6 +62,10 @@ CATEGORY_KIND: dict[str, str] = {
     "reward-manipulation": "reward",
     "storage-collision": "storage-collision",
     "decimals-mismatch": "decimals",
+    # MCP-server classes. Two are executable; three need a live tenant + token
+    # and are recorded as PROSE_ONLY below rather than faked.
+    "cors-credential-leak": "mcp-cors",
+    "token-audience-confusion": "mcp-audience",
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -87,13 +91,27 @@ KIND_NOTE: dict[str, str] = {
     "reward": "reward claimed without a stake-time debt checkpoint",
     "storage-collision": "implementation logic overwriting a reserved proxy slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value",
+    "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
+    "mcp-audience": "a token verifier that checks signature but not audience/tenant",
 }
 
-# Categories that deliberately have **no** executable model, with the reason. Empty
-# today -- every objective category is modelled -- but the slot is explicit so a
-# future category is a recorded decision, never a silent omission. A test asserts
-# every category is either MODELLED or listed here.
-PROSE_ONLY: dict[str, str] = {}
+# Categories that deliberately have **no** executable model, with the reason. The
+# slot is explicit so a future category is a recorded decision, never a silent
+# omission. A test asserts every category is either MODELLED or listed here.
+PROSE_ONLY: dict[str, str] = {
+    "mcp-cross-tenant-disclosure": (
+        "needs a live tenant, a real token and a consent grant: a model would be "
+        "theatre. Tested as a hypothesis (cloudId substitution) on an owned instance."
+    ),
+    "mcp-scope-overreach": (
+        "the defect is whether a tool honours the source-of-truth permission behind "
+        "a scope; only observable against real Atlassian permission data."
+    ),
+    "mcp-consent-bypass": (
+        "depends on the consent screen and redirect/client binding of a live "
+        "authorization server; not representable without the real flow."
+    ),
+}
 
 
 class Coverage(str, Enum):
@@ -177,6 +195,7 @@ def coverage_summary() -> dict:
         "prose_only": len(prose),
         "unmodelled": len(unmodelled),
         "unmodelled_categories": [c.category for c in unmodelled],
+        "prose_only_categories": [c.category for c in prose],
         # Honest framing: the ledger proves *class coverage* (an executable model
         # exists), never that the class is exhausted.
         "note": (
