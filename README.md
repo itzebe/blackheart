@@ -53,6 +53,8 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | **Universal hunt** (one command runs every engine in doctrine order — cross-target recall → search portfolio → path certification → independent verification → ordering search → memory write-back — and returns one honest verdict; no new engine, no lead upgraded) | `blackheart/hunt/`, `blackheart hunt` | `tests/test_hunt.py` |
 | Universal RPC resolution (operator override → keyless registry → You.com discovery → probed fallback; only an endpoint that *answered* is returned; no hardcoded endpoint) | `blackheart/rpc.py` | `tests/test_rpc.py` |
 | Durable autonomous scheduler (append-only hash-chained job log rebuilt by replay; explicit lifecycle; lease ownership fenced by a monotonic epoch; stale-lease recovery; bounded retry with dead-letter; misfire recovery; idempotent dedupe; authorization re-checked at claim, in the executor and on recovery — dispatches existing engines, adds reliability not insight) | `blackheart/scheduler/`, `blackheart schedule` | `tests/test_scheduler.py`, `docs/SCHEDULER.md` |
+| **Production trigger monitoring** (authenticated, authorized research triggers: HMAC webhook / manual / recurring sources; replay+duplicate dedupe; closed-schema payload validation; scope enforced against the configured authorization record — a payload can never assert its own scope; sliding-window rate limit; honest delivery states; tamper-evident ledger) | `blackheart/triggers/`, `blackheart trigger` | `tests/test_triggers.py`, `docs/TRIGGERS.md` |
+| **Program-specific bounty intelligence** (validity, severity, scope and payout kept as four separate axes; ten outcome states so a valid-but-non-payable finding is never called invalid; program severity definitions and payouts; provenance-carrying immutable policy snapshots; re-evaluation on policy change without rewriting history; submission prepared, never sent) | `blackheart/bounty/`, `blackheart bounty` | `tests/test_bounty.py`, `docs/BOUNTY.md` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
 | Content-addressed evidence store | `blackheart/evidence/` | `tests/test_evidence_report.py` |
@@ -245,6 +247,8 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
 - [docs/CLOUD_EXECUTION.md](docs/CLOUD_EXECUTION.md) — portable cloud execution on the persistent InstaBox machine
 - [docs/CHROME_VRP.md](docs/CHROME_VRP.md) — the Chrome VRP engagement: boundary probes against a real Chromium
+- [docs/TRIGGERS.md](docs/TRIGGERS.md) — production authorized trigger monitoring: authentication, dedupe, scope enforcement, honest states
+- [docs/BOUNTY.md](docs/BOUNTY.md) — program-specific bounty intelligence: four separate axes, ten outcomes, provenance, re-evaluation
 - [docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md) — what was actually tested, honestly
 - [harnesses/erc4626/README.md](harnesses/erc4626/README.md) — the Foundry harness
 - [harnesses/twyne-aave-wrapper/README.md](harnesses/twyne-aave-wrapper/README.md) — real-target fork harness (Twyne, local mainnet fork)
