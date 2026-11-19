@@ -84,6 +84,56 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tools_run(args: argparse.Namespace) -> int:
+    """Drive a live tool against an AUTHORIZED asset and record the result.
+
+    The tool never starts unless the asset is AUTHORIZED under a verified
+    authorization record -- the gate is enforced by the adapter, not here. The run
+    (command, output, parsed findings) is written to the evidence store so it can
+    be attached to a finding.
+    """
+    from .evidence import EvidenceStore
+    from .scope import load_record
+    from .tools.adapters import ADAPTERS, adapter_for
+
+    spec = adapter_for(args.tool)
+    if spec is None:
+        print(f"unknown tool adapter {args.tool!r}; known: {', '.join(sorted(ADAPTERS))}",
+              file=sys.stderr)
+        return 2
+
+    try:
+        record = load_record(args.authorization)
+    except (OSError, ValueError) as exc:
+        print(f"no readable authorization record at {args.authorization!r}: {exc}", file=sys.stderr)
+        return 2
+
+    kwargs: dict = {"record": record, "asset": args.asset or ""}
+    if spec.requires_wordlist:
+        if not args.wordlist:
+            print(f"{args.tool} requires --wordlist", file=sys.stderr)
+            return 2
+        run = spec.fn(args.target, args.wordlist, **kwargs)
+    else:
+        run = spec.fn(args.target, **kwargs)
+
+    payload = run.to_dict()
+    store = EvidenceStore(Path(args.evidence_dir))
+    ev = store.put_json(payload, name=f"tool-run-{args.tool}", media_type="application/json")
+    print(json.dumps({
+        "tool": run.tool, "target": run.target, "available": run.available,
+        "authorized": run.authorized, "findings": len(run.findings),
+        "evidence_id": ev.evidence_id, "reason": run.reason,
+        "parse_notes": run.parse_notes,
+    }, indent=2))
+    for f in run.findings:
+        print(f"  [{f.severity:8}] {f.kind:24} {f.target} {f.detail}")
+    if not run.available:
+        print(f"\nNOTE: {run.reason}; no scan was performed", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_objectives(args: argparse.Namespace) -> int:
     profile = _load_profile(args.profile)
     objectives = generate_objectives(profile)
@@ -463,6 +513,80 @@ def cmd_assure(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_hunt(args: argparse.Namespace) -> int:
+    """The universal hunt: one command that runs every engine, in order.
+
+    Composes the existing stages -- cross-target recall, the search portfolio,
+    path certification, independent verification, the ordering search, and the
+    memory write-back -- into a single operation with one honest verdict. It
+    introduces no new engine: every stage calls a tested module and the result
+    carries that module's own verdict.
+    """
+    from .hunt import HuntConfig, hunt
+
+    stages = tuple(s.strip() for s in args.stages.split(",") if s.strip()) if args.stages else None
+    strategies = tuple(s.strip() for s in args.strategies.split(",") if s.strip()) if args.strategies else ()
+
+    def control_factory() -> object:
+        return _make_target(args.control)
+
+    cfg = HuntConfig(
+        **({"stages": stages} if stages else {}),
+        seed=args.seed,
+        certify_depth=args.depth,
+        certify_max_sequences=args.max_sequences,
+        corpus_sequences=args.runs,
+        random_runs=args.random_runs,
+        strategies=strategies,
+        concolic_rounds=args.concolic_rounds,
+        scenario=args.scenario or "",
+        max_attacker_steps=args.max_attacker_steps,
+        max_orderings=args.max_orderings,
+        memory=args.memory,
+        memory_path=args.memory_path,
+        control_factory=control_factory if args.control else None,
+        in_scope=(True if args.in_scope else None),
+        scope_reference=args.scope_reference or "",
+        authorization_gate_passed=(True if args.authorized else None),
+    )
+    result = hunt(args.target, cfg)
+    payload = result.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"hunt target={result.target} stages={len(result.stages)}")
+    for s in result.stages:
+        mark = "ran " if s.ran else "skip"
+        err = f" ERROR={s.error}" if s.error else ""
+        print(f"  {s.stage:9} {mark} {s.summary}{err}")
+    print(f"  candidates={len(result.candidates)} certified={len(result.certified)} "
+          f"verified={len(result.verified)} reproduced={len(result.reproduced)} "
+          f"recalled_seeds={result.recalled_seeds} remembered={result.remembered}")
+    print(result.verdict_line())
+    for v in result.verified:
+        acct = v.get("economic") or {}
+        print(f"  + VERIFIED {v['invariant_id']} profit={acct.get('attacker_profit', '?')} "
+              f"victim_loss={acct.get('victim_loss', '?')}")
+    for v in result.reproduced:
+        print(f"  ~ REPRODUCED {v['invariant_id']} (supply --control to establish the twin)")
+    for c in result.certified:
+        print(f"  - CERTIFIED {c['invariant_id']} witness_len={len(c['witness'])}")
+    if result.ordering:
+        prof = result.ordering.get("most_profitable")
+        viol = result.ordering.get("violating")
+        print(f"  ordering: tried={result.ordering.get('orderings_tried')} "
+              f"violating={'yes' if viol else 'no'} "
+              f"most_profitable={prof.get('attacker_profit') if prof else 0}")
+    # Non-zero exit only when nothing was proven AND nothing was even found, so a
+    # caller can gate on it; a lead still exits 0 (it is a real result).
+    return 0 if (result.candidates or result.certified or result.verified
+                 or result.ordering) else 1
+
+
 def cmd_differential(args: argparse.Namespace) -> int:
     """Run each vulnerable/guarded pair and assert the expected contrast.
 
@@ -680,8 +804,15 @@ def cmd_deployed(args: argparse.Namespace) -> int:
     the contract could not be verified, so a caller fails closed.
     """
     from .deployed import verify_contract
+    from .rpc import resolve_mainnet_rpc
 
-    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC") or "https://eth.drpc.org"
+    # Resolve a *live* endpoint (operator override -> keyless registry -> You.com
+    # discovery -> probed fallback). Never assume a hardcoded URL is up.
+    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC") or resolve_mainnet_rpc()
+    if not rpc:
+        print("no live RPC endpoint could be resolved for mainnet; supply --rpc or "
+              "set BLACKHEART_ETH_RPC", file=sys.stderr)
+        return 1
     result = verify_contract(
         args.address, rpc,
         at_block=args.block, detect_proxy=not args.no_proxy,
@@ -727,9 +858,19 @@ def cmd_deployed(args: argparse.Namespace) -> int:
 
 
 def _monitor_rpc(args: argparse.Namespace) -> str:
-    from .monitor import DEFAULT_RPC
+    """The operator's explicit endpoint wins; otherwise resolve a *live* one.
 
-    return getattr(args, "rpc", None) or os.environ.get("BLACKHEART_ETH_RPC") or DEFAULT_RPC
+    No endpoint is hardcoded here: the universal resolver probes candidates and
+    returns only one that answered. ``DEFAULT_RPC`` remains the resolver's own
+    last-resort fallback, so a fresh sandbox still works.
+    """
+    explicit = getattr(args, "rpc", None) or os.environ.get("BLACKHEART_ETH_RPC")
+    if explicit:
+        return explicit
+    from .monitor import DEFAULT_RPC
+    from .rpc import resolve_mainnet_rpc
+
+    return resolve_mainnet_rpc() or DEFAULT_RPC
 
 
 def cmd_monitor_targets(args: argparse.Namespace) -> int:
@@ -873,6 +1014,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"{chain_report['passed']}/{chain_report['total']} chains break vuln, hold guarded",
     ))
 
+    # The operator's word must be universal: it reaches every agent and the
+    # mindset/adversarial skills. A layer that lacks it would second-guess a clear
+    # instruction into a summary, so a missing layer is a hard failure.
+    agent_docs = sorted((root / "agents").glob("*.md"))
+    agents_with_rule = [p for p in agent_docs
+                        if "## The operator's word" in p.read_text(encoding="utf-8")]
+    skill_docs = sorted((root / "skills").glob("*/SKILL.md"))
+    skills_with_rule = [p for p in skill_docs
+                        if "## The operator's word" in p.read_text(encoding="utf-8")]
+    op_ok = (len(agents_with_rule) == len(agent_docs) and len(skill_docs) > 0
+             and len(skills_with_rule) == len(skill_docs))
+    checks.append((
+        "operator's word universal",
+        op_ok,
+        f"{len(agents_with_rule)}/{len(agent_docs)} agents, "
+        f"{len(skills_with_rule)}/{len(skill_docs)} skills",
+    ))
+
     # The .openhands discovery layout must be *functional* for OpenHands to load
     # the project's own skills and agents. Merely existing is not enough: a stale
     # link, an empty directory, or a link that no longer resolves leaves OpenHands
@@ -899,6 +1058,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     forge = shutil.which("forge")
     checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
+
+    # External intelligence is how a mission finds the RPC and address of a live
+    # target. You.com is the primary, structured provider; the keyless
+    # fallbacks and the keyless chain registry keep discovery working without it,
+    # so a missing key is a setup warning, not a hard failure.
+    try:
+        from .intelligence.providers import ProviderRegistry
+
+        statuses = ProviderRegistry().status(probe=False)
+        by_name = {s.name: s for s in statuses}
+        yc = by_name.get("you.com")
+        intel_ok = bool(yc and yc.available)
+        checks.append(("intel you.com configured", intel_ok,
+                       "key present" if intel_ok else "YDC_API_KEY not set "
+                       "(keyless fallback + chain registry still work)"))
+    except Exception as exc:  # pragma: no cover - defensive
+        checks.append(("intel you.com configured", False, f"unavailable: {exc}"))
 
     reg_path = Path(args.registry)
     # `blackheart tools verify` without --out writes a repo-local registry, while
@@ -935,7 +1111,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # state, so those are reported as setup warnings rather than hard failures.
     setup_checks = {
         "openhands discovery layout", "forge on PATH",
-        "toolchain registry present", "fork source fetched",
+        "toolchain registry present", "fork source fetched", "intel you.com configured",
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
     pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
@@ -1381,8 +1557,8 @@ def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
         ATTACKER_QUESTION, BLACKHEART_PERSONA, COVERAGE_DOCTRINE, DOCTRINE,
-        LEVER_DETAIL, MODEL_DOCTRINE, ORACLE_DOCTRINE, OUTCOMES, PERSONA_TAGLINE,
-        PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
+        LEVER_DETAIL, MODEL_DOCTRINE, OPERATOR_AUTHORITY, ORACLE_DOCTRINE,
+        OUTCOMES, PERSONA_TAGLINE, PERSONA_TRAITS, VALUE_DOCTRINE, apply_lens,
     )
 
     if args.question:
@@ -1410,6 +1586,7 @@ def cmd_mindset(args: argparse.Namespace) -> int:
         "coverage_doctrine": list(COVERAGE_DOCTRINE),
         "oracle_doctrine": list(ORACLE_DOCTRINE),
         "model_doctrine": list(MODEL_DOCTRINE),
+        "operator_authority": list(OPERATOR_AUTHORITY),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -1501,12 +1678,46 @@ def cmd_intel(args: argparse.Namespace) -> int:
             print(line)
         return 0
 
+    if sub == "discover":
+        from .intelligence.discover import (
+            discover_chain,
+            discover_contract,
+            discover_rpc_endpoints,
+        )
+
+        c = YouComClient(allow_paid=False)
+        if args.kind == "rpc":
+            payload = discover_rpc_endpoints(
+                args.query, client=c, expect_chain_id=args.chain_id,
+                count=args.count, probe=not args.no_probe, timeout=args.timeout).to_dict()
+        elif args.kind == "contract":
+            payload = discover_contract(
+                args.query, chain=args.chain, rpc_url=args.rpc,
+                client=c, count=args.count).to_dict()
+        else:
+            payload = discover_chain(args.query, client=c, count=args.count).to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0 if payload["ok"] else 1
+        print(f"[discover {payload['kind']}] query={payload['query']!r} "
+              f"ok={payload['ok']}")
+        for v in payload["verified"]:
+            print(f"  VERIFIED  {v}")
+        for cand in payload["candidates"]:
+            print(f"  candidate {cand}")
+        for n in payload["notes"]:
+            print(f"  note: {n}")
+        if payload["error"]:
+            print(f"  error: {payload['error']}")
+        return 0 if payload["ok"] else 1
+
     if sub == "route":
         from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
         order = tuple(x.strip() for x in args.order.split(",") if x.strip())
         router = SearchRouter(ProviderRegistry())
         routed = router.search(args.query, count=args.count, order=order,
-                               cross_check=args.cross_check, timeout=args.timeout)
+                               cross_check=args.cross_check,
+                               allow_fallback=args.allow_fallback, timeout=args.timeout)
         if args.json:
             payload = routed.to_dict()
             payload["attacker_lens"] = frame_question()
@@ -1543,7 +1754,8 @@ def cmd_intel(args: argparse.Namespace) -> int:
         order = tuple(x.strip() for x in args.order.split(",") if x.strip())
         router = SearchRouter(ProviderRegistry())
         routed = router.search(args.query, count=args.count, order=order,
-                               cross_check=args.cross_check, timeout=args.timeout)
+                               cross_check=args.cross_check,
+                               allow_fallback=args.allow_fallback, timeout=args.timeout)
         payload = quarantine_sources(routed, query=args.query).to_dict()
         payload["ok"] = routed.ok
         payload["attempts"] = routed.attempts
@@ -1968,6 +2180,25 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     if sub == "runtime":
         return _cmd_statespace_runtime(args)
 
+    if sub == "mempool":
+        from .statespace.mempool import make_scenario, scenario_names, search_ordering
+
+        if args.scenario == "list" or args.scenario is None:
+            print(json.dumps(scenario_names(), indent=2))
+            return 0
+        try:
+            scenario = make_scenario(args.scenario)
+        except KeyError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 2
+        report = search_ordering(scenario, max_attacker_steps=args.max_attacker_steps,
+                                 max_orderings=args.max_orderings)
+        payload = report.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
     if sub == "evm":
         return _cmd_statespace_evm(args)
 
@@ -2064,9 +2295,15 @@ def cmd_discovery(args: argparse.Namespace) -> int:
     from .discovery import foundry_corpus
     from .discovery import heldout as heldout_mod
     from .discovery import missed as missed_mod
-    from .discovery.harness import benchmark, run_case
+    from .discovery.harness import DEFAULT_MEMORY, benchmark, run_case
+    from .learning.transfer import AttackMemory
 
     sub = args.sub
+    # Cross-target memory is opt-in (--memory) so a plain run has no side effects;
+    # the `memory` subcommand always has it. An absent file simply starts empty.
+    memory = None
+    if getattr(args, "memory", False) or sub == "memory":
+        memory = AttackMemory(getattr(args, "memory_dir", None) or DEFAULT_MEMORY)
 
     if sub == "corpus":
         print(json.dumps(corpus_mod.summary(), indent=2))
@@ -2087,17 +2324,51 @@ def cmd_discovery(args: argparse.Namespace) -> int:
         if case is None:
             print(json.dumps({"error": f"unknown case: {args.case_id}"}, indent=2))
             return 2
-        res = run_case(case)
+        res = run_case(case, memory=memory)
         print(json.dumps(res.to_dict(), indent=2))
         return 0
 
     if sub == "benchmark":
-        rep = benchmark()
+        rep = benchmark(memory=memory)
         payload = rep.to_dict()
         if args.out:
             Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         print(json.dumps({k: v for k, v in payload.items() if k != "cases"}, indent=2))
         return 0
+
+    if sub == "memory":
+        from .learning.transfer import AttackMemory
+
+        mem = AttackMemory(args.dir)
+        if args.action == "summary":
+            print(json.dumps(mem.summary(), indent=2))
+            return 0
+        if args.action == "list":
+            print(json.dumps([e.to_dict() for e in mem.entries()], indent=2))
+            return 0
+        if args.action == "seed":
+            # Show what proven attacks transfer onto a corpus/holdout case.
+            case = next((c for c in corpus_mod.corpus() if c.case_id == args.target), None)
+            if case is None:
+                case = next((c for c in heldout_mod.holdout_cases()
+                             if c.case_id == args.target), None)
+            if case is None or case.vulnerable is None:
+                print(json.dumps({"error": f"unknown or unmodelled case: {args.target}"},
+                                 indent=2))
+                return 2
+            target = case.vulnerable()
+            seeds = mem.seeds_for(target, min_score=args.min_score,
+                                  root_cause=case.root_cause)
+            payload = {
+                "target": case.case_id,
+                "root_cause": case.root_cause,
+                "transferred": [
+                    [{"actor": s.actor, "action": s.action, "params": s.params} for s in seq]
+                    for seq in seeds
+                ],
+            }
+            print(json.dumps(payload, indent=2))
+            return 0
 
     if sub == "misses":
         rep = benchmark().to_dict()
@@ -2123,6 +2394,56 @@ def cmd_discovery(args: argparse.Namespace) -> int:
             acct = economic_mod.analyse(mt, v.minimal_sequence, v.invariant_id, case.case_id)
             accounts.append(acct.to_dict())
         payload = {"cases_analysed": len(accounts), "accounts": accounts}
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "certify":
+        from .discovery import certify as certify_mod
+        from .discovery.harness import model_from_target
+
+        # Resolve the target: a corpus/holdout case id, or a fixture name.
+        case = None
+        for c in list(corpus_mod.corpus()) + list(heldout_mod.holdout_cases()):
+            if c.case_id == args.target:
+                case = c
+                break
+        if case is not None and case.vulnerable is not None:
+            target = case.vulnerable()
+        else:
+            make, _, _ = _fixture_by_name(args.target)
+            if make is None:
+                print(json.dumps({"error": f"unknown target: {args.target}"}, indent=2))
+                return 2
+            target = make()
+
+        if args.mode == "exhaustive":
+            cert = certify_mod.certify_exhaustive(
+                target, max_depth=args.depth, max_states=args.max_states)
+        elif args.mode == "concolic":
+            # Build a seed path from the model's operations (one step each).
+            from .models import AttackStep
+            seed = []
+            for i, op in enumerate(target.ops()):
+                actor = (getattr(op, "actors", []) or ["attacker"])[0]
+                domain = getattr(op, "param_domain", {}) or {}
+                params = {k: (v[0] if v else 0) for k, v in domain.items()}
+                seed.append(AttackStep(index=i, actor=actor, action=op.name,
+                                       params=params, target_contract=target.name))
+            cert = certify_mod.certify_concolic(target, seed, max_rounds=args.rounds)
+        else:
+            print(json.dumps({"error": f"unknown mode: {args.mode}"}, indent=2))
+            return 2
+
+        payload = cert.to_dict()
+        # A certificate is only trustworthy if the patched control does not share
+        # the violation; when a case supplies a control, certify it too.
+        if case is not None and case.patched is not None and cert.proven:
+            control = certify_mod.certify_exhaustive(
+                case.patched(), max_depth=args.depth, max_states=args.max_states)
+            payload["control_proven"] = control.proven
+            payload["distinguishing"] = not control.proven
         if args.out:
             Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         print(json.dumps(payload, indent=2))
@@ -3267,6 +3588,21 @@ def build_parser() -> argparse.ArgumentParser:
     tv.add_argument("--out", default="research/private/tools/registry.json")
     tv.set_defaults(func=cmd_tools_verify)
 
+    tr = tsub.add_parser(
+        "run",
+        help="drive a live tool against an AUTHORIZED asset and record the evidence",
+    )
+    tr.add_argument("tool", choices=["ffuf", "gobuster", "nuclei", "sqlmap", "dalfox", "gitleaks"],
+                    help="the tool adapter to drive")
+    tr.add_argument("target", help="the target URL/path (ffuf needs a FUZZ keyword in the URL)")
+    tr.add_argument("--wordlist", help="wordlist path (required for ffuf/gobuster)")
+    tr.add_argument("--asset", default="", help="the authorized asset name the gate checks")
+    tr.add_argument("--authorization", required=True,
+                    help="path to a JSON authorization record (blackheart scope)")
+    tr.add_argument("--evidence-dir", default="research/private/tools/evidence",
+                    help="evidence store directory")
+    tr.set_defaults(func=cmd_tools_run)
+
     dep = sub.add_parser(
         "deployed",
         help="verify a deployed contract's real on-chain facts (read-only, no transactions)",
@@ -3415,6 +3751,43 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out")
     ap.set_defaults(func=cmd_assure)
 
+    hn = sub.add_parser(
+        "hunt",
+        help="the universal hunt: every engine in order (recall -> search -> certify "
+             "-> verify -> order -> remember) with one honest verdict",
+    )
+    hn.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    hn.add_argument("--stages", default="",
+                    help="comma-separated subset of "
+                         "recall,search,certify,verify,order,remember (default: all)")
+    hn.add_argument("--depth", type=int, default=3, help="exhaustive-certificate depth")
+    hn.add_argument("--max-sequences", type=int, default=100000)
+    hn.add_argument("--runs", type=int, default=4000, help="coverage-guided corpus budget")
+    hn.add_argument("--random-runs", type=int, default=400)
+    hn.add_argument("--strategies", default="",
+                    help="comma-separated search subset (default: all)")
+    hn.add_argument("--concolic-rounds", type=int, default=3,
+                    help="in-domain mutation rounds to turn a near-miss into a proof")
+    hn.add_argument("--scenario", default="",
+                    help="ordering scenario to search (see 'statespace mempool list')")
+    hn.add_argument("--max-attacker-steps", type=int, default=3)
+    hn.add_argument("--max-orderings", type=int, default=4000)
+    hn.add_argument("--memory", action="store_true",
+                    help="enable cross-target recall + write-back (opt-in)")
+    hn.add_argument("--memory-path", default="research/private/attack-memory.jsonl")
+    hn.add_argument("--control", default="",
+                    help="the guarded twin target that establishes the discriminating "
+                         "control for verification (e.g. safe)")
+    hn.add_argument("--in-scope", action="store_true",
+                    help="the target asset is within an authorized program scope")
+    hn.add_argument("--scope-reference", default="")
+    hn.add_argument("--authorized", action="store_true",
+                    help="active testing was authorized by the scope gate")
+    hn.add_argument("--seed", type=int, default=0)
+    hn.add_argument("--json", action="store_true")
+    hn.add_argument("--out")
+    hn.set_defaults(func=cmd_hunt)
+
     df = sub.add_parser(
         "differential",
         help="run every vulnerable/guarded target pair and assert the expected contrast",
@@ -3546,11 +3919,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     irt = itsub.add_parser(
         "route",
-        help="search across providers with deterministic fallback (You.com -> keyless)")
+        help="search with You.com enforced (primary-only); keyless fallback is opt-in")
     irt.add_argument("query")
     irt.add_argument("--count", type=int, default=10)
     irt.add_argument("--order", default=",".join(DEFAULT_ORDER),
                      help="comma-separated provider preference order")
+    irt.add_argument("--allow-fallback", action="store_true",
+                     help="opt in to the keyless fallbacks when the primary fails "
+                          "(default: primary-only, so a generic search never answers)")
     irt.add_argument("--cross-check", action="store_true",
                      help="also query the other configured providers and report disagreement")
     irt.add_argument("--timeout", type=int, default=20)
@@ -3569,11 +3945,31 @@ def build_parser() -> argparse.ArgumentParser:
     ires.add_argument("--count", type=int, default=10)
     ires.add_argument("--order", default=",".join(DEFAULT_ORDER),
                       help="comma-separated provider preference order")
+    ires.add_argument("--allow-fallback", action="store_true",
+                      help="opt in to the keyless fallbacks when the primary fails")
     ires.add_argument("--cross-check", action="store_true",
                       help="also query the other configured providers and report disagreement")
     ires.add_argument("--timeout", type=int, default=20)
     ires.add_argument("--json", action="store_true")
     ires.set_defaults(func=cmd_intel)
+
+    idis = itsub.add_parser(
+        "discover",
+        help="structured, verified discovery via You.com: RPC endpoints, contract "
+             "addresses, chain ids (external text is a lead; a real call makes it a fact)")
+    idis.add_argument("kind", choices=["rpc", "contract", "chain"])
+    idis.add_argument("query", help="chain name, 'protocol chain', or chain name")
+    idis.add_argument("--chain", default="", help="chain name, for contract lookups")
+    idis.add_argument("--chain-id", type=int, default=None,
+                      help="expected chain id; an endpoint that answers a different id is not verified")
+    idis.add_argument("--rpc", default="",
+                      help="RPC endpoint to verify a contract address against")
+    idis.add_argument("--count", type=int, default=10)
+    idis.add_argument("--no-probe", action="store_true",
+                      help="do not call endpoints; return unverified candidates only")
+    idis.add_argument("--timeout", type=int, default=15)
+    idis.add_argument("--json", action="store_true")
+    idis.set_defaults(func=cmd_intel)
 
     ib = itsub.add_parser(
         "bootstrap",
@@ -3660,6 +4056,19 @@ def build_parser() -> argparse.ArgumentParser:
     sseb.add_argument("--out")
     sseb.set_defaults(func=cmd_statespace)
 
+    ssm = sssub.add_parser(
+        "mempool",
+        help="ordering (MEV) search: front-run / sandwich interleavings against a victim flow",
+    )
+    ssm.add_argument("scenario", nargs="?", default="list",
+                     help="scenario name, or 'list' to enumerate")
+    ssm.add_argument("--max-attacker-steps", type=int, default=3,
+                     help="most attacker operations a candidate interleaving may use")
+    ssm.add_argument("--max-orderings", type=int, default=4000,
+                     help="budget on candidate interleavings to execute")
+    ssm.add_argument("--out")
+    ssm.set_defaults(func=cmd_statespace)
+
     disc = sub.add_parser(
         "discovery",
         help="historical-rediscovery engine: corpus -> benchmark -> misses -> economics -> Foundry PoC",
@@ -3670,9 +4079,15 @@ def build_parser() -> argparse.ArgumentParser:
     dsub.add_parser("heldout", help="list the blind holdout cases").set_defaults(func=cmd_discovery)
     dc = dsub.add_parser("case", help="run one case through all three engines")
     dc.add_argument("case_id")
+    dc.add_argument("--memory", action="store_true",
+                    help="consume/grow the cross-target attack memory for this case")
+    dc.add_argument("--memory-dir", default=None, help="attack memory JSONL path")
     dc.set_defaults(func=cmd_discovery)
     db = dsub.add_parser("benchmark", help="run the three-configuration benchmark")
     db.add_argument("--out")
+    db.add_argument("--memory", action="store_true",
+                    help="grow and consume the cross-target attack memory across cases")
+    db.add_argument("--memory-dir", default=None, help="attack memory JSONL path")
     db.set_defaults(func=cmd_discovery)
     dm = dsub.add_parser("misses", help="classify every guided-engine miss by failing stage")
     dm.add_argument("--out")
@@ -3690,6 +4105,26 @@ def build_parser() -> argparse.ArgumentParser:
                           help="four-engine comparison over the blind hold-out corpus")
     dbb.add_argument("--out")
     dbb.set_defaults(func=cmd_discovery)
+
+    dcert = dsub.add_parser("certify",
+                            help="prove (or bound) a candidate violation on a case or fixture")
+    dcert.add_argument("target", help="a corpus/holdout case id, or a fixture name")
+    dcert.add_argument("--mode", choices=["exhaustive", "concolic"], default="exhaustive",
+                       help="bounded-exhaustive search, or guided concrete perturbation")
+    dcert.add_argument("--depth", type=int, default=4, help="max sequence length (exhaustive)")
+    dcert.add_argument("--max-states", type=int, default=200_000, help="state budget (exhaustive)")
+    dcert.add_argument("--rounds", type=int, default=3, help="perturbation rounds (concolic)")
+    dcert.add_argument("--out")
+    dcert.set_defaults(func=cmd_discovery)
+
+    dmem = dsub.add_parser("memory",
+                           help="cross-target attack memory: summary, list, or seeds for a case")
+    dmem.add_argument("action", choices=["summary", "list", "seed"])
+    dmem.add_argument("target", nargs="?", default="", help="case id (for action=seed)")
+    dmem.add_argument("--dir", default=None, help="attack memory JSONL path")
+    dmem.add_argument("--min-score", type=float, default=0.35,
+                      help="minimum structural similarity to transfer")
+    dmem.set_defaults(func=cmd_discovery)
 
     dcp = dsub.add_parser("campaign",
                           help="adaptive discovery campaign against a local fixture (mission 06)")

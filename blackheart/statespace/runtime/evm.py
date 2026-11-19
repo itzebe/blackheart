@@ -50,6 +50,7 @@ from typing import Any, Callable, Optional
 from ..model import SystemModel, Actor, Operation
 from .authz import LocalScope
 from .base import BaseExecutionAdapter
+from .evm_coverage import EvmCoverageOracle
 from .interface import ExecRecord, ExecutionError, ScopeError
 
 
@@ -404,6 +405,10 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         self._snapshot_id: Optional[str] = None
         self._impersonated: set[str] = set()
         self._logs: list[str] = []
+        #: Real EVM execution coverage (opcode/pc/edge) from the node's transaction
+        #: traces. Best-effort: a node without ``debug_traceTransaction`` simply
+        #: contributes no EVM features, and the behavioural signal still works.
+        self.coverage = EvmCoverageOracle(self.node.rpc)
 
     # -- lifecycle ------------------------------------------------------- #
 
@@ -679,6 +684,9 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         if self._snapshot_id is not None:
             self.node.rpc.call("evm_revert", [self._snapshot_id])
             self._snapshot_id = self.node.rpc.call("evm_snapshot")
+        # A new run starts a new coverage buffer, so the features the caller reads
+        # describe only the run just executed.
+        self.coverage.begin_run()
 
     # -- dispatch -------------------------------------------------------- #
 
@@ -693,6 +701,10 @@ class EvmExecutionAdapter(BaseExecutionAdapter):
         receipt = self._send_function_raw(sender, op.target, op.signature, args, value)
         status = int(receipt.get("status", "0x0"), 16)
         ok = status == 1
+        # Real execution coverage: trace the transaction just mined and fold its
+        # opcode/pc/edge features into the run's buffer. Best-effort -- a node
+        # without the debug API records a note and contributes nothing.
+        self.coverage.collect(receipt.get("transactionHash"), label=op.name)
         return ExecRecord(
             index=-1, actor=actor, operation=operation, params=dict(params),
             provenance="executed", transport=self.transport,

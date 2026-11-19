@@ -49,6 +49,8 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | External-source EVM validation (unchanged engine discovers + independently verifies real bugs in three independently-maintained third-party codebases on a local anvil node; differential controls; fair guided-vs-random-vs-upstream benchmark) | `blackheart/statespace/runtime/evm*.py`, `harnesses/dvdf-external/`, `harnesses/ethernaut-external/`, `harnesses/euler-v1/` | `tests/test_statespace_evm*.py`, `blackheart statespace evm`, `blackheart statespace evm-bench` |
 | Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
 | Deployed-code monitor (polls live UMA/Oval/Across mainnet bytecode, pins keccak fingerprints, flags code changes and proxy re-pointings — read-only, stdlib-only) | `blackheart/monitor.py`, `blackheart monitor` | `tests/test_monitor.py` |
+| **Universal hunt** (one command runs every engine in doctrine order — cross-target recall → search portfolio → path certification → independent verification → ordering search → memory write-back — and returns one honest verdict; no new engine, no lead upgraded) | `blackheart/hunt/`, `blackheart hunt` | `tests/test_hunt.py` |
+| Universal RPC resolution (operator override → keyless registry → You.com discovery → probed fallback; only an endpoint that *answered* is returned; no hardcoded endpoint) | `blackheart/rpc.py` | `tests/test_rpc.py` |
 | Independent verification agent (7 gates) | `blackheart/verify/` | `tests/test_verify.py` |
 | Authorization gate (fails closed) | `blackheart/authz/` | `tests/test_authz.py` |
 | Content-addressed evidence store | `blackheart/evidence/` | `tests/test_evidence_report.py` |
@@ -151,6 +153,12 @@ python3 -m blackheart value targets                       # which targets expose
 python3 -m blackheart value classify --target wrapper     # how a snapshot is read as value
 python3 -m blackheart value analyse --target wrapper      # price a target's violations
 
+# 5e. The universal hunt: every engine, in order, one honest verdict
+python3 -m blackheart hunt --target vulnerable --control safe --in-scope --authorized
+python3 -m blackheart hunt --target vulnerable --memory          # recall + write back proven
+python3 -m blackheart hunt --target vulnerable --scenario sandwich
+python3 -m blackheart hunt --target safe                          # a clean bounded negative
+
 # 6. Run the full reference engagement (objectives -> chains -> fuzz -> forge -> verify -> report)
 python3 -m blackheart engagement --workdir research/private/reference-engagement
 
@@ -171,6 +179,7 @@ python3 -m blackheart campaign --profile p.json --authz auth.json \
 python3 -m blackheart targets                       # list executable targets
 python3 -m blackheart coverage                      # which attack classes the engine can break
 python3 -m blackheart differential                  # assert every vuln/guarded pair
+python3 -m blackheart statespace mempool sandwich   # ordering (MEV) search: sandwich a victim swap
 python3 -m blackheart demonstrate --pair permit-replay/permit-guarded \
     --workdir research/private/demo-permit
 python3 -m blackheart doctor                        # portability + health check
@@ -223,6 +232,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/FUZZING.md](docs/FUZZING.md) — coverage-guided corpus fuzzing: the behavioural coverage signal, the beam growth, the honest corpus-vs-random ablation
 - [docs/VALUE.md](docs/VALUE.md) — the universal value & profitability engine: structural classification, the priced account, the profit-guided search
 - [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound), the search portfolio (the union of every strategy, with a coverage ledger) and the class-coverage ledger (which attack classes the engine can break)
+- [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and You.com as the enforced search provider
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
@@ -281,7 +291,15 @@ blackheart intel search "erc4626 share inflation" --count 5   # snippets (unbill
 blackheart intel contents --url https://… --allow-paid        # page markdown (paid)
 blackheart intel research "how does … work?" --effort lite --allow-paid  # cited answer (paid)
 blackheart intel mcp                           # emit the OpenHands MCP server config
+blackheart intel discover rpc "base" --chain-id 8453   # find + VERIFY live RPC endpoints
+blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>  # verify an address holds code
+blackheart intel discover chain base           # resolve a chain id (keyless registry first)
 ```
+
+`intel discover` turns external text into **verified infrastructure facts**: an RPC
+endpoint is only `verified` once a real `eth_chainId` call answers (and matches the
+expected chain id); a contract address is only `verified` once `eth_getCode` shows
+code. Everything else stays a labelled *candidate*.
 
 ### Multi-engine integration (Strix / Shannon / PentAGI)
 

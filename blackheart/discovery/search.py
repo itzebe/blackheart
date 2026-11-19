@@ -138,13 +138,20 @@ def enhanced_candidates(model: SystemModel, op_specs: dict,
 
 
 def discover(target, *, cfg: Optional[ExploreConfig] = None,
-             hypotheses: Optional[list[Hypothesis]] = None) -> list[Violation]:
+             hypotheses: Optional[list[Hypothesis]] = None,
+             extra_seeds: Optional[list[list[AttackStep]]] = None) -> list[Violation]:
     """Search a target with the enhanced candidate set; return violations.
 
     ``target`` must expose ``model``/``ops``/``invariants``/``reset``/``step``/
     ``snapshot`` (the ``SequenceTarget`` protocol). The returned violations carry
     the exact sequence, the minimised form, and attacker reachability -- the same
     contract the existing pipeline consumes.
+
+    ``extra_seeds`` are sequences to try *first* -- e.g. proven attacks transferred
+    from a similar target by :mod:`blackheart.learning.transfer`. A transferred seed
+    is only a lead: it runs through the same execution, minimisation and reporting
+    as any other candidate, so a bad transfer costs a little budget and can never
+    produce a finding on its own.
     """
     cfg = cfg or ExploreConfig(seed=0, max_steps=4)
     model = target.model()
@@ -153,6 +160,21 @@ def discover(target, *, cfg: Optional[ExploreConfig] = None,
     inv_ids = [i.inv_id for i in invs]
 
     candidates = enhanced_candidates(model, op_specs, cfg)
+    if extra_seeds:
+        # Deduplicate transferred seeds against the enumerated set and put them at
+        # the front, preserving their order (nearest-first from the memory).
+        seen = {tuple((s.actor, s.action, tuple(sorted(s.params.items()))) for s in c)
+                for c in candidates}
+        front: list[list[AttackStep]] = []
+        for seq in extra_seeds:
+            if not seq:
+                continue
+            key = tuple((s.actor, s.action, tuple(sorted(s.params.items()))) for s in seq)
+            if key in seen:
+                continue
+            seen.add(key)
+            front.append(seq)
+        candidates = front + candidates
 
     violations: list[Violation] = []
     seen_inv: set[str] = set()

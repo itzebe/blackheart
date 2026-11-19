@@ -53,10 +53,18 @@ from .quarantine import (
     sanitise_text,
     scan_for_injection,
 )
+from .discover import (
+    DiscoveryResult,
+    RpcEndpoint,
+    discover_chain,
+    discover_contract,
+    discover_rpc_endpoints,
+)
 
 __all__ = [
     "DEFAULT_ORDER",
     "CostRefusal",
+    "DiscoveryResult",
     "Document",
     "DuckDuckGoProvider",
     "ErrorKind",
@@ -66,6 +74,7 @@ __all__ = [
     "QuarantinedIntel",
     "QuarantinedSource",
     "RoutedSearch",
+    "RpcEndpoint",
     "SearchProvider",
     "SearchRouter",
     "Source",
@@ -73,6 +82,9 @@ __all__ = [
     "YouComClient",
     "YouComError",
     "YouComProvider",
+    "discover_chain",
+    "discover_contract",
+    "discover_rpc_endpoints",
     "frame_question",
     "quarantine_sources",
     "sanitise_text",

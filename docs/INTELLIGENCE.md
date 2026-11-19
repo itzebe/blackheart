@@ -85,11 +85,37 @@ blackheart intel search "…" --extract highlights --allow-paid --max-paid-calls
 blackheart intel contents --url https://… --allow-paid
 blackheart intel research "how does … work?" --effort lite --allow-paid
 blackheart intel mcp                           # emit the OpenHands MCP config
+blackheart intel discover rpc "base" --chain-id 8453   # find + verify RPC endpoints
+blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>
+blackheart intel discover chain base           # resolve a chain id (registry first)
 ```
 
 Every subcommand has `--json`; the JSON carries the attacker lens
 (`attacker_lens`) alongside the result. Exit codes: `0` ok, `1` failure, `2`
 usage error, `3` cost refused.
+
+### Structured, verified discovery (`intel discover`)
+
+The router and `investigate` return *sources*: text a human reads. A mission also
+needs three concrete facts the engine cannot invent -- the RPC endpoint of a
+chain, the on-chain address of a target, and a chain's numeric id. `intel
+discover` produces those as a **structured, verified** result:
+
+- `rpc <chain> [--chain-id N]` -- gathers candidate endpoints from the **keyless
+  authoritative registry** (`chainid.network/chains.json`) and from You.com, then
+  **probes every candidate with a real `eth_chainId` call**. Only endpoints that
+  answer (and match `--chain-id`, when given) land in `verified`; the rest are
+  reported as `candidates` with the error that disqualified them. `--no-probe`
+  returns leads only, honestly labelled.
+- `contract "<protocol> <chain>" [--rpc URL]` -- extracts `0x…` addresses from
+  You.com results and verifies each holds code (`eth_getCode`) on the given RPC.
+- `chain <name>` -- resolves the numeric id, **registry first** (exact), falling
+  back to search only for a chain the registry lacks, and treating several
+  distinct ids as ambiguous rather than guessing one.
+
+The discipline is the project's own: external text is a *lead*, and only a call
+that runs makes it a fact. A caller that wants only facts reads `verified` and
+never `candidates`.
 
 ## 7. MCP (for an agent host)
 
@@ -132,11 +158,10 @@ is blocked. Do not read a `403` 1010 as a bad key.
   `output_schema`-shaped research output. These are documented but were not
   exercised in this engagement; treat them as unproven until a mission runs them.
 
-## 9. Provider layer and graceful fallback
+## 9. Provider layer and primary-first policy
 
-You.com is the **primary** provider, but BLACKHEART must not depend on a single
-provider. `blackheart/intelligence/providers.py` adds a small provider registry
-and a deterministic router:
+You.com is the **primary** provider. `blackheart/intelligence/providers.py` adds a
+small provider registry and a deterministic router:
 
 | Provider | Key needed | What it is | Billed |
 | --- | --- | --- | --- |
@@ -146,12 +171,18 @@ and a deterministic router:
 
 `blackheart intel providers` reports each provider's real availability (a keyless
 provider is always available; You.com is `UNAVAILABLE` without a key — it does
-not pretend to work). `blackheart intel route "<query>"` searches in
-`DEFAULT_ORDER` (You.com → DuckDuckGo → Wikipedia), **skips** an unconfigured
-provider, tries the next on failure, and keeps looking past a provider that
-returned an empty-but-ok result. It never substitutes a fabricated or cached
-result for a failed live request: if every provider fails, the routed result is
-`ok: False` with no sources.
+not pretend to work).
+
+`blackheart intel route "<query>"` enforces the primary: **when You.com is
+configured it is the whole order by default**, so a hunt never silently answers a
+technical query with a thin keyless result. The keyless providers are preserved as
+an explicit, opt-in capability (`--allow-fallback` on `blackheart intel route` /
+`investigate`, or `SearchRouter.search(..., allow_fallback=True)`); they are used
+automatically only when the primary is *not configured* — honest degradation beats
+no context at all. The router **skips** an unconfigured provider, tries the next on
+failure, and keeps looking past a provider that returned an empty-but-ok result.
+It never substitutes a fabricated or cached result for a failed live request: if
+every provider fails, the routed result is `ok: False` with no sources.
 
 Each attempt records **provenance**: the provider that answered, the error kind
 on failure, and — with `--cross-check` — the per-provider disagreement
