@@ -399,6 +399,16 @@ class ProviderRegistry:
 #: fallbacks. A caller may override with ``order=``.
 DEFAULT_ORDER = ("you.com", "duckduckgo", "wikipedia")
 
+#: The primary provider. When it is *configured*, it is the only provider the
+#: router uses by default -- the keyless "generic" providers (DuckDuckGo IA,
+#: Wikipedia) return thin or irrelevant results for the technical queries a hunt
+#: makes, so falling through to them while the primary is up silently degrades the
+#: intelligence. A caller that genuinely wants the fallbacks opts in with
+#: ``allow_fallback=True``; the capability is preserved, it is just no longer the
+#: silent default. When the primary is *not configured*, the keyless providers are
+#: used -- honest degradation beats no context at all.
+PRIMARY_PROVIDER = "you.com"
+
 
 @dataclass
 class RoutedSearch:
@@ -420,18 +430,24 @@ class RoutedSearch:
 
 
 class SearchRouter:
-    """Route a search across providers with deterministic fallback.
+    """Route a search across providers with deterministic, primary-first policy.
 
     The policy, in order:
 
-      1. Try the providers in ``order`` (default :data:`DEFAULT_ORDER`).
-      2. Skip a provider that is not configured (it is *unavailable*, which is
+      1. **Enforce the primary provider.** When You.com is configured it is the
+         whole order by default: a hunt never silently answers a technical query
+         with a thin keyless result. Pass ``allow_fallback=True`` to opt back into
+         the keyless fallbacks (their capability is preserved, not removed).
+      2. When the primary is *not configured*, use the providers in ``order``
+         (default :data:`DEFAULT_ORDER`) -- honest degradation to a keyless
+         provider beats no context at all.
+      3. Skip a provider that is not configured (it is *unavailable*, which is
          different from failing).
-      3. On a provider that fails, record the attempt and fall through to the
+      4. On a provider that fails, record the attempt and fall through to the
          next configured provider.
-      4. Return the first provider that returns ``ok``. If none does, return the
+      5. Return the first provider that returns ``ok``. If none does, return the
          last failure honestly (``ok=False``) with every attempt recorded.
-      5. When ``cross_check=True`` and more than one provider is available, also
+      6. When ``cross_check=True`` and more than one provider is available, also
          query the others and record their URL sets as a **disagreement report**
          -- the router never silently picks one provider's answer over another's.
 
@@ -448,6 +464,7 @@ class SearchRouter:
         count: int = 10,
         order: tuple[str, ...] = DEFAULT_ORDER,
         cross_check: bool = False,
+        allow_fallback: bool = False,
         timeout: int = DEFAULT_TIMEOUT,
     ) -> RoutedSearch:
         attempts: list[dict] = []
@@ -455,7 +472,16 @@ class SearchRouter:
         first_empty: Optional[IntelResult] = None   # ok but no sources
         last_failure: Optional[IntelResult] = None
 
-        for name in order:
+        # Enforce the primary provider: when it is configured, it is the whole
+        # order unless the caller explicitly opted into the fallbacks. This is what
+        # stops a hunt from silently answering with a generic keyless provider.
+        effective = order
+        if not allow_fallback and PRIMARY_PROVIDER in order:
+            primary = self.registry.get(PRIMARY_PROVIDER)
+            if primary.available():
+                effective = (PRIMARY_PROVIDER,)
+
+        for name in effective:
             provider = self.registry.get(name)
             if not provider.available():
                 attempts.append({"provider": name, "skipped": True,

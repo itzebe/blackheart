@@ -535,6 +535,20 @@ def test_cli_skills_list_and_write(tmp_path: Path):
     assert len(list(tmp_path.glob("adversarial-*/SKILL.md"))) == 10
 
 
+def test_generated_skills_carry_the_operators_word(tmp_path: Path):
+    # The operator's word is universal: every generated adversarial skill carries
+    # it too, so no strategy second-guesses a clear instruction into a summary.
+    from blackheart.mindset import OPERATOR_AUTHORITY
+    from blackheart.statespace.skills import write_skill_files
+
+    write_skill_files(tmp_path, only_missing=False)
+    for p in tmp_path.glob("adversarial-*/SKILL.md"):
+        body = p.read_text(encoding="utf-8")
+        assert "## The operator's word" in body, p
+        for rule in OPERATOR_AUTHORITY:
+            assert rule in body, p
+
+
 # --------------------------------------------------------------------------- #
 # Portability: a provisioned project inherits the adversarial skills
 # --------------------------------------------------------------------------- #
