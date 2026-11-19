@@ -3233,6 +3233,208 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     return 2
 
 
+def _trigger_receiver(args: argparse.Namespace):
+    """Build the shared receiver: ledger + policy + scheduler, wired the same way
+    every trigger subcommand needs. Returns (receiver, ledger, store, sched)."""
+    from .authz import AuthorizationRecord
+    from .integrity import resolve_key
+    from .scheduler import JobStore, Scheduler, SchedulerConfig
+    from .triggers import TriggerLedger, TriggerPolicy, TriggerReceiver
+
+    key = resolve_key(key_path=getattr(args, "key_path", None))
+    store = JobStore(args.dir, "jobs", key=key)
+    sched = Scheduler(store, config=SchedulerConfig(
+        lease_seconds=float(getattr(args, "lease_seconds", 1800.0))),
+        workdir=str(Path(args.dir) / "work"))
+    ledger = TriggerLedger(args.dir, "triggers", key=key)
+    if not args.authz:
+        policy = None
+    else:
+        record = AuthorizationRecord.from_dict(
+            json.loads(Path(args.authz).read_text(encoding="utf-8")))
+        policy = TriggerPolicy(
+            authz=record,
+            max_accepted_per_window=int(getattr(args, "max_per_window", 20)),
+            window_seconds=int(getattr(args, "window_seconds", 60)),
+        )
+    receiver = TriggerReceiver(ledger, policy, scheduler=sched) if policy else None
+    return receiver, ledger, store, sched
+
+
+def cmd_trigger(args: argparse.Namespace) -> int:
+    """Production trigger monitoring: ingest, authenticate, dispatch, inspect."""
+    from .triggers import (
+        ManualTriggerSource,
+        RecurringTrigger,
+        TriggerError,
+        TriggerState,
+        WebhookTriggerSource,
+    )
+
+    sub = args.sub
+    if sub == "webhook":
+        # Ingest one signed delivery from files/stdin. A real HTTP server can call
+        # the same receiver; this is the transport-neutral entry point.
+        if not args.authz:
+            print("webhook ingestion requires --authz", file=sys.stderr)
+            return 2
+        secret = os.environ.get("BLACKHEART_TRIGGER_SECRET", "")
+        if not secret:
+            print("set BLACKHEART_TRIGGER_SECRET to the webhook signing secret",
+                  file=sys.stderr)
+            return 2
+        receiver, _, _, _ = _trigger_receiver(args)
+        body = (Path(args.body).read_bytes() if args.body else sys.stdin.buffer.read())
+        headers = json.loads(Path(args.headers).read_text(encoding="utf-8")) \
+            if args.headers else {}
+        src = WebhookTriggerSource(secret.encode("utf-8"))
+        dispatch = receiver.handle(src, body, headers)
+        print(json.dumps(dispatch.to_dict(), indent=2))
+        return 0 if dispatch.state in (TriggerState.ACCEPTED, TriggerState.DUPLICATE,
+                                       TriggerState.AUTHENTICATED) else 1
+
+    if sub == "manual":
+        if not args.authz:
+            print("manual trigger requires --authz", file=sys.stderr)
+            return 2
+        receiver, _, _, _ = _trigger_receiver(args)
+        raw = Path(args.payload).read_bytes() if args.payload else sys.stdin.buffer.read()
+        dispatch = receiver.handle(ManualTriggerSource(), raw, {})
+        print(json.dumps(dispatch.to_dict(), indent=2))
+        return 0 if dispatch.state == TriggerState.ACCEPTED else 1
+
+    if sub == "recurring":
+        # Register or tick recurring triggers held in a small JSON file.
+        if not args.authz:
+            print("recurring triggers require --authz", file=sys.stderr)
+            return 2
+        receiver, _, _, _ = _trigger_receiver(args)
+        path = Path(args.file)
+        triggers = [RecurringTrigger.from_dict(d) for d in
+                    (json.loads(path.read_text(encoding="utf-8")) if path.exists() else [])]
+        if sub == "recurring" and args.add:
+            payload = json.loads(Path(args.add).read_text(encoding="utf-8"))
+            triggers.append(RecurringTrigger(
+                trigger_id=args.trigger_id or f"rec-{len(triggers)}",
+                interval_seconds=int(args.interval), payload=payload))
+            path.write_text(json.dumps([t.to_dict() for t in triggers], indent=2))
+            print(json.dumps({"registered": len(triggers)}, indent=2))
+            return 0
+        fired = receiver.tick(triggers)
+        path.write_text(json.dumps([t.to_dict() for t in triggers], indent=2))
+        print(json.dumps([d.to_dict() for d in fired], indent=2))
+        return 0
+
+    receiver, ledger, store, sched = _trigger_receiver(args)
+
+    if sub == "list":
+        recs = ledger.all()
+        if args.state:
+            recs = [r for r in recs if r.state == args.state]
+        print(json.dumps([{
+            "delivery_id": r.delivery_id, "source": r.source, "state": r.state,
+            "job_id": r.job_id, "reason": r.reason, "received_at": r.received_at,
+        } for r in recs], indent=2))
+        return 0
+
+    if sub == "show":
+        rec = ledger.get(args.delivery)
+        if rec is None:
+            print(f"no trigger {args.delivery!r}", file=sys.stderr)
+            return 2
+        print(json.dumps(rec.to_dict(), indent=2, default=str))
+        return 0
+
+    if sub == "sync":
+        if receiver is None:
+            print("sync requires --authz to attach the scheduler", file=sys.stderr)
+            return 2
+        updated = receiver.sync_states()
+        print(json.dumps([d.to_dict() for d in updated], indent=2))
+        return 0
+
+    if sub == "verify":
+        result = ledger.verify_integrity(require_signatures=bool(args.require_signatures))
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    print("unknown trigger subcommand", file=sys.stderr)
+    return 2
+
+
+def cmd_bounty(args: argparse.Namespace) -> int:
+    """Program-specific bounty intelligence: policy, evaluate, re-evaluate, submit-prep."""
+    from .bounty import (
+        BountyLedger,
+        PolicySnapshot,
+        ProgramPolicy,
+        evaluate,
+        prepare_submission,
+        reevaluate,
+        sha256_text,
+    )
+    from .integrity import resolve_key
+    from .models import Finding
+
+    key = resolve_key(key_path=getattr(args, "key_path", None))
+    ledger = BountyLedger(args.dir, "evaluations", key=key)
+    sub = args.sub
+
+    if sub == "capture":
+        # Record a policy snapshot with provenance. The hash is computed from the
+        # captured text so a later reviewer can prove the policy was not altered.
+        text = Path(args.text).read_text(encoding="utf-8")
+        snap = PolicySnapshot(
+            program=args.program, source_url=args.source_url,
+            retrieved_at=args.retrieved_at, sha256=sha256_text(text),
+            revision=args.revision or "", captured_text=text,
+        )
+        out = Path(args.out)
+        out.write_text(json.dumps(snap.to_dict(), indent=2))
+        print(json.dumps({"snapshot": str(out), "sha256": snap.sha256,
+                          "verified": snap.is_verified()}, indent=2))
+        return 0
+
+    if sub == "verify-policy":
+        snap = PolicySnapshot.from_dict(json.loads(Path(args.snapshot).read_text()))
+        ok = snap.is_verified()
+        print(json.dumps({"program": snap.program, "verified": ok,
+                          "source_url": snap.source_url,
+                          "retrieved_at": snap.retrieved_at,
+                          "sha256": snap.sha256}, indent=2))
+        return 0 if ok else 1
+
+    if sub == "evaluate":
+        policy = ProgramPolicy.from_dict(json.loads(Path(args.policy).read_text()))
+        finding = Finding.from_dict(json.loads(Path(args.finding).read_text()))
+        if args.reevaluate:
+            ev = reevaluate(finding, policy, ledger)
+        else:
+            ev = ledger.record(evaluate(finding, policy))
+        print(json.dumps(ev.to_dict(), indent=2, default=str))
+        return 0
+
+    if sub == "show":
+        evs = ledger.for_finding(args.finding) if args.finding else ledger.all()
+        print(json.dumps([e.to_dict() for e in evs], indent=2, default=str))
+        return 0
+
+    if sub == "prepare-submission":
+        policy = ProgramPolicy.from_dict(json.loads(Path(args.policy).read_text()))
+        finding = Finding.from_dict(json.loads(Path(args.finding).read_text()))
+        ev = evaluate(finding, policy)
+        print(json.dumps(prepare_submission(finding, ev), indent=2, default=str))
+        return 0
+
+    if sub == "verify":
+        result = ledger.verify_integrity(require_signatures=bool(args.require_signatures))
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    print("unknown bounty subcommand", file=sys.stderr)
+    return 2
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     """Multi-model provider layer: list, health, benchmark, route, usage."""
     from .providers import BENCHMARK_CASES, DataClass, all_providers, benchmark_router
@@ -4743,6 +4945,88 @@ def build_parser() -> argparse.ArgumentParser:
     scp = scs.add_parser("checkpoint", help="write a signed head checkpoint for the job log")
     scp.add_argument("--out", help="where to write the checkpoint (default: <dir>/<name>.checkpoint.json)")
     scp.set_defaults(func=cmd_schedule)
+
+    tg = sub.add_parser("trigger",
+                        help="production trigger monitoring: ingest, authenticate, dispatch")
+    tg.add_argument("--dir", default="research/private/scheduler")
+    tg.add_argument("--authz", help="authorization record JSON (the ONLY scope a trigger is judged against)")
+    tg.add_argument("--lease-seconds", type=float, default=1800.0)
+    tg.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    tg.add_argument("--max-per-window", type=int, default=20,
+                    help="accepted deliveries allowed per rate-limit window")
+    tg.add_argument("--window-seconds", type=int, default=60)
+    tgs = tg.add_subparsers(dest="sub", required=True)
+
+    tw = tgs.add_parser("webhook", help="ingest one signed webhook delivery")
+    tw.add_argument("--body", help="file holding the raw body (default: stdin)")
+    tw.add_argument("--headers", help="file holding the request headers as JSON")
+    tw.set_defaults(func=cmd_trigger)
+
+    tm = tgs.add_parser("manual", help="ingest an operator-initiated trigger")
+    tm.add_argument("--payload", help="file holding the trigger payload (default: stdin)")
+    tm.set_defaults(func=cmd_trigger)
+
+    tr = tgs.add_parser("recurring", help="register or tick recurring triggers")
+    tr.add_argument("--file", default="research/private/scheduler/recurring.json")
+    tr.add_argument("--add", help="register a payload JSON as a new recurring trigger")
+    tr.add_argument("--interval", type=int, default=3600, help="seconds between fires")
+    tr.add_argument("--trigger-id")
+    tr.set_defaults(func=cmd_trigger)
+
+    tl = tgs.add_parser("list", help="list deliveries, optionally filtered by state")
+    tl.add_argument("--state")
+    tl.set_defaults(func=cmd_trigger)
+
+    tsh = tgs.add_parser("show", help="show one delivery's record and provenance")
+    tsh.add_argument("delivery")
+    tsh.set_defaults(func=cmd_trigger)
+
+    tsy = tgs.add_parser("sync", help="advance trigger states from their jobs' real outcomes")
+    tsy.set_defaults(func=cmd_trigger)
+
+    tv = tgs.add_parser("verify", help="verify the trigger ledger's hash chain")
+    tv.add_argument("--require-signatures", action="store_true")
+    tv.set_defaults(func=cmd_trigger)
+
+    bo = sub.add_parser("bounty",
+                        help="program-specific eligibility, severity and payout evaluation")
+    bo.add_argument("--dir", default="research/private/bounty")
+    bo.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    bos = bo.add_subparsers(dest="sub", required=True)
+
+    bc = bos.add_parser("capture", help="record a policy snapshot with provenance")
+    bc.add_argument("--program", required=True)
+    bc.add_argument("--source-url", required=True)
+    bc.add_argument("--retrieved-at", required=True)
+    bc.add_argument("--text", required=True, help="file holding the retrieved policy text")
+    bc.add_argument("--revision", default="")
+    bc.add_argument("--out", required=True)
+    bc.set_defaults(func=cmd_bounty)
+
+    bvp = bos.add_parser("verify-policy", help="is a policy snapshot verified?")
+    bvp.add_argument("--snapshot", required=True)
+    bvp.set_defaults(func=cmd_bounty)
+
+    be = bos.add_parser("evaluate", help="evaluate a finding against a program policy")
+    be.add_argument("--policy", required=True)
+    be.add_argument("--finding", required=True)
+    be.add_argument("--reevaluate", action="store_true",
+                    help="link this evaluation to the prior one under an older policy")
+    be.set_defaults(func=cmd_bounty)
+
+    bsh = bos.add_parser("show", help="show evaluations for a finding, or all")
+    bsh.add_argument("--finding")
+    bsh.set_defaults(func=cmd_bounty)
+
+    bps = bos.add_parser("prepare-submission",
+                         help="prepare an evidence-backed submission package (never submits)")
+    bps.add_argument("--policy", required=True)
+    bps.add_argument("--finding", required=True)
+    bps.set_defaults(func=cmd_bounty)
+
+    bv = bos.add_parser("verify", help="verify the evaluation ledger's hash chain")
+    bv.add_argument("--require-signatures", action="store_true")
+    bv.set_defaults(func=cmd_bounty)
 
     nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
     nv.add_argument("--file", required=True, help="novelty review JSON")

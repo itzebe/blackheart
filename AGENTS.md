@@ -236,6 +236,26 @@ See `docs/MULTI_MODEL.md` §7.
   `harnesses/historical-corpus/` (`discovery/foundry_corpus.py`). A "detection" is
   a rediscovery, never a bounty finding. Acceptance bar: `tests/test_discovery.py`
   (full-benchmark tests are marked `slow`). See `docs/DISCOVERY.md`.
+- **Production trigger monitoring** lives in `blackheart/triggers/` and is driven
+  by `blackheart trigger`. A trigger is external, hostile input, so it is
+  authenticated (HMAC webhook / manual / recurring source), replay- and
+  duplicate-deduped, closed-schema validated, rate-limited, and **authorized
+  against the configured record — never the payload** — before it enqueues a
+  scheduler job. It adds no engine: a trigger runs exactly what an operator would
+  run by hand, and its record only says EXECUTED/COMPLETED once the job actually
+  did. Every delivery (accepted or rejected) is appended to a tamper-evident
+  ledger via `blackheart/chainedlog.py`, the one chaining primitive the job,
+  trigger and bounty ledgers share. Acceptance bar: `tests/test_triggers.py`. See
+  `docs/TRIGGERS.md`.
+- **Program-specific bounty intelligence** lives in `blackheart/bounty/` and is
+  driven by `blackheart bounty`. It keeps technical validity, severity, scope and
+  payout as **four separate axes** and reports one of ten outcomes, so a
+  valid-but-non-payable finding is never called invalid and a payable Low/Medium
+  is never suppressed (`evaluate()` takes no confidence score). Policies are
+  captured as immutable, provenance-carrying snapshots (source URL, date, text
+  SHA-256); a policy change re-evaluates without rewriting prior decisions.
+  Submission is *prepared*, never sent. Acceptance bar: `tests/test_bounty.py`.
+  See `docs/BOUNTY.md`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 

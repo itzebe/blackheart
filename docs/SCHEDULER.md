@@ -113,3 +113,20 @@ log truncated to empty. Keep it somewhere the attacker cannot also rewrite.
   above the slowest expected job, or run such jobs with a long lease and a single
   worker. This is the honest limit of a file-backed dispatcher; it is not a
   per-task heartbeat daemon.
+
+## Trigger integration
+
+The scheduler is the dispatch target for authorized triggers
+(`blackheart/triggers/`, `docs/TRIGGERS.md`). A trigger receiver authenticates,
+deduplicates, rate-limits, and authorizes a delivery, and only then calls
+`Scheduler.enqueue`. Two properties make this safe:
+
+- **The same authorization gate runs twice.** The receiver checks it before the
+  job exists; the scheduler re-checks it at claim, in the executor, and on
+  recovery. Withdrawing scope after acceptance still blocks the job.
+- **Dedupe is shared.** A trigger's idempotency key is derived from its payload
+  digest, so a resent delivery cannot create a second job even across a restart.
+
+The scheduler and the trigger ledger share one chaining primitive
+(`blackheart/chainedlog.py`), so both logs verify with the same
+`blackheart integrity` machinery and neither can silently diverge on integrity.
