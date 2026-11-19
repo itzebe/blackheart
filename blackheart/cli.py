@@ -858,9 +858,19 @@ def cmd_deployed(args: argparse.Namespace) -> int:
 
 
 def _monitor_rpc(args: argparse.Namespace) -> str:
-    from .monitor import DEFAULT_RPC
+    """The operator's explicit endpoint wins; otherwise resolve a *live* one.
 
-    return getattr(args, "rpc", None) or os.environ.get("BLACKHEART_ETH_RPC") or DEFAULT_RPC
+    No endpoint is hardcoded here: the universal resolver probes candidates and
+    returns only one that answered. ``DEFAULT_RPC`` remains the resolver's own
+    last-resort fallback, so a fresh sandbox still works.
+    """
+    explicit = getattr(args, "rpc", None) or os.environ.get("BLACKHEART_ETH_RPC")
+    if explicit:
+        return explicit
+    from .monitor import DEFAULT_RPC
+    from .rpc import resolve_mainnet_rpc
+
+    return resolve_mainnet_rpc() or DEFAULT_RPC
 
 
 def cmd_monitor_targets(args: argparse.Namespace) -> int:
