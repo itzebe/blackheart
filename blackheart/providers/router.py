@@ -26,6 +26,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+from ..models import ReviewIndependence
 from .adapters import (
     HealthResult,
     LocalProvider,
@@ -35,6 +36,7 @@ from .adapters import (
     Provider,
 )
 from .registry import (
+    NEVER_TRANSMIT,
     REMOTE_DEFAULT_CEILING,
     DataClass,
     ProviderSpec,
@@ -56,6 +58,11 @@ _LENS = prompt_block() + " " + doctrine_prompt_block()
 
 class PrivacyViolation(RuntimeError):
     """Raised when a caller tries to send material it may not transmit."""
+
+#: The offline, rule-based analyst. It is *not* a language model, so a remote
+#: model is genuinely independent of it -- unlike any real provider whose weights
+#: must be named before independence can be claimed.
+LOCAL_PROVIDER = "local"
 
 
 @dataclass
@@ -187,6 +194,16 @@ class ModelRouter:
     def available(self) -> list[str]:
         return sorted(self._providers)
 
+    def primary(self) -> str:
+        """The provider :meth:`route` would choose -- the one the agent runs on.
+
+        Used to decide whether a candidate reviewer is genuinely a *different*
+        model. With no providers this is ``"local"``, the rule-based engine.
+        """
+        if self.prefer and self.prefer[0] in self._providers:
+            return self.prefer[0]
+        return self.available()[0] if self._providers else LOCAL_PROVIDER
+
     def route(self, data_class: str = DataClass.PUBLIC,
               *, role: str = "") -> RouteDecision:
         """Decide where a request goes, and record why. Never transmits here."""
@@ -194,7 +211,7 @@ class ModelRouter:
             why = ("data class above the off-host ceiling"
                    if not may_transmit(data_class, self.ceiling)
                    else "no remote provider configured (zero-provider mode)")
-            return RouteDecision("local", "local-rulebased", why, True,
+            return RouteDecision(LOCAL_PROVIDER, "local-rulebased", why, True,
                                  data_class, self.ceiling)
         chosen = self.prefer[0] if self.prefer and self.prefer[0] in self._providers \
             else self.available()[0]
@@ -297,3 +314,255 @@ def build_router(*, ceiling: str = REMOTE_DEFAULT_CEILING,
                  quota_path: str | os.PathLike | None = None) -> ModelRouter:
     """The default entry point used by the CLI."""
     return ModelRouter.from_env(ceiling=ceiling, prefer=prefer, quota_path=quota_path)
+
+
+# --------------------------------------------------------------------------- #
+# Optional reviewer model
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class ReviewerModel:
+    """Whether a *separately authenticated* reviewer model is available.
+
+    The reviewer model is **optional by design**. BLACKHEART's core research and
+    release workflow never requires it: when no valid reviewer credentials exist,
+    the workflow runs a same-model adversarial review in a fresh context and
+    records that honestly (``ReviewIndependence.SAME_MODEL``). This resolves to
+    ``available=False`` and explains why, rather than failing or silently
+    pretending an independent model reviewed the work.
+
+    ``configured`` means a provider distinct from the primary is configured with a
+    key. ``available`` is stronger: it is True only when such a provider is
+    configured **and** a liveness probe proved the credential actually works. A
+    configured-but-unprobed or failing credential is never reported as available,
+    because a key that merely *exists* may be invalid or expired -- reporting it as
+    an independent reviewer would be the exact fabrication this type exists to
+    prevent.
+    """
+
+    available: bool
+    provider: str = ""
+    model: str = ""
+    reason: str = ""
+    #: The provenance to record for a review performed with this resolution.
+    independence: ReviewIndependence = ReviewIndependence.SAME_MODEL
+    #: A distinct provider with a key is present (not proof it authenticates).
+    configured: bool = False
+    #: A liveness probe succeeded, so the credential demonstrably works.
+    verified: bool = False
+
+    def to_dict(self) -> dict:
+        return {
+            "available": self.available,
+            "configured": self.configured,
+            "verified": self.verified,
+            "provider": self.provider,
+            "model": self.model,
+            "reason": self.reason,
+            "independence": self.independence.value,
+        }
+
+
+#: Serving/quantisation/instruction decoration that never names distinct weights.
+_DECORATION_TOKENS = frozenset({
+    "instruct", "chat", "it", "turbo", "versatile", "latest", "preview",
+    "fp8", "fp16", "bf16", "fp32", "int8", "int4", "8bit", "4bit",
+    "awq", "gptq", "gguf", "mlx", "hf", "fast",
+})
+
+#: Organisation prefixes that name a publisher, not the weights themselves.
+_VENDOR_TOKENS = frozenset({
+    "meta", "llama", "google", "openai", "anthropic", "mistralai", "mistral",
+    "qwen", "deepseek", "microsoft", "nvidia", "ibm", "cohere", "ai21", "xai",
+    "moonshot", "minimax", "baidu", "alibaba", "thudm", "bigcode", "allenai",
+    "tiiuae", "huggingface", "cf", "nousresearch", "teknium",
+})
+
+
+def _model_tokens(model_id: str) -> list[str]:
+    """The model id as lower-case tokens, with tags and trailing decoration removed."""
+    name = model_id.strip().lower()
+    if not name:
+        return []
+    name = name.split("@")[-1]  # drop an @provider/@version tag
+    name = name.split(":")[0]   # drop a :free / :beta tag
+    tokens = [t for t in name.replace("/", "-").split("-") if t]
+    # Strip decoration from the end until stable: ids stack it
+    # (``-instruct-turbo``, ``-instruct-fp8``), and one pass leaves a suffix.
+    while len(tokens) > 1 and tokens[-1] in _DECORATION_TOKENS:
+        tokens.pop()
+    # Collapse repeats: ``meta-llama/Llama-...`` tokenises to meta,llama,llama and
+    # the duplicate would otherwise defeat the prefix comparison below.
+    deduped: list[str] = []
+    for token in tokens:
+        if not deduped or deduped[-1] != token:
+            deduped.append(token)
+    return deduped
+
+
+def _model_family(model_id: str) -> str:
+    """Reduce a model id to the weights it names, ignoring vendor/serving decoration.
+
+    A different provider that serves the *same weights* under a different label
+    (``llama-3.3-70b-versatile`` vs ``meta/llama-3.3-70b-instruct`` vs
+    ``@cf/meta/llama-3.3-70b-instruct-fp8-fast``) is not a second model: the blind
+    spots are identical, so it cannot be independent verification. Only
+    non-semantic decoration is stripped -- serving/quantisation/instruction
+    suffixes and a leading publisher prefix -- never a token that names a distinct
+    model.
+    """
+    return "-".join(_model_tokens(model_id))
+
+
+def _same_model_family(a: str, b: str) -> bool:
+    """Do these two ids name the same weights?
+
+    Biased toward ``True``: calling distinct weights "the same" only denies an
+    independence claim (safe, and the workflow falls back to a same-model review),
+    while calling the same weights "distinct" fabricates one. So a *leading*
+    publisher prefix on one side is tolerated (``Meta-Llama-...`` vs a bare
+    ``llama-...``); any other differing token means distinct weights and is never
+    merged. That asymmetry is required: ``sambanova`` publishes
+    ``Meta-Llama-3.3-70B-Instruct`` and ``groq`` publishes ``llama-3.3-70b-versatile``
+    -- identical weights, and they must not read as independent models.
+    """
+    ta, tb = _model_tokens(a), _model_tokens(b)
+    if not ta or not tb:
+        return False
+    if ta == tb:
+        return True
+    for long_, short_ in ((ta, tb), (tb, ta)):
+        if len(long_) > len(short_) and long_[-len(short_):] == short_:
+            return all(t in _VENDOR_TOKENS for t in long_[: len(long_) - len(short_)])
+    return False
+
+
+def resolve_reviewer_model(
+    router: "ModelRouter",
+    *,
+    primary: str = "",
+    data_class: str = DataClass.PUBLIC,
+    preferred: Optional[list[str]] = None,
+    probe: bool = False,
+    timeout: int = 15,
+) -> ReviewerModel:
+    """Resolve the optional reviewer model without ever requiring one.
+
+    Returns an *independent* reviewer only when a provider other than ``primary``
+    is configured, may receive ``data_class``, and -- when ``probe`` is set -- a
+    liveness call proves the credential authenticates. Without ``probe`` the result
+    is *configured but unverified*: ``configured=True``, ``available=False``, so a
+    caller can never mistake a merely-present key for a working reviewer. Either
+    way the caller falls back to a same-model adversarial review when the result is
+    not available, and the returned provenance says so.
+    """
+    if data_class in NEVER_TRANSMIT:
+        return ReviewerModel(
+            False, reason="SECRET material is never transmitted to a reviewer model",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+    if not primary:
+        # Default to the provider the agent itself runs on. Without this a caller
+        # that omits ``primary`` could be handed the very provider serving the
+        # primary model and report it as an independent reviewer.
+        primary = router.primary()
+    if not may_transmit(data_class, router.ceiling):
+        return ReviewerModel(
+            False,
+            reason=f"data class {data_class} is above the off-host ceiling "
+                   f"{router.ceiling}; a remote reviewer model is not permitted",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+    candidates = [p for p in (preferred or []) if p in router.available() and p != primary]
+    if not candidates:
+        candidates = [p for p in router.available() if p != primary]
+    if not candidates:
+        why = ("no provider is configured (zero-provider mode)"
+               if not router.available()
+               else f"only the primary provider {primary!r} is configured")
+        return ReviewerModel(
+            False,
+            reason=f"no separately authenticated reviewer model: {why}",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+    chosen = candidates[0]
+    try:
+        model = get_spec(chosen).default_model
+    except KeyError:  # an injected test provider has no registry entry
+        model = ""
+
+    # A distinct provider serving the *same weights* is not a second model: the
+    # blind spots are identical, so this can never be independent verification.
+    # An unidentifiable model is treated the same way: if the weights cannot be
+    # named, independence cannot be proven, so the answer is "not independent".
+    if primary and model:
+        try:
+            primary_model = get_spec(primary).default_model
+        except KeyError:
+            primary_model = ""
+        if primary_model and _same_model_family(primary_model, model):
+            return ReviewerModel(
+                False, provider=chosen, model=model, configured=True,
+                verified=False,
+                reason=f"reviewer provider {chosen!r} serves the same model family "
+                       f"({model!r}) as the primary ({primary_model!r}); a different "
+                       "provider is not a different model, so this is not an "
+                       "independent reviewer",
+                independence=ReviewIndependence.SAME_MODEL,
+            )
+        # ``local`` is the rule-based engine, not a model, so a remote model is
+        # genuinely independent of it. Any other primary whose weights cannot be
+        # named is the same hole as an unidentifiable reviewer: independence from
+        # an unknown model cannot be proven, so it fails closed.
+        if not primary_model and primary != LOCAL_PROVIDER:
+            return ReviewerModel(
+                False, provider=chosen, model=model, configured=True,
+                verified=False,
+                reason=f"the primary provider {primary!r} has no identifiable model, "
+                       "so independence from it cannot be established",
+                independence=ReviewIndependence.SAME_MODEL,
+            )
+    if not model:
+        return ReviewerModel(
+            False, provider=chosen, configured=True, verified=False,
+            reason=f"reviewer provider {chosen!r} has no identifiable model, so "
+                   "independence from the primary model cannot be established",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+
+    if not probe:
+        return ReviewerModel(
+            False, provider=chosen, model=model, configured=True, verified=False,
+            reason=f"reviewer provider {chosen!r} is configured but unverified; "
+                   "run with a liveness probe to confirm the credential works",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+
+    provider = router._providers.get(chosen)
+    if provider is None:
+        return ReviewerModel(
+            False, provider=chosen, model=model, configured=True, verified=False,
+            reason=f"reviewer provider {chosen!r} is not constructible",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+    try:
+        health = provider.health(timeout=timeout)
+    except Exception as exc:  # a broken probe is a failure, never a pass
+        return ReviewerModel(
+            False, provider=chosen, model=model, configured=True, verified=False,
+            reason=f"reviewer credential check raised {type(exc).__name__}: {exc}",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+    if not health.healthy:
+        return ReviewerModel(
+            False, provider=chosen, model=model, configured=True, verified=False,
+            reason=f"reviewer provider {chosen!r} failed its liveness probe "
+                   f"({health.detail}); treating it as unavailable",
+            independence=ReviewIndependence.SAME_MODEL,
+        )
+    return ReviewerModel(
+        True, provider=chosen, model=model, configured=True, verified=True,
+        reason=f"reviewer model served by {chosen!r}, distinct from the primary "
+               "and verified by a liveness probe",
+        independence=ReviewIndependence.INDEPENDENT_MODEL,
+    )

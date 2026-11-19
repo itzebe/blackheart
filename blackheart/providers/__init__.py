@@ -44,8 +44,10 @@ from .router import (
     ModelRouter,
     PrivacyViolation,
     QuotaTracker,
+    ReviewerModel,
     RouteDecision,
     build_router,
+    resolve_reviewer_model,
 )
 
 

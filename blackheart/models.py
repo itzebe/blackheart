@@ -59,6 +59,107 @@ class GateStatus(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class ReviewIndependence(str, Enum):
+    """How the adversarial review of a finding was performed.
+
+    Gate 6 asks whether the finding was reviewed. *Who* reviewed it -- a
+    separately authenticated model or the same model in a fresh adversarial
+    context -- is a distinct fact that must be recorded rather than assumed. A
+    same-model review is a real review, but it is **not** an independently
+    authenticated second model, and no consumer may read it as one.
+    """
+
+    #: A separately configured, independently authenticated model reviewed it.
+    INDEPENDENT_MODEL = "INDEPENDENT_MODEL"
+    #: The same model reviewed it in a fresh adversarial context. Weaker: shared
+    #: blind spots are not excluded, so this is never labelled independent.
+    SAME_MODEL = "SAME_MODEL"
+    #: The review happened but the reviewer's model independence was not recorded.
+    UNRECORDED = "UNRECORDED"
+
+    @classmethod
+    def coerce(cls, value) -> "ReviewIndependence":
+        """Coerce a value (enum, string, or ``None``) to a provenance, failing closed.
+
+        An unrecognised value becomes ``SAME_MODEL`` rather than raising or passing
+        as independent: an unreadable provenance must never be read as independent
+        verification, and a typo must never silently promote a review.
+        """
+        if isinstance(value, cls):
+            return value
+        try:
+            return cls(value)
+        except ValueError:
+            return cls.SAME_MODEL
+
+
+#: The canonical gate-6 detail for each reviewer provenance. The wording is the
+#: contract: a consumer reading a stored finding must be able to tell, from the
+#: gate alone, whether an independent model or the same model reviewed it. It
+#: lives beside :class:`ReviewIndependence` so the verifier and every consumer of
+#: a stored finding share one definition instead of restating the rule.
+GATE6_DETAIL: dict["ReviewIndependence", "tuple[GateStatus, str]"] = {
+    ReviewIndependence.INDEPENDENT_MODEL: (
+        GateStatus.PASS,
+        "adversarial review completed by an independently authenticated model",
+    ),
+    ReviewIndependence.SAME_MODEL: (
+        GateStatus.FAIL,
+        "same-model adversarial review (fresh context) only: NOT an independent "
+        "second model, so shared blind spots are not excluded",
+    ),
+    ReviewIndependence.UNRECORDED: (
+        GateStatus.PASS,
+        "verified by the deterministic verifier; no model reviewer provenance "
+        "recorded, so this is not an independent-model review",
+    ),
+}
+
+
+def gate6_detail(independence) -> "tuple[GateStatus, str]":
+    """The canonical gate-6 status and detail for a reviewer provenance."""
+    return GATE6_DETAIL[ReviewIndependence.coerce(independence)]
+
+
+#: Every gate-6 detail string that names a provenance. A detail outside this set
+#: is legacy free text that claims nothing.
+CANONICAL_GATE6_DETAILS = frozenset(detail for _, detail in GATE6_DETAIL.values())
+
+
+def evidenced_review_independence(finding) -> "tuple[ReviewIndependence, str]":
+    """The provenance a finding's *own* gate-6 record supports, and why not.
+
+    Provenance is a claim; the gate-6 result is the record of what happened, so
+    the claim is only honoured when the record agrees with it. Returns
+    ``(provenance, "")`` when they agree, and ``(SAME_MODEL, reason)`` when they
+    do not -- ``SAME_MODEL`` rather than the claim because a contradiction is not
+    evidence of independence, and ``SAME_MODEL`` is the only provenance that
+    cannot be read as independent.
+
+    A legacy free-text detail carries no provenance claim, so it is honoured for
+    every provenance *except* ``INDEPENDENT_MODEL``: a detail that names no
+    provenance cannot prove one, and only a separately authenticated model writes
+    that claim (always with the canonical detail beside it). This is the one rule
+    the report layer and the findings repository both apply, so neither can be
+    the weaker path.
+    """
+    value = ReviewIndependence.coerce(getattr(finding, "review_independence", None))
+    gate6 = next((g for g in getattr(finding, "gates", ()) if g.gate == 6), None)
+    if gate6 is None:
+        return value, ""  # nothing recorded to contradict the claim
+    if gate6.detail in CANONICAL_GATE6_DETAILS:
+        if gate6.detail == gate6_detail(value)[1]:
+            return value, ""
+        return ReviewIndependence.SAME_MODEL, (
+            "the recorded gate-6 result contradicts the claimed provenance"
+        )
+    if value == ReviewIndependence.INDEPENDENT_MODEL:
+        return ReviewIndependence.SAME_MODEL, (
+            "the recorded gate-6 result names no provenance to prove independence"
+        )
+    return value, ""
+
+
 class Severity(str, Enum):
     CRITICAL = "critical"
     HIGH = "high"
@@ -327,10 +428,18 @@ class Finding:
     #: and report layers instead of being re-derived (or forgotten) per pipeline.
     economic: Optional[dict] = None
     created_at: str = field(default_factory=utcnow)
+    #: How the adversarial review was performed (see :class:`ReviewIndependence`).
+    #: Carried on the finding so the record and the report can state whether an
+    #: independent model reviewed it or only the same model in a fresh context.
+    #: Declared last so it can never shift an existing positional field.
+    review_independence: ReviewIndependence = ReviewIndependence.UNRECORDED
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["classification"] = self.classification.value
+        d["review_independence"] = ReviewIndependence.coerce(
+            self.review_independence
+        ).value
         d["gates"] = [g.to_dict() for g in self.gates]
         return d
 
@@ -339,6 +448,12 @@ class Finding:
         d = dict(d)
         d["classification"] = Classification(d.get("classification", "NEEDS_MORE_EVIDENCE"))
         d["gates"] = [GateResult(**{**g, "status": GateStatus(g["status"])}) for g in d.get("gates", [])]
+        if "review_independence" in d and d["review_independence"] is not None:
+            d["review_independence"] = ReviewIndependence.coerce(
+                d["review_independence"]
+            )
+        else:
+            d["review_independence"] = ReviewIndependence.UNRECORDED
         return cls(**d)
 
     def gates_pass(self) -> bool:

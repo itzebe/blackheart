@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from blackheart.models import Classification, Finding, GateStatus
+from blackheart.models import Classification, Finding, GateStatus, ReviewIndependence
 from blackheart.verify import IndependentVerifier, VerificationContext
 
 
@@ -87,3 +87,66 @@ def test_finding_gates_pass_requires_seven_passes():
     finding = _finding()
     IndependentVerifier().verify(finding, _ctx())
     assert finding.gates_pass()
+
+
+# --------------------------------------------------------------------------- #
+# Gate 6 must state the reviewer's real provenance, never assume independence
+# --------------------------------------------------------------------------- #
+
+def _gate6(result):
+    return next(g for g in result.gates if g.gate == 6)
+
+
+def test_gate6_does_not_claim_independence_when_none_is_recorded():
+    """The default is the deterministic verifier, not an independent model review."""
+    result = IndependentVerifier().verify(_finding(), _ctx())
+    assert _gate6(result).status == GateStatus.PASS
+    assert "independently authenticated model" not in _gate6(result).detail
+    assert "not an independent-model review" in _gate6(result).detail
+    assert result.review_independence == ReviewIndependence.UNRECORDED
+
+
+def test_a_same_model_review_is_never_confirmed_as_independent():
+    """A same-model review is real but is not independent verification."""
+    result = IndependentVerifier().verify(
+        _finding(), _ctx(review_independence=ReviewIndependence.SAME_MODEL)
+    )
+    assert _gate6(result).status == GateStatus.FAIL
+    assert result.classification != Classification.CONFIRMED
+    assert "same-model" in _gate6(result).detail
+    assert "NOT an independent" in _gate6(result).detail
+
+
+def test_an_independent_model_review_passes_gate6():
+    result = IndependentVerifier().verify(
+        _finding(), _ctx(review_independence=ReviewIndependence.INDEPENDENT_MODEL)
+    )
+    assert _gate6(result).status == GateStatus.PASS
+    assert result.classification == Classification.CONFIRMED
+    assert result.review_independence == ReviewIndependence.INDEPENDENT_MODEL
+
+
+def test_review_independence_survives_a_finding_round_trip():
+    finding = _finding()
+    IndependentVerifier().verify(
+        finding, _ctx(review_independence=ReviewIndependence.SAME_MODEL)
+    )
+    restored = Finding.from_dict(finding.to_dict())
+    assert restored.review_independence == ReviewIndependence.SAME_MODEL
+
+
+def test_an_unrecognised_provenance_fails_closed_to_same_model():
+    """A JSON ctx with a bad value must never be read as independent."""
+    result = IndependentVerifier().verify(_finding(), _ctx(review_independence="bogus"))
+    assert result.review_independence == ReviewIndependence.SAME_MODEL
+    assert _gate6(result).status == GateStatus.FAIL
+    assert result.classification != Classification.CONFIRMED
+
+
+def test_a_finding_loaded_from_a_bad_provenance_fails_closed():
+    """A hand-edited finding file cannot smuggle in a fabricated provenance."""
+    base = {"finding_id": "x", "title": "t", "target": "t"}
+    assert Finding.from_dict({**base, "review_independence": "bogus"}).review_independence \
+        is ReviewIndependence.SAME_MODEL
+    # A missing value is honestly unrecorded, not silently promoted.
+    assert Finding.from_dict(base).review_independence is ReviewIndependence.UNRECORDED

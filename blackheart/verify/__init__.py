@@ -19,7 +19,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from ..models import Classification, Finding, GateResult, GateStatus
+from ..models import (
+    Classification,
+    Finding,
+    GateResult,
+    GateStatus,
+    ReviewIndependence,
+    gate6_detail,
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -51,6 +58,7 @@ class VerificationResult:
     gates: list[GateResult] = field(default_factory=list)
     challenges: dict[str, str] = field(default_factory=dict)  # challenge -> answer
     notes: str = ""
+    review_independence: ReviewIndependence = ReviewIndependence.UNRECORDED
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +67,9 @@ class VerificationResult:
             "gates": [g.to_dict() for g in self.gates],
             "challenges": self.challenges,
             "notes": self.notes,
+            "review_independence": ReviewIndependence.coerce(
+                self.review_independence
+            ).value,
         }
 
 
@@ -99,6 +110,12 @@ class VerificationContext:
     authorization_gate_passed: Optional[bool] = None
     # True when a benign, non-security explanation accounts for the observation.
     benign_explanation: Optional[bool] = None
+    # -- Reviewer provenance --------------------------------------------- #
+    # How the adversarial review was performed. ``INDEPENDENT_MODEL`` only when a
+    # separately authenticated model did it. A same-model review in a fresh
+    # context is ``SAME_MODEL``: a real review, but never labelled independent.
+    # ``UNRECORDED`` (the default) means the caller did not state it.
+    review_independence: ReviewIndependence = ReviewIndependence.UNRECORDED
 
 
 # --------------------------------------------------------------------------- #
@@ -109,6 +126,15 @@ def _gate(number: int, name: str, ok: Optional[bool], detail: str) -> GateResult
     if ok is None:
         return GateResult(number, name, GateStatus.UNKNOWN, detail or "not established")
     return GateResult(number, name, GateStatus.PASS if ok else GateStatus.FAIL, detail)
+
+
+#: The gate-6 detail for each reviewer provenance lives with
+#: :class:`ReviewIndependence` in :mod:`blackheart.models`, so the verifier that
+#: writes the gate and every consumer that reads it share one definition.
+def _reviewer_gate(independence) -> GateResult:
+    """Gate 6 from the reviewer's actual provenance -- never an assumed one."""
+    status, detail = gate6_detail(independence)
+    return GateResult(6, "independent-verification", status, detail)
 
 
 class IndependentVerifier:
@@ -176,9 +202,14 @@ class IndependentVerifier:
                    "a concrete security property is violated with measurable consequence"
                    if ctx.measurable_impact else "impact not measured")
 
-        # ---- Gate 6: independent verification (this agent ran)
-        g6 = GateResult(6, "independent-verification", GateStatus.PASS,
-                        "adversarial review completed by an independent verifier")
+        # ---- Gate 6: verification, with the reviewer's provenance stated
+        # This agent re-runs the PoC deterministically, so by default the review
+        # is independent of the model that authored the claim. When the caller
+        # says a *model* performed the review, the gate reports which kind: only
+        # a separately authenticated model is independent verification. A
+        # same-model review is real but is NOT independent, so it cannot pass
+        # this gate -- that would be a fabricated claim of independence.
+        g6 = _reviewer_gate(ctx.review_independence)
 
         # ---- Gate 7: scope
         g7 = _gate(7, "scope", ctx.in_scope,
@@ -235,11 +266,13 @@ class IndependentVerifier:
             gates=gates,
             challenges=challenges,
             notes=self._notes(classification, gates),
+            review_independence=ReviewIndependence.coerce(ctx.review_independence),
         )
         # Attach back to the finding so it is serialisable as one artefact.
         finding.gates = gates
         finding.classification = classification
         finding.verification_notes = result.notes
+        finding.review_independence = result.review_independence
         return result
 
     # ------------------------------------------------------------------ #

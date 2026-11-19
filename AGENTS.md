@@ -80,6 +80,27 @@ evidence-gated: a finding cannot become `CONFIRMED` without evidence, an
 independent verification result, and a named reviewer, and the CLI's only path to
 `CONFIRMED` resolves every evidence reference against the evidence store.
 
+**Reviewer-model support is optional, never a hard dependency.** Gate 6 of the
+verifier records the reviewer's real provenance
+(`ReviewIndependence.INDEPENDENT_MODEL` / `SAME_MODEL` / `UNRECORDED`) and refuses
+to call a same-model review independent. `resolve_reviewer_model` reports three
+distinct states — `configured` (a distinct provider has a key), `verified` (a
+liveness probe proved the credential works), and `available` (both) — so a key that
+is present but invalid is never read as an independent reviewer. When no verified
+reviewer is configured, the workflow falls back to a **same-model adversarial
+review in a fresh context**, recorded honestly as `SAME_MODEL`, refused at
+`CONFIRMED` and at report submission. Core research and release run with zero
+providers; `blackheart models reviewer` shows the resolution without ever failing.
+Provenance is a *claim* and the gate-6 result is the *record*, so both are checked
+against each other: a record whose reviewer label contradicts an
+`INDEPENDENT_MODEL` claim, a finding whose gate-6 detail contradicts it, or an
+`INDEPENDENT_MODEL` claim resting on a legacy detail that names no provenance,
+fails closed rather than being read as independent. The rule lives in one place,
+`blackheart.models.evidenced_review_independence`, and both the report layer and
+the findings repository apply it, so neither path is the weaker one;
+`blackheart.models.gate6_detail` is the single definition of the canonical detail.
+See `docs/MULTI_MODEL.md` §7.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything

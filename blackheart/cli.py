@@ -3125,6 +3125,29 @@ def cmd_models(args: argparse.Namespace) -> int:
         # zero-provider environment is not reported as a failure.
         return 0 if healthy else 1
 
+    if args.sub == "reviewer":
+        # The reviewer model is optional. Report whether a *separately
+        # authenticated* one is available -- proven by a liveness probe, not by a
+        # key merely existing -- and never fail when it is not: the workflow falls
+        # back to a same-model adversarial review, labelled as such.
+        from .providers.router import resolve_reviewer_model
+
+        resolution = resolve_reviewer_model(
+            router, probe=not getattr(args, "no_probe", False)
+        )
+        payload = resolution.to_dict()
+        payload["note"] = (
+            "The reviewer model is optional. 'available' requires a verified "
+            "credential (a liveness probe succeeded); a key that is present but "
+            "unverified or failing is reported as configured, not available. When "
+            "no verified reviewer exists the release workflow performs a same-model "
+            "adversarial review in a fresh context and records it as SAME_MODEL -- "
+            "never as an independent-model review. Core research and release do not "
+            "depend on this."
+        )
+        print(json.dumps(payload, indent=2))
+        return 0
+
     if args.sub == "benchmark":
         report = benchmark_router(router).to_dict()
         print(json.dumps(report, indent=2))
@@ -4537,6 +4560,17 @@ def build_parser() -> argparse.ArgumentParser:
     mr.add_argument("--role", default="")
     mr.set_defaults(func=cmd_models)
     mds.add_parser("usage", help="show advisory per-provider call/token counts").set_defaults(func=cmd_models)
+    mrv = mds.add_parser(
+        "reviewer",
+        help="report whether an optional independent reviewer model is available "
+             "(never required; falls back to a same-model review)",
+    )
+    mrv.add_argument(
+        "--no-probe", action="store_true",
+        help="report configured-but-unverified without a liveness probe "
+             "(a present key is never reported as available on its own)",
+    )
+    mrv.set_defaults(func=cmd_models)
 
     dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
     dv.add_argument("challenge", help="test contract name, or 'build'")

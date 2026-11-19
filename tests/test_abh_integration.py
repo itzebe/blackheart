@@ -363,6 +363,35 @@ def test_chain_required_finding_with_the_chain_is_submission_ready():
     assert is_submission_ready(f) is True
 
 
+# --------------------------------------------------------------------------- #
+# A same-model review can never be submission-ready, even with all gates PASS
+# --------------------------------------------------------------------------- #
+
+def test_same_model_review_is_never_submission_ready():
+    from blackheart.models import ReviewIndependence
+    from blackheart.report import submission_blockers
+
+    f = _confirmed_finding("idor", _STRONG + [Evidence.CROSS_IDENTITY])
+    assert is_submission_ready(f) is True  # baseline: this one is submittable
+
+    f.review_independence = ReviewIndependence.SAME_MODEL
+    assert is_submission_ready(f) is False
+    assert any("not independent verification" in b
+               for b in submission_blockers(f))
+
+
+def test_an_unrecognised_provenance_is_never_submission_ready():
+    """A bogus provenance string must fail closed, not slip past the SAME_MODEL check."""
+    from blackheart.models import ReviewIndependence
+    from blackheart.report import submission_blockers
+
+    f = _confirmed_finding("idor", _STRONG + [Evidence.CROSS_IDENTITY])
+    f.review_independence = "bogus"  # a raw string, bypassing from_dict coercion
+    assert is_submission_ready(f) is False
+    assert any("not independent verification" in b
+               for b in submission_blockers(f))
+
+
 def test_cors_wildcard_without_credentialed_exfil_is_not_submission_ready():
     f = _confirmed_finding("cors-wildcard", _STRONG)
     assert is_submission_ready(f) is False

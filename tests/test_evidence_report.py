@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from blackheart.evidence import EvidenceStore
 from blackheart.ledger import EngagementLedger
-from blackheart.models import Classification, Finding, GateResult, GateStatus, Severity
-from blackheart.report import is_submission_ready, render_report, write_report
+from blackheart.models import (
+    Classification, Finding, GateResult, GateStatus, ReviewIndependence, Severity,
+)
+from blackheart.report import (
+    is_submission_ready, render_report, submission_blockers, write_report,
+)
 
 
 def test_evidence_is_content_addressed_and_immutable(tmp_path):
@@ -59,6 +63,89 @@ def _confirmed_finding() -> Finding:
     )
 
 
+def test_a_forged_independence_claim_contradicting_gate_six_is_not_submittable():
+    """Provenance is a claim; gate 6 is the record. A finding edited to claim an
+    independent review while its own gate-6 detail says same-model must fail."""
+    from blackheart.models import ReviewIndependence, gate6_detail
+
+    finding = _confirmed_finding()
+    finding.review_independence = ReviewIndependence.INDEPENDENT_MODEL
+    finding.gates[5] = GateResult(
+        6, "independent-verification", GateStatus.PASS,
+        gate6_detail(ReviewIndependence.SAME_MODEL)[1],
+    )
+    assert finding.gates_pass()  # the gates alone would be fooled
+    assert is_submission_ready(finding) is False
+    assert any("contradicts" in b for b in submission_blockers(finding))
+
+
+def test_a_gate_six_detail_claiming_independence_must_match_the_provenance():
+    """The reverse direction: gate 6 says an independent model reviewed it while
+    the finding records no provenance. One of the two is false, so fail closed."""
+    from blackheart.models import ReviewIndependence, gate6_detail
+
+    finding = _confirmed_finding()
+    finding.review_independence = ReviewIndependence.UNRECORDED
+    finding.gates[5] = GateResult(
+        6, "independent-verification", GateStatus.PASS,
+        gate6_detail(ReviewIndependence.INDEPENDENT_MODEL)[1],
+    )
+    assert is_submission_ready(finding) is False
+    assert any("contradicts" in b for b in submission_blockers(finding))
+
+
+def test_a_legacy_gate_six_detail_is_still_submittable():
+    """Older findings carry a free-text gate-6 detail. It claims no provenance,
+    so the consistency check must not block them."""
+    finding = _confirmed_finding()
+    assert finding.gates[5].detail == "ok"
+    assert is_submission_ready(finding)
+
+
+def test_an_independence_claim_on_legacy_free_text_is_refused():
+    """The legacy escape hatch must not launder a *new* independence claim.
+
+    A detail that names no provenance cannot prove one, so claiming
+    ``INDEPENDENT_MODEL`` on top of it is refused rather than trusted. No producer
+    writes that pairing: a real independent model always writes the canonical
+    detail with the claim.
+    """
+    from blackheart.models import ReviewIndependence
+
+    finding = _confirmed_finding()
+    assert finding.gates[5].detail == "ok"
+    finding.review_independence = ReviewIndependence.INDEPENDENT_MODEL
+    assert finding.gates_pass()  # the gates alone would be fooled
+    assert is_submission_ready(finding) is False
+    assert any("no provenance to prove" in b for b in submission_blockers(finding))
+
+
+def test_the_canonical_independence_pairing_is_submittable():
+    """The positive control: claim and canonical gate-6 detail agree, so the
+    provenance checks must not block it."""
+    from blackheart.models import ReviewIndependence, gate6_detail
+
+    finding = _confirmed_finding()
+    finding.review_independence = ReviewIndependence.INDEPENDENT_MODEL
+    finding.gates[5] = GateResult(
+        6, "independent-verification", GateStatus.PASS,
+        gate6_detail(ReviewIndependence.INDEPENDENT_MODEL)[1],
+    )
+    assert is_submission_ready(finding)
+    assert submission_blockers(finding) == []
+
+
+def test_an_unrecorded_provenance_is_never_described_as_an_independent_model():
+    """``UNRECORDED`` may confirm -- the deterministic verifier is a real,
+    model-independent review -- but no surface may call it an independent model."""
+    finding = _confirmed_finding()
+    assert finding.review_independence is ReviewIndependence.UNRECORDED
+    assert is_submission_ready(finding)
+    text = render_report(finding)
+    assert "not an independent-model review" in text
+    assert "independently authenticated reviewer model" not in text
+
+
 def test_report_marks_confirmed_and_is_submission_ready(tmp_path):
     finding = _confirmed_finding()
     assert is_submission_ready(finding)
@@ -105,3 +192,18 @@ def test_report_renders_the_economic_account_when_priced(tmp_path):
     unpriced = render_report(_confirmed_finding())
     assert "Not priced" in unpriced
 
+
+
+def test_report_states_the_reviewer_provenance_honestly():
+    from blackheart.models import ReviewIndependence
+
+    finding = _confirmed_finding()
+    assert "deterministic verifier" in render_report(finding)
+
+    finding.review_independence = ReviewIndependence.SAME_MODEL
+    text = render_report(finding)
+    assert "NOT an independent second model" in text
+    assert "independently authenticated reviewer model" not in text
+
+    finding.review_independence = ReviewIndependence.INDEPENDENT_MODEL
+    assert "an independently authenticated reviewer model" in render_report(finding)
