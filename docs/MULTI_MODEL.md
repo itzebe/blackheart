@@ -109,6 +109,32 @@ before an unknown cap and to make usage visible.
   history). It measures the judgement roles; it does not prove a finding.
 - Role outputs are advisory by construction; the confirmation gate lives in the
   investigation engine and the independent verifier, not here.
+- **The reviewer model is optional.** No separately configured reviewer API key is
+  required to run the core research or release workflow. `resolve_reviewer_model`
+  distinguishes three states honestly: `configured` (a distinct provider has a
+  key), `verified` (a liveness probe proved the credential authenticates), and
+  `available` (configured **and** verified). A key that is present but invalid or
+  expired is reported as `configured` and **not** `available` — availability is
+  never inferred from a key merely existing. When no verified reviewer exists, the
+  workflow performs a same-model adversarial review in a fresh context and records
+  `ReviewIndependence.SAME_MODEL`. That is a real review, but it is never labelled
+  an independent-model review, it does not pass gate 6 as independent verification,
+  and a record carrying it is refused at `CONFIRMED` and at report submission.
+- **Provenance is verified against the record, not trusted on its own.** The
+  claimed provenance is checked against the two records that describe the same
+  event: the reviewer label stored on a `FindingRecord` and the gate-6 detail
+  stored on the `Finding`. A `same-model-adversarial-reviewer` (or
+  `deterministic-verifier`) label alongside an `INDEPENDENT_MODEL` claim, or a
+  gate-6 detail that says the review was same-model while the finding claims
+  independence, fails closed. So does an `INDEPENDENT_MODEL` claim resting on a
+  legacy free-text gate-6 detail: a detail that names no provenance cannot prove
+  one. A legacy detail still passes for every other provenance, so findings
+  written before this field existed are unaffected.
+  `blackheart.models.evidenced_review_independence` is the single rule both the
+  report layer and the findings repository apply -- neither can be the weaker
+  path -- and `blackheart.models.gate6_detail` is the single definition of the
+  canonical detail, so the wording can never drift between the code that writes
+  the gate and the code that reads it.
 
 ## 8. Commands
 
@@ -116,6 +142,7 @@ before an unknown cap and to make usage visible.
 blackheart models list                         # providers + verified free-tier notes
 blackheart models health                        # probe configured providers
 blackheart models route --data-class CONFIDENTIAL
+blackheart models reviewer                      # is an independent reviewer available? (optional)
 blackheart models benchmark                     # adversarial role on the historical cases
 blackheart models usage                         # advisory call/token counts
 ```

@@ -11,7 +11,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from ..models import Classification, Finding, Severity
+from ..models import (
+    Classification, Finding, ReviewIndependence, Severity,
+    evidenced_review_independence,
+)
 
 
 _TEMPLATE = """# {title}
@@ -26,7 +29,8 @@ _TEMPLATE = """# {title}
 - **Created:** {created_at}
 
 > This report was produced by BLACKHEART. A finding is only "CONFIRMED" when all
-> seven quality gates passed and an independent verifier reproduced it. Anything
+> seven quality gates passed and the finding was reproduced by an independent
+> verifier. Reviewer provenance for this report: {review_provenance}. Anything
 > else is labelled honestly above.
 
 ## Summary
@@ -136,6 +140,18 @@ def _economics_block(finding: Finding) -> str:
     return "\n".join(lines)
 
 
+def _review_provenance_text(finding: Finding) -> str:
+    """A plain-language statement of who reviewed the finding."""
+    value = ReviewIndependence.coerce(finding.review_independence)
+    if value == ReviewIndependence.INDEPENDENT_MODEL:
+        return "an independently authenticated reviewer model"
+    if value == ReviewIndependence.SAME_MODEL:
+        return ("the same model in a fresh adversarial context (NOT an independent "
+                "second model; shared blind spots are not excluded)")
+    return ("the deterministic verifier; no model reviewer provenance was recorded, "
+            "so this is not an independent-model review")
+
+
 def render_report(finding: Finding, remediation: str = "") -> str:
     summary = (
         f"{finding.title}. "
@@ -151,6 +167,7 @@ def render_report(finding: Finding, remediation: str = "") -> str:
         scope_reference=finding.scope_reference or "_not recorded_",
         category=finding.category or "_unspecified_",
         created_at=finding.created_at,
+        review_provenance=_review_provenance_text(finding),
         summary=summary,
         prerequisites=_bullets(finding.prerequisites),
         root_cause=finding.root_cause or "_not established._",
@@ -179,6 +196,17 @@ def write_report(finding: Finding, out_dir: str | os.PathLike, remediation: str 
     return path
 
 
+def _provenance_conflict(finding: Finding) -> str:
+    """Why the finding's gate-6 record does not support its provenance claim.
+
+    The rule itself lives in :func:`blackheart.models.evidenced_review_independence`
+    so the report layer and the findings repository apply one definition; this
+    only phrases the conflict for a human reading the blockers.
+    """
+    _, reason = evidenced_review_independence(finding)
+    return reason
+
+
 def is_submission_ready(finding: Finding) -> bool:
     """A report may be submitted only for a fully confirmed, in-scope finding.
 
@@ -186,7 +214,16 @@ def is_submission_ready(finding: Finding) -> bool:
     deterministic triage gate (no kill signal for its class) -- a confirmed,
     in-scope finding of a class the gate rejects is still not submittable. A
     finding with no evidence tags is judged exactly as before.
+
+    A finding whose review was performed by the same model is never submission-
+    ready: gate 6 fails such a review, and this check refuses it even if the gates
+    were hand-built to pass. For the same reason a claimed independent review that
+    contradicts the finding's own gate-6 detail is refused.
     """
+    if ReviewIndependence.coerce(finding.review_independence) == ReviewIndependence.SAME_MODEL:
+        return False
+    if _provenance_conflict(finding):
+        return False
     if not (
         finding.classification == Classification.CONFIRMED
         and finding.gates_pass()
@@ -211,6 +248,16 @@ def submission_blockers(finding: Finding) -> list[str]:
     blockers: list[str] = []
     if finding.classification != Classification.CONFIRMED:
         blockers.append(f"classification is {finding.classification.value}, not CONFIRMED")
+    if ReviewIndependence.coerce(finding.review_independence) == ReviewIndependence.SAME_MODEL:
+        blockers.append("reviewed only by the same model in a fresh context; "
+                        "that is not independent verification")
+    conflict = _provenance_conflict(finding)
+    if conflict:
+        if ReviewIndependence.coerce(finding.review_independence) \
+                == ReviewIndependence.INDEPENDENT_MODEL:
+            blockers.append(f"claimed an independent-model review, but {conflict}")
+        else:
+            blockers.append(f"the recorded review provenance is inconsistent: {conflict}")
     if not finding.gates_pass():
         blockers.append("not all seven quality gates passed")
     if not finding.scope_reference:

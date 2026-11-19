@@ -288,7 +288,15 @@ Two properties are enforced in code:
   it carries evidence, an independent verification result, and a named reviewer.
   The CLI has exactly one path to `CONFIRMED` -- `blackheart findings confirm` --
   which additionally resolves every evidence reference against the evidence store;
-  `set-verdict CONFIRMED` is refused.
+  `set-verdict CONFIRMED` is refused. A review performed by the same model in a
+  fresh context is recorded honestly as `SAME_MODEL` and does **not** satisfy this
+  gate: it is a real review, but it is not independent verification. The separately
+  configured reviewer model is optional -- no reviewer API key is required to run
+  the engine -- and availability is proven by a liveness probe, never inferred from
+  a key merely being present. Provenance is checked against the record it claims to
+  describe: a reviewer label or a gate-6 detail that contradicts an
+  `INDEPENDENT_MODEL` claim is refused, so a hand-edited record cannot promote a
+  same-model review to an independent one.
 - **Automatic documentation fails closed.** When the engine documents its own
   finding (`blackheart engagement`, or `document_finding`), a `CONFIRMED`
   classification is only persisted as `CONFIRMED` when the evidence resolves;

@@ -20,10 +20,13 @@ subsystem. It integrates with the existing architecture rather than replacing it
 Two safety properties are enforced in code, never by convention:
 
   * **Confirmation is evidence-gated.** :meth:`FindingRecord.confirm` refuses to
-    move a record to ``CONFIRMED`` unless it carries evidence, an independent
-    verification result, and a named reviewer -- mirroring
-    ``ResearchRecord.promote``. A record with no evidence can be *many* things,
-    but it can never be a confirmed vulnerability.
+    move a record to ``CONFIRMED`` unless it carries evidence, a verification
+    result, and a named reviewer -- mirroring ``ResearchRecord.promote``. A review
+    performed by the same model is a real review but is **not** independent
+    verification, so it is refused here too: confirmation needs independent
+    verification, and the reviewer model that provides it is optional, not
+    required to operate the engine. A record with no evidence can be *many*
+    things, but it can never be a confirmed vulnerability.
   * **A verdict change is a recorded event.** Status is derived by replaying the
     append-only log, so the history of a finding's status is never lost and a
     silent upgrade is impossible.
@@ -54,7 +57,9 @@ from ..integrity import (
     record_mac,
     verify_chain,
 )
-from ..models import Classification, utcnow
+from ..models import (
+    Classification, ReviewIndependence, evidenced_review_independence, utcnow,
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -230,6 +235,11 @@ class FindingRecord:
     authorizations: list[str] = field(default_factory=list)
     created_at: str = field(default_factory=utcnow)
     updated_at: str = field(default_factory=utcnow)
+    #: How the review was performed (:class:`ReviewIndependence` value). A
+    #: same-model review may never back a CONFIRMED record, so this is part of the
+    #: confirmation gate, not decoration. Declared last so it can never shift an
+    #: existing positional field.
+    review_independence: str = ReviewIndependence.UNRECORDED.value
 
     # -- serialisation --------------------------------------------------- #
     def to_dict(self) -> dict:
@@ -248,7 +258,17 @@ class FindingRecord:
             return DEFAULT_VERDICT
 
     def is_confirmed(self) -> bool:
-        return self.status == FindingVerdict.CONFIRMED.value
+        """Is this a confirmed finding, with the evidence gate satisfied?
+
+        The status flag alone is not enough: a record can be hand-built, loaded
+        from an edited file, or carry a review whose provenance does not support
+        independence. :meth:`missing_confirmation_fields` is the gate
+        :meth:`confirm` enforces, so re-applying it here means a status flag set
+        by any other route cannot make the record read back as confirmed. This is
+        what :meth:`may_be_read_as_vulnerability` relies on.
+        """
+        return (self.status == FindingVerdict.CONFIRMED.value
+                and not self.missing_confirmation_fields())
 
     def may_be_read_as_vulnerability(self) -> bool:
         """Only a CONFIRMED finding may be read back as a real vulnerability."""
@@ -258,9 +278,12 @@ class FindingRecord:
         """Which of the evidence-gated fields are absent.
 
         A field is 'absent' when it is empty/blank. ``evidence_ids`` counts as
-        present only when it holds at least one id. This is what :meth:`confirm`
-        consults, and it is exposed so a caller can *show* why a confirmation was
-        refused rather than silently failing.
+        present only when it holds at least one id. A review that was performed by
+        the same model is also *absent* as independent verification: it is a real
+        review, but it may not back a CONFIRMED record, so it is refused here
+        rather than silently accepted. This is what :meth:`confirm` consults, and
+        it is exposed so a caller can *show* why a confirmation was refused rather
+        than silently failing.
         """
         missing: list[str] = []
         for name in CONFIRMATION_REQUIRED_FIELDS:
@@ -270,6 +293,26 @@ class FindingRecord:
                     missing.append(name)
             elif not (value or "").strip():
                 missing.append(name)
+        if ReviewIndependence.coerce(self.review_independence) == ReviewIndependence.SAME_MODEL:
+            missing.append("independent verification (a same-model review is not independent)")
+        elif (ReviewIndependence.coerce(self.review_independence)
+              == ReviewIndependence.INDEPENDENT_MODEL
+              and self.reviewer in _NON_INDEPENDENT_LABELS):
+            # The recorded reviewer identity contradicts the claimed provenance:
+            # the label names the same model or the deterministic verifier while
+            # the record claims an independent model. A contradiction is not
+            # evidence of independence, so it fails closed.
+            missing.append(
+                f"independent verification (reviewer label {self.reviewer!r} "
+                "contradicts INDEPENDENT_MODEL provenance)"
+            )
+        # The reverse pairing -- an ``independent-verifier`` label with
+        # ``UNRECORDED`` provenance -- is deliberately allowed. ``UNRECORDED``
+        # passes gate 6 through the *deterministic* verifier, which re-derives the
+        # verdict from evidence and is genuinely independent of any model; the
+        # report still states "not an independent-model review" for it, so nothing
+        # is upgraded. Refusing it would silently downgrade every record written
+        # before this field existed.
         return missing
 
     def confirm(self, *, note: str = "") -> bool:
@@ -503,11 +546,19 @@ class FindingRepository:
         return self.by_verdict(FindingVerdict.INFORMATIONAL)
 
     def awaiting_verification(self) -> list[FindingRecord]:
-        """Findings that claim to be real but are not independently verified."""
+        """Findings that claim to be real but are not independently verified.
+
+        A record is awaiting verification when it claims CONFIRMED/STRONGLY_SUPPORTED
+        but lacks a verification result or a named reviewer, **or** when its only
+        review was performed by the same model. A same-model review is a real
+        review, but it is not independent verification, so it stays on this list.
+        """
         return [r for r in self.all()
                 if r.status in (FindingVerdict.CONFIRMED.value,
                                 FindingVerdict.STRONGLY_SUPPORTED.value)
-                and not (r.verification_result and r.reviewer)]
+                and (not (r.verification_result and r.reviewer)
+                     or ReviewIndependence.coerce(r.review_independence)
+                     == ReviewIndependence.SAME_MODEL)]
 
     # -- search ---------------------------------------------------------- #
     def search(
@@ -757,10 +808,12 @@ def record_from_finding(finding: "Finding") -> FindingRecord:
     # guessing at file/location splits.
     record.vulnerable_implementation = finding.root_cause
 
-    # Carry the independent-verification provenance from the finding's gates: the
-    # engine only classifies a finding CONFIRMED after gate 6 (independent
-    # verification) passed, so a CONFIRMED finding has a verifier by construction.
-    # Without that gate the reviewer stays blank and the record cannot confirm.
+    # Carry the verification provenance from the finding's gates. The engine only
+    # classifies a finding CONFIRMED after gate 6 passed, but *who* reviewed it
+    # matters: a separately authenticated model is "independent-verifier"; the
+    # same model in a fresh context is a real review that must never be recorded
+    # as an independent one. Without gate 6 the reviewer stays blank and the
+    # record cannot confirm.
     from ..models import GateStatus  # local: trivial import, avoids widening the top
 
     verified_gate = next(
@@ -768,10 +821,46 @@ def record_from_finding(finding: "Finding") -> FindingRecord:
         None,
     )
     if verified_gate is not None:
-        record.reviewer = "independent-verifier"
+        # Honour the provenance only when the finding's own gate-6 record supports
+        # it. A hand-edited finding that claims an independent model while its
+        # gate-6 detail records a same-model or legacy review is downgraded to the
+        # provenance its record actually proves, so the record path can never be
+        # the weaker one.
+        evidenced, _ = evidenced_review_independence(finding)
+        record.review_independence = evidenced.value
+        record.reviewer = _reviewer_label(evidenced)
         record.verification_result = finding.verification_notes or verified_gate.detail
         record.verification_methodology = verified_gate.detail
+
+    # A caller may hold the record in memory before it is persisted, so the
+    # persistence gate is applied here too: a record the evidence gate would
+    # refuse must never leave this function claiming CONFIRMED.
+    if record.status == FindingVerdict.CONFIRMED.value and record.missing_confirmation_fields():
+        record.status = FindingVerdict.STRONGLY_SUPPORTED.value
     return record
+
+
+#: The reviewer identity recorded for each provenance. The label is the durable
+#: record of independence, so it may only claim independence when a separately
+#: authenticated model actually did the review.
+_REVIEWER_LABEL: dict[ReviewIndependence, str] = {
+    ReviewIndependence.INDEPENDENT_MODEL: "independent-verifier",
+    ReviewIndependence.SAME_MODEL: "same-model-adversarial-reviewer",
+    ReviewIndependence.UNRECORDED: "deterministic-verifier",
+}
+
+
+def _reviewer_label(independence) -> str:
+    return _REVIEWER_LABEL[ReviewIndependence.coerce(independence)]
+
+
+#: The reviewer labels that never denote an independent model. Derived from
+#: :data:`_REVIEWER_LABEL` so the two can never drift: a record carrying one of
+#: these while claiming ``INDEPENDENT_MODEL`` contradicts itself and is refused.
+_NON_INDEPENDENT_LABELS = frozenset(
+    label for provenance, label in _REVIEWER_LABEL.items()
+    if provenance != ReviewIndependence.INDEPENDENT_MODEL
+)
 
 
 def document_finding(

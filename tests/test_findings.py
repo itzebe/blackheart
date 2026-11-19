@@ -551,28 +551,174 @@ def test_document_finding_downgrades_when_evidence_does_not_resolve(tmp_path):
 def test_document_finding_confirms_when_evidence_resolves(tmp_path):
     from blackheart.findings import document_finding
     from blackheart.evidence import EvidenceStore
-    from blackheart.models import Classification, Finding, GateResult, GateStatus
+    from blackheart.models import (
+        Classification, Finding, GateResult, GateStatus, ReviewIndependence,
+    )
 
     repo = FindingRepository(tmp_path / "repo")
     store = EvidenceStore(tmp_path / "evidence")
     ev = store.put_text("repro", kind="log", description="trace")
     # A realistic CONFIRMED finding carries the seven gates, with gate 6
-    # (independent verification) passing -- that is what proves a verifier ran.
+    # (verification) passing -- that is what proves a verifier ran. The review was
+    # done by a separately authenticated model, so it may be labelled independent,
+    # and gate 6 carries the canonical provenance detail that proves it (a legacy
+    # free-text detail could not).
+    from blackheart.models import gate6_detail
+
     gates = [GateResult(n, name, GateStatus.PASS, "ok")
              for n, name in enumerate(
                  ["reachability", "control", "defense-bypass", "reproduction",
                   "impact", "independent-verification", "scope"], start=1)]
+    gates[5] = GateResult(
+        6, "independent-verification", GateStatus.PASS,
+        gate6_detail(ReviewIndependence.INDEPENDENT_MODEL)[1],
+    )
     finding = Finding(
         finding_id="ENG-3", title="real", target="Vault",
         classification=Classification.CONFIRMED,
         evidence_ids=[ev.evidence_id], gates=gates,
         verification_notes="independently reproduced",
+        review_independence=ReviewIndependence.INDEPENDENT_MODEL,
     )
     record = document_finding(
         repo, finding, evidence_exists=lambda eid: store.get(eid) is not None
     )
     assert record.reviewer == "independent-verifier"
     assert record.is_confirmed()
+
+
+def test_document_finding_does_not_label_a_same_model_review_independent(tmp_path):
+    """A same-model review is recorded honestly, never as an independent one."""
+    from blackheart.findings import document_finding
+    from blackheart.evidence import EvidenceStore
+    from blackheart.models import (
+        Classification, Finding, GateResult, GateStatus, ReviewIndependence,
+    )
+
+    repo = FindingRepository(tmp_path / "repo")
+    store = EvidenceStore(tmp_path / "evidence")
+    ev = store.put_text("repro", kind="log", description="trace")
+    gates = [GateResult(n, name, GateStatus.PASS, "ok")
+             for n, name in enumerate(
+                 ["reachability", "control", "defense-bypass", "reproduction",
+                  "impact", "independent-verification", "scope"], start=1)]
+    finding = Finding(
+        finding_id="ENG-6", title="real", target="Vault",
+        classification=Classification.CONFIRMED,
+        evidence_ids=[ev.evidence_id], gates=gates,
+        verification_notes="same model reviewed in a fresh context",
+        review_independence=ReviewIndependence.SAME_MODEL,
+    )
+    record = document_finding(
+        repo, finding, evidence_exists=lambda eid: store.get(eid) is not None
+    )
+    assert record.reviewer == "same-model-adversarial-reviewer"
+    assert record.reviewer != "independent-verifier"
+    # A same-model review is a real review but cannot back a CONFIRMED record.
+    assert not record.is_confirmed()
+    assert record.status == "STRONGLY_SUPPORTED"
+
+
+def test_a_contradictory_reviewer_label_cannot_back_a_confirmation(tmp_path):
+    """A label naming the same model while the record claims INDEPENDENT_MODEL
+    is a contradiction, not evidence: the gate must fail closed."""
+    from blackheart.findings import confirm_with_evidence
+
+    repo = FindingRepository(tmp_path / "repo")
+    base = {"finding_id": "BH-C1", "title": "t", "target": "T",
+            "evidence_ids": ["ev-1"], "verification_result": "reproduced",
+            "status": "CONFIRMED"}
+    contradictory = FindingRecord.from_dict({
+        **base, "reviewer": "same-model-adversarial-reviewer",
+        "review_independence": "INDEPENDENT_MODEL",
+    })
+    assert contradictory.missing_confirmation_fields(), \
+        "a self-contradictory record must report a missing field"
+    assert contradictory.confirm() is False
+
+    stored = repo.add(contradictory)
+    ok, why = confirm_with_evidence(
+        repo, stored.finding_id, evidence_exists=lambda _: True
+    )
+    assert ok is False
+    assert "contradicts" in why
+    assert repo.get(stored.finding_id).status == "STRONGLY_SUPPORTED"
+
+
+def test_a_consistent_independent_record_still_confirms(tmp_path):
+    """The contradiction check must not block a genuinely independent record."""
+    from blackheart.findings import confirm_with_evidence
+
+    repo = FindingRepository(tmp_path / "repo")
+    record = FindingRecord.from_dict({
+        "finding_id": "BH-C2", "title": "t", "target": "T",
+        "evidence_ids": ["ev-1"], "reviewer": "independent-verifier",
+        "verification_result": "reproduced",
+        "review_independence": "INDEPENDENT_MODEL",
+        "status": "CONFIRMED",
+    })
+    assert record.missing_confirmation_fields() == []
+    stored = repo.add(record)
+    ok, why = confirm_with_evidence(
+        repo, stored.finding_id, evidence_exists=lambda _: True
+    )
+    assert ok is True, why
+    assert repo.get(stored.finding_id).is_confirmed()
+
+
+def test_record_from_finding_never_returns_a_confirmed_same_model_record():
+    """A caller may read the record before it is persisted, so the gate must be
+    applied in ``record_from_finding`` too -- not only in ``save``."""
+    from blackheart.findings import record_from_finding
+    from blackheart.models import (
+        Classification, Finding, GateResult, GateStatus, ReviewIndependence,
+        gate6_detail,
+    )
+
+    gates = [GateResult(n, name, GateStatus.PASS, "ok")
+             for n, name in enumerate(
+                 ["reachability", "control", "defense-bypass", "reproduction",
+                  "impact", "independent-verification", "scope"], start=1)]
+    gates[5] = GateResult(
+        6, "independent-verification",
+        *gate6_detail(ReviewIndependence.SAME_MODEL),
+    )
+    finding = Finding(
+        finding_id="ENG-8", title="real", target="Vault",
+        classification=Classification.CONFIRMED,
+        evidence_ids=["ev-1"], gates=gates, scope_reference="scope",
+        review_independence=ReviewIndependence.SAME_MODEL,
+    )
+    record = record_from_finding(finding)
+    assert record.status == "STRONGLY_SUPPORTED"
+    assert not record.is_confirmed()
+
+
+def test_document_finding_with_unrecorded_provenance_is_not_called_independent(tmp_path):
+    """No provenance on the finding must not be read as an independent review."""
+    from blackheart.findings import document_finding
+    from blackheart.evidence import EvidenceStore
+    from blackheart.models import (
+        Classification, Finding, GateResult, GateStatus,
+    )
+
+    repo = FindingRepository(tmp_path / "repo")
+    store = EvidenceStore(tmp_path / "evidence")
+    ev = store.put_text("repro", kind="log", description="trace")
+    gates = [GateResult(n, name, GateStatus.PASS, "ok")
+             for n, name in enumerate(
+                 ["reachability", "control", "defense-bypass", "reproduction",
+                  "impact", "independent-verification", "scope"], start=1)]
+    finding = Finding(
+        finding_id="ENG-7", title="real", target="Vault",
+        classification=Classification.CONFIRMED,
+        evidence_ids=[ev.evidence_id], gates=gates,
+    )
+    record = document_finding(
+        repo, finding, evidence_exists=lambda eid: store.get(eid) is not None
+    )
+    assert record.reviewer == "deterministic-verifier"
+    assert record.reviewer != "independent-verifier"
 
 
 def test_document_finding_does_not_confirm_without_the_verification_gate(tmp_path):
@@ -639,3 +785,66 @@ def test_cli_engagement_documents_its_finding(tmp_path, capsys):
     assert rec.reviewer  # an independent verifier ran
     assert rec.evidence_ids
     assert repo.verify_integrity()["status"] == "VERIFIED"
+
+
+def test_a_forged_independence_claim_cannot_reach_a_confirmed_record():
+    """The record path must be no weaker than the report path.
+
+    A finding edited to claim ``INDEPENDENT_MODEL`` while its own gate-6 detail is
+    legacy free text (which names no provenance) must not produce a record
+    labelled ``independent-verifier`` and must not confirm.
+    """
+    from blackheart.findings import record_from_finding
+    from blackheart.models import (
+        Classification, Finding, GateResult, GateStatus, ReviewIndependence,
+    )
+
+    gates = [GateResult(n, name, GateStatus.PASS, "ok")
+             for n, name in enumerate(
+                 ["reachability", "control", "defense-bypass", "reproduction",
+                  "impact", "independent-verification", "scope"], start=1)]
+    forged = Finding(
+        finding_id="BH-FORGE", title="forged", target="Vault",
+        classification=Classification.CONFIRMED,
+        evidence_ids=["ev-1"], gates=gates,
+        verification_notes="n",
+        review_independence=ReviewIndependence.INDEPENDENT_MODEL,
+    )
+    assert forged.gates_pass()  # the gates alone are fooled
+    record = record_from_finding(forged)
+    assert record.reviewer != "independent-verifier"
+    assert record.reviewer == "same-model-adversarial-reviewer"
+    assert not record.is_confirmed()
+
+
+def test_a_hand_set_confirmed_status_cannot_read_back_as_a_vulnerability():
+    """``is_confirmed`` re-applies the evidence gate, not just the status flag.
+
+    A record can be hand-built, loaded from an edited file, or carry a review whose
+    provenance does not support independence. If ``is_confirmed`` trusted the
+    status flag, ``may_be_read_as_vulnerability`` would report such a record as a
+    live vulnerability.
+    """
+    from blackheart.findings import FindingRecord, FindingVerdict
+
+    def record(**kwargs) -> FindingRecord:
+        base = dict(finding_id="X", title="t", target="T", severity="high",
+                    status=FindingVerdict.CONFIRMED.value, evidence_ids=["e"],
+                    reviewer="independent-verifier", verification_result="n",
+                    review_independence="INDEPENDENT_MODEL")
+        base.update(kwargs)
+        return FindingRecord(**base)
+
+    # Genuine: every gate field is present and the provenance is independent.
+    assert record().is_confirmed()
+
+    # A same-model reviewer label contradicts the independence claim.
+    forged_label = record(reviewer="same-model-adversarial-reviewer")
+    assert not forged_label.is_confirmed()
+    assert not forged_label.may_be_read_as_vulnerability()
+
+    # An unreadable provenance fails closed to SAME_MODEL, never independent.
+    assert not record(review_independence="TRUST_ME").is_confirmed()
+
+    # Missing evidence is still missing evidence.
+    assert not record(evidence_ids=[]).is_confirmed()

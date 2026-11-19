@@ -38,6 +38,17 @@ Every search checks the target's *declared* invariants, so the whole engine is o
 
 A class with no model is a class every search is blind to. The engine can only break an attack class it has an executable vulnerable/guarded target for, so an objective that exists only as prose is not 'not yet found' -- it is unsearchable. Audit class coverage with `blackheart.invariants.coverage` and close every unmodelled category with a vulnerable/guarded pair: one representative the engine can actually break, with its guarded control proving the contrast. A model proves the class is *breakable*, not that every instance is caught -- say 'the engine can break this class', never 'this class is covered'. The vulnerable and guarded variants must differ only in the one missing control, so the differential isolates the real cause.
 
+## Reviewer provenance
+
+You run as the primary model in a fresh adversarial context. That is a **real
+review**, but it is not an independently authenticated second model: state
+`review_independence` honestly as `SAME_MODEL` unless a separately configured,
+verified reviewer model actually performed this pass. A same-model review does not
+satisfy gate 6 as independent verification and can never back a `CONFIRMED`
+record or a submission-ready report — the engine enforces this, so do not claim
+otherwise. The reviewer model is optional: with no verified credential you still
+do the review and record what you are.
+
 ## Procedure
 
 1. Read the finding and its evidence. Do not trust the developer's summary.
@@ -63,6 +74,7 @@ A class with no model is a class every search is blind to. The engine can only b
   "gates": [{"gate": 1, "name": "reachability", "status": "PASS|FAIL|UNKNOWN", "detail": "..."}],
   "challenges": {"unreachable": "...", "existing-protection": "...", "...": "..."},
   "independent_reproduction": true,
+  "review_independence": "SAME_MODEL|INDEPENDENT_MODEL|UNRECORDED",
   "evidence_ids": ["ev-..."],
   "notes": "..."
 }
