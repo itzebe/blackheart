@@ -150,3 +150,54 @@ def test_a_finding_loaded_from_a_bad_provenance_fails_closed():
         is ReviewIndependence.SAME_MODEL
     # A missing value is honestly unrecorded, not silently promoted.
     assert Finding.from_dict(base).review_independence is ReviewIndependence.UNRECORDED
+
+
+def test_verify_cli_rejects_a_malformed_ctx_file_cleanly(tmp_path, capsys):
+    """A bad ``--ctx`` file is user input: it must fail with a clear message, not
+    a traceback, and it must never be silently dropped or coerced into a pass."""
+    import argparse
+    import json
+
+    from blackheart.cli import cmd_verify
+
+    finding = {"finding_id": "F1", "title": "t", "target": "T",
+               "classification": "NEEDS_MORE_EVIDENCE"}
+    fpath = tmp_path / "f.json"
+    fpath.write_text(json.dumps(finding), encoding="utf-8")
+
+    # An unknown field is a typo, not something to ignore.
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text(json.dumps({"reachable": True, "bogus_key": 1}), encoding="utf-8")
+    rc = cmd_verify(argparse.Namespace(finding=str(fpath), ctx=str(unknown)))
+    assert rc == 2
+    assert "unknown --ctx field" in capsys.readouterr().err
+
+    # A non-object is not a context.
+    notobj = tmp_path / "notobj.json"
+    notobj.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+    rc = cmd_verify(argparse.Namespace(finding=str(fpath), ctx=str(notobj)))
+    assert rc == 2
+    assert "must be a JSON object" in capsys.readouterr().err
+
+
+def test_verify_cli_records_provenance_without_trusting_the_string(tmp_path, capsys):
+    """A raw provenance string in ``--ctx`` is coerced through the shared rule:
+    an unreadable value fails closed to SAME_MODEL, never to INDEPENDENT_MODEL."""
+    import argparse
+    import json
+
+    from blackheart.cli import cmd_verify
+
+    finding = {"finding_id": "F1", "title": "t", "target": "T",
+               "classification": "NEEDS_MORE_EVIDENCE"}
+    fpath = tmp_path / "f.json"
+    fpath.write_text(json.dumps(finding), encoding="utf-8")
+
+    for claimed, expected in [("INDEPENDENT_MODEL", "INDEPENDENT_MODEL"),
+                              ("TRUST_ME", "SAME_MODEL")]:
+        ctx = tmp_path / f"{claimed}.json"
+        ctx.write_text(json.dumps({"reachable": True, "review_independence": claimed}),
+                       encoding="utf-8")
+        assert cmd_verify(argparse.Namespace(finding=str(fpath), ctx=str(ctx))) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["review_independence"] == expected

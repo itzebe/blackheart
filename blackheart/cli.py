@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import fields
 from pathlib import Path
 
 from .authz import authorize_active_testing
@@ -636,6 +637,17 @@ def cmd_differential(args: argparse.Namespace) -> int:
 def cmd_verify(args: argparse.Namespace) -> int:
     finding = Finding.from_dict(json.loads(Path(args.finding).read_text(encoding="utf-8")))
     ctx_data = json.loads(Path(args.ctx).read_text(encoding="utf-8"))
+    if not isinstance(ctx_data, dict):
+        print("error: --ctx must be a JSON object of verification context fields",
+              file=sys.stderr)
+        return 2
+    known = {f.name for f in fields(VerificationContext)}
+    unknown = sorted(set(ctx_data) - known - {"reproduce"})
+    if unknown:
+        print(f"error: unknown --ctx field(s): {', '.join(unknown)}; "
+              f"valid fields are: {', '.join(sorted(known - {'reproduce'}))}",
+              file=sys.stderr)
+        return 2
     ctx = VerificationContext(
         **{k: v for k, v in ctx_data.items() if k != "reproduce"}
     )
