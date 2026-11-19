@@ -19,6 +19,11 @@ import os
 from pathlib import Path
 from typing import Optional
 
+try:  # POSIX advisory locking; absent on Windows, where the single-worker case holds
+    import fcntl
+except ImportError:  # pragma: no cover - platform-specific
+    fcntl = None  # type: ignore[assignment]
+
 from ..integrity import (
     GENESIS,
     IntegrityKey,
@@ -29,6 +34,26 @@ from ..integrity import (
 )
 from ..models import utcnow
 from .jobs import Job
+
+
+class _FileLock:
+    """A minimal exclusive ``fcntl.flock`` context manager, created on demand."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._fh = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = self.path.open("a")
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._fh is not None:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+            self._fh.close()
+            self._fh = None
 
 
 class JobStore:
@@ -45,6 +70,19 @@ class JobStore:
     def _append(self, event: dict) -> None:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": utcnow(), **event}, default=str) + "\n")
+
+    def _locked(self):
+        """Hold an exclusive advisory lock on a sibling lock file.
+
+        ``save`` reads the chain head and then appends; without a lock two
+        workers on one store interleave those steps and both chain onto the same
+        head, corrupting the log. The lease/fencing design exists precisely so
+        several workers *may* share a store, so the append must be serialised.
+        """
+        if fcntl is None:
+            from contextlib import nullcontext
+            return nullcontext()
+        return _FileLock(self.path.with_suffix(self.path.suffix + ".lock"))
 
     def _events(self) -> list[dict]:
         events: list[dict] = []
@@ -99,17 +137,18 @@ class JobStore:
     def save(self, job: Job) -> None:
         """Append a hash-chained snapshot of *job*'s current state."""
         payload = job.to_dict()
-        seq, prev = self._head()
-        ch = content_hash(payload)
-        chain = chain_hash(seq, prev, ch)
-        event = {
-            "type": "state", "id": job.job_id, "content": payload,
-            "seq": seq, "prev": prev, "content_sha256": ch, "chain_sha256": chain,
-        }
-        if self.key is not None:
-            event["hmac"] = record_mac(self.key, seq, prev, ch)
-            event["key_id"] = self.key.key_id
-        self._append(event)
+        with self._locked():
+            seq, prev = self._head()
+            ch = content_hash(payload)
+            chain = chain_hash(seq, prev, ch)
+            event = {
+                "type": "state", "id": job.job_id, "content": payload,
+                "seq": seq, "prev": prev, "content_sha256": ch, "chain_sha256": chain,
+            }
+            if self.key is not None:
+                event["hmac"] = record_mac(self.key, seq, prev, ch)
+                event["key_id"] = self.key.key_id
+            self._append(event)
 
     def append_note(self, job_id: str, line: str) -> None:
         self._append({"type": "note", "id": job_id, "line": line})
