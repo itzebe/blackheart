@@ -72,3 +72,7 @@ harnesses/*/corpus/
 harnesses/*/report.md
 harnesses/*/slither_results.json
 harnesses/*/crytic-export/
+
+# MNX harness: the vendored target tree is ~78 MB (clone + Foundry output) and is
+# re-created by harnesses/mnx/fetch.sh at a pinned commit, never committed.
+harnesses/mnx/src/
