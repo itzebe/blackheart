@@ -65,8 +65,13 @@ blackheart schedule summary
 blackheart schedule cancel JOB-... --reason "scope withdrawn"
 blackheart schedule misfire JOB-...        # record+clear a missed moment
 blackheart schedule recover                # reclaim every expired lease
+blackheart schedule checkpoint [--out cp.json]  # pin the signed chain head
 blackheart schedule verify [--require-signatures] [--checkpoint cp.json]
 ```
+
+A checkpoint pins the chain head *outside* the log; it is the only thing that
+detects a truncated tail (a shorter log still verifies internally), including a
+log truncated to empty. Keep it somewhere the attacker cannot also rewrite.
 
 ## Honest limits
 
@@ -75,8 +80,9 @@ blackheart schedule verify [--require-signatures] [--checkpoint cp.json]
   the scheduler adds *reliability*, not *insight*.
 - **Single-process by construction, correct across processes by fencing.** The
   store is a file append; concurrent writers on the same file are serialised by
-  the OS append, and the epoch fence makes a superseded worker's write a no-op
-  rather than a corruption. It is not a distributed lock service -- for many
+  an exclusive `fcntl` lock around the read-head-then-append step (see the
+  concurrency note above), and the epoch fence makes a superseded worker's write
+  a no-op rather than a corruption. It is not a distributed lock service -- for many
   workers across many hosts, point them at one store and rely on the fence; do not
   expect sub-millisecond throughput.
 - **Backoff is deterministic, not jittered.** Two workers recovering the same job

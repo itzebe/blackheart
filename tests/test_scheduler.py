@@ -604,3 +604,39 @@ def test_concurrent_writers_keep_the_hash_chain_valid(tmp_path):
     report = JobStore(str(tmp_path)).verify_integrity()
     assert report["status"] == "VERIFIED"
     assert report["checked"] == 100
+
+
+def test_checkpoint_detects_tail_truncation(tmp_path, capsys, fake_executor):
+    """The in-band chain cannot see a removed tail; a checkpoint can.
+
+    A log with its last record(s) deleted still verifies internally, so the store
+    must be able to pin its head and later catch the shorter log. This drives the
+    real CLI ``checkpoint`` and ``verify --checkpoint`` paths, for both a partial
+    truncation and a full truncation to empty (the case a naive check misses).
+    """
+    from blackheart.cli import main
+
+    state = tmp_path / "state"
+    authz_file = tmp_path / "authz.json"
+    authz_file.write_text(json.dumps(_authz().to_dict()))
+    base = ["schedule", "--dir", str(state)]
+    for asset in ("v1", "v2"):
+        assert main(base + ["add", "--kind", "hunt", "--target", "t",
+                            "--asset", asset, "--authz", str(authz_file)]) == 0
+    assert main(base + ["checkpoint"]) == 0
+    capsys.readouterr()
+
+    log = state / "jobs.jsonl"
+    cp = str(state / "jobs.checkpoint.json")
+    full = log.read_text().splitlines()
+
+    # Partial truncation: drop the last record.
+    log.write_text("\n".join(full[:-1]) + "\n")
+    assert main(base + ["verify", "--checkpoint", cp]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "FAILED"
+
+    # Full truncation: delete the entire log body.
+    log.write_text("")
+    assert main(base + ["verify", "--checkpoint", cp]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "FAILED" and report["ok"] is False

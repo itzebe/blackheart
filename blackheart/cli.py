@@ -3213,6 +3213,22 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
 
+    if sub == "checkpoint":
+        from .integrity import Checkpoint
+
+        seq, chain = store.head()
+        if seq < 0:
+            print("no job records to checkpoint", file=sys.stderr)
+            return 2
+        cp = Checkpoint(log_path=str(store.path), head_seq=seq, head_chain=chain)
+        if key is not None:
+            cp.sign(key)
+        out = Path(args.out) if args.out else store.root / f"{args.name}.checkpoint.json"
+        cp.write(out)
+        print(json.dumps({"checkpoint": str(out), "head_seq": seq,
+                          "signed": key is not None}, indent=2))
+        return 0
+
     print("unknown schedule subcommand", file=sys.stderr)
     return 2
 
@@ -4723,6 +4739,10 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--require-signatures", action="store_true")
     sv.add_argument("--checkpoint")
     sv.set_defaults(func=cmd_schedule)
+
+    scp = scs.add_parser("checkpoint", help="write a signed head checkpoint for the job log")
+    scp.add_argument("--out", help="where to write the checkpoint (default: <dir>/<name>.checkpoint.json)")
+    scp.set_defaults(func=cmd_schedule)
 
     nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
     nv.add_argument("--file", required=True, help="novelty review JSON")
