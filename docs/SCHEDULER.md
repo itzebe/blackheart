@@ -21,7 +21,7 @@ new engine and no new verdict.
 | **Bounded retry with backoff** | deterministic bounded-exponential `RetryPolicy`; budget exhaustion dead-letters | `test_retryable_failure_backs_off_then_succeeds`, `test_budget_exhaustion_dead_letters` |
 | **Misfire recovery** | a scheduled moment missed during downtime is recorded and run exactly once | `test_misfire_recorded_once_and_cleared` |
 | **Idempotency / dedupe** | submitting the same key returns the existing job | `test_duplicate_idempotency_key_creates_one_job` |
-| **Authorization at every boundary** | re-checked at claim *and* inside the executor *and* on recovery | `test_unauthorized_job_is_blocked_not_run`, `test_authorization_withdrawn_after_enqueue_blocks_execution`, `test_recovery_blocks_when_scope_withdrawn_while_down` |
+| **Authorization at every boundary** | re-checked at claim *and* inside the executor *and* on recovery; with a live `authz_provider` the *current* record is read, so a scope withdrawal after enqueue blocks the job. The provider *fails closed*: a deleted or unreadable record blocks the job rather than falling back to the enqueue-time snapshot. A refusal at any boundary moves the job to the recoverable `BLOCKED` state, never the terminal `FAILED` dead-letter, so a policy decision is never confused with a spent attempt budget | `test_unauthorized_job_is_blocked_not_run`, `test_authorization_withdrawn_after_enqueue_blocks_execution`, `test_recovery_blocks_when_scope_withdrawn_while_down`, `test_live_authz_provider_returning_none_blocks_the_job`, `test_live_authz_provider_that_raises_blocks_the_job`, `test_execution_time_authorization_refusal_blocks_not_fails`, `test_cli_schedule_run_with_authz_blocks_after_withdrawal`, `tests/test_ingress.py::test_scope_revoked_between_accept_and_execution_blocks_the_job` |
 
 The fence is the subtle one. Recovery *clears* the lease, so if the epoch were
 derived from the current lease it would reset and a stale worker's epoch could
@@ -52,8 +52,11 @@ never revisited.
 blackheart schedule add --kind hunt --target access-control --asset vault \
   --authz authz.json --key "daily-access-control" --priority 5
 
-# run: reclaim stale leases first, then drain runnable jobs
-blackheart schedule run --owner worker-1
+# run: reclaim stale leases first, then drain runnable jobs. Pass --authz so the
+# worker re-reads the live record at claim and execution; a scope withdrawal (an
+# edit or a deletion) then BLOCKS the job instead of running on the enqueue-time
+# snapshot. Without --authz the snapshot is used, as before.
+blackheart schedule --authz authz.json run --owner worker-1
 
 # inspect
 blackheart schedule list [--state PENDING]

@@ -23,8 +23,11 @@ import argparse
 import json
 import os
 import sys
+import threading
+import time
 from dataclasses import fields
 from pathlib import Path
+from typing import Optional
 
 from .authz import authorize_active_testing
 from .campaign import Campaign
@@ -3096,6 +3099,36 @@ def cmd_queue(args: argparse.Namespace) -> int:
     return 2
 
 
+def make_live_authz_provider(path: "Optional[str]"):
+    """A live authorization source that re-reads ``path`` on every decision.
+
+    Returns ``None`` when no path is given, which leaves a consumer on its
+    snapshot semantics. When a path *is* given, the provider re-reads the record on
+    every call so an operator who withdraws scope -- edits the file, or deletes it
+    -- is honoured at the next claim and execution rather than being overridden by
+    the snapshot taken at enqueue. A missing or unreadable file yields ``None``, and
+    every consumer (receiver, scheduler, executor) fails closed on that rather than
+    authorizing on a stale record.
+
+    The ingress and the ``schedule`` worker share this one function so the two
+    halves of the pipeline can never disagree about what "current authorization"
+    means.
+    """
+    if not path:
+        return None
+
+    from .authz import AuthorizationRecord
+
+    def _provider(asset: str):
+        try:
+            return AuthorizationRecord.from_dict(
+                json.loads(Path(path).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
+
+    return _provider
+
+
 def cmd_schedule(args: argparse.Namespace) -> int:
     """Durable autonomous execution: enqueue, run, recover, and inspect jobs."""
     from .authz import AuthorizationRecord
@@ -3104,9 +3137,11 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
     key = resolve_key(key_path=getattr(args, "key_path", None))
     store = JobStore(args.dir, args.name, key=key)
+    authz_path = getattr(args, "authz", None)
     config = SchedulerConfig(
         lease_seconds=float(getattr(args, "lease_seconds", 1800.0)),
         default_max_attempts=int(getattr(args, "max_attempts", 5)),
+        authz_provider=make_live_authz_provider(authz_path),
     )
     sched = Scheduler(store, config=config, workdir=str(Path(args.dir) / "work"))
 
@@ -3242,9 +3277,18 @@ def _trigger_receiver(args: argparse.Namespace):
     from .triggers import TriggerLedger, TriggerPolicy, TriggerReceiver
 
     key = resolve_key(key_path=getattr(args, "key_path", None))
+
+    # The authorization record is re-read from disk on every decision, so an
+    # operator who withdraws scope (edits or deletes the file) after a job was
+    # queued is honoured at the next claim and execution -- not silently overridden
+    # by the snapshot the job carries. A missing/unreadable file yields None, and
+    # every consumer fails closed rather than authorizing on the snapshot.
+    _live_authz = make_live_authz_provider(getattr(args, "authz", None))
+
     store = JobStore(args.dir, "jobs", key=key)
     sched = Scheduler(store, config=SchedulerConfig(
-        lease_seconds=float(getattr(args, "lease_seconds", 1800.0))),
+        lease_seconds=float(getattr(args, "lease_seconds", 1800.0)),
+        authz_provider=_live_authz),
         workdir=str(Path(args.dir) / "work"))
     ledger = TriggerLedger(args.dir, "triggers", key=key)
     if not args.authz:
@@ -3256,6 +3300,7 @@ def _trigger_receiver(args: argparse.Namespace):
             authz=record,
             max_accepted_per_window=int(getattr(args, "max_per_window", 20)),
             window_seconds=int(getattr(args, "window_seconds", 60)),
+            authz_provider=_live_authz,
         )
     receiver = TriggerReceiver(ledger, policy, scheduler=sched) if policy else None
     return receiver, ledger, store, sched
@@ -3433,6 +3478,101 @@ def cmd_bounty(args: argparse.Namespace) -> int:
 
     print("unknown bounty subcommand", file=sys.stderr)
     return 2
+
+
+def cmd_ingress(args: argparse.Namespace) -> int:
+    """Run the authenticated HTTP ingress in front of the trigger receiver.
+
+    This is the real listener: it binds a socket, authenticates each delivery
+    through the same receiver the CLI uses, and lets the scheduler dispatch the
+    durable job. ``--once`` accepts until interrupted; the process is the
+    long-running service, so startup/shutdown are explicit and logged.
+    """
+    import logging
+
+    from .ingress import IngressConfig, IngressServer, IngressError
+    from .triggers import WebhookTriggerSource
+
+    logging.basicConfig(level=logging.INFO,
+                        format='{"ts":"%(asctime)s","level":"%(levelname)s",'
+                               '"logger":"%(name)s","msg":%(message)s}')
+
+    if args.sub == "check":
+        # Validate configuration without binding -- useful in CI and before deploy.
+        try:
+            IngressConfig(host=args.host, port=args.port,
+                          max_body_bytes=args.max_body_bytes,
+                          request_timeout=args.request_timeout,
+                          allow_public_bind=args.allow_public_bind).validate()
+        except IngressError as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            return 1
+        print(json.dumps({"ok": True}, indent=2))
+        return 0
+
+    if args.sub != "serve":
+        print("unknown ingress subcommand", file=sys.stderr)
+        return 2
+
+    if not args.authz:
+        print("ingress serve requires --authz (the scope a trigger is judged "
+              "against)", file=sys.stderr)
+        return 2
+    secret = os.environ.get("BLACKHEART_TRIGGER_SECRET", "")
+    if not secret:
+        print("set BLACKHEART_TRIGGER_SECRET to the webhook signing secret",
+              file=sys.stderr)
+        return 2
+
+    receiver, _, _, _ = _trigger_receiver(args)
+    if receiver is None:
+        print("could not build the trigger receiver (check --authz)", file=sys.stderr)
+        return 2
+    source = WebhookTriggerSource(secret.encode("utf-8"))
+    try:
+        config = IngressConfig(host=args.host, port=args.port,
+                               max_body_bytes=args.max_body_bytes,
+                               request_timeout=args.request_timeout,
+                               trigger_path=args.path,
+                               allow_public_bind=args.allow_public_bind)
+        server = IngressServer(receiver, source, config=config).start()
+    except IngressError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        return 2
+
+    print(json.dumps({"listening": server.base_url, "trigger_path": args.path,
+                      "pid": os.getpid()}, indent=2))
+
+    # Orchestrators (systemd, containers) stop a service with SIGTERM, so it must
+    # drain and close rather than die mid-delivery. SIGINT (Ctrl-C) is handled the
+    # same way. Both are restored on exit so this stays safe to call from a host.
+    import logging
+    import signal
+
+    slog = logging.getLogger("blackheart.ingress")
+    stop_requested = threading.Event()
+
+    def _request_stop(signum, _frame):
+        slog.info(json.dumps({"event": "ingress_stop_requested", "signal": signum}))
+        stop_requested.set()
+
+    previous = {}
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous[sig] = signal.signal(sig, _request_stop)
+        except (ValueError, OSError):  # not the main thread / unsupported platform
+            pass
+    try:
+        while server.is_serving() and not stop_requested.is_set():
+            time.sleep(0.2)
+    finally:
+        server.stop()
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+    return 0
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -4891,6 +5031,13 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--max-attempts", type=int, default=5,
                     help="default execution attempt budget for new jobs")
     sc.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    sc.add_argument(
+        "--authz",
+        help="authorization record JSON re-read at claim and execution time. Pass "
+             "the same file the ingress uses so a scope withdrawal between "
+             "acceptance and execution blocks the job; without it the worker can "
+             "only see the snapshot stored at enqueue",
+    )
     scs = sc.add_subparsers(dest="sub", required=True)
 
     sa = scs.add_parser("add", help="enqueue a job (deduplicated by --key)")
@@ -5027,6 +5174,30 @@ def build_parser() -> argparse.ArgumentParser:
     bv = bos.add_parser("verify", help="verify the evaluation ledger's hash chain")
     bv.add_argument("--require-signatures", action="store_true")
     bv.set_defaults(func=cmd_bounty)
+
+    ing = sub.add_parser(
+        "ingress",
+        help="authenticated live HTTP ingress: a real listener in front of the "
+             "trigger receiver and durable scheduler",
+    )
+    ing.add_argument("--dir", default="research/private/scheduler")
+    ing.add_argument("--authz", help="authorization record JSON (re-read on every decision)")
+    ing.add_argument("--host", default="127.0.0.1")
+    ing.add_argument("--port", type=int, default=8787)
+    ing.add_argument("--path", default="/trigger", help="the delivery path")
+    ing.add_argument("--max-body-bytes", type=int, default=64 * 1024)
+    ing.add_argument("--request-timeout", type=float, default=15.0)
+    ing.add_argument("--lease-seconds", type=float, default=1800.0)
+    ing.add_argument("--key-path", help="HMAC key file (or set BLACKHEART_INTEGRITY_KEY)")
+    ing.add_argument("--max-per-window", type=int, default=20)
+    ing.add_argument("--window-seconds", type=int, default=60)
+    ing.add_argument("--allow-public-bind", action="store_true",
+                     help="permit a non-loopback --host (TLS/proxy is then yours)")
+    ings = ing.add_subparsers(dest="sub", required=True)
+    ings.add_parser(
+        "serve", help="bind and serve until interrupted (BLACKHEART_TRIGGER_SECRET required)"
+    ).set_defaults(func=cmd_ingress)
+    ings.add_parser("check", help="validate the ingress configuration without binding").set_defaults(func=cmd_ingress)
 
     nv = sub.add_parser("novelty", help="adjudicate a pre-submission novelty review")
     nv.add_argument("--file", required=True, help="novelty review JSON")

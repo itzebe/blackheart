@@ -520,3 +520,142 @@ def test_failed_job_is_visible_in_the_trigger_reason(tmp_path):
     assert rec.state == TriggerState.COMPLETED
     assert "FAILED" in rec.reason           # the outcome is visible, not hidden
     assert any("FAILED" in h for h in rec.history)
+
+
+# --------------------------------------------------------------------------- #
+# Concurrency: duplicate job creation under simultaneous delivery
+# --------------------------------------------------------------------------- #
+
+def test_concurrent_identical_deliveries_create_exactly_one_job(tmp_path):
+    """N simultaneous resends of one payload must create ONE job, not N.
+
+    The dedupe is a read-modify-append over the ledger. Without holding the ledger
+    lock across the whole gate sequence, every thread reads "no duplicate" and each
+    creates a job -- this reproduced 3 jobs from 24 threads before the fix, so the
+    assertion fails if the transaction is removed.
+    """
+    import threading
+
+    clock = FakeClock()
+    sched = _scheduler(tmp_path, clock=clock)
+    rx, ledger = _receiver(tmp_path, scheduler=sched, clock=clock,
+                           max_accepted_per_window=500)
+    src = WebhookTriggerSource(SECRET)
+    body = _payload()
+    ts = int(clock.t)
+    sig = src.expected_signature(str(ts), body)
+    errors: list[str] = []
+
+    def deliver(i: int) -> None:
+        try:
+            rx.handle(src, body, {
+                "X-Blackheart-Signature": sig, "X-Blackheart-Timestamp": str(ts),
+                # distinct delivery ids, identical payload: pure payload dedupe
+                "X-Blackheart-Delivery": f"concurrent-{i}",
+            })
+        except Exception as exc:  # noqa: BLE001 - a raise here is itself a failure
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=deliver, args=(i,)) for i in range(24)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert len(sched.store.all()) == 1
+    assert ledger.verify_integrity()["status"] == "VERIFIED"
+
+
+def test_concurrent_same_delivery_id_creates_one_job_and_one_accept(tmp_path):
+    """A concurrent replay of the *same* delivery id must create one job and keep
+    exactly one ACCEPTED record; the rest are recorded as duplicates."""
+    import threading
+
+    clock = FakeClock()
+    sched = _scheduler(tmp_path, clock=clock)
+    rx, ledger = _receiver(tmp_path, scheduler=sched, clock=clock,
+                           max_accepted_per_window=500)
+    src = WebhookTriggerSource(SECRET)
+    body = _payload()
+    ts = int(clock.t)
+    headers = {"X-Blackheart-Signature": src.expected_signature(str(ts), body),
+               "X-Blackheart-Timestamp": str(ts),
+               "X-Blackheart-Delivery": "one-and-only"}
+
+    def deliver() -> None:
+        rx.handle(src, body, headers)
+
+    threads = [threading.Thread(target=deliver) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(sched.store.all()) == 1
+    accepted = [r for r in ledger.all() if r.state == TriggerState.ACCEPTED]
+    assert len(accepted) == 1
+    # The original ACCEPTED record survives under its real id.
+    assert ledger.get("one-and-only").state == TriggerState.ACCEPTED
+    assert ledger.verify_integrity()["status"] == "VERIFIED"
+
+
+# --------------------------------------------------------------------------- #
+# Live authorization provider: a missing record must reject the delivery
+# --------------------------------------------------------------------------- #
+
+def test_live_authz_provider_none_rejects_the_delivery(tmp_path):
+    """A configured provider that cannot produce the current record (file deleted)
+    must reject the delivery. Falling back to the policy snapshot would accept
+    work against scope the operator may have withdrawn.
+    """
+    recv, ledger = _receiver(tmp_path, authz_provider=lambda asset: None,
+                             scheduler=_scheduler(tmp_path))
+    src = WebhookTriggerSource(SECRET)
+    body = _payload()
+    headers = _sign(src, body, 1_700_000_000)
+    d = recv.handle(src, body, headers)
+    assert d.state == "REJECTED"
+    assert "live authorization record is unavailable" in d.reason
+    assert all(r.state != "ACCEPTED" for r in ledger.all())
+
+
+def test_live_authz_provider_that_raises_rejects_the_delivery(tmp_path):
+    def boom(asset):
+        raise OSError("authz file unreadable")
+
+    recv, _ = _receiver(tmp_path, authz_provider=boom,
+                        scheduler=_scheduler(tmp_path))
+    src = WebhookTriggerSource(SECRET)
+    body = _payload()
+    d = recv.handle(src, body, _sign(src, body, 1_700_000_000))
+    assert d.state == "REJECTED"
+
+
+def test_live_authz_provider_failure_does_not_enqueue_a_job(tmp_path):
+    store = JobStore(tmp_path / "state")
+    sched = Scheduler(store, config=SchedulerConfig(), workdir=str(tmp_path / "w"))
+    recv, _ = _receiver(tmp_path, authz_provider=lambda asset: None, scheduler=sched)
+    src = WebhookTriggerSource(SECRET)
+    body = _payload()
+    recv.handle(src, body, _sign(src, body, 1_700_000_000))
+    assert store.all() == []
+
+
+def test_enqueue_snapshots_the_record_authorization_was_granted_against(tmp_path):
+    """The job must carry the record the receiver actually authorized against, not
+    the policy's stale configured record -- a scheduler later recovering the job
+    with no live provider trusts that snapshot."""
+    fresh = _authz()                     # the live record (authoritative)
+    stale = _authz(assets=())            # configured snapshot: authorizes nothing
+    sched = _scheduler(tmp_path)
+    recv, _ = _receiver(tmp_path, authz=stale, scheduler=sched,
+                        authz_provider=lambda asset: fresh)
+    src = WebhookTriggerSource(SECRET)
+    body = _payload()
+    d = recv.handle(src, body, _sign(src, body, 1_700_000_000))
+    assert d.state == "ACCEPTED"
+    from blackheart.models import AuthorizationRecord as AR
+    job = sched.store.get(d.job_id)
+    snap = AR.from_dict(job.authz)
+    assert snap.asset_classes.get("vault") == "AUTHORIZED"
