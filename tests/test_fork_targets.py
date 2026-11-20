@@ -159,10 +159,14 @@ def test_ledger_records_only_honest_statuses(tmp_path):
     statuses = {rec["status"] for rec in view.values()}
     # No hypothesis is CONFIRMED: nothing was proven reachable+impactful.
     assert "CONFIRMED" not in statuses
-    # At least one is honestly left open (the trust-boundary observation).
-    assert "NEEDS_MORE_EVIDENCE" in statuses
     # The disproofs are recorded as FALSE_POSITIVE, not as findings.
     assert statuses <= {"FALSE_POSITIVE", "NEEDS_MORE_EVIDENCE", "INFORMATIONAL"}
+    # H4/H5 (the CV trust boundary) are FALSIFIED with the *real*
+    # CollateralVaultFactory (harnesses/twyne-protocol): only factory-deployed
+    # BeaconProxies are registered, so a plain EOA can never become a collateral
+    # vault. The earlier NEEDS_MORE_EVIDENCE status rested on a mock factory.
+    assert view["twyne-H4-cv-pull-without-shares"]["status"] == "FALSE_POSITIVE"
+    assert view["twyne-H5-cv-rebalance-unbounded"]["status"] == "FALSE_POSITIVE"
 
 
 def test_every_registered_target_has_hypotheses():

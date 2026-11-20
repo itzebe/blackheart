@@ -62,9 +62,10 @@ asset-scoped active-testing authorization.
 
 ### Investigation status
 
-INVESTIGATING → strongest candidate **NEEDS_MORE_EVIDENCE** (see
-`artifacts/submissions/twyne/aave-wrapper-rebalance-boundary/`). Prior work (PR #30
-MPC-001) reached `NEEDS_MORE_EVIDENCE`, not confirmed.
+INVESTIGATING → the prior strongest candidate (H4/H5 CV trust boundary) is now
+**FALSIFIED** with the real `CollateralVaultFactory` (`harnesses/twyne-protocol`);
+see `harnesses/twyne-aave-wrapper/README.md`. No confirmed vulnerability. Prior
+work (PR #30 MPC-001) reached `NEEDS_MORE_EVIDENCE`, not confirmed.
 
 ### Prioritization reason
 
