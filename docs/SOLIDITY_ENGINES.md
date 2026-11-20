@@ -195,6 +195,8 @@ toolchain required — so the parsing logic is covered even in a bare CI runner.
 | Engine exits non-zero with no findings | compile failure (usually a missing forge or solc) | check the engine's `detail` in `engines-run.json`; a non-zero exit is **not** a clean scan |
 | Halmos takes minutes | symbolic execution is expensive | bound it with a solver timeout; treat a timeout as "not found within budget" |
 | Medusa is very slow | sequence fuzzing is the heaviest engine | lower `testLimit`/`workers` in the adapter options |
+| Slither reports `clean` on code that plainly has a finding | it was pointed at a directory crytic-compile could not resolve, so it analysed **0 contracts** and still exited 0 | fixed in the adapter: it resolves the framework root, else `contracts/`, else `src/`, else the file list, and treats a 0-contract run as unparseable. If you see it again, run `slither <dir>` by hand and read the contract count |
+| Every Foundry engine fails to compile with `Invalid option for --evm-version: osaka` | Foundry's default EVM target is newer than the pinned solc 0.8.26 can emit | fixed in the adapter: `FOUNDRY_EVM_VERSION` is pinned to `cancun` unless the target's `foundry.toml` sets `evm_version`, or the operator sets the variable |
 
 ---
 
@@ -215,3 +217,34 @@ Isolation rules for concurrent sandboxes:
   target or overwrite another sandbox's corpus.
 - No secrets are committed. `.env.example` lists variable *names* and
   descriptions only.
+
+---
+
+## Verified: a clean, isolated sandbox
+
+The claims above were checked from a fresh clone with an empty `BLACKHEART_HOME`,
+so nothing from the development sandbox could be used. Reproduce it with:
+
+```bash
+git clone https://github.com/itzebe/blackheart && cd blackheart
+export BLACKHEART_HOME=/tmp/bh-clean-$(date +%s)
+python3 -m blackheart engines bootstrap      # installs all five engines + solc
+python3 -m blackheart engines doctor         # exits 0 only if every pin matched
+```
+
+What that run actually produced:
+
+| Step | Result |
+|---|---|
+| `engines bootstrap` | slither 0.11.3, wake 4.22.2, halmos 0.3.3, echidna 2.4.0, medusa 1.5.1 installed under `$BLACKHEART_HOME`; solc 0.8.26 via solc-select |
+| `engines doctor` | all seven rows `INSTALLED` at their pin, exit **0** |
+| `engines doctor` on the *empty* home | six `MISSING` rows, exit **1** — it never claims a tool it did not find |
+| slither on a reentrancy vault | `COMPLETED`, 3 findings (before the target-resolution fix: `clean`, 0 findings) |
+| wake on the same vault | `COMPLETED`, 1 finding |
+| medusa on a failing Foundry property | `COMPLETED`, 1 finding (before the EVM pin: `FAILED`, exit 6) |
+| halmos on a non-Foundry target | `CONFIGURATION_ERROR` naming the missing `foundry.toml` — not a clean scan |
+| echidna with no harness | `CONFIGURATION_ERROR` naming the missing predicate — not a clean scan |
+
+The two engine defects above were found by *running* the engines, not by reading
+the adapters. Each has a regression test that fails when the fix is reverted
+(checked by mutation).

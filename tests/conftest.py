@@ -14,6 +14,21 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def pytest_collection_modifyitems(config, items):
+    """Skip ``network`` tests unless the run asked for them.
+
+    The ordinary suite must be offline and deterministic: a public API's latency,
+    quota or outage is not a property of this codebase. Run them with
+    ``pytest -m network``.
+    """
+    if config.getoption("-m") and "network" in config.getoption("-m"):
+        return
+    skip = pytest.mark.skip(reason="network test (run with -m network)")
+    for item in items:
+        if "network" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture
 def repo_root() -> Path:
     return ROOT

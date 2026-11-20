@@ -230,6 +230,12 @@ class SystemModel:
     def unprivileged_actors(self) -> list[Actor]:
         return [a for a in self.actors if a.unprivileged]
 
+    def actor(self, name: str) -> Optional[Actor]:
+        for a in self.actors:
+            if a.name == name:
+                return a
+        return None
+
     def actors_for(self, op: Operation) -> list[Actor]:
         """Actors that can invoke ``op``: those holding one of its roles, or any
         actor when the operation declares no role restriction (a public op)."""

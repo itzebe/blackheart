@@ -144,7 +144,7 @@ class EchidnaAdapter(SolidityEngineAdapter):
         return super().execute_scan(target, **options)
 
     def _collect(self, root: Path,
-                 stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
+                 stdout: str = "", stderr: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
         """Parse the JSON documents Echidna streams to stdout.
 
         Echidna's JSON serialises the ``name`` *key* instead of the property name

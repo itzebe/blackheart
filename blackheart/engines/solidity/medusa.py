@@ -206,7 +206,7 @@ class MedusaAdapter(SolidityEngineAdapter):
         return [binary, "fuzz", "--config", str(config)]
 
     def _collect(self, root: Path,
-                 stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
+                 stdout: str = "", stderr: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
         artifacts: dict[str, str] = {}
         records: list[dict] = []
 

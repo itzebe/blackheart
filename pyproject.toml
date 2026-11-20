@@ -30,4 +30,5 @@ addopts = "-q"
 markers = [
     "slow: end-to-end benchmarks over the full corpus (run with -m slow)",
     "live: executes a real external engine binary (skips when not installed)",
+    "network: reaches a public API (excluded by default; run with -m network)",
 ]
