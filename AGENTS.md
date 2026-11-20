@@ -74,6 +74,21 @@ the machine-readable form, `--phase KEY` for one phase). A compact block from it
 is prepended to every role prompt alongside the persona, so the operation is run
 the same way everywhere.
 
+**Language-aware tool selection is mandatory** (`LANGUAGE_AWARE_POLICY` in
+`blackheart/doctrine.py`, rendered in the doctrine and in every role prompt). No
+engine runs before the stack is identified from source, manifests and build
+configuration, the tool's documented compatibility is verified against it, and a
+compatibility smoke test passes. `blackheart/toolchain/` enforces it: a verified
+per-language registry (Solidity, Rust/Substrate, Python, Go, C/C++, Move, Cairo,
+JavaScript/TypeScript, each with official documentation, known incompatibilities
+and a verification date), a fail-closed gate (`blackheart compat check`, exit 2)
+and a stack detector (`blackheart compat detect`) that reports a language seen only
+by file extension as **unconfirmed**. Execution is reported with exactly one of
+`PASS` / `BLOCKED` / `INCOMPLETE` / `NO_FINDINGS`; a parser failure is not a failed
+reproduction and a clean scan is not a secure protocol. Policy and registry:
+`docs/SECURITY_TOOL_COMPATIBILITY.md`; acceptance bar:
+`tests/test_tool_compatibility.py`.
+
 The **findings repository** (`blackheart/findings/`, `blackheart findings`) is
 where every meaningful investigation leaves its permanent record. Confirmation is
 evidence-gated: a finding cannot become `CONFIRMED` without evidence, an
@@ -138,11 +153,12 @@ See `docs/MULTI_MODEL.md` §7.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
-  `differential`, `hunt`, `intel`, `tools`, `schedule`.
+  `differential`, `hunt`, `intel`, `tools`, `schedule`, `compat`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
-  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`.
+  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
+  `docs/SECURITY_TOOL_COMPATIBILITY.md`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
@@ -312,5 +328,10 @@ See `docs/MULTI_MODEL.md` §7.
   `blackheart/doctrine.py` only. If you change them there, update
   `skills/attacker-mindset/SKILL.md`, `skills/operational-doctrine/SKILL.md`,
   `docs/DOCTRINE.md`, and this file so the layers never drift.
+- Keep the language-aware policy in `blackheart/doctrine.py`
+  (`LANGUAGE_AWARE_POLICY`) and `docs/SECURITY_TOOL_COMPATIBILITY.md` together, and
+  keep the tool registry in `blackheart/toolchain/`. A new language is added to the
+  registry **with** official documentation and a verification date, never assumed;
+  `tests/test_tool_compatibility.py` fails if the three drift.
 - Every meaningful investigation ends with a `blackheart findings` record; a
   confirmed vulnerability must carry evidence and an independent verification.

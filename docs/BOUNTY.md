@@ -60,6 +60,23 @@ decision and the policy it was made under stay in the ledger
 evidence is attached, and the finding is submission-ready by the existing report
 gate. **BLACKHEART never submits a report**; the owner reviews and sends it.
 
+## Before a bounty mission: the language gate
+
+A bounty mission runs the same pre-execution gate as any other investigation. The
+program's scope tells you *what* you may test; the target's stack tells you *with
+what*. Identify the stack and verify the tool before a single engine runs:
+
+```bash
+blackheart compat detect --root <target-source>
+blackheart compat registry --language <language>
+blackheart compat check --file compatibility.json --smoke-test passed   # exit 2 on BLOCK
+```
+
+A tool that cannot parse the target's language or version is `BLOCKED`, not
+`NO_FINDINGS` — and a bounty report built on a blocked tool has no evidence
+behind it. The mandatory policy and the per-language registry live in
+[`SECURITY_TOOL_COMPATIBILITY.md`](SECURITY_TOOL_COMPATIBILITY.md).
+
 ## Usage
 
 ```bash

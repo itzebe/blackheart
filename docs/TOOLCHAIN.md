@@ -16,6 +16,25 @@ probe and a functional probe for every tool and writes the registry. A tool is
 only reported `functional` when its functional command succeeded **and** its
 output contained the expected marker.
 
+## Select the tool for this target, not the last one
+
+`installed` is not `compatible`. Before an engine runs, the mandatory
+[language-aware policy](SECURITY_TOOL_COMPATIBILITY.md) requires the target's
+stack to be identified and the tool's compatibility to be verified against it:
+
+```bash
+python3 -m blackheart compat detect --root <target-source>     # languages, roles, manifests
+python3 -m blackheart compat registry --language <language>     # verified native tools
+python3 -m blackheart compat check --file compatibility.json --smoke-test passed
+```
+
+`compat check` fails closed (exit 2) when the record is incomplete, the language or
+tool is not in the verified registry, the evidence is not official documentation,
+or the smoke test has not passed. An incompatible tool is reported `BLOCKED`,
+never swapped for one that happens to be installed. Per-language native tooling
+(Rust/Substrate, Python, Go, C/C++, Move, Cairo, JavaScript/TypeScript) is
+registered there; the tables below cover the tools this installer manages.
+
 ## Install
 
 ```bash

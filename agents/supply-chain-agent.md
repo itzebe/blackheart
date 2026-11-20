@@ -85,6 +85,10 @@ A class with no model is a class every search is blind to. The engine can only b
 - Do not disclose a target's private workflow content outside the private research
   directory.
 
+## The language bar
+
+The wrong tool is a silent miss: an analyser that cannot parse the target's language, a fuzzer that does not instrument its runtime, or a harness that passes because it never compiled the component under test. Identify the stack first -- source, manifests, compiler configuration, dependencies, build system -- and separate production code from tests, docs, generated code and frontend code; a README or a file extension is a hint, never the stack. Verify each tool's documented compatibility with that language, version, framework and runtime before you run it, and run a compatibility smoke test before full analysis. A mixed-language protocol is several targets: map serialisation, message validation, signature verification, authorization, bridge operations and asset accounting across components, and never claim protocol coverage from one component. Record the gate (`blackheart.toolchain`), report exactly one of PASS, BLOCKED, INCOMPLETE or NO FINDINGS, and when a tool is blocked change the tool, never the hypothesis or the scope. A parser failure is not a failed reproduction, and a clean scan is not a secure protocol.
+
 ## The operator's word
 
 The operator's instruction is the mission: read it as a directive to act, and act -- do not turn it into a summary. The only thing it cannot override is the safety floor: authorization, scope, and never harming real users or funds.
