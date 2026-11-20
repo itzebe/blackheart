@@ -179,6 +179,18 @@ python3 -m pytest tests/test_engines_live.py -m live
 BLACKHEART_LIVE_ENGINES=1 python3 -m pytest tests/test_engines_live.py -m live
 ```
 
+The live tests run against `harnesses/adversarial/`, which needs one thing that is
+**not** committed: `lib/forge-std` is in `.gitignore`, so a fresh clone has no
+`forge-std` and the Halmos test fails on a missing import. Fetch it once, as
+`harnesses/adversarial/README.md` says:
+
+```bash
+cd harnesses/adversarial && forge install foundry-rs/forge-std
+```
+
+Without it, `forge`, Echidna and Medusa still work; only the symbolic test needs
+it. A failure there is a missing harness dependency, not a defect in the engine.
+
 `tests/test_solidity_engines.py` pins each adapter's exit-code contract, its
 parser and its normalization against the engine's **real** output shape, with no
 toolchain required — so the parsing logic is covered even in a bare CI runner.
@@ -197,6 +209,7 @@ toolchain required — so the parsing logic is covered even in a bare CI runner.
 | Medusa is very slow | sequence fuzzing is the heaviest engine | lower `testLimit`/`workers` in the adapter options |
 | Slither reports `clean` on code that plainly has a finding | it was pointed at a directory crytic-compile could not resolve, so it analysed **0 contracts** and still exited 0 | fixed in the adapter: it resolves the framework root, else `contracts/`, else `src/`, else the file list, and treats a 0-contract run as unparseable. If you see it again, run `slither <dir>` by hand and read the contract count |
 | Every Foundry engine fails to compile with `Invalid option for --evm-version: osaka` | Foundry's default EVM target is newer than the pinned solc 0.8.26 can emit | fixed in the adapter: `FOUNDRY_EVM_VERSION` is pinned to `cancun` unless the target's `foundry.toml` sets `evm_version`, or the operator sets the variable |
+| Halmos live test fails with `File not found: forge-std/Test.sol` | `harnesses/adversarial/lib/forge-std` is gitignored and absent in a fresh clone | `cd harnesses/adversarial && forge install foundry-rs/forge-std` |
 
 ---
 
