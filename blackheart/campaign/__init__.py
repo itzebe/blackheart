@@ -38,6 +38,7 @@ from ..models import (
     utcnow,
 )
 from ..objectives import TargetProfile, generate_objectives
+from ..toolchain.enforce import ExecutionTarget, guarded
 from ..verify import IndependentVerifier, VerificationContext
 
 # The lifecycle names the campaign follows, taken from the doctrine so the
@@ -133,13 +134,28 @@ class Campaign:
         asset: str,
         finding: Optional[Finding] = None,
         verification_ctx: Optional[VerificationContext] = None,
+        compatibility: object = None,
     ) -> CampaignResult:
-        """Run the active stages, gated on authorization.
+        """Run the active stages, gated on authorization *and* compatibility.
 
         The caller supplies the concrete exploit attempt separately (a local
-        harness run); this method enforces the gate, records the hypothesis, and
+        harness run); this method enforces both gates, records the hypothesis, and
         runs independent verification on any candidate finding.
         """
+        target = ExecutionTarget(
+            name=asset,
+            repository=str(getattr(self.profile, "repository", "") or ""),
+            commit=str(getattr(self.profile, "commit", "") or ""),
+        )
+        with guarded(compatibility, target, "Campaign.run_active"):
+            return self._run_active(asset, finding, verification_ctx)
+
+    def _run_active(
+        self,
+        asset: str,
+        finding: Optional[Finding] = None,
+        verification_ctx: Optional[VerificationContext] = None,
+    ) -> CampaignResult:
         result = CampaignResult(engagement=self.engagement, target=asset, allowed=False)
 
         try:

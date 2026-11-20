@@ -35,6 +35,7 @@ a claim that any live system is vulnerable.
 from blackheart.invariants.engine import run_sequence
 from blackheart.invariants.registry import make_target
 from blackheart.models import AttackStep
+from blackheart.toolchain.enforce import self_test_authority
 
 TARGET = {target!r}
 INVARIANT = {invariant!r}
@@ -56,7 +57,10 @@ def _sequence():
 
 
 def test_counterexample_still_breaks_the_invariant():
-    result = run_sequence(make_target(TARGET), _sequence())
+    # This regression test executes a repository fixture, so it declares the same
+    # self-test record any other fixture execution uses.
+    with self_test_authority(TARGET):
+        result = run_sequence(make_target(TARGET), _sequence())
     assert INVARIANT in result.violated, (
         f"recorded counterexample for {{INVARIANT!r}} no longer reproduces "
         f"(seed={{SEED}}); the target may have been fixed or changed"

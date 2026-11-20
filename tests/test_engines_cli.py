@@ -28,6 +28,30 @@ from blackheart.authz import authorize_active_testing
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _compatibility(tmp_path: Path, target: str = "./examples") -> Path:
+    """A validated compatibility record for the local examples tree.
+
+    Engine dispatch is compatibility-gated, so a run needs a record bound to its
+    target like any other engine execution. The examples are Solidity, so the
+    record names Foundry and the official Foundry book.
+    """
+    path = tmp_path / "compatibility.json"
+    path.write_text(json.dumps({
+        "target_component": target,
+        "language": "Solidity",
+        "language_version": "0.8.x",
+        "framework": "Foundry",
+        "runtime": "EVM (local anvil)",
+        "tool": "Foundry",
+        "compatibility_evidence": "https://book.getfoundry.sh/",
+        "selection_reason": "the examples are Foundry projects",
+        "expected_coverage": "the examples tree only",
+        "known_limitations": "examples are illustrative, not a protocol",
+        "smoke_test": "passed",
+    }), encoding="utf-8")
+    return path
+
+
 def _authorized_record(asset: str = "asset-a", *, age_days: int = 0) -> AuthorizationRecord:
     """A fully-verified authorization record that DOES admit active testing."""
     checked = (datetime.now(timezone.utc) - timedelta(days=age_days)).isoformat()
@@ -210,6 +234,7 @@ def test_cli_engines_verify_reports_missing(tmp_path):
 def test_cli_local_run_writes_reports(tmp_path):
     proc = _run_cli("engines", "run", "--target", "./examples", "--engines", "strix",
                     "--allow-local", "--workdir", str(tmp_path),
+                    "--compatibility", str(_compatibility(tmp_path)),
                     "--report", str(tmp_path / "rep"))
     assert proc.returncode == 0
     assert (tmp_path / "rep" / "report.md").is_file()
@@ -219,7 +244,8 @@ def test_cli_local_run_writes_reports(tmp_path):
 
 def test_cli_report_stdout_json(tmp_path):
     _run_cli("engines", "run", "--target", "./examples", "--engines", "strix",
-             "--allow-local", "--workdir", str(tmp_path))
+             "--allow-local", "--workdir", str(tmp_path),
+             "--compatibility", str(_compatibility(tmp_path)))
     proc = _run_cli("engines", "report", "--stdout", "--format", "json", "--workdir", str(tmp_path))
     data = json.loads(proc.stdout)
     assert data["schema"] == "blackheart.multi-engine-report.v1"

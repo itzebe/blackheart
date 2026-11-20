@@ -91,6 +91,22 @@ The keyless fallbacks are preserved as an explicit, opt-in capability
 `SearchRouter.search(..., allow_fallback=True)`), and are used automatically only
 when the primary is *not configured* — honest degradation beats no context.
 
+## The compatibility gate
+
+The hunt is an engine execution, so it is compatibility-gated at its boundary
+(`blackheart/toolchain/enforce.py`): it runs only under a validated
+language-aware record bound to its target.
+
+```bash
+blackheart hunt --target Vault --compatibility compatibility.json
+```
+
+Without a record the hunt exits 2 and names the missing field and the remedy; it
+never starts a stage. A record written for another target, another repository or
+another commit is refused by the same gate. Inside an authorised run the stages
+inherit the authority and cannot widen it -- a stage that reaches a different
+target is blocked. See `docs/SECURITY_TOOL_COMPATIBILITY.md` sections E and E2.
+
 ## The operator's word
 
 The operator's instruction is the mission: it is read as a directive to act, not a

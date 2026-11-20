@@ -34,6 +34,31 @@ def repo_root() -> Path:
     return ROOT
 
 
+@pytest.fixture(autouse=True)
+def _repository_self_test_authority():
+    """Run the suite under the repository's own compatibility record.
+
+    The targets this suite executes are BLACKHEART's own fixtures, so the record
+    is the repository self-test record -- the same one the fixture gates use. It
+    is a *record*, not an exemption: it still passes the gate, and it is bound to
+    this repository. The enforcement tests suspend it with
+    ``blackheart.toolchain.enforce.no_authority`` (or a record bound to another
+    target) to prove that an unauthorised execution is denied.
+    """
+    from blackheart.toolchain.enforce import (
+        ExecutionTarget,
+        authorized_execution,
+        self_test_record,
+    )
+
+    with authorized_execution(
+        self_test_record(),
+        ExecutionTarget(name="repository self-test", repository="blackheart"),
+        where="pytest",
+    ):
+        yield
+
+
 def _ensure_forge_std(harness: Path) -> bool:
     """Best-effort bootstrap of a harness's forge-std dependency.
 

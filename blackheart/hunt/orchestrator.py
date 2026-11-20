@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..models import AttackStep
+from ..toolchain.enforce import CompatibilityError, ExecutionTarget, guarded
 
 #: The stages, in the order the doctrine requires. Named so a caller can run a
 #: prefix of the hunt (``stages=("search", "certify")``) without editing code.
@@ -397,13 +398,28 @@ def _remember(cfg: HuntConfig, target: Any, certified: list[dict],
 # The hunt
 # --------------------------------------------------------------------------- #
 
-def hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
+def hunt(target: Any, config: Optional[HuntConfig] = None,
+         compatibility: object = None) -> HuntResult:
     """Run the whole pipeline on ``target`` and return the one honest verdict.
 
     ``target`` may be a live :class:`~blackheart.statespace.model.SequenceTarget`
     (the invariant-engine targets, an EVM adapter, or a model-derived target) or a
     target *name*; a name is resolved through the invariant-engine registry.
+
+    Compatibility-gated: the hunt runs only under a validated record bound to this
+    target, supplied here or inherited from an enclosing authorised execution.
     """
+    declared = target if isinstance(target, str) else getattr(target, "name", "target")
+    identity = ExecutionTarget(
+        name=str(declared),
+        repository=str(getattr(target, "repository", "") or ""),
+        commit=str(getattr(target, "commit", "") or ""),
+    )
+    with guarded(compatibility, identity, "hunt"):
+        return _hunt(target, config)
+
+
+def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
     cfg = config or HuntConfig()
     target_name = target if isinstance(target, str) else getattr(target, "name", "target")
     if isinstance(target, str):
@@ -432,6 +448,8 @@ def hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
             return None
         try:
             outcome, extra = fn()
+        except CompatibilityError:
+            raise
         except Exception as exc:  # noqa: BLE001 -- one stage must not sink the hunt
             result.stages.append(StageOutcome(stage, ran=True,
                                               error=f"{type(exc).__name__}: {exc}"))
