@@ -145,17 +145,36 @@ def load_state(workspace: str | Path) -> Optional[OrchestrationResult]:
     # Re-hydrate clusters via the orchestrator so ids/dispositions stay consistent.
     from .orchestrator import EngineOrchestrator as _O
 
+    from .schema import NormalizedFinding
+
+    # Every cluster's representative is re-coordinated, so ids and dispositions
+    # stay consistent. Membership is *not* re-derived from the representatives:
+    # corroboration is the record that more than one engine saw the same defect,
+    # and rebuilding from representatives alone would silently erase it, leaving
+    # the CLI denying what the saved run recorded.
     candidates = []
     for cluster in data.get("clusters", []):
         rep = cluster.get("representative") or {}
         candidates.append(rep)
     orch = _O(Path(workspace))
-    result.candidates = []
-    from .schema import NormalizedFinding
-
-    for rep in candidates:
-        result.candidates.append(NormalizedFinding.from_dict(rep))
+    result.candidates = [NormalizedFinding.from_dict(rep) for rep in candidates]
     orch._coordinate(result)
+
+    saved = {c.get("cluster_id"): c for c in data.get("clusters", [])}
+    for cluster in result.clusters:
+        record = saved.get(cluster.cluster_id)
+        if not record:
+            continue
+        # Restore the recorded cross-engine agreement rather than recomputing it
+        # from a single representative.
+        sources = list(record.get("sources") or [])
+        if sources:
+            cluster.sources = sources
+            cluster.corroborated = len(set(sources)) > 1
+        member_ids = list(record.get("member_ids") or [])
+        if member_ids:
+            by_id = {m.finding_id: m for m in cluster.members}
+            cluster.members = [by_id[i] for i in member_ids if i in by_id] or cluster.members
     return result
 
 

@@ -177,11 +177,6 @@ class MedusaAdapter(SolidityEngineAdapter):
         path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         return path
 
-    def _scratch_dir(self) -> Path:
-        scratch = self.workspace / f".{self.name}-scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        return scratch
-
     def execute_scan(self, target: str, **options: Any) -> ExecutionResult:
         root = self._project_root(target)
         targets = self._target_contracts(root, options)

@@ -97,7 +97,10 @@ class SlitherAdapter(SolidityEngineAdapter):
     def _build_argv(self, root: Path, options: dict) -> list[str]:
         paths = self.paths()
         binary = paths.binary if paths else "slither"
-        out = Path(options.get("json_out") or (root / "slither_results.json"))
+        # Written to the adapter's scratch directory, never into the analysed
+        # project, so a run cannot mutate a tracked fixture or collide with
+        # another sandbox analysing the same target.
+        out = Path(options.get("json_out") or (self._scratch_dir() / "slither_results.json"))
         argv = [binary, ".", "--json", str(out)]
         # Vendored dependencies and test scaffolding are not the target's code;
         # reporting them inflates the finding count with third-party noise.
@@ -120,7 +123,7 @@ class SlitherAdapter(SolidityEngineAdapter):
 
     def _collect(self, root: Path,
                  stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
-        candidates = [root / "slither_results.json"]
+        candidates = [self._scratch_dir() / "slither_results.json"]
         if self.config.get("json_out"):
             candidates.insert(0, Path(str(self.config["json_out"])))
         artifacts: dict[str, str] = {}

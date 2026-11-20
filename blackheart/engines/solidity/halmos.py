@@ -64,7 +64,10 @@ class HalmosAdapter(SolidityEngineAdapter):
     def _build_argv(self, root: Path, options: dict) -> list[str]:
         paths = self.paths()
         binary = paths.binary if paths else "halmos"
-        json_out = Path(options.get("json_out") or (root / "halmos_results.json"))
+        # The report goes to the adapter's scratch directory, never into the
+        # analysed project: writing there mutated a tracked fixture and let two
+        # concurrent runs overwrite each other's results.
+        json_out = Path(options.get("json_out") or (self._scratch_dir() / "halmos_results.json"))
         argv = [binary, "--root", str(root), "--json-output", str(json_out)]
         if options.get("match_contract"):
             argv += ["--match-contract", str(options["match_contract"])]
@@ -80,7 +83,7 @@ class HalmosAdapter(SolidityEngineAdapter):
 
     def _collect(self, root: Path,
                  stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
-        path = root / "halmos_results.json"
+        path = self._scratch_dir() / "halmos_results.json"
         if not path.is_file():
             return {}, None
         data = self._read_json(path)

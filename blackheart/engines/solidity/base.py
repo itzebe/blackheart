@@ -240,6 +240,17 @@ class SolidityEngineAdapter(EngineAdapter):
             target=str(root),
         )
 
+    def _scratch_dir(self) -> Path:
+        """Per-adapter scratch under the run workspace, never inside the target.
+
+        An engine must not write into the project it analyses: that mutates a
+        possibly-tracked file, and two sandboxes fuzzing the same target would
+        overwrite each other's config and corpus.
+        """
+        scratch = self.workspace / f".{self.name}-scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
+        return scratch
+
     def _project_root(self, target: str) -> Path:
         """Resolve the project directory to analyse, refusing an absent one."""
         p = Path(target).expanduser()

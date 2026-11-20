@@ -21,6 +21,18 @@ __pycache__/
 .venv/
 venv/
 
+# Secrets: real environment values are never committed. `.env.example` carries
+# names and descriptions only, and IS tracked.
+.env
+.env.*
+!.env.example
+
+# Engine run scratch (per-sandbox, never shared). The patterns are anchored to
+# the scratch directories so they never hide a tracked fixture in a harness.
+.*-scratch/
+.wake/
+crytic-export/
+
 # OS / editor
 .DS_Store
 .idea/

@@ -31,6 +31,7 @@ and a named reviewer, exactly as for a native finding.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -62,6 +63,69 @@ _CONTRADICTION_MARKERS = (
     "false_positive", "not reproduced", "failed_to_reproduce", "cannot reproduce",
     "unreproducible", "no exploit", "not exploitable", "invalid", "rejected",
 )
+
+
+#: Fuzzer categories that name the same class of defect. A property falsified
+#: by Echidna and the same property falsified by Medusa are one defect seen by
+#: two engines, so they must corroborate rather than count twice.
+_DEFECT_CLASS_ALIASES = {
+    "sequence-violation": "property-violation",
+    "assertion-violation": "property-violation",
+}
+
+
+def _location_identity(location: str) -> str:
+    """The location, keeping its line number.
+
+    ``schema._normalize_location`` drops line numbers, which is right for the exact
+    fingerprint but wrong here: two reentrancy bugs on different lines of one
+    file are two defects, and merging them would hide one. A range collapses to
+    its first line so ``Vault.sol:35-40`` and ``Vault.sol:35`` are one site.
+    """
+    if not location:
+        return ""
+    text = location.strip().lower()
+    text = re.sub(r":\s*(\d+)\s*[-\u2013]\s*\d+", r":\1", text)
+    return text.strip()
+
+
+def _defect_class(finding: NormalizedFinding) -> str:
+    category = (finding.category or "").strip().lower()
+    return _DEFECT_CLASS_ALIASES.get(category, category)
+
+
+def _structural_key(finding: NormalizedFinding) -> str:
+    """The identity of a defect, independent of how an engine words it.
+
+    Two findings collide here only when they name the same *defect*: the same
+    target, the same component, the same source location, and the same class of
+    weakness. Location alone is not enough -- one line can carry an unchecked
+    transfer and a reentrancy, which are different bugs -- and class alone is not
+    enough either, since one class recurs across many locations.
+
+    A property fuzzer reports no location; its identity is the falsified
+    property, which the title carries. Returns "" when neither a location nor a
+    property name is available, so an unidentified observation is never merged
+    into an unrelated one.
+    """
+    defect_class = _defect_class(finding)
+    if not defect_class:
+        return ""
+    location = _location_identity(finding.source_location)
+    if location:
+        identity = location
+    else:
+        # "falsified property: NAME (2 call(s))" -> "name". Engines decorate the
+        # property name with their own counters, so only the identifier is kept.
+        title = (finding.title or "").strip()
+        _, sep, name = title.partition(":")
+        name = name.split("(")[0].strip().lower() if sep else ""
+        identity = name if re.fullmatch(r"[a-z_][a-z0-9_]*", name or "") else ""
+    if not identity:
+        return ""
+    return "|".join((finding.target_id.strip().lower(),
+                     finding.component.strip().lower(),
+                     defect_class, identity))
 
 
 def _canonical_category(text: str) -> str:
@@ -296,10 +360,21 @@ class EngineOrchestrator:
             finding.disposition = Classification.NEEDS_MORE_EVIDENCE.value
 
         clusters: dict[str, FindingCluster] = {}
+        # Two engines rarely word the same defect identically, and the exact
+        # fingerprint includes the description text, so a wording difference
+        # would split one defect into two "independent" discoveries. This index
+        # merges on the *structural* identity -- target, component, location and
+        # defect class -- which is the same bug regardless of prose. Severity,
+        # CWE and the engine are deliberately not part of it: a High and a Medium
+        # report of the same site are one defect, and `cluster.severity` keeps
+        # the worst.
+        structural: dict[str, str] = {}
         for finding in result.candidates:
             key = finding.fingerprint or finding.finalize().fingerprint
-            cluster = clusters.get(key)
-            if cluster is None:
+            shape = _structural_key(finding)
+            existing = clusters.get(key) or (
+                clusters.get(structural[shape]) if shape in structural else None)
+            if existing is None:
                 cluster = FindingCluster(
                     fingerprint=key,
                     cluster_id="CL-" + key[:10].upper(),
@@ -308,10 +383,17 @@ class EngineOrchestrator:
                     sources=[finding.source_engine],
                 )
                 clusters[key] = cluster
-            else:
-                cluster.members.append(finding)
-                if finding.source_engine not in cluster.sources:
-                    cluster.sources.append(finding.source_engine)
+                if shape:
+                    structural[shape] = key
+                continue
+            existing.members.append(finding)
+            if finding.source_engine not in existing.sources:
+                existing.sources.append(finding.source_engine)
+            # Record the merge so a duplicate is visible, not silently absorbed.
+            if finding.fingerprint and finding.fingerprint != existing.fingerprint:
+                finding.duplicate_of = existing.representative.finding_id
+            if shape:
+                structural.setdefault(shape, existing.fingerprint)
         result.clusters = list(clusters.values())
 
         for cluster in result.clusters:
