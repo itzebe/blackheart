@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import nullcontext
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -42,30 +43,82 @@ from .integrity import (
 from .models import utcnow
 
 
-class FileLock:
-    """An exclusive ``fcntl.flock`` context manager, created on demand.
+class _ProcessLock:
+    """One re-entrant lock per canonical log path, shared by every FileLock on it.
 
-    ``append`` reads the chain head and then appends; without a lock two writers
-    on one file interleave those steps and both chain onto the same head, which
-    corrupts the log. On a platform without ``fcntl`` this degrades to no locking,
-    which is only safe for a single writer -- the caller documents that limit.
+    The depth counter is guarded by the lock itself: ``__enter__``/``__exit__`` are
+    always called while holding the RLock, so the increment and decrement are
+    already serialised for the owning thread. Because the RLock is re-entrant and
+    the depth is per-path (not per-instance), an inner ``FileLock`` on the same
+    path sees depth > 0 and skips the OS lock.
+    """
+
+    __slots__ = ("rlock", "depth")
+
+    def __init__(self) -> None:
+        self.rlock = threading.RLock()
+        self.depth = 0
+
+
+_PROCESS_LOCKS: dict[str, _ProcessLock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _process_lock(path: Path) -> _ProcessLock:
+    key = str(path.resolve())
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(key)
+        if lock is None:
+            lock = _PROCESS_LOCKS[key] = _ProcessLock()
+        return lock
+
+
+class FileLock:
+    """A re-entrant, cross-process exclusive lock for one log file.
+
+    Two properties are required and neither alone is enough:
+
+      * **In-process re-entrancy.** A caller may hold a :meth:`ChainedLog.transaction`
+        and, inside it, call :meth:`ChainedLog.append` -- which also locks. A plain
+        ``flock`` on a second descriptor would deadlock against itself. A
+        per-path ``threading.RLock`` plus a depth counter makes the inner
+        acquisition a no-op.
+      * **Cross-process exclusion.** Two processes on one log must not interleave
+        "read head, append". ``fcntl.flock`` on a sibling lock file gives that. On
+        a platform without ``fcntl`` this degrades to in-process locking only,
+        which is safe for a single writer -- the caller documents that limit.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = _process_lock(path)
         self._fh = None
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh = self.path.open("a")
-        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        self._lock.rlock.acquire()
+        self._lock.depth += 1
+        if self._lock.depth == 1 and fcntl is not None:
+            lockfile = self.path.with_suffix(self.path.suffix + ".lock")
+            lockfile.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self._fh = lockfile.open("a")
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+            except BaseException:
+                if self._fh is not None:
+                    self._fh.close()
+                    self._fh = None
+                self._lock.depth -= 1
+                self._lock.rlock.release()
+                raise
         return self
 
     def __exit__(self, *exc) -> None:
-        if self._fh is not None:
+        if self._lock.depth == 1 and self._fh is not None:
             fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
             self._fh.close()
             self._fh = None
+        self._lock.depth -= 1
+        self._lock.rlock.release()
 
 
 class ChainedLog:
@@ -87,10 +140,22 @@ class ChainedLog:
         self._last_skipped = 0
 
     # -- locking -------------------------------------------------------- #
-    def _locked(self):
-        if fcntl is None:
-            return nullcontext()
-        return FileLock(self.path.with_suffix(self.path.suffix + ".lock"))
+    def _locked(self) -> "FileLock":
+        return FileLock(self.path)
+
+    @contextmanager
+    def transaction(self):
+        """Hold the log lock across a read-modify-append sequence.
+
+        Callers that must decide *from the log's current state* and then append --
+        dedupe, "is this the first accept", a rate-limit count -- need the read and
+        the write to be one atomic step. Without this, two threads both read "no
+        duplicate" and both append, which is exactly how a duplicate job is created
+        under concurrent delivery. ``append`` re-enters the same lock, so calling it
+        inside a transaction is safe and cheap.
+        """
+        with self._locked():
+            yield self
 
     # -- low level ------------------------------------------------------ #
     def _append_line(self, event: dict) -> None:
