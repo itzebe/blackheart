@@ -19,7 +19,7 @@ import shutil
 
 import pytest
 
-from blackheart.engines import get_adapter
+from blackheart.engines import EngineUnavailable, get_adapter
 from blackheart.engines.contract import EngineState
 
 pytestmark = pytest.mark.live
@@ -134,10 +134,14 @@ def test_medusa_falsifies_a_property_and_deduplicates(harness_root, tmp_path):
 
 
 def test_a_missing_binary_fails_rather_than_reporting_a_clean_scan(tmp_path):
-    """The failure path: no binary must never read as "no vulnerabilities"."""
+    """The failure path: no binary must never read as "no vulnerabilities".
+
+    The contract is to *raise* EngineUnavailable, not to return an empty
+    result: an empty result is indistinguishable from a clean scan, which is
+    exactly the mistake this guards against.
+    """
     adapter = get_adapter("slither", tmp_path)
     if _installed("slither"):
         pytest.skip("slither is installed; the missing-binary path cannot be probed")
-    result = adapter.execute_scan(str(tmp_path), timeout_s=30)
-    assert result.state is EngineState.FAILED
-    assert adapter.normalize_findings(result) == []
+    with pytest.raises(EngineUnavailable):
+        adapter.execute_scan(str(tmp_path), timeout_s=30)
