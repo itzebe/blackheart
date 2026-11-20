@@ -201,6 +201,8 @@ def cmd_fuzz(args: argparse.Namespace) -> int:
     for f in report.failures:
         print(f"  - {f.inv_id}: seed={f.seed} minimal_len={len(f.minimal_sequence)} "
               f"reproducible={f.reproducible} attacker_reachable={f.reachable_by_attacker}")
+        if f.reproduction_command:
+            print(f"      reproduce: {f.reproduction_command}")
     return 0
 
 

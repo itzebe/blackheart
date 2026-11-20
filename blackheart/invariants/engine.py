@@ -256,6 +256,27 @@ def _reachable_by_attacker(seq: Sequence[AttackStep]) -> bool:
     return any(s.actor in attacker_roles for s in seq)
 
 
+def build_reproduction_command(
+    target: Target, inv_id: str, seed: int, generated_steps: int
+) -> str:
+    """A *runnable* command that re-derives and re-verifies one counterexample.
+
+    The command must reproduce the failure from the seed alone, so it carries the
+    target's registry name, the invariant, the seed, and the step budget the
+    sequence was generated with -- re-deriving the minimised sequence is
+    deterministic for a fixed seed. Executing it (``python3 -m
+    blackheart.invariants ...``) re-runs the fuzzer for that one seed and fails
+    loudly if the invariant no longer breaks.
+    """
+    from .registry import registry_name_of
+
+    name = registry_name_of(target)
+    return (
+        f"python3 -m blackheart.invariants --target {name} "
+        f"--invariant {inv_id} --seed {seed} --generated-steps {generated_steps}"
+    )
+
+
 class StatefulFuzzer:
     def __init__(self, target: Target, config: Optional[FuzzConfig] = None) -> None:
         self.target = target
@@ -293,9 +314,8 @@ class StatefulFuzzer:
                     observed=self.target.snapshot(run_sequence(self.target, minimal).state),
                     minimized=True,
                     minimal_sequence=minimal,
-                    reproduction_command=(
-                        f"python -m blackheart.invariants reproduce --seed {seed} "
-                        f"--invariant {inv_id} --steps {len(minimal)}"
+                    reproduction_command=build_reproduction_command(
+                        self.target, inv_id, seed, cfg.steps_per_run
                     ),
                     reproducible=reproducible,
                     reachable_by_attacker=_reachable_by_attacker(minimal),

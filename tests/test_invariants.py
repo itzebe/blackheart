@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
 from blackheart.invariants import FuzzConfig, StatefulFuzzer
 from blackheart.invariants.engine import run_sequence
 from blackheart.invariants.reference_targets import SafeVault, VulnerableVault
@@ -53,3 +58,48 @@ def test_seed_reproducibility():
     a = StatefulFuzzer(VulnerableVault(), FuzzConfig(runs=40, steps_per_run=8, seed=7)).run()
     b = StatefulFuzzer(VulnerableVault(), FuzzConfig(runs=40, steps_per_run=8, seed=7)).run()
     assert [(f.inv_id, f.seed) for f in a.failures] == [(f.inv_id, f.seed) for f in b.failures]
+
+
+def test_reproduction_command_is_runnable_and_reproduces():
+    """The emitted command must actually re-derive the counterexample.
+
+    Regression for the defect where ``InvariantFailure.reproduction_command``
+    pointed at a non-existent module (``blackheart.invariants reproduce``) with a
+    missing ``--target`` and a mis-specified ``--steps``, so it could never be
+    executed. A counterexample whose reproduction command does not run is not
+    reproducible.
+    """
+    cfg = FuzzConfig(runs=200, steps_per_run=12, seed=0)
+    report = StatefulFuzzer(VulnerableVault(), cfg).run()
+    assert report.failures
+    failure = report.failures[0]
+    assert failure.reproduction_command, "a failure must carry a reproduction command"
+
+    argv = shlex.split(failure.reproduction_command)
+    assert argv[0].startswith("python"), f"unexpected interpreter in {argv!r}"
+    argv[0] = sys.executable  # use this interpreter regardless of PATH aliasing
+    proc = subprocess.run(
+        argv, capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent)
+    )
+    assert proc.returncode == 0, f"reproduction command failed:\n{proc.stdout}\n{proc.stderr}"
+    assert failure.inv_id in proc.stdout
+    assert '"reproduced": true' in proc.stdout
+
+
+def test_reproduction_command_fails_loudly_when_stale():
+    """A stale/never-breaking invariant must make the command exit non-zero.
+
+    This is what lets an emitted command be used as a CI check rather than a
+    decorative string.
+    """
+    proc = subprocess.run(
+        [
+            sys.executable, "-m", "blackheart.invariants",
+            "--target", "vulnerable",
+            "--invariant", "no-such-invariant",
+            "--seed", "0", "--generated-steps", "8",
+        ],
+        capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent),
+    )
+    assert proc.returncode != 0
+    assert "NOT REPRODUCED" in proc.stderr
