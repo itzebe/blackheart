@@ -1,0 +1,8 @@
+# USDT0-01 artifact checksums (generated at close)
+051e4ca2e4703caf19b71f22c5bef69051919f0365144adabb5c2031e1d63efb  ./evidence/live-state.txt
+a130b315374314ce47035d2ac86c137158a16b2bc818f3f493fa676ea621aa43  ./hypotheses/HYPOTHESES.md
+262dacbdc766fe096f8c2c84d1962509b940ac4d5aa11bc2b70d71a3ed244dc2  ./policy/KNOWN_ISSUES.md
+02a6314e4c1e76878da8d33d72347317f5e40a66252972a7d4e7845b5c13c90f  ./policy/scope-assets.json
+c15f0db4e2ee70ccdac77f8addaece104a89d40b4f6d2aaacdc5a47786950a9a  ./policy/scope-raw.html
+12522468e128a023899f937d27341035d56f151c349eef61e08994eba1f834db  ./policy/scope.sha256
+5990c3c3c09169945c71be88ed06dadd6079f469ba308675e52ec3cd12c24338  ./reports/MISSION_REPORT.md
