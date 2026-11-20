@@ -191,3 +191,43 @@ def test_reviewer_resolution_signature_has_no_required_arguments():
                 and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
     # `router` is required (it is the object queried), but nothing else.
     assert [p.name for p in required] == ["router"]
+
+
+# --------------------------------------------------------------------------- #
+# 6. No CI job can require a reviewer credential
+# --------------------------------------------------------------------------- #
+
+def _workflow_files() -> list:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    return sorted(root.glob("*.yml")) + sorted(root.glob("*.yaml"))
+
+
+@pytest.mark.parametrize("workflow", _workflow_files(), ids=lambda p: p.name)
+def test_no_workflow_requires_a_reviewer_credential(workflow):
+    """A release/CI job must never carry a separately configured reviewer key.
+
+    The whole point of the optional-reviewer architecture is that a missing,
+    invalid, or expired reviewer key cannot block the workflow. A secret wired
+    into CI would recreate that hard dependency silently -- the job would fail
+    the moment the credential expired, which is exactly the failure this
+    architecture exists to prevent. Environment variables and repository
+    variables are both checked, because either can carry a credential.
+    """
+    text = workflow.read_text(encoding="utf-8").lower()
+    forbidden = (
+        "reviewer_api_key", "reviewer_key", "blackheart_reviewer",
+        "reviewer_token", "reviewer_secret",
+    )
+    for token in forbidden:
+        assert token not in text, (
+            f"{workflow.name} wires a reviewer credential ({token!r}); the "
+            "reviewer model is optional and must never be a CI requirement"
+        )
+
+
+def test_reviewer_optional_guard_covers_the_ci_workflow():
+    """The guard above must actually inspect the release workflow (non-vacuous)."""
+    names = {p.name for p in _workflow_files()}
+    assert "ci.yml" in names, f"expected ci.yml among {sorted(names)}"
