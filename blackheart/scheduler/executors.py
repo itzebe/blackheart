@@ -44,6 +44,11 @@ class ExecOutcome:
     summary: str = ""
     result: dict = field(default_factory=dict)
     error: str = ""
+    #: True when the attempt was refused by the authorization gate rather than
+    #: failing. The job moves to ``BLOCKED`` (recoverable once scope is
+    #: re-established), not to the terminal ``FAILED`` dead-letter, so a withdrawal
+    #: is never confused with a spent attempt budget.
+    blocked: bool = False
 
 
 @dataclass
@@ -55,6 +60,14 @@ class ExecContext:
     authorize: Callable[[AuthorizationRecord, str], Any]
     #: Directory for engine output/evidence, if the executor writes any.
     workdir: str = ""
+    #: The job's *live* authorization record, when the scheduler has a provider.
+    #: The executor must authorize against this, not the snapshot on the job, or a
+    #: scope withdrawal between enqueue and execution would go unnoticed.
+    live_authz: Optional[AuthorizationRecord] = None
+    #: True when the scheduler *has* a live provider. Combined with a ``None``
+    #: ``live_authz`` this means "the current record could not be read", which must
+    #: block the job rather than silently authorizing the enqueue-time snapshot.
+    live_authz_configured: bool = False
 
 
 def _authorized(job, ctx: ExecContext) -> Optional[ExecOutcome]:
@@ -64,10 +77,19 @@ def _authorized(job, ctx: ExecContext) -> Optional[ExecOutcome]:
     except Exception as exc:  # noqa: BLE001 -- an unreadable record cannot authorize
         return ExecOutcome(ok=False, retryable=False,
                            error=f"authorization record unreadable: {exc}")
+    if ctx.live_authz_configured:
+        if ctx.live_authz is None:
+            return ExecOutcome(
+                ok=False, retryable=False, blocked=True,
+                error="live authorization record is unavailable; refusing to run "
+                      "on the enqueue-time snapshot",
+                result={"blocked": True, "asset": job.asset, "status": "unavailable"},
+            )
+        record = ctx.live_authz
     decision = ctx.authorize(record, job.asset)
     if not decision.allowed:
         return ExecOutcome(
-            ok=False, retryable=False,
+            ok=False, retryable=False, blocked=True,
             error="authorization failed: " + "; ".join(decision.blockers),
             result={"blocked": True, "asset": job.asset,
                     "status": getattr(decision.status, "value", str(decision.status))},
