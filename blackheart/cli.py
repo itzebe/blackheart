@@ -1031,17 +1031,31 @@ def cmd_deployed(args: argparse.Namespace) -> int:
     )
 
     # Optional: fingerprint specific function signatures in the runtime bytecode.
+    # A selector that merely occurs in the bytecode is *not* a callable function:
+    # PUSH4 constants, error strings and ABI tables put 4-byte values there too.
+    # The verdict reports dispatch-reachability, and keeps the raw substring hit
+    # as a separate, weaker fact so a reader can see both.
     selectors: list[dict] = []
     if args.selectors:
         from .deployed import function_selector, selector_present
+        from .deployed_selectors import analyse_selectors
 
+        dispatch = analyse_selectors(result.code)
+        by_sel = dispatch.by_selector()
         for sig in args.selectors.split(";"):
             sig = sig.strip()
             if not sig:
                 continue
             sel = function_selector(sig)
-            selectors.append({"signature": sig, "selector": "0x" + sel,
-                              "present": selector_present(result.code, sel)})
+            entry = by_sel.get(sel)
+            selectors.append({
+                "signature": sig,
+                "selector": "0x" + sel,
+                "reachable": bool(entry and entry.reachable),
+                "status": entry.status if entry else "ABSENT",
+                "present": selector_present(result.code, sel),
+                "evidence": entry.evidence if entry else "no PUSH4 with this value",
+            })
 
     if args.json:
         payload = result.to_dict()
@@ -1083,6 +1097,53 @@ def _monitor_rpc(args: argparse.Namespace) -> str:
     from .rpc import resolve_mainnet_rpc
 
     return resolve_mainnet_rpc() or DEFAULT_RPC
+
+
+def cmd_research_deployed(args: argparse.Namespace) -> int:
+    """Research a real deployed contract at a pinned block (read-only by default).
+
+    Retrieval, proxy resolution and dispatch-reachability analysis are read-only.
+    ``--execute`` additionally runs a sequence on an isolated local fork; nothing
+    is ever broadcast. The command exits non-zero only when the target could not
+    be retrieved at all -- an inconclusive investigation is not an error, but it
+    is also never reported as a clean result.
+    """
+    from .deployed_experiment import run_deployed_experiment
+
+    try:
+        rec = run_deployed_experiment(
+            args.experiment_id or f"deployed-{args.address[:10]}",
+            address=args.address,
+            block_number=args.block,
+            rpc_urls=[args.rpc] if args.rpc else None,
+            execute=args.execute,
+        )
+    except Exception as exc:  # noqa: BLE001 -- an infrastructure crash is BLOCKED
+        # A crashed retrieval or executor is not an investigation result. Report
+        # it as blocked with the cause, and never let it read as "nothing found".
+        print(f"research blocked: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    payload = rec.to_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        t = payload.get("target") or {}
+        print(f"experiment   {payload['experiment_id']}")
+        print(f"state        {payload['state']}")
+        if t:
+            print(f"chain_id     {t.get('chain_id')}  block {t.get('block_number')}")
+            print(f"block_hash   {t.get('block_hash')}")
+            print(f"code         {t.get('code_size')} bytes  sha256 {t.get('code_sha256')}")
+            print(f"proxy        {t.get('is_proxy')}  logic {t.get('logic_address')}")
+            d = t.get("dispatch") or {}
+            print(f"selectors    {len(d.get('reachable') or [])} reachable, "
+                  f"{len(d.get('present_only') or [])} present-only")
+        if payload.get("blocked_reason"):
+            print(f"blocked      {payload['blocked_reason']}")
+        print(f"hypotheses   {len(payload.get('hypotheses') or [])}")
+        for lim in payload.get("limitations") or []:
+            print(f"limitation   {lim}")
+    return 1 if rec.state == "BLOCKED" else 0
 
 
 def cmd_monitor_targets(args: argparse.Namespace) -> int:
@@ -5118,6 +5179,20 @@ def build_parser() -> argparse.ArgumentParser:
     rrec = rss.add_parser("record", help="append a research record from JSON")
     rrec.add_argument("--file", required=True)
     rrec.set_defaults(func=cmd_research)
+
+    rd = rss.add_parser(
+        "deployed",
+        help="research a real deployed contract at a pinned block (read-only by default)",
+    )
+    rd.add_argument("address", help="contract address to research")
+    rd.add_argument("--block", type=int,
+                    help="block to pin (default: pin the current head at retrieval time)")
+    rd.add_argument("--rpc", help="JSON-RPC endpoint (default: a free public endpoint)")
+    rd.add_argument("--execute", action="store_true",
+                    help="also run the candidate sequence on an isolated local fork")
+    rd.add_argument("--experiment-id", help="stable id for the evidence record")
+    rd.add_argument("--json", action="store_true")
+    rd.set_defaults(func=cmd_research_deployed)
 
     hy = sub.add_parser("hypothesis", help="rank and select the next investigation")
     hy.add_argument("--profile", required=True)
