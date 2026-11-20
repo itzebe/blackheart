@@ -640,3 +640,164 @@ def test_checkpoint_detects_tail_truncation(tmp_path, capsys, fake_executor):
     assert main(base + ["verify", "--checkpoint", cp]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "FAILED" and report["ok"] is False
+
+
+# --------------------------------------------------------------------------- #
+# Live authorization provider: a *missing* record must fail closed
+# --------------------------------------------------------------------------- #
+
+def test_live_authz_provider_returning_none_blocks_the_job(tmp_path, fake_executor):
+    """Fail-closed: when a live provider is configured but cannot produce the
+    current record (the authorization file was deleted), the job must NOT run.
+
+    Regression for a fail-open: the scheduler used to fall back to the
+    enqueue-time snapshot when the provider returned ``None``, so withdrawing
+    scope by deleting the authz file still let the job execute.
+    """
+    sched, _ = _scheduler(tmp_path, authz_provider=lambda asset: None)
+    job = sched.submit(_job(tmp_path))
+    ran = sched.run_once("w1")
+    assert ran is None
+    assert fake_executor["calls"] == 0
+    blocked = sched.store.get(job.job_id)
+    assert blocked.state == JobState.BLOCKED
+    assert "live authorization record is unavailable" in blocked.history[-1]
+
+
+def test_live_authz_provider_that_raises_blocks_the_job(tmp_path, fake_executor):
+    """A provider that raises is 'record unavailable', never 'authorized'."""
+    def boom(asset):
+        raise RuntimeError("authz file unreadable")
+
+    sched, _ = _scheduler(tmp_path, authz_provider=boom)
+    job = sched.submit(_job(tmp_path))
+    assert sched.run_once("w1") is None
+    assert fake_executor["calls"] == 0
+    assert sched.store.get(job.job_id).state == JobState.BLOCKED
+
+
+def test_no_provider_falls_back_to_the_enqueue_snapshot(tmp_path, fake_executor):
+    """Without a provider the snapshot is authoritative -- the previous behaviour
+    for callers that never mutate their record must be preserved."""
+    sched, _ = _scheduler(tmp_path)  # no authz_provider
+    job = sched.submit(_job(tmp_path))
+    ran = sched.run_once("w1")
+    assert ran is not None
+    assert fake_executor["calls"] == 1
+    assert sched.store.get(job.job_id).state == JobState.SUCCEEDED
+
+
+def test_live_authz_provider_withdrawal_blocks_execution(tmp_path, fake_executor):
+    """A provider that stops authorizing the asset blocks a live withdrawal."""
+    state = {"rec": _authz()}
+    sched, _ = _scheduler(tmp_path, authz_provider=lambda asset: state["rec"])
+    job = sched.submit(_job(tmp_path))
+    state["rec"] = _authz(checks=False)  # scope withdrawn after enqueue
+    assert sched.run_once("w1") is None
+    assert fake_executor["calls"] == 0
+    assert sched.store.get(job.job_id).state == JobState.BLOCKED
+
+
+# --------------------------------------------------------------------------- #
+# The CLI worker honours a live scope withdrawal (the real ingress->worker path)
+# --------------------------------------------------------------------------- #
+
+def test_cli_schedule_run_with_authz_blocks_after_withdrawal(tmp_path):
+    """The documented guarantee is that a scope withdrawal between acceptance and
+    execution still blocks the job. In the real topology the ingress only enqueues;
+    a separate `schedule run` worker executes. That worker must be given the live
+    record (`--authz`) and must re-read it, or the guarantee is false. Here the file
+    is deleted after enqueue: the worker must BLOCK, not run the hunt."""
+    from blackheart.cli import main
+
+    authz_file = tmp_path / "authz.json"
+    authz_file.write_text(json.dumps(_authz().to_dict()))
+    state = tmp_path / "state"
+    assert main(["schedule", "--dir", str(state), "add", "--kind", "hunt",
+                 "--target", "access-control", "--asset", "vault",
+                 "--authz", str(authz_file)]) == 0
+
+    authz_file.unlink()  # operator withdraws scope after acceptance
+
+    main(["schedule", "--dir", str(state), "--authz", str(authz_file),
+          "run", "--owner", "w1"])
+    job = JobStore(state).all()[0]
+    assert job.state == JobState.BLOCKED, job.to_dict()
+    assert job.attempts == 0  # the hunt never ran
+
+
+def test_cli_schedule_without_authz_uses_the_snapshot(tmp_path, fake_executor):
+    """Omitting `--authz` keeps the previous snapshot semantics: the job still runs.
+    This documents the difference rather than letting it be silent."""
+    from blackheart.cli import main
+
+    authz_file = tmp_path / "authz.json"
+    authz_file.write_text(json.dumps(_authz().to_dict()))
+    state = tmp_path / "state"
+    # ``schedule add`` only offers the real kinds, so the fake executor's job is
+    # enqueued through the same store the CLI uses.
+    Scheduler(JobStore(state)).enqueue(
+        kind="fake", target="access-control", asset="vault",
+        authz=_authz(), payload={})
+    rc = main(["schedule", "--dir", str(state), "run", "--owner", "w1"])
+    assert rc == 0
+    assert JobStore(state).all()[0].state == JobState.SUCCEEDED
+
+
+# --------------------------------------------------------------------------- #
+# An authorization refusal at execution is BLOCKED, not a spent FAILED budget
+# --------------------------------------------------------------------------- #
+
+def test_execution_time_authorization_refusal_blocks_not_fails(tmp_path):
+    """A scope withdrawal between claim and execution must produce BLOCKED -- the
+    same recoverable state a withdrawal observed at claim or recovery produces --
+    and must not be dead-lettered as FAILED, which would confuse a policy decision
+    with a spent attempt budget."""
+    record = _authz()
+    state = {"rec": record}
+    sched = Scheduler(
+        JobStore(tmp_path / "state"),
+        config=SchedulerConfig(authz_provider=lambda asset: state["rec"]),
+        workdir=str(tmp_path / "work"),
+    )
+    sched.enqueue(kind="hunt", target="access-control", asset="vault",
+                  authz=record, payload={})
+    claimed = sched.claim("w1")
+    assert claimed.state == JobState.LEASED
+
+    state["rec"] = None  # withdrawn after the claim, before execution
+    done = sched._execute(claimed, "w1")
+
+    assert done.state == JobState.BLOCKED, done.to_dict()
+    assert "authorization" in done.last_error
+    assert done.state not in (JobState.FAILED, JobState.SUCCEEDED)
+
+
+# --------------------------------------------------------------------------- #
+# Concurrent submissions of one idempotency key create exactly one job
+# --------------------------------------------------------------------------- #
+
+def test_concurrent_submit_of_one_idempotency_key_creates_one_job(tmp_path):
+    """``submit`` reads for an existing job and then appends. Without a lock over
+    both, N threads all read "none" and each persists a job -- the duplicate work
+    the idempotency key exists to prevent. The read-modify-append must be atomic."""
+    import threading
+
+    store = JobStore(tmp_path / "state")
+    sched = Scheduler(store, workdir=str(tmp_path / "work"))
+    record = _authz()
+    n = 8
+    barrier = threading.Barrier(n)
+
+    def submit():
+        barrier.wait()  # release all threads together to maximise the race
+        sched.enqueue(kind="hunt", target="access-control", asset="vault",
+                      authz=record, payload={"n": 1}, idempotency_key="daily")
+
+    threads = [threading.Thread(target=submit) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(store.all()) == 1

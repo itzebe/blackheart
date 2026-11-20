@@ -222,6 +222,15 @@ class TriggerLedger:
     def verify_integrity(self, *, require_signatures: bool = False) -> dict:
         return self.log.verify_integrity(require_signatures=require_signatures)
 
+    def transaction(self):
+        """Hold the ledger lock across a read-decide-append sequence.
+
+        The receiver's dedupe and rate-limit gates read the log and then append;
+        without one lock over both, two concurrent deliveries both see "no
+        duplicate" and each creates a job.
+        """
+        return self.log.transaction()
+
     def head(self) -> tuple[int, str]:
         return self.log.head()
 
@@ -449,12 +458,41 @@ class RecurringTrigger:
 @dataclass
 class TriggerPolicy:
     """The receiver's limits. ``authz`` is the *only* authorization a trigger is
-    judged against; a payload can never supply or override it."""
+    judged against; a payload can never supply or override it.
+
+    ``authz_provider`` is the *live* source of that record. When set, both the
+    receiver and the scheduler read authorization from it at decision time, so a
+    scope withdrawal recorded after a job was queued is honoured instead of being
+    ignored in favour of the snapshot taken at enqueue. When a provider *is* set it
+    is authoritative and fails closed: if it cannot produce a record (the file was
+    deleted or became unreadable) the delivery is rejected and the job is blocked --
+    the enqueue-time snapshot is never used as a fallback. The CLI wires a provider
+    that re-reads the authorization file on every call; leaving it unset keeps the
+    previous snapshot semantics for callers that never mutate their record.
+    """
 
     authz: AuthorizationRecord
     max_accepted_per_window: int = 20
     window_seconds: int = 60
     allow_sources: tuple[str, ...] = ("webhook", "manual", "recurring")
+    #: ``asset -> AuthorizationRecord | None``. Read at claim and execution time.
+    authz_provider: Optional[Callable[[str], Optional[AuthorizationRecord]]] = None
+
+    def resolve_authz(self, asset: str) -> Optional[AuthorizationRecord]:
+        """The *current* authorization record for ``asset``.
+
+        Returns the configured snapshot only when **no** live provider is set. When
+        a provider is set it is authoritative: a provider that raises or returns
+        ``None`` -- the file was deleted, or became unreadable -- yields ``None``,
+        and the receiver refuses the delivery. Falling back to the snapshot there
+        would accept a delivery against scope that may have been withdrawn.
+        """
+        if self.authz_provider is None:
+            return self.authz
+        try:
+            return self.authz_provider(asset)
+        except Exception:  # noqa: BLE001 -- a broken provider must not authorize
+            return None
 
 
 @dataclass
@@ -506,7 +544,16 @@ class TriggerReceiver:
 
     # -- the main entry point ------------------------------------------ #
     def handle(self, source: TriggerSource, raw: bytes, headers: dict) -> TriggerDispatch:
-        """Authenticate and process one delivery end to end."""
+        """Authenticate and process one delivery end to end.
+
+        Authentication runs first, outside the ledger lock (it is pure and needs no
+        log state). Everything that *decides from the log and then appends* -- the
+        replay check, the payload dedupe, the rate-limit count, and the ACCEPTED
+        record -- runs inside one :meth:`TriggerLedger.transaction`, so two
+        concurrent deliveries of the same payload cannot both observe "no
+        duplicate" and both create a job. That was a real defect: without the lock,
+        24 concurrent resends produced 3 jobs.
+        """
         now = self.clock()
 
         # 1. Authentication. A source failure is recorded and refused.
@@ -515,6 +562,11 @@ class TriggerReceiver:
         except TriggerError as exc:
             return self._reject_anonymous(source.name, str(exc))
 
+        # Steps 2-7 are one atomic read-modify-append over the ledger.
+        with self.ledger.transaction():
+            return self._gated_handle(req, now)
+
+    def _gated_handle(self, req: TriggerRequest, now: float) -> TriggerDispatch:
         # 2. Replay: a delivery id we have already seen is refused outright.
         if self.ledger.seen_nonce(req.delivery_id):
             existing = self.ledger.get(req.delivery_id)
@@ -544,8 +596,16 @@ class TriggerReceiver:
                 f"{self.policy.window_seconds}s window",
             )
 
-        # 6. Authorization -- against the policy record, never the payload.
-        decision = authorize_active_testing(self.policy.authz, req.asset)
+        # 6. Authorization -- against the policy record, never the payload. The
+        # policy's live provider is consulted so a withdrawal made since the
+        # receiver started is honoured here too, not only at execution time.
+        record = self.policy.resolve_authz(req.asset)
+        if record is None:
+            return self._record(
+                req, TriggerState.REJECTED,
+                "authorization failed: live authorization record is unavailable",
+            )
+        decision = authorize_active_testing(record, req.asset)
         if not decision.allowed:
             return self._record(
                 req, TriggerState.REJECTED,
@@ -556,18 +616,22 @@ class TriggerReceiver:
         if self.scheduler is None:
             return self._record(req, TriggerState.AUTHENTICATED,
                                 "no scheduler attached; authenticated but not dispatched")
-        job = self._enqueue(req)
+        job = self._enqueue(req, record)
         return self._record(req, TriggerState.ACCEPTED,
                             "job created", job_id=job.job_id, created_job=True)
 
-    def _enqueue(self, req: TriggerRequest):
+    def _enqueue(self, req: TriggerRequest, record: AuthorizationRecord):
         payload = {"source": req.source, "delivery_id": req.delivery_id,
                    "note": req.note, "seed": req.seed}
         if req.hypothesis:
             payload["hypothesis"] = req.hypothesis
+        # Snapshot the record authorization was actually granted against, not the
+        # policy's possibly-stale configured record: the scheduler may run with no
+        # live provider (e.g. recovered by a different process) and would then
+        # trust this snapshot.
         return self.scheduler.enqueue(
             kind=req.kind, target=req.target, asset=req.asset,
-            authz=self.policy.authz, payload=payload,
+            authz=record, payload=payload,
             idempotency_key=req.idempotency_key(),
             priority=req.priority, scope_reference=req.scope_reference,
         )
