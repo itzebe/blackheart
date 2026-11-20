@@ -42,8 +42,15 @@ from blackheart.models import Classification
 # Contract + state vocabulary
 # --------------------------------------------------------------------------- #
 
-def test_all_three_engines_are_registered():
-    assert set(list_engines()) == {"strix", "shannon", "pentagi"}
+#: The three subordinate agentic engines plus the five Solidity analysers form
+#: one registry. Keeping the expected set explicit means a new engine cannot be
+#: registered silently, and a removed one cannot vanish unnoticed.
+EXPECTED_ENGINES = {"strix", "shannon", "pentagi",
+                    "slither", "wake", "halmos", "echidna", "medusa"}
+
+
+def test_every_engine_is_registered():
+    assert set(list_engines()) == EXPECTED_ENGINES
 
 
 def test_unknown_engine_raises():

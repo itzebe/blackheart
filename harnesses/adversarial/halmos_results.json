@@ -1,0 +1,74 @@
+{
+    "exitcode": 1,
+    "test_results": {
+        "test/Invariants.t.sol:SafeVaultInvariants": [],
+        "test/Invariants.t.sol:VulnerableVaultInvariants": [],
+        "test/Symbolic.t.sol:Symbolic": [
+            {
+                "name": "check_guarded_initializer_rejects_takeover(address)",
+                "exitcode": 0,
+                "num_models": 0,
+                "models": [],
+                "num_paths": [
+                    2,
+                    1,
+                    0
+                ],
+                "time": [
+                    0.017822793999584974,
+                    0.017804533999878913,
+                    1.4470000678556971e-05
+                ],
+                "num_bounded_loops": 0
+            },
+            {
+                "name": "check_safe_vault_accounting_is_exact(uint256,uint256)",
+                "exitcode": 0,
+                "num_models": 0,
+                "models": [],
+                "num_paths": [
+                    4,
+                    2,
+                    0
+                ],
+                "time": [
+                    0.1263559390008595,
+                    0.12633964900123829,
+                    1.294000139751006e-05
+                ],
+                "num_bounded_loops": 0
+            },
+            {
+                "name": "check_unprotected_initializer_cannot_be_taken_over(address)",
+                "exitcode": 1,
+                "num_models": 1,
+                "models": [
+                    {
+                        "model": {
+                            "p_attacker_address_b6ddd63_00": {
+                                "full_name": "p_attacker_address_b6ddd63_00",
+                                "variable_name": "attacker",
+                                "solidity_type": "address",
+                                "smt_type": "BitVec 256",
+                                "size_bits": 256,
+                                "value": 730750818665451459101842416358141509827966271488
+                            }
+                        },
+                        "is_valid": true
+                    }
+                ],
+                "num_paths": [
+                    3,
+                    0,
+                    0
+                ],
+                "time": [
+                    0.14436792299966328,
+                    0.04396806099975947,
+                    0.1003957619996072
+                ],
+                "num_bounded_loops": 0
+            }
+        ]
+    }
+}

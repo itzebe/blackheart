@@ -180,13 +180,17 @@ def test_engine_output_is_redacted_in_the_persisted_state(tmp_path):
 def test_cli_engines_list(tmp_path):
     proc = _run_cli("engines", "list", "--workdir", str(tmp_path))
     assert proc.returncode == 0
-    assert "strix" in proc.stdout and "shannon" in proc.stdout and "pentagi" in proc.stdout
+    for name in ("strix", "shannon", "pentagi", "slither", "wake", "halmos",
+                 "echidna", "medusa"):
+        assert name in proc.stdout
 
 
 def test_cli_engines_list_json(tmp_path):
     proc = _run_cli("engines", "list", "--json", "--workdir", str(tmp_path))
     rows = json.loads(proc.stdout)
-    assert {r["name"] for r in rows} == {"strix", "shannon", "pentagi"}
+    assert {r["name"] for r in rows} == {"strix", "shannon", "pentagi",
+                                        "slither", "wake", "halmos",
+                                        "echidna", "medusa"}
     assert all("license" in r for r in rows)
 
 

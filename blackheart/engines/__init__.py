@@ -57,6 +57,7 @@ __all__ = [
     "normalize_cwe",
     "normalize_cvss",
     "ENGINE_ADAPTERS",
+    "SOLIDITY_ENGINES",
     "get_adapter",
     "list_engines",
 ]
@@ -68,7 +69,18 @@ ENGINE_ADAPTERS: dict[str, str] = {
     "strix": "blackheart.engines.strix:StrixAdapter",
     "shannon": "blackheart.engines.shannon:ShannonAdapter",
     "pentagi": "blackheart.engines.pentagi:PentAGIAdapter",
+    # Local Solidity analysis engines. They implement the same contract, so the
+    # orchestrator's dedup / corroboration / no-self-promotion gates apply to
+    # them unchanged.
+    "slither": "blackheart.engines.solidity.slither:SlitherAdapter",
+    "wake": "blackheart.engines.solidity.wake:WakeAdapter",
+    "halmos": "blackheart.engines.solidity.halmos:HalmosAdapter",
+    "echidna": "blackheart.engines.solidity.echidna:EchidnaAdapter",
+    "medusa": "blackheart.engines.solidity.medusa:MedusaAdapter",
 }
+
+#: Engines that analyse Solidity source locally, in the doctrine's order.
+SOLIDITY_ENGINES: tuple[str, ...] = ("slither", "wake", "halmos", "echidna", "medusa")
 
 
 def get_adapter(name: str, workspace, *, config=None) -> EngineAdapter:

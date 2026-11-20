@@ -122,8 +122,15 @@ class AdversarialHarness:
     # ------------------------------------------------------------------ echidna
     def echidna(self, contract: str = "EchidnaVulnerableVault", limit: int = 20000,
                 evidence: EvidenceStore | None = None) -> EngineResult:
+        # crytic-compile's Foundry platform builds through `forge build`, whose
+        # build-info references generated `foundry-pp/DeployHelper*.sol` sources
+        # it cannot resolve, so the harness never compiles. Forcing solc compiles
+        # the harness file directly and adds the project root to the allowed
+        # import paths -- both are required.
         args = ["echidna", "test/Echidna.sol", "--contract", contract,
-                "--config", "test/echidna.yaml", "--test-limit", str(limit)]
+                "--config", "test/echidna.yaml", "--test-limit", str(limit),
+                "--crytic-args", "--compile-force-framework solc",
+                "--solc-args", f"--allow-paths {self.harness}"]
         rc, out = _run(args, self.harness, self.timeout)
         facts = {
             "falsified": "falsified" in out or "failed!💥" in out or "failed!" in out,
