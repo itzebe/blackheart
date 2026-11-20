@@ -260,10 +260,19 @@ def function_selector(signature: str) -> str:
 
 
 def selector_present(code: str, selector: str) -> bool:
-    """True if a function selector appears in a contract's runtime bytecode.
+    """True if a function selector appears *anywhere* in the runtime bytecode.
 
-    A present selector is *evidence a function exists*, not proof of behaviour;
-    treat it as a fingerprint, not a semantic check.
+    This is a raw substring scan, and it is deliberately kept that way: it answers
+    a fingerprint question, and changing it would silently change the meaning of
+    every caller. It is **not** evidence that a function is callable. A 4-byte
+    value occurs in bytecode as a PUSH4 constant, inside an error string, or in an
+    ABI table, with no dispatcher anywhere near it.
+
+    For "can an external caller reach this function?", use
+    :func:`blackheart.deployed_selectors.analyse_selectors`, which reports a
+    selector as reachable only when a ``PUSH4`` operand feeds an ``EQ`` whose
+    result guards a ``JUMPI``. Reporting a data-only selector as callable is a
+    false lead, and a false lead costs an investigation its budget.
     """
     sel = selector[2:] if selector.startswith("0x") else selector
     return sel.lower() in _strip0x(code or "").lower()
