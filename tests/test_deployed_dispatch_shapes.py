@@ -191,6 +191,24 @@ def test_ambiguous_control_flow_is_flagged_not_guessed():
     rep = analyse_selectors(code)
     assert [s.status for s in rep.selectors] == [PRESENT_ONLY]
     assert "unresolved" in rep.selectors[0].evidence
+    # Ambiguity is machine-readable, not prose-only: it must be in the report.
+    assert [s.selector for s in rep.ambiguous] == [sel]
+    assert rep.to_dict()["ambiguous"][0]["ambiguous"] is True
+
+
+def test_a_settled_negative_is_not_flagged_ambiguous():
+    """Plain data must not read as 'undecided' -- the flag has to discriminate."""
+    rep = analyse_selectors("0x63" + "44444444" + "5000")
+    assert rep.ambiguous == []
+    assert rep.to_dict()["ambiguous"] == []
+
+
+def test_every_name_in_dunder_all_is_defined():
+    """``__all__`` must not advertise a name the module does not define."""
+    import blackheart.deployed_selectors as mod
+
+    missing = [n for n in mod.__all__ if not hasattr(mod, n)]
+    assert missing == []
 
 
 def test_a_popped_comparison_is_not_a_dispatch():
@@ -237,8 +255,8 @@ def test_a_non_string_non_bytes_payload_is_a_type_error():
 def test_metadata_trailer_is_not_walked_as_code():
     """A CBOR trailer must be excluded from the walk and reported."""
     body = "63" + "12121212" + "14" + "61" + "000a" + "57" + "5b" + "00"
-    # a2 64 "ipfs" 58 22 <32 bytes> 64 "solc" 43 <3> 00 33  -- length in last 2 bytes
-    trailer_body = "a264697066735822" + "11" * 32 + "64736f6c6343" + "000818"
+    # A real solc map: a2 (2 pairs), "ipfs" -> 0x58 0x22 <34 bytes>, "solc" -> 3 bytes.
+    trailer_body = "a264697066735822" + "11" * 34 + "64736f6c6343" + "000818"
     declared = len(trailer_body) // 2  # metadata length excludes its own 2-byte word
     raw = body + trailer_body + f"{declared:04x}"
     rep = analyse_selectors("0x" + raw)
@@ -258,3 +276,41 @@ def test_disassembly_skips_push_payloads():
     """A 0x14 byte inside a PUSH2 operand is data, not an EQ."""
     instrs = disassemble(bytes.fromhex("61146100"))
     assert [op for _, op, _ in instrs] == [0x61, 0x00]
+
+
+def test_a_stray_length_word_does_not_truncate_real_code():
+    """Adversarial regression: the trailer check must not fire on a coincidence.
+
+    ``5b a2 00 00 00 00 00 05`` ends with the length word 5, and the byte 7 bytes
+    from the end happens to be ``0xa2``. A one-byte prefix check would strip real
+    code here and could hide a JUMPDEST. The map must parse as a complete solc
+    metadata map, so this is left intact.
+    """
+    from blackheart.deployed_selectors import _strip_metadata
+
+    crafted = bytes([0x5B, 0xA2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05])
+    code, stripped = _strip_metadata(crafted)
+    assert not stripped
+    assert code == crafted
+
+
+def test_a_malformed_metadata_map_is_not_stripped():
+    """A region that starts like a map but does not parse is left in place."""
+    from blackheart.deployed_selectors import _strip_metadata
+
+    # declares two pairs but supplies no keys
+    bad = bytes([0xA2]) + b"\x00" * 30
+    code, stripped = _strip_metadata(bad + b"\x00\x1f")
+    assert not stripped
+
+
+def test_push1_destination_is_validated_too():
+    """A narrow destination push that misses a JUMPDEST is not reachable.
+
+    Regression: only PUSH2 destinations were checked, so a PUSH1 shape pointing
+    at a non-JUMPDEST byte still read as a dispatch.
+    """
+    sel = "bbbbbbbb"
+    # 63 <sel> 14 60 02 57 -- PUSH1 0x02, which is inside the PUSH4 payload
+    code = "0x63" + sel + "14" + "60" + "02" + "57" + "00"
+    assert [s.status for s in analyse_selectors(code).selectors] == [PRESENT_ONLY]

@@ -51,6 +51,12 @@ REACHABLE = "REACHABLE"
 #: A selector that occurs in the bytecode but whose use could not be tied to a
 #: conditional-jump dispatch. Never to be reported as a callable entry point.
 PRESENT_ONLY = "PRESENT_ONLY"
+#: A selector whose constant reaches control flow without a comparison the scan
+#: can resolve. Distinct from plain data: the truth is *unknown*, not "not
+#: dispatched". It is never promoted to REACHABLE; the marker exists so a
+#: consumer can tell "we proved this is not an entry point" from "we could not
+#: decide", instead of reading an unresolved shape as a settled negative.
+AMBIGUOUS = "AMBIGUOUS"
 
 # Operand byte-length for every opcode that carries immediate data. Anything not
 # listed here has no operand; the table is only used to *skip* immediates so that
@@ -140,27 +146,96 @@ def _decode_code(code: str | bytes) -> bytes:
         raise ValueError(f"hex bytecode is not valid hex: {exc}") from exc
 
 
-#: Byte that terminates the runtime code before solc's CBOR metadata trailer.
-_METADATA_PREFIX = 0xA2
+#: Text keys solc actually emits in its metadata map.
+_METADATA_KEYS = frozenset({"ipfs", "bzzr0", "bzzr1", "solc", "experimental"})
+#: The shortest plausible solc metadata map; anything smaller is a coincidence.
+_METADATA_MIN_BYTES = 24
+
+
+def _cbor_item_end(buf: bytes, i: int) -> int:
+    """End offset of one CBOR data item starting at ``i``, or -1 if malformed.
+
+    Only the subset solc emits is supported: unsigned ints, byte strings, text
+    strings, and definite-length maps. That is enough to validate a metadata
+    trailer without a CBOR dependency, and anything outside it is rejected rather
+    than guessed at.
+    """
+    if i >= len(buf):
+        return -1
+    major, info = buf[i] >> 5, buf[i] & 0x1F
+    i += 1
+    if info < 24:
+        arg = info
+    elif info in (24, 25, 26, 27):
+        width = 1 << (info - 24)
+        if i + width > len(buf):
+            return -1
+        arg = int.from_bytes(buf[i : i + width], "big")
+        i += width
+    else:
+        return -1
+    if major == 0:
+        return i
+    if major in (2, 3):
+        return i + arg if i + arg <= len(buf) else -1
+    if major == 5:
+        for _ in range(arg):
+            i = _cbor_item_end(buf, i)
+            if i < 0:
+                return -1
+            i = _cbor_item_end(buf, i)
+            if i < 0:
+                return -1
+        return i
+    return -1
+
+
+def _is_solc_metadata(buf: bytes) -> bool:
+    """True if ``buf`` is a complete solc metadata map and nothing else.
+
+    A length word at the end of arbitrary code can point at a stray ``0xa2``; that
+    is why a single-byte check is not enough. The map must parse to exactly its
+    own length and every key must be one solc writes.
+    """
+    if len(buf) < _METADATA_MIN_BYTES or not buf or buf[0] not in (0xA1, 0xA2):
+        return False
+    if _cbor_item_end(buf, 0) != len(buf):
+        return False
+    pairs = buf[0] & 0x1F
+    i = 1
+    for _ in range(pairs):
+        if i >= len(buf) or buf[i] >> 5 != 3:  # key must be a text string
+            return False
+        length = buf[i] & 0x1F
+        i += 1
+        if length >= 24 or i + length > len(buf):
+            return False
+        if buf[i : i + length].decode("ascii", "replace") not in _METADATA_KEYS:
+            return False
+        i += length
+        i = _cbor_item_end(buf, i)
+        if i < 0:
+            return False
+    return i == len(buf)
 
 
 def _strip_metadata(raw: bytes) -> tuple[bytes, bool]:
     """Split off solc's CBOR metadata trailer, returning ``(code, stripped)``.
 
-    solc appends a CBOR map (``a2 64 "ipfs" ...`` or ``a2 65 "bzzr0" ...``) whose
-    length is the big-endian value of the final two bytes. It is data, not
-    instructions, so walking into it reads a PUSH payload as code and reports a
-    "truncated PUSH" on essentially every real contract -- a warning that would
-    then never carry information. The trailer is only removed when the declared
-    length is consistent and the map actually starts on ``a2``/``a1``; anything
-    else is left in place and the walk proceeds, so a malformed trailer is still
-    surfaced rather than silently swallowed.
+    solc appends a CBOR map (``a2 64 "ipfs" ... 64 "solc" ...``) whose length is
+    the big-endian value of the final two bytes. It is data, not instructions, so
+    walking into it reads a PUSH payload as code and reports a "truncated PUSH" on
+    essentially every real contract -- a warning that would then never carry
+    information. The trailer is only removed when the declared region parses as a
+    complete solc metadata map; a stray length word pointing at an incidental
+    ``0xa2`` inside real code is rejected, so the walk proceeds and any genuine
+    truncation is still surfaced.
     """
-    if len(raw) < 4:
+    if len(raw) < _METADATA_MIN_BYTES + 2:
         return raw, False
     declared = int.from_bytes(raw[-2:], "big")
     start = len(raw) - 2 - declared
-    if declared and 0 < start < len(raw) - 2 and raw[start] in (0xA1, 0xA2):
+    if declared >= _METADATA_MIN_BYTES and 0 < start and _is_solc_metadata(raw[start:-2]):
         return raw[:start], True
     return raw, False
 
@@ -177,6 +252,10 @@ class DispatchSelector:
     dispatch_offsets: list[int] = field(default_factory=list)
     #: Human-readable justification, so a reviewer can audit the verdict.
     evidence: str = ""
+    #: True when the shape was unresolved. Such a selector is reported
+    #: ``PRESENT_ONLY`` (presence is never promoted) but is not a settled
+    #: negative, and ``SelectorDispatchReport.ambiguous`` surfaces it.
+    ambiguous: bool = False
 
     @property
     def reachable(self) -> bool:
@@ -189,6 +268,7 @@ class DispatchSelector:
             "push4_offsets": self.push4_offsets,
             "dispatch_offsets": self.dispatch_offsets,
             "evidence": self.evidence,
+            "ambiguous": self.ambiguous,
         }
 
 
@@ -209,7 +289,18 @@ class SelectorDispatchReport:
 
     @property
     def present_only(self) -> list[DispatchSelector]:
+        """Selectors that are not proven reachable -- includes the ambiguous ones.
+
+        ``present_only`` is deliberately left as "not reachable" so existing
+        counts do not move; :attr:`ambiguous` is the subset that is *undecided*
+        rather than settled data.
+        """
         return [s for s in self.selectors if not s.reachable]
+
+    @property
+    def ambiguous(self) -> list[DispatchSelector]:
+        """Selectors whose dispatcher shape could not be resolved either way."""
+        return [s for s in self.selectors if s.ambiguous]
 
     @property
     def complete(self) -> bool:
@@ -227,6 +318,7 @@ class SelectorDispatchReport:
             "incomplete_reason": self.incomplete_reason,
             "reachable": [s.to_dict() for s in self.reachable],
             "present_only": [s.to_dict() for s in self.present_only],
+            "ambiguous": [s.to_dict() for s in self.ambiguous],
         }
 
 
@@ -268,13 +360,14 @@ def _guards_a_jump(
         while k < n and instrs[k][1] in _STACK_NEUTRAL_BETWEEN:
             k += 1
         if k < n and instrs[k][1] == _JUMPI:
-            # A PUSH2 destination that is not a JUMPDEST cannot be jumped to, so
-            # this comparison guards nothing. Only checkable for a 2-byte push,
-            # which is the only width a dispatcher uses for a destination.
+            # A destination push that is not a JUMPDEST cannot be jumped to, so
+            # this comparison guards nothing. Checked for every push width, not
+            # just PUSH2: a PUSH1/PUSH3 destination is unusual but equally
+            # un-jumpable when it misses, and skipping the check would let those
+            # shapes read as reachable.
             operand = dest_instr[2] or b""
-            if len(operand) == 2:
-                if int.from_bytes(operand, "big") not in jumpdests:
-                    return False
+            if operand and int.from_bytes(operand, "big") not in jumpdests:
+                return False
             return True
     return False
 
@@ -367,6 +460,7 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
                 status=PRESENT_ONLY,
                 push4_offsets=offsets,
                 evidence=evidence,
+                ambiguous=ambiguous,
             )
         report.selectors.append(entry)
 
