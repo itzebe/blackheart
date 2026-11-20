@@ -28,6 +28,7 @@ from blackheart.coverage_engine import (
     Taxonomy,
 )
 from blackheart.coverage_engine.fixtures import MultiTenantDocs
+from blackheart.environments.destination import DestinationPolicy
 from blackheart.environments import (
     EnvironmentRegistry,
     HttpServiceAdapter,
@@ -112,7 +113,8 @@ def test_workflow_on_http_target(http_server):
                             assets=[http_server], entry_points=["GET /health"],
                             notes="REST API, token authentication, JSON input")
 
-    adapter = HttpServiceAdapter()
+    # A loopback fixture is a private destination; the operator opt-in is explicit.
+    adapter = HttpServiceAdapter(policy=DestinationPolicy(allow_private=True))
     registry = EnvironmentRegistry()
     registry.register(adapter)
     assert adapter.probe().ready
