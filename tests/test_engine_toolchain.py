@@ -8,6 +8,7 @@ real-binary behaviour lives in ``tests/test_engines_live.py``.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -282,3 +283,29 @@ def test_doctor_verifies_a_declared_shared_dependency(monkeypatch, tmp_path):
     shared.chmod(0o755)
     report = tc.doctor(only="consumer", manifest=manifest)
     assert report["engines"][0]["ok"] is True
+
+
+def test_install_root_honours_blackheart_home(monkeypatch, tmp_path):
+    """`$BLACKHEART_HOME` must move the install root.
+
+    install.sh and scripts/verify_clean_install.sh export it to isolate a
+    toolchain. While the modules read only ~/.blackheart, an "isolated"
+    bootstrap reused the host toolchain and reported it as verified -- a false
+    portability claim, and a shared-state hazard between sandboxes.
+    """
+    monkeypatch.setenv("BLACKHEART_HOME", str(tmp_path / "custom"))
+    assert tc.home_root() == tmp_path / "custom"
+
+    monkeypatch.delenv("BLACKHEART_HOME")
+    assert tc.home_root() == Path.home() / ".blackheart"
+
+    # A blank value must not create a relative-path root.
+    monkeypatch.setenv("BLACKHEART_HOME", "   ")
+    assert tc.home_root() == Path.home() / ".blackheart"
+
+
+def test_the_adapter_and_doctor_agree_on_the_install_root():
+    """Doctor must look where the adapter looks, or it reports a phantom blocker."""
+    from blackheart.engines.solidity import base as sb
+
+    assert sb._home_root() == tc.home_root()

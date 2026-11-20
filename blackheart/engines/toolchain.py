@@ -41,8 +41,20 @@ from typing import Any, Optional
 #: wheel -- carries its own definition of the toolchain.
 MANIFEST_PATH = Path(__file__).resolve().parent / "toolchain.json"
 
-VENV_ROOT = Path.home() / ".blackheart" / "venvs"
-BIN_ROOT = Path.home() / ".blackheart" / "bin"
+def home_root() -> Path:
+    """The install root: ``$BLACKHEART_HOME`` or ``~/.blackheart``.
+
+    ``install.sh`` and the clean-install verifier export ``BLACKHEART_HOME`` to
+    put a toolchain somewhere other than the home directory. Ignoring it made an
+    "isolated" bootstrap silently reuse (and report on) the host's toolchain,
+    which is the opposite of what isolation is for.
+    """
+    override = os.environ.get("BLACKHEART_HOME", "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".blackheart"
+
+
+VENV_ROOT = home_root() / "venvs"
+BIN_ROOT = home_root() / "bin"
 
 
 def load_manifest(path: Optional[Path] = None) -> dict[str, Any]:
