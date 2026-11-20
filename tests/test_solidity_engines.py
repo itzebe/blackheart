@@ -486,6 +486,35 @@ def test_slither_genuinely_clean_scan_is_parsed(tmp_path):
     assert records == []
 
 
+def test_foundry_evm_version_is_pinned_to_the_solc_ceiling(tmp_path):
+    """forge's default EVM target outran the pinned solc and broke compilation.
+
+    crytic-compile forwards forge's default (``osaka``) to solc 0.8.26, which
+    rejects it, so every Foundry target failed to compile for a reason unrelated
+    to its own code. The adapter pins the compiler's ceiling via the environment.
+    """
+    (tmp_path / "foundry.toml").write_text("[profile.default]\nsrc = 'src'\n")
+    adapter = get_adapter("medusa", tmp_path)
+    env = adapter._build_env(tmp_path)
+    assert env["FOUNDRY_EVM_VERSION"] == "cancun"
+
+
+def test_a_targets_own_evm_version_is_left_alone(tmp_path):
+    """An explicit choice by the target's author is not overridden."""
+    (tmp_path / "foundry.toml").write_text(
+        "[profile.default]\nsrc = 'src'\nevm_version = 'paris'\n")
+    adapter = get_adapter("medusa", tmp_path)
+    env = adapter._build_env(tmp_path)
+    assert "FOUNDRY_EVM_VERSION" not in env
+
+
+def test_an_operator_supplied_evm_version_wins(tmp_path, monkeypatch):
+    (tmp_path / "foundry.toml").write_text("[profile.default]\n")
+    monkeypatch.setenv("FOUNDRY_EVM_VERSION", "shanghai")
+    adapter = get_adapter("medusa", tmp_path)
+    assert adapter._build_env(tmp_path)["FOUNDRY_EVM_VERSION"] == "shanghai"
+
+
 def _sample_record(name: str) -> list[dict]:
     """One minimal record in each engine's own format."""
     if name == "slither":

@@ -290,7 +290,7 @@ class SolidityEngineAdapter(EngineAdapter):
         meta = self.prepare_execution(target, **options)
         timeout_s = float(options.get("timeout_s") or self.config.get("timeout_s")
                           or self.DEFAULT_TIMEOUT_S)
-        env = self._build_env()
+        env = self._build_env(Path(meta.cwd))
 
         try:
             out = run_bounded(meta.argv, cwd=meta.cwd, env=env, timeout_s=timeout_s,
@@ -348,7 +348,7 @@ class SolidityEngineAdapter(EngineAdapter):
             return EngineState.COMPLETED, f"exit {code} (findings reported)"
         return EngineState.FAILED, f"exit {code}"
 
-    def _build_env(self) -> dict[str, str]:
+    def _build_env(self, root: Optional[Path] = None) -> dict[str, str]:
         env = dict(os.environ)
         env.setdefault("NO_COLOR", "1")
         paths = self.paths()
@@ -361,7 +361,37 @@ class SolidityEngineAdapter(EngineAdapter):
             # solc-select keeps its shim in a directory; pointing every engine at
             # one compiler keeps a run reproducible across sandboxes.
             env.setdefault("SOLC_BINARY", paths.solc)
+        self._pin_foundry_evm_version(env, root)
         return env
+
+    #: The newest EVM target the pinned solc (0.8.26) can emit for. Foundry's
+    #: default moved ahead of it (``osaka``), and crytic-compile forwards forge's
+    #: default to solc, which then rejects it with "Invalid option for
+    #: --evm-version" -- so every Foundry target fails to compile with an error
+    #: that has nothing to do with the target's code. Pinning the compiler's own
+    #: ceiling keeps the run faithful to the code being analysed.
+    _PINNED_SOLC_EVM_CEILING = "cancun"
+
+    def _pin_foundry_evm_version(self, env: dict[str, str],
+                                 root: Optional[Path]) -> None:
+        """Set ``FOUNDRY_EVM_VERSION`` only when the target does not set its own.
+
+        An explicit ``evm_version`` in the target's ``foundry.toml`` is the
+        author's choice and is left untouched; the pin exists only to keep
+        forge's *default* from exceeding what the pinned solc supports.
+        """
+        if env.get("FOUNDRY_EVM_VERSION"):
+            return
+        if root is not None:
+            foundry_toml = Path(root) / "foundry.toml"
+            if foundry_toml.is_file():
+                try:
+                    text = foundry_toml.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+                if "evm_version" in text:
+                    return
+        env["FOUNDRY_EVM_VERSION"] = self._PINNED_SOLC_EVM_CEILING
 
     def _build_argv(self, root: Path, options: dict) -> list[str]:
         raise NotImplementedError
