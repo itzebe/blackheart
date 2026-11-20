@@ -38,6 +38,7 @@ from typing import Optional
 __all__ = [
     "REACHABLE",
     "PRESENT_ONLY",
+    "AMBIGUOUS",
     "DispatchSelector",
     "SelectorDispatchReport",
     "analyse_selectors",
@@ -86,6 +87,13 @@ def disassemble(code: bytes) -> list[tuple[int, int, Optional[bytes]]]:
 
 # Opcodes that consume two stack items and leave a comparison result.
 _EQ = 0x14
+# ``SUB`` is the other way solc spells an equality test. The via-IR pipeline emits
+# ``PUSH4 <sel> SUB PUSH2 <dest> JUMPI``: ``a - b`` is zero exactly when ``a == b``,
+# and JUMPI treats non-zero as taken, so the branch *falls through* on equality and
+# the body is reached by the jump that follows. Only this exact shape is accepted:
+# a SUB whose result is tested for zero by a JUMPI (optionally through ISZERO).
+_SUB = 0x03
+_ISZERO = 0x15
 # Conditional jumps: JUMPI consumes (dest, condition).
 _JUMPI = 0x57
 # The only instruction allowed between the comparison and its jump: ``DUP1``.
@@ -100,6 +108,61 @@ _JUMPI = 0x57
 # A false "reachable" is a false lead, which is the defect this module exists to
 # prevent, so ambiguity must resolve to "not proven".
 _STACK_NEUTRAL_BETWEEN = frozenset({0x80})  # DUP1
+
+#: ``JUMPDEST`` -- the only byte a ``JUMP``/``JUMPI`` may legally land on.
+_JUMPDEST = 0x5B
+
+
+def _valid_jumpdests(raw: bytes) -> frozenset[int]:
+    """Offsets that hold a real ``JUMPDEST`` (not a byte inside a PUSH payload)."""
+    return frozenset(off for off, op, _ in disassemble(raw) if op == _JUMPDEST)
+
+
+def _decode_code(code: str | bytes) -> bytes:
+    """Turn ``code`` into raw bytes, rejecting malformed input explicitly.
+
+    ``eth_getCode`` returns lower-case ``0x``-prefixed hex, but a caller can pass
+    an upper-case prefix or an odd number of nibbles; ``bytes.fromhex`` raises a
+    bare ``ValueError`` for both, which surfaces as an unhandled crash rather than
+    a clear message. The prefix is case-insensitive here and an odd length is a
+    malformed payload, so it is named as such.
+    """
+    if isinstance(code, (bytes, bytearray)):
+        return bytes(code)
+    if not isinstance(code, str):
+        raise TypeError(f"code must be hex str or bytes, not {type(code).__name__}")
+    body = code[2:] if code[:2].lower() == "0x" else code
+    if len(body) % 2:
+        raise ValueError(f"hex bytecode has an odd number of nibbles ({len(body)})")
+    try:
+        return bytes.fromhex(body)
+    except ValueError as exc:
+        raise ValueError(f"hex bytecode is not valid hex: {exc}") from exc
+
+
+#: Byte that terminates the runtime code before solc's CBOR metadata trailer.
+_METADATA_PREFIX = 0xA2
+
+
+def _strip_metadata(raw: bytes) -> tuple[bytes, bool]:
+    """Split off solc's CBOR metadata trailer, returning ``(code, stripped)``.
+
+    solc appends a CBOR map (``a2 64 "ipfs" ...`` or ``a2 65 "bzzr0" ...``) whose
+    length is the big-endian value of the final two bytes. It is data, not
+    instructions, so walking into it reads a PUSH payload as code and reports a
+    "truncated PUSH" on essentially every real contract -- a warning that would
+    then never carry information. The trailer is only removed when the declared
+    length is consistent and the map actually starts on ``a2``/``a1``; anything
+    else is left in place and the walk proceeds, so a malformed trailer is still
+    surfaced rather than silently swallowed.
+    """
+    if len(raw) < 4:
+        return raw, False
+    declared = int.from_bytes(raw[-2:], "big")
+    start = len(raw) - 2 - declared
+    if declared and 0 < start < len(raw) - 2 and raw[start] in (0xA1, 0xA2):
+        return raw[:start], True
+    return raw, False
 
 
 @dataclass
@@ -137,6 +200,8 @@ class SelectorDispatchReport:
     selectors: list[DispatchSelector] = field(default_factory=list)
     #: Set when the bytecode could not be walked (e.g. truncated PUSH).
     incomplete_reason: str = ""
+    #: True when solc's CBOR metadata trailer was recognised and excluded.
+    metadata_stripped: bool = False
 
     @property
     def reachable(self) -> list[DispatchSelector]:
@@ -158,34 +223,58 @@ class SelectorDispatchReport:
         return {
             "code_size": self.code_size,
             "complete": self.complete,
+            "metadata_stripped": self.metadata_stripped,
             "incomplete_reason": self.incomplete_reason,
             "reachable": [s.to_dict() for s in self.reachable],
             "present_only": [s.to_dict() for s in self.present_only],
         }
 
 
-def _guards_a_jump(instrs: list[tuple[int, int, Optional[bytes]]], idx: int) -> bool:
-    """True if the EQ at ``idx`` produces the condition of a nearby JUMPI.
+def _guards_a_jump(
+    instrs: list[tuple[int, int, Optional[bytes]]],
+    idx: int,
+    jumpdests: frozenset[int],
+) -> bool:
+    """True if the comparison at ``idx`` produces the condition of a nearby JUMPI.
 
     Scans forward over stack-neutral instructions only. The first instruction
     that is not neutral decides: a JUMPI means the comparison guards a jump; a
     PUSH2 (the destination push that precedes JUMPI in the classic shape) is
     skipped *past* to the JUMPI; anything else means the value was consumed by
     something other than a dispatch.
+
+    A ``SUB`` comparison is zero on equality. A JUMPI takes non-zero, so the body
+    is reached on the *fall-through*, not the jump; an intervening ``ISZERO``
+    flips that back. Both are accepted because both appear in real solc output,
+    but a destination that is not a real ``JUMPDEST`` is rejected: the branch
+    cannot land there, so the comparison does not select a reachable body.
     """
     j = idx + 1
     n = len(instrs)
-    # Skip the destination push that sits between EQ and JUMPI.
+    # Skip the destination push that sits between the comparison and its JUMPI.
     while j < n and instrs[j][1] in _STACK_NEUTRAL_BETWEEN:
         j += 1
+    # ISZERO only re-tests the same comparison result; it cannot select another.
+    if j < n and instrs[j][1] == _ISZERO:
+        j += 1
+        while j < n and instrs[j][1] in _STACK_NEUTRAL_BETWEEN:
+            j += 1
     if j < n and instrs[j][1] == _JUMPI:
         return True
     # PUSH2 <dest> JUMPI -- the destination push does not clobber the condition.
     if j < n and 0x60 <= instrs[j][1] <= 0x7F:
+        dest_instr = instrs[j]
         k = j + 1
         while k < n and instrs[k][1] in _STACK_NEUTRAL_BETWEEN:
             k += 1
         if k < n and instrs[k][1] == _JUMPI:
+            # A PUSH2 destination that is not a JUMPDEST cannot be jumped to, so
+            # this comparison guards nothing. Only checkable for a 2-byte push,
+            # which is the only width a dispatcher uses for a destination.
+            operand = dest_instr[2] or b""
+            if len(operand) == 2:
+                if int.from_bytes(operand, "big") not in jumpdests:
+                    return False
             return True
     return False
 
@@ -196,20 +285,23 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
     ``code`` may be a ``0x``-prefixed hex string (as ``eth_getCode`` returns) or
     raw bytes.
     """
-    if isinstance(code, str):
-        raw = bytes.fromhex(code[2:] if code.startswith("0x") else code)
-    else:
-        raw = bytes(code)
+    raw = _decode_code(code)
 
-    instrs = disassemble(raw)
-    report = SelectorDispatchReport(code_size=len(raw))
+    # Walk only the executable prefix; the CBOR trailer is data. The reported
+    # code_size stays the true runtime length so an auditor can still check it.
+    body, metadata_stripped = _strip_metadata(raw)
+    instrs = disassemble(body)
+    report = SelectorDispatchReport(
+        code_size=len(raw), metadata_stripped=metadata_stripped
+    )
+    jumpdests = _valid_jumpdests(body)
 
     # A truncated trailing PUSH means the walk stopped early: say so, and never
     # claim the reachable set is complete.
     walked = sum(1 + opcode_operand_size(op) for _, op, _ in instrs)
-    if walked < len(raw):
+    if walked < len(body):
         report.incomplete_reason = (
-            f"disassembly stopped at byte {walked} of {len(raw)}: truncated PUSH operand"
+            f"disassembly stopped at byte {walked} of {len(body)}: truncated PUSH operand"
         )
 
     # Index PUSH4 instructions by their 4-byte value.
@@ -218,21 +310,35 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
         if op == 0x63 and operand is not None and len(operand) == 4:  # PUSH4
             pushes.setdefault(operand.hex(), []).append(offset)
 
+    index_of = {off: i for i, (off, _, _) in enumerate(instrs)}
+
     for sel, offsets in sorted(pushes.items()):
         dispatch_offsets: list[int] = []
+        ambiguous = False
         for off in offsets:
-            # The EQ must follow the PUSH4 within the same basic block for the
-            # classic shape (DUP1 PUSH4 <sel> EQ ...). Look at the next few
-            # instructions, skipping only DUP/SWAP noise.
-            idx = next((i for i, (o, _, _) in enumerate(instrs) if o == off), None)
+            idx = index_of.get(off)
             if idx is None:
                 continue
+            # The comparison must follow the PUSH4 within the same basic block for
+            # the classic shape (DUP1 PUSH4 <sel> EQ ...). Skip only DUP/SWAP noise.
             j = idx + 1
             n = len(instrs)
             while j < n and instrs[j][1] in _STACK_NEUTRAL_BETWEEN:
                 j += 1
-            if j < n and instrs[j][1] == _EQ and _guards_a_jump(instrs, j):
-                dispatch_offsets.append(off)
+            if j >= n:
+                continue
+            op = instrs[j][1]
+            if op == _EQ:
+                if _guards_a_jump(instrs, j, jumpdests):
+                    dispatch_offsets.append(off)
+            elif op == _SUB:
+                # via-IR equality: a - b tested for zero selects the body.
+                if _guards_a_jump(instrs, j, jumpdests):
+                    dispatch_offsets.append(off)
+            elif op in (_JUMPI, 0x56):
+                # The constant reaches control flow without a recognisable
+                # comparison; that is an unresolved dispatcher shape, not proof.
+                ambiguous = True
 
         if dispatch_offsets:
             entry = DispatchSelector(
@@ -241,19 +347,26 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
                 push4_offsets=offsets,
                 dispatch_offsets=dispatch_offsets,
                 evidence=(
-                    "PUSH4 operand is compared (EQ) and the comparison guards a "
-                    "JUMPI, so a call with this selector reaches code"
+                    "PUSH4 operand is compared (EQ or SUB-for-zero) and the "
+                    "comparison guards a JUMPI whose destination is a real "
+                    "JUMPDEST, so a call with this selector reaches code"
                 ),
             )
         else:
+            evidence = (
+                "PUSH4 operand occurs but no EQ/SUB comparison guards a JUMPI; it "
+                "is data, not a proven callable entry point"
+            )
+            if ambiguous:
+                evidence += (
+                    " (the constant reaches control flow without a recognised "
+                    "comparison: dispatcher shape unresolved, not proven either way)"
+                )
             entry = DispatchSelector(
                 selector=sel,
                 status=PRESENT_ONLY,
                 push4_offsets=offsets,
-                evidence=(
-                    "PUSH4 operand occurs but no EQ/JUMPI dispatch consumes it; it is "
-                    "data, not a proven callable entry point"
-                ),
+                evidence=evidence,
             )
         report.selectors.append(entry)
 
