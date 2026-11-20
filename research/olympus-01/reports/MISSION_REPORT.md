@@ -184,7 +184,8 @@ No engine is claimed as participating beyond what ran.
 
 ## 3.2 Deployment identity — `blackheart deployed`
 
-All 19 in-scope contracts resolve `verified=True`, `proxy=False`. Selector fingerprinting against
+All **71** in-scope addresses in `policy/scope-assets.json` were probed (the earlier "19" was a
+subset, and the earlier "`proxy=False`" claim was **wrong** — see 3.9). Selector fingerprinting against
 live MonoCooler bytecode (`code_sha256 2ee6dc10…`, block 26458738) confirms the deployed
 dispatcher carries every audited entry point:
 
@@ -276,3 +277,44 @@ adapter for `statespace`, and no Strix/PentAGI/Shannon execution path.
 14 skipped, **0 failed**. (`pytest` 9.2.0 was installed into the interpreter for this run; it was
 absent from the image at pass 2.) No core protocol code was modified in this pass, so this
 confirms the research artifacts did not disturb the engine stack.
+
+## 3.9 Full-scope deployment sweep and two corrections
+
+Probing all 71 addresses in `policy/scope-assets.json` corrected two things this mission had
+previously asserted.
+
+**Correction 1 — the in-scope set is 71 contracts, not 19.** 19 was the subset the earlier passes
+happened to check. 59 verify on Ethereum; the other 12 live on L2s (Arbitrum, Base, Optimism,
+Polygon, Avalanche, Fantom, Bera) and return 0 bytes when probed against an Ethereum RPC. That is a
+methodology error in the probe, not an absent contract — every one resolves once pointed at its own
+chain.
+
+**Correction 2 — `proxy=False` was wrong.** `gOHM` on Optimism, Arbitrum, Polygon, Avalanche and
+Fantom is a **45-byte EIP-1167 minimal proxy**, not the token contract itself:
+
+```
+0x363d3d373d3d3d363d73<implementation>5af43d82803e903d91602b57fd5bf3
+```
+
+The clones point at two different implementations: `0x9508bf38…f299` (Optimism) and
+`0x809dc529…1036` (Arbitrum). Both are 8,723 bytes with **byte-identical code bodies** — only the
+solc metadata trailer differs (`9dfa4341…` vs `e912d145…`). So the two implementations are the same
+logic; there is no cross-chain logic drift. Recorded because a proxy in the scope list means the
+logic under review is at the *implementation* address, and a future pass must not audit the clone.
+
+Cross-chain inventory (all `is_contract True`):
+
+| contract | chain | size |
+|---|---|---|
+| OHM | Arbitrum | 5,597 |
+| gOHM (clone) | Arbitrum / Optimism / Polygon / Avalanche / Fantom | 45 |
+| Kernel | Arbitrum | 5,710 |
+| MINTR | Arbitrum | 3,027 |
+| RolesAdmin | Arbitrum | 2,146 |
+| RolesAdmin | Bera | 2,544 |
+| CrossChainBridge | Arbitrum | 11,024 |
+| CrossChainBridge | Base | 11,513 |
+
+Polygon and Fantom initially returned 0 bytes against `polygon-rpc.com` and `rpc.ftm.tools`; both
+resolve against `*.drpc.org`, so those were dead endpoints rather than empty addresses. Recorded so
+the next operator does not re-derive it.

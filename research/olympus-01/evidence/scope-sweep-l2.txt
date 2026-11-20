@@ -1,0 +1,10 @@
+nohup: ignoring input
+0xf0cb2dc0db5e6c66B9a70Ac27B06b878da017028   arbitrum   is_contract  True  size 5597 bytes
+0x321e7092a180bb43555132ec53aaa65a5bf84251   avalanche  is_contract  True  size 45 bytes
+0xd8cA34fd379d9ca3C6Ee3b3905678320F5b45195   polygon    is_contract  False  size 0 bytes
+0x91fa20244fb509e8289ca630e5db3e9166233fdc   fantom     is_contract  False  size 0 bytes
+0xe37D9a2791707BBB858012d219960D5FBD190794   bera       is_contract  True  size 2544 bytes
+0xeac3eC0CC130f4826715187805d1B50e861F2DaC   arbitrum   is_contract  True  size 5710 bytes
+0x8f6406eDbFA393e327822D4A08BcF15503570D87   arbitrum   is_contract  True  size 3027 bytes
+0x69168c08AcF66f002fd02E1B169f38C022c93b70   arbitrum   is_contract  True  size 2146 bytes
+0x20B3834091f038Ce04D8686FAC99CA44A0FB285c   arbitrum   is_contract  True  size 11024 bytes
