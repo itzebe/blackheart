@@ -72,12 +72,24 @@ install_python_pkg() {
     say "WARN: editable install failed; you can still run 'python3 -m blackheart' from the repo root"
 }
 
+install_solidity_engines() {
+  # The Solidity analysis engines are installed from the pinned manifest, into
+  # isolated venvs. Installing slither-analyzer into the system interpreter
+  # would shadow this repository's tests/ directory with slither's own `tests`
+  # package and break `pytest`, so it is never done here.
+  say "installing Solidity engines from the pinned manifest (blackheart engines bootstrap)"
+  python3 -m blackheart engines bootstrap || \
+    say "WARN: some Solidity engines failed to install; run 'python3 -m blackheart engines doctor'"
+}
+
 install_python_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
-  say "installing python security tools (slither, solc-select, semgrep, halmos, wake, sqlmap, wafw00f, arjun)"
+  say "installing python security tools (semgrep, sqlmap, wafw00f, arjun)"
   python3 -m pip install --quiet --disable-pip-version-check \
-    slither-analyzer solc-select semgrep halmos 'eth-wake==4.22.2' sqlmap wafw00f arjun 2>&1 | tail -3 || \
+    semgrep sqlmap wafw00f arjun 2>&1 | tail -3 || \
     say "WARN: some python tools failed to install"
+
+  install_solidity_engines
 
   # Mythril needs an isolated venv (it pins old eth-* versions that conflict).
   if [ ! -x "$VENV_DIR/mythril/bin/myth" ]; then
@@ -88,9 +100,11 @@ install_python_tools() {
   fi
 
   # A default solc so slither/forge can compile without network per-run.
-  if have solc-select; then
-    solc-select install 0.8.23 >/dev/null 2>&1 || true
-    solc-select use 0.8.23 >/dev/null 2>&1 || true
+  # solc-select ships inside the slither venv, not the system interpreter.
+  local solc_select="$VENV_DIR/slither/bin/solc-select"
+  if [ -x "$solc_select" ]; then
+    "$solc_select" install 0.8.26 >/dev/null 2>&1 || true
+    "$solc_select" use 0.8.26 >/dev/null 2>&1 || true
   fi
 }
 
@@ -124,12 +138,8 @@ download_release() {
 
 install_binaries() {
   [ "$CORE_ONLY" = 1 ] && return 0
-  download_release echidna \
-    "https://github.com/crytic/echidna/releases/download/v2.4.0/echidna-2.4.0-x86_64-linux.tar.gz" \
-    "tar xzf" echidna
-  download_release medusa \
-    "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" \
-    "tar xzf" medusa
+  # echidna and medusa are installed by `blackheart engines bootstrap` from the
+  # pinned manifest, so they are not downloaded again here.
   download_release aderyn \
     "https://github.com/Cyfrin/aderyn/releases/download/aderyn-v0.6.8/aderyn-x86_64-unknown-linux-gnu.tar.xz" \
     "tar xJf" aderyn

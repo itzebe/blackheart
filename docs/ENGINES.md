@@ -1,4 +1,4 @@
-# Multi-engine integration (Strix / Shannon / PentAGI)
+# Multi-engine integration
 
 BLACKHEART is not a wrapper around other scanners. This layer lets BLACKHEART
 *use* three external offensive-AI engines as **subordinate, untrusted evidence
@@ -14,11 +14,36 @@ authorization gate  ->  adapters  ->  normalize  ->  orchestrate  ->  report
 
 ## Engines and their boundaries
 
+Eight engines share one registry. Three are external agentic
+offensive engines used as subordinate evidence sources; five are local Solidity
+analysis engines that run on the target's own source.
+
+### Agentic engines
+
 | Engine | Upstream | License | Integration boundary |
 |---|---|---|---|
 | **Strix** | usestrix/strix | Apache-2.0 | In-process / subprocess CLI (`strix --target ... --non-interactive`) |
 | **Shannon** | KeygraphHQ/shannon | **AGPL-3.0** | **Isolated external process only** (`npx @keygraph/shannon start -u ... -r ...`); BLACKHEART never links its code |
 | **PentAGI** | vxcontrol/pentagi | MIT (core) + EULA | **Isolated upstream service** over REST/GraphQL; BLACKHEART talks to it, never hosts or modifies it |
+
+### Solidity engines
+
+These analyse a Solidity project locally. They are installed by
+`blackheart engines bootstrap` at the versions pinned in
+[`blackheart/engines/toolchain.json`](../blackheart/engines/toolchain.json) and
+verified by `blackheart engines doctor`. See [`TOOLCHAIN.md`](TOOLCHAIN.md).
+
+| Engine | Upstream | License | Method | Needs |
+|---|---|---|---|---|
+| **Slither** | crytic/slither | AGPL-3.0 | static analysis | solc (via solc-select) |
+| **Wake** | Ackee-Blockchain/wake | ISC | static analysis + property fuzzing | — (own front end) |
+| **Halmos** | a16z/halmos | AGPL-3.0 | symbolic execution | Foundry, a solver |
+| **Echidna** | crytic/echidna | AGPL-3.0 | property fuzzing | crytic-compile, solc |
+| **Medusa** | crytic/medusa | AGPL-3.0 | sequence fuzzing | crytic-compile, solc |
+
+All five are AGPL/ISC tools that BLACKHEART **invokes as separate processes**
+over a file/argv boundary — it never imports or vendors their code, so
+BLACKHEART's own license is unaffected, exactly as with Shannon.
 
 The license boundary is not cosmetic. Shannon is AGPL-3.0: BLACKHEART invokes it
 as a **separate program over a process boundary** and communicates only through
@@ -68,7 +93,14 @@ names do not change identity.
 `EngineOrchestrator` (`blackheart/engines/orchestrator.py`) turns many engine
 records into one judgement:
 
-1. **Dedup** — records sharing a fingerprint form one `FindingCluster`.
+1. **Dedup** — records sharing a fingerprint form one `FindingCluster`. A
+   second, coarser index also merges on the *structural* identity — target,
+   component, source location (line kept) and defect class — because two engines
+   rarely word the same defect identically and the exact fingerprint includes the
+   description text. Location alone is not enough (one line can carry a reentrancy
+   and an unchecked transfer, which are different bugs) and class alone is not
+   enough either (one class recurs across many lines). A merged duplicate has its
+   `duplicate_of` set, so it is visible rather than silently absorbed.
 2. **Corroboration** — a cluster reported by more than one engine is marked
    corroborated. This *raises confidence*; it does **not** confirm. Two AI
    engines agreeing is not proof.
@@ -118,6 +150,10 @@ blackheart engines cancel                            # cooperative cancellation 
 blackheart engines findings                          # normalized clusters from the last run
 blackheart engines document --findings-dir research/private/findings
 blackheart engines report [--stdout] [--format md,json,sarif]
+
+# Toolchain (Solidity engines)
+blackheart engines bootstrap [--engine NAME] [--python PATH]   # install pinned versions
+blackheart engines doctor [--engine NAME] [--json]             # verify installs vs the manifest
 ```
 
 `engines run` persists the orchestration result to

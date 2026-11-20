@@ -19,9 +19,15 @@ blackheart = "blackheart.cli:main"
 [tool.setuptools.packages.find]
 include = ["blackheart*"]
 
+[tool.setuptools.package-data]
+# The pinned toolchain manifest must travel with the package: `blackheart
+# engines bootstrap` reads it from disk at runtime.
+"blackheart.engines" = ["toolchain.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
 markers = [
     "slow: end-to-end benchmarks over the full corpus (run with -m slow)",
+    "live: executes a real external engine binary (skips when not installed)",
 ]

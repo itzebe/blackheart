@@ -195,8 +195,9 @@ def test_missing_engines_are_reported_not_faked(tmp_path, monkeypatch):
         assert a.detect_installation() is False
 
 
-def test_all_three_engines_are_registered():
-    assert set(list_engines()) == {"strix", "shannon", "pentagi"}
+def test_every_engine_is_registered():
+    assert set(list_engines()) == {"strix", "shannon", "pentagi",
+                                   "slither", "wake", "halmos", "echidna", "medusa"}
 
 
 # --------------------------------------------------------------------------- #

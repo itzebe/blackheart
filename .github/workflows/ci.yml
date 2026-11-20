@@ -24,3 +24,17 @@ jobs:
         run: python -m blackheart coverage
       - name: Doctor (engine health; setup steps are warnings, not failures)
         run: python -m blackheart doctor
+      - name: Engine registry + toolchain manifest agree
+        run: |
+          python -c "from blackheart.engines import SOLIDITY_ENGINES as E; from blackheart.engines.toolchain import load_manifest as L; m=set(L()['engines']); assert set(E)==m, f'registry {set(E)} != manifest {m}'; print(f'{len(m)} engines pinned')"
+      - name: Engine toolchain, dedup and adapter tests (no binaries needed)
+        run: |
+          python -m pytest tests/test_engine_toolchain.py tests/test_engine_dedup.py                            tests/test_solidity_engines.py -q
+      - name: Doctor reports honestly with no toolchain installed
+        run: |
+          # On a bare runner every engine must read MISSING and doctor must exit
+          # non-zero -- it must never claim a tool it did not find.
+          if python -m blackheart engines doctor; then
+            echo "doctor passed on a bare runner: it is not verifying the toolchain"; exit 1
+          fi
+          echo "doctor correctly reported the toolchain as absent"

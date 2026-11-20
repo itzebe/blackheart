@@ -24,6 +24,14 @@ output contained the expected marker.
 ./install.sh --verify  # verify only, no installs
 ```
 
+The five Solidity analysis engines (Slither, Wake, Halmos, Echidna, Medusa) are
+installed from a **pinned manifest** into isolated venvs, not from `install.sh`'s
+system-wide pip list: `slither-analyzer` ships a top-level `tests` package that
+would shadow this repository's `tests/`. `install.sh` delegates to
+`blackheart engines bootstrap` for them. See
+[`SOLIDITY_ENGINES.md`](SOLIDITY_ENGINES.md) for the pinned versions, the
+per-engine limits, and the exact bootstrap and doctor commands.
+
 The installer is idempotent and non-fatal per tool. Anything it cannot install is
 reported, never silently substituted. It uses only free/open sources and never
 requires a paid key.
