@@ -85,3 +85,6 @@ harnesses/*/report.md
 harnesses/*/slither_results.json
 harnesses/*/halmos_results.json
 harnesses/*/crytic-export/
+
+# Stray output from a backgrounded command.
+nohup.out

@@ -59,8 +59,19 @@ class ToolPaths:
 
 #: Extra directories the bootstrap populates. Order matters: an isolated venv
 #: wins over a stray global install, because the global one is what breaks tests.
-_VENV_ROOT = Path.home() / ".blackheart" / "venvs"
-_BIN_ROOT = Path.home() / ".blackheart" / "bin"
+def _home_root() -> Path:
+    """The install root, honouring ``$BLACKHEART_HOME`` like the bootstrap does.
+
+    If the adapter looked only under ``~/.blackheart`` while bootstrap installed
+    elsewhere, doctor would report a tool the adapter cannot find -- or worse,
+    the adapter would run the host's copy and call an isolated sandbox verified.
+    """
+    override = os.environ.get("BLACKHEART_HOME", "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".blackheart"
+
+
+_VENV_ROOT = _home_root() / "venvs"
+_BIN_ROOT = _home_root() / "bin"
 
 
 def _candidate_dirs(tool: str) -> list[tuple[Path, str]]:
