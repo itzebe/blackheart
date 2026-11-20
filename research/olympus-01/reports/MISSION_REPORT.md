@@ -269,3 +269,10 @@ refused to promote the material. The pass-2 verdict stands: **NO QUALIFYING FIND
 
 Remaining blockers to a stronger verdict are environmental, not analytical: no Olympus `Target`
 adapter for `statespace`, and no Strix/PentAGI/Shannon execution path.
+
+## 3.8 Regression suite
+
+`python3 -m pytest tests/ -q` on the pass-3 tree: **1319 collected, exit code 0** — 1305 passed,
+14 skipped, **0 failed**. (`pytest` 9.2.0 was installed into the interpreter for this run; it was
+absent from the image at pass 2.) No core protocol code was modified in this pass, so this
+confirms the research artifacts did not disturb the engine stack.
