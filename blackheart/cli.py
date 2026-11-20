@@ -4350,6 +4350,120 @@ def cmd_chrome_run(args: argparse.Namespace) -> int:
 # Parser
 # --------------------------------------------------------------------------- #
 
+def cmd_testsparker(args: argparse.Namespace) -> int:
+    """Generate executable tests, run them, and report what actually happened."""
+    import json as _json
+
+    from .testsparker import adapter_names, get_adapter
+
+    if args.list:
+        for name in adapter_names():
+            print(name)
+        return 0
+    try:
+        adapter = get_adapter(args.adapter)
+    except KeyError as exc:
+        print(f"error: {exc}")
+        return 2
+    corpus = None
+    if args.known_answer and hasattr(adapter, "known_answer_corpus"):
+        corpus = adapter.known_answer_corpus()
+    tests = adapter.generate(seed=args.seed, corpus=corpus, limit=args.limit)
+    outcomes = [adapter.execute(t) for t in tests]
+    if args.json:
+        print(_json.dumps(
+            {"tests": [t.to_dict() for t in tests],
+             "outcomes": [o.to_dict() for o in outcomes]},
+            indent=2, sort_keys=True))
+        return 0
+    from collections import Counter
+
+    counts = Counter(o.disposition for o in outcomes)
+    print(f"adapter={args.adapter} seed={args.seed} generated={len(tests)}")
+    for disp in sorted(counts):
+        print(f"  {disp}: {counts[disp]}")
+    defects = [o for o in outcomes if o.defect_signal]
+    if defects:
+        print(f"defect signals: {len(defects)} (candidates, not findings)")
+        for o in defects[:5]:
+            print(f"  {o.test_id}: {o.detail}")
+        return 1
+    return 0
+
+
+def cmd_continuous(args: argparse.Namespace) -> int:
+    """Run a continuous adversarial evaluation campaign and report honestly."""
+    import json as _json
+
+    from .evaluation import (
+        AuthorizationGate,
+        CampaignConfig,
+        compare_to_baseline,
+        load_baseline,
+        may_update_baseline,
+        run_campaign,
+    )
+
+    record = None
+    if args.authz_record:
+        try:
+            record = _json.loads(Path(args.authz_record).read_text(encoding="utf-8"))
+        except (OSError, _json.JSONDecodeError) as exc:
+            print(f"error: cannot read authorization record: {exc}")
+            return 2
+    gate = AuthorizationGate(record=record, target=args.target or "")
+
+    config = CampaignConfig(
+        name=args.name,
+        adapters=args.adapters or ["dispatch"],
+        seed=args.seed,
+        limit=args.limit,
+        allow_live=args.allow_live,
+        known_answer=args.known_answer,
+    )
+    result = run_campaign(config, authz=gate, evidence_root=args.evidence)
+    baseline = load_baseline(args.baseline) if args.baseline else None
+    diff = compare_to_baseline(result, baseline)
+
+    if args.json:
+        print(_json.dumps({**result.to_dict(), "diff": diff}, indent=2, sort_keys=True))
+    else:
+        m = result.metrics
+        print(f"campaign={config.name} status={result.status}")
+        print(f"  generated={m['tests_generated']} executed={m['tests_executed']} "
+              f"inconclusive={m['inconclusive']}")
+        print(f"  defects_reported={m['defects_reported']} regressions={m['regressions']}")
+        cov = m.get("execution_coverage", {})
+        print(f"  execution_coverage={cov.get('value')} "
+              f"({cov.get('numerator')}/{cov.get('denominator')})")
+        for key in ("precision", "recall"):
+            v = m.get(key, {})
+            if v.get("value") is None:
+                print(f"  {key}=unavailable ({v.get('unavailable_reason')})")
+            else:
+                print(f"  {key}={v['value']} ({v['numerator']}/{v['denominator']})")
+        if result.errors:
+            for e in result.errors:
+                print(f"  error: {e}")
+        if diff.get("regressions"):
+            print(f"  REGRESSIONS: {len(diff['regressions'])}")
+            for r in diff["regressions"][:5]:
+                print(f"    {r['test_id']}: {r['was']} -> {r['now']}")
+
+    if args.write_baseline:
+        ok, why = may_update_baseline(result, diff)
+        if ok:
+            Path(args.write_baseline).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.write_baseline).write_text(
+                _json.dumps(result.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+            print(f"wrote baseline {args.write_baseline} ({why})")
+        else:
+            print(f"baseline NOT written: {why}")
+            return 1
+
+    return 0 if result.status == "COMPLETE" and not diff.get("regressions") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -5659,6 +5773,41 @@ def build_parser() -> argparse.ArgumentParser:
     chrun.add_argument("--only", help="comma-separated hypothesis ids (e.g. H1,H2)")
     chrun.add_argument("--json", action="store_true")
     chrun.set_defaults(func=cmd_chrome_run)
+
+    tsp = sub.add_parser(
+        "testsparker",
+        help="generate executable tests and run them (TestSparker adapters)",
+    )
+    tsp.add_argument("--adapter", default="dispatch", help="adapter name (default: dispatch)")
+    tsp.add_argument("--seed", type=int, default=0)
+    tsp.add_argument("--limit", type=int)
+    tsp.add_argument("--known-answer", action="store_true",
+                     help="use the adapter's ground-truth corpus")
+    tsp.add_argument("--list", action="store_true", help="list registered adapters and exit")
+    tsp.add_argument("--json", action="store_true")
+    tsp.set_defaults(func=cmd_testsparker)
+
+    ev = sub.add_parser(
+        "continuous",
+        help="continuous adversarial evaluation campaign (TestSparker adapters)",
+    )
+    ev.add_argument("--name", default="default")
+    ev.add_argument("--adapter", action="append", dest="adapters",
+                    help="adapter to include (repeatable; default: dispatch)")
+    ev.add_argument("--seed", type=int, default=0)
+    ev.add_argument("--limit", type=int)
+    ev.add_argument("--known-answer", action="store_true",
+                    help="use ground-truth cases so precision/recall are computable")
+    ev.add_argument("--allow-live", action="store_true",
+                    help="permit live-target adapters (authorization gate still applies)")
+    ev.add_argument("--authz-record", help="authorization record JSON for a live target")
+    ev.add_argument("--target", help="target asset name for a live adapter")
+    ev.add_argument("--baseline", help="baseline JSON to compare against")
+    ev.add_argument("--write-baseline", help="path to write a new baseline (only if accepted)")
+    ev.add_argument("--evidence", default="research/private/evidence",
+                    help="evidence store root for the campaign artefact")
+    ev.add_argument("--json", action="store_true")
+    ev.set_defaults(func=cmd_continuous)
 
     return p
 
