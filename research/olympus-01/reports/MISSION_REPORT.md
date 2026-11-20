@@ -318,3 +318,40 @@ Cross-chain inventory (all `is_contract True`):
 Polygon and Fantom initially returned 0 bytes against `polygon-rpc.com` and `rpc.ftm.tools`; both
 resolve against `*.drpc.org`, so those were dead endpoints rather than empty addresses. Recorded so
 the next operator does not re-derive it.
+
+## 3.10 CrossChainBridge: genuine cross-chain source drift (informational, not exploitable)
+
+Unlike gOHM (metadata-only difference), the two in-scope `CrossChainBridge` deployments really are
+different builds — and this was found by following the size delta, not assumed:
+
+| | Arbitrum `0x20B38340…285c` | Base `0x6CA1a916…ac6e` |
+|---|---|---|
+| bytecode | 11,024 B | 11,513 B |
+| solc | 0.8.15 (e14f2714) | 0.8.15 (e14f2714) |
+| optimizer | on, 10 runs, london | on, 10 runs, london |
+| ABI selectors | 28 | 28 (identical set) |
+| `bridgeActive()` live | **false** | **false** |
+
+Same compiler and identical ABI, yet 6,257 of 10,971 body bytes differ — so it is not immutables or
+metadata. Sourcify holds verified sources for both, and the diff is one functional hunk plus
+formatting:
+
+```solidity
+// present in Base, absent in Arbitrum — configureDependencies()
+(uint8 MINTR_MAJOR, ) = MINTR.VERSION();
+(uint8 ROLES_MAJOR, ) = ROLES.VERSION();
+bytes memory expected = abi.encode([1, 1]);
+if (MINTR_MAJOR != 1 || ROLES_MAJOR != 1) revert Policy_WrongModuleVersion(expected);
+```
+
+Base is the **newer** build (it adds module-version validation, plus the matching
+`Policy_WrongModuleVersion` error in `Kernel.sol`). The remaining diffs in `OlympusERC20.sol` and
+`solmate/ERC20.sol` are comment/formatting only.
+
+**Why this is not a finding.** The missing check runs once in `configureDependencies()` at
+configuration time, and on Arbitrum the modules were already configured at deployment — an
+unprivileged actor cannot re-enter that path. More decisively, `bridgeActive()` is **false on both
+chains**, so every value-moving path reverts `Bridge_Deactivated` before it can be reached. This
+matches pass 2's `bridgeActive()==0` result and gives no attacker lever. Recorded as a
+supply-chain/consistency observation: two chains are running different revisions of the same
+policy, which is worth the protocol's attention even though it is not payable here.
