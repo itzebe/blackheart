@@ -163,12 +163,13 @@ def test_resolution_reports_the_model_it_actually_probed(monkeypatch):
 def test_a_completion_that_omits_model_uses_the_resolved_override(monkeypatch):
     """A call with no explicit model must use the id the probe verified.
 
-    An independent-model review of this change found the gap: ``health()`` was
-    updated to probe the resolved model but ``complete()`` still defaulted to the
-    pinned ``spec.default_model``. The probe therefore certified a live, overridden
-    model while the real request went to a retired id -- the credential would test
-    healthy and then fail in production. This test pins the two together at the
-    request body, which is the only place the wire-level model is observable.
+    The gap this pins: ``health()`` was updated to probe the resolved model but
+    ``complete()`` still defaulted to the pinned ``spec.default_model``. The probe
+    therefore certified a live, overridden model while the real request went to a
+    retired id -- the credential would test healthy and then fail in production.
+    This test pins the two together at the request body, which is the only place the
+    wire-level model is observable. (Found by the release's same-model review; no
+    independent-model review of this change was performed.)
     """
     monkeypatch.setenv("BLACKHEART_GEMINI_MODEL", "gemini-3.5-flash")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
@@ -251,11 +252,11 @@ def test_the_override_does_not_make_a_reviewer_available_without_a_key(monkeypat
 def test_an_override_pointing_at_the_primary_weights_is_not_independent():
     """Pointing the reviewer override at the primary's weights must not pass.
 
-    An independent-model review raised this as a possible hole in the override: if
-    the operator sets the reviewer's model id to the primary's, does the check still
-    refuse? It does -- ``_same_model_family`` compares the *resolved* ids, so the
-    override is exactly what it sees. Verified end to end against the real router:
-    the resolution degrades to SAME_MODEL with the reason naming the shared family.
+    A hole the same-model review probed in the override: if the operator sets the
+    reviewer's model id to the primary's, does the check still refuse? It does --
+    ``_same_model_family`` compares the *resolved* ids, so the override is exactly
+    what it sees. Verified end to end against the real router: the resolution
+    degrades to SAME_MODEL with the reason naming the shared family.
     """
     from blackheart.providers.router import _same_model_family
 
