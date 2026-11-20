@@ -28,6 +28,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
+from .registry import resolved_model
+
 
 class ProviderError(RuntimeError):
     """Raised for a provider-level failure that is not a network hiccup."""
@@ -121,12 +123,17 @@ class OpenAICompatibleProvider:
         max_retries: int = 2,
     ) -> ModelResponse:
         key = self._api_key()
+        # Resolve once, here, so a call that omits ``model`` uses exactly the id the
+        # health probe verified. Defaulting to ``spec.default_model`` instead would
+        # let the probe certify an overridden, live model while the real call went
+        # to a retired pinned id -- the credential would test healthy and then fail
+        # in production.
+        model = model or resolved_model(self.spec)
         if self.spec.requires_key and not key:
             return ModelResponse(
-                self.name, model or self.spec.default_model, ok=False,
+                self.name, model, ok=False,
                 error=f"no API key in ${self.spec.env_key}",
             )
-        model = model or self.spec.default_model
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -235,7 +242,7 @@ class OpenAICompatibleProvider:
         start = time.monotonic()
         # A 1-token completion is the least-privilege liveness probe: it proves
         # the key, the model id, and the endpoint all work.
-        resp = self.complete("ping", model=self.spec.default_model, timeout=timeout,
+        resp = self.complete("ping", model=resolved_model(self.spec), timeout=timeout,
                              max_retries=0)
         latency = (time.monotonic() - start) * 1000
         return HealthResult(self.name, resp.ok,
