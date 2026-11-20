@@ -86,6 +86,10 @@ class ClassCoverage:
     #: Attempts that never ran because the backend itself faulted. These say
     #: nothing about the class, so a class with faults is never "searched clean".
     backend_faults: int = 0
+    #: Attempts that were *blocked* rather than run -- an authorization refusal, a
+    #: DNS failure, an unreachable dependency. Like a backend fault these say
+    #: nothing about the class, so they must never close it as "no issue found".
+    blocked_attempts: int = 0
     updated_at: str = field(default_factory=utcnow)
 
     def to_dict(self) -> dict:
@@ -97,6 +101,7 @@ class ClassCoverage:
             "reproduced": self.reproduced, "evidence": list(self.evidence),
             "best_evidence_tier": self.best_evidence_tier,
             "backend_faults": self.backend_faults,
+            "blocked_attempts": self.blocked_attempts,
             "updated_at": self.updated_at,
         }
 
@@ -172,6 +177,16 @@ class CoverageRecord:
         """Record that a probe never ran because the backend faulted."""
         cov = self.classes.get(key) or self.add_class(key)
         cov.backend_faults += 1
+        cov.updated_at = utcnow()
+
+    def record_blocked(self, key: str) -> None:
+        """Record that a probe was blocked (authorization/DNS/dependency).
+
+        A blocked attempt is not a search. Counting it as one would let a policy
+        refusal or a DNS outage close a class as "tested, no issue found".
+        """
+        cov = self.classes.get(key) or self.add_class(key)
+        cov.blocked_attempts += 1
         cov.updated_at = utcnow()
 
     def record_strategy(self, key: str, signature: str, *, ok: bool,
