@@ -347,6 +347,194 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     return 1 if summary["unmodelled"] else 0
 
 
+def cmd_coverage_engine(args: argparse.Namespace) -> int:
+    """The Universal Vulnerability Coverage Engine, from the CLI.
+
+    ``coverage-engine taxonomy`` prints the extensible class universe and how much of
+    it has an executable model. ``coverage-engine assess`` classifies the taxonomy
+    against a target profile and prints what is applicable, inapplicable (with a
+    reason), or unresolved -- and the hypotheses and multi-stage paths it implies.
+    Nothing here executes or confirms a finding; it is the coverage *plan*.
+    """
+    from .coverage_engine import (
+        ApplicabilityEngine,
+        ControllerConfig,
+        ResearchController,
+        SurfaceEnumerator,
+        Taxonomy,
+    )
+    from .objectives import TargetProfile
+
+    tax = Taxonomy()
+    if args.ce_sub == "taxonomy":
+        summary = tax.summary()
+        for c in tax:
+            tag = "MODELLED" if c.objective_category else "NO-MODEL"
+            disc = " (discovered)" if c.discovered else ""
+            print(f"  [{tag:9}] {c.key:26} band={c.default_band.value:8} "
+                  f"needs={','.join(c.requires) or 'any'}{disc}")
+        print(f"\n{summary['classes']} classes "
+              f"({summary['curated']} curated, {summary['discovered']} discovered); "
+              f"{summary['with_objective_model_link']} link to an executable model")
+        print("A class with NO-MODEL is a recorded gap, not silent coverage.")
+        return 0
+
+    if args.ce_sub == "assess":
+        profile = TargetProfile(
+            name=args.target or "target", kind=args.kind or "unknown",
+            assets=list(args.asset or []), entry_points=list(args.entry or []),
+            roles=list(args.role or []), external_deps=list(args.dep or []),
+            notes=args.notes or "",
+        )
+        if args.plan:
+            result = ResearchController(tax, ControllerConfig(max_probes=0)).run(
+                profile, probe=None)
+            payload = {
+                "summary": result.summary(),
+                "priorities": result.priorities,
+                "attack_paths": result.surface.to_dict()["paths"],
+            }
+            print(json.dumps(payload, indent=2))
+            return 0
+        applicability = ApplicabilityEngine(tax).classify(profile)
+        surface = SurfaceEnumerator(tax).build(applicability, profile)
+        print(f"surfaces detected: {', '.join(sorted(applicability.surfaces.tokens())) or 'none'}")
+        for v in applicability.verdicts:
+            print(f"  [{v.state.value:18}] {v.key:26} {v.reason}")
+        counts = applicability.to_dict()["counts"]
+        print(f"\napplicable={counts['applicable']} inapplicable={counts['inapplicable']} "
+              f"unresolved={counts['unresolved']}")
+        print(f"hypotheses={len(surface.hypotheses)} attack_paths={len(surface.paths)}")
+        return 0
+
+    print("usage: coverage-engine {taxonomy|assess}")
+    return 2
+
+
+def cmd_environment(args: argparse.Namespace) -> int:
+    """The environment-agnostic execution backends, from the CLI.
+
+    ``environment list`` probes every built-in backend *in this environment* and
+    prints its confirmed capabilities and evidence tier. A backend that is not ready
+    here is reported with its state, never assumed available. ``environment route``
+    shows which backend would serve a given target-type + operation, or why none can.
+    """
+    from .environments import (
+        EnvironmentRegistry,
+        HttpServiceAdapter,
+        LocalSourceAdapter,
+        SequenceModelAdapter,
+    )
+
+    reg = EnvironmentRegistry()
+    if args.root:
+        reg.register(LocalSourceAdapter(args.root))
+    reg.register(HttpServiceAdapter(allow_hosts=tuple(args.allow_host or ())))
+    if args.model:
+        from .invariants.registry import make_target
+
+        reg.register(SequenceModelAdapter(make_target(args.model)))
+    reg.probe_all()
+
+    if args.env_sub == "route":
+        if not args.target_type or not args.operation:
+            print("route requires --target-type and --operation")
+            return 2
+        decision = reg.route(args.target_type, args.operation)
+        print(json.dumps(decision.to_dict(), indent=2))
+        return 0 if decision.routed else 1
+
+    matrix = reg.capability_matrix()
+    print(json.dumps({
+        "backends": matrix,
+        "can_prove_real_execution": reg.can_prove_real_execution(),
+        "note": "state is this host's probe result; an unready backend is reported, "
+                "never assumed available",
+    }, indent=2))
+    return 0
+
+
+def cmd_program(args: argparse.Namespace) -> int:
+    """Universal program intelligence, from the CLI.
+
+    ``program normalize --file PATH --program NAME --source-url URL`` reads a
+    program's published policy text and prints the normalized policy, its provenance
+    hash, and any uncertainty the parser could not establish (never a guess).
+    ``program requirement`` prints the Gmail OAuth requirement for the read-only
+    integration, including the restricted-scope blocker.
+    """
+    from .program_intel import PolicyNormalizer
+
+    if args.prog_sub == "requirement":
+        from .mail_intel import describe_requirement
+
+        print(json.dumps(describe_requirement(), indent=2))
+        return 0
+
+    if args.prog_sub == "normalize":
+        if not args.file:
+            print("normalize requires --file")
+            return 2
+        text = Path(args.file).read_text(encoding="utf-8")
+        policy = PolicyNormalizer().normalize(
+            text, program=args.program or "program",
+            source_url=args.source_url or "", version=args.version or "",
+        )
+        print(json.dumps(policy.to_dict(), indent=2))
+        if policy.uncertainties:
+            print(f"\n{len(policy.uncertainties)} uncertaint(ies) recorded -- these were "
+                  f"NOT guessed:")
+            for u in policy.uncertainties:
+                print(f"  - {u}")
+        return 0
+
+    print("usage: program {normalize|requirement}")
+    return 2
+
+
+def cmd_mail(args: argparse.Namespace) -> int:
+    """Secure, read-only Gmail intelligence, from the CLI.
+
+    ``mail status`` reports the integration's honest state and the restricted-scope
+    blocker. ``mail import --file PATH`` runs the zero-OAuth manual-import fallback,
+    which extracts opportunity *candidates* (never authorizations) from a message.
+    """
+    from .mail_intel import (
+        GmailReadOnlyClient,
+        ManualImporter,
+        OpportunityIntake,
+        describe_requirement,
+    )
+
+    if args.mail_sub == "status":
+        client = GmailReadOnlyClient()
+        print(json.dumps({"status": client.status().to_dict(),
+                          "requirement": describe_requirement()}, indent=2))
+        return 0
+
+    if args.mail_sub == "import":
+        if not args.file:
+            print("import requires --file")
+            return 2
+        text = Path(args.file).read_text(encoding="utf-8")
+        importer = ManualImporter()
+        msg = importer.parse_json(text) if args.json else importer.parse_text(text)
+        intake = OpportunityIntake()
+        opp = importer.ingest(intake, msg, program=args.program or "")
+        if opp is None:
+            print("no opportunity extracted (empty body or duplicate)")
+            return 1
+        print(json.dumps(opp.to_dict(), indent=2))
+        if msg.errors:
+            print("\nprovenance warnings:")
+            for e in msg.errors:
+                print(f"  - {e}")
+        return 0
+
+    print("usage: mail {status|import}")
+    return 2
+
+
 def cmd_value(args: argparse.Namespace) -> int:
     """The universal value and profitability engine, from the CLI.
 
@@ -5240,6 +5428,73 @@ def build_parser() -> argparse.ArgumentParser:
              "(a present key is never reported as available on its own)",
     )
     mrv.set_defaults(func=cmd_models)
+
+    ce = sub.add_parser(
+        "coverage-engine",
+        help="the Universal Vulnerability Coverage Engine: extensible class "
+             "taxonomy, target-aware applicability, and multi-stage attack paths",
+    )
+    ces = ce.add_subparsers(dest="ce_sub", required=True)
+    ces.add_parser("taxonomy", help="print the class universe and model coverage").set_defaults(func=cmd_coverage_engine)
+    cea = ces.add_parser("assess", help="classify the taxonomy against a target profile")
+    cea.add_argument("--target", default="target")
+    cea.add_argument("--kind", default="unknown")
+    cea.add_argument("--asset", action="append")
+    cea.add_argument("--entry", action="append")
+    cea.add_argument("--role", action="append")
+    cea.add_argument("--dep", action="append")
+    cea.add_argument("--notes", default="")
+    cea.add_argument("--plan", action="store_true",
+                     help="emit the coverage plan as JSON (priorities + attack paths)")
+    cea.set_defaults(func=cmd_coverage_engine)
+
+    env = sub.add_parser(
+        "environment",
+        help="environment-agnostic execution backends: capability matrix and routing",
+    )
+    envs = env.add_subparsers(dest="env_sub", required=True)
+    for name, help_text in (
+        ("list", "probe every built-in backend and print its capabilities"),
+    ):
+        envs.add_parser(name, help=help_text).set_defaults(func=cmd_environment)
+    enr = envs.add_parser("route", help="show which backend would serve a probe")
+    enr.add_argument("--target-type", required=True)
+    enr.add_argument("--operation", required=True)
+    enr.set_defaults(func=cmd_environment)
+    for env_parser in (envs.choices["list"], enr):
+        env_parser.add_argument("--root", default="",
+                                help="register a local-source backend at this path")
+        env_parser.add_argument("--allow-host", action="append",
+                                help="restrict the HTTP backend to this host (repeatable)")
+        env_parser.add_argument("--model", default="",
+                                help="register a sequence-model backend for this target")
+
+    prog = sub.add_parser(
+        "program",
+        help="universal program intelligence: normalize a published policy with provenance",
+    )
+    progs = prog.add_subparsers(dest="prog_sub", required=True)
+    progs.add_parser("requirement",
+                     help="print the Gmail OAuth requirement and restricted-scope blocker").set_defaults(func=cmd_program)
+    prn = progs.add_parser("normalize", help="normalize a policy file")
+    prn.add_argument("--file", required=True)
+    prn.add_argument("--program", default="")
+    prn.add_argument("--source-url", default="")
+    prn.add_argument("--version", default="")
+    prn.set_defaults(func=cmd_program)
+
+    mail = sub.add_parser(
+        "mail",
+        help="secure, read-only Gmail intelligence (read-only; manual-import fallback)",
+    )
+    mails = mail.add_subparsers(dest="mail_sub", required=True)
+    mails.add_parser("status",
+                     help="report the integration state and the restricted-scope blocker").set_defaults(func=cmd_mail)
+    mimp = mails.add_parser("import", help="import a message via the zero-OAuth fallback")
+    mimp.add_argument("--file", required=True)
+    mimp.add_argument("--program", default="")
+    mimp.add_argument("--json", action="store_true", help="parse a JSON message export")
+    mimp.set_defaults(func=cmd_mail)
 
     dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
     dv.add_argument("challenge", help="test contract name, or 'build'")
