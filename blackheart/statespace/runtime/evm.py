@@ -208,7 +208,9 @@ class AnvilNode:
         "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
     )
 
-    def __init__(self, *, port: Optional[int] = None, timeout: float = 30.0) -> None:
+    def __init__(self, *, port: Optional[int] = None, timeout: float = 30.0,
+                 fork_url: Optional[str] = None,
+                 fork_block: Optional[int] = None) -> None:
         anvil = _foundry_bin("anvil")
         if anvil is None:
             raise ExecutionError("anvil not found on PATH; cannot start a local EVM")
@@ -216,6 +218,10 @@ class AnvilNode:
         self.port = port or _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.timeout = timeout
+        #: When set, the node is pinned to a *specific* block of a real chain.
+        #: The block is recorded so evidence can name the exact state it ran on.
+        self.fork_url = fork_url
+        self.fork_block = fork_block
         self._proc: Optional[subprocess.Popen] = None
         self.rpc = EthRpc(self.url, timeout=timeout)
 
@@ -224,9 +230,17 @@ class AnvilNode:
         # first (its Popen handle would be overwritten and the process leaked).
         if self._proc is not None and self._proc.poll() is None:
             return
+        argv = [self._anvil, "--port", str(self.port), "--host", "127.0.0.1",
+                "--accounts", str(len(self.ACCOUNTS)), "--silent"]
+        if self.fork_url:
+            argv += ["--fork-url", self.fork_url]
+            if self.fork_block is not None:
+                # A pinned block is a hard requirement, never a hint: if the
+                # upstream cannot serve it the node must fail, not silently fork
+                # "latest" and label the run with a block it did not use.
+                argv += ["--fork-block-number", str(self.fork_block)]
         self._proc = subprocess.Popen(
-            [self._anvil, "--port", str(self.port), "--host", "127.0.0.1",
-             "--accounts", str(len(self.ACCOUNTS)), "--silent"],
+            argv,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         deadline = time.monotonic() + self.timeout
@@ -240,6 +254,29 @@ class AnvilNode:
                 time.sleep(0.1)
         self.stop()
         raise ExecutionError(f"anvil did not become ready: {last}")
+
+    def assert_fork_pinned(self) -> dict:
+        """Prove the node is on the requested block, or fail loudly.
+
+        Anvil will happily fork "latest" if the upstream refuses the requested
+        block. That would silently make a run's recorded block a lie, so the pin
+        is verified against the node itself rather than trusted from the argv.
+        """
+        if not self.fork_url:
+            return {"forked": False}
+        block = self.rpc.call("eth_getBlockByNumber", ["latest", False])
+        number = int(block["number"], 16)
+        if self.fork_block is not None and number != self.fork_block:
+            raise ExecutionError(
+                f"fork landed on block {number}, not the pinned {self.fork_block}; "
+                "refusing to label this run with a block it did not execute on"
+            )
+        return {
+            "forked": True,
+            "block_number": number,
+            "block_hash": block["hash"],
+            "chain_id": int(self.rpc.call("eth_chainId"), 16),
+        }
 
     def stop(self) -> None:
         proc, self._proc = self._proc, None
