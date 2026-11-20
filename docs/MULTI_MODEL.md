@@ -135,6 +135,25 @@ before an unknown cap and to make usage visible.
   path -- and `blackheart.models.gate6_detail` is the single definition of the
   canonical detail, so the wording can never drift between the code that writes
   the gate and the code that reads it.
+- **A retired model id must not disable a valid credential.** Providers retire
+  model ids (`gemini-2.0-flash` was retired), and a pinned id that no longer
+  exists makes a perfectly valid key probe as unavailable. Any provider spec may
+  declare `model_env_key`; `resolved_model(spec)` returns that override when set,
+  else the pinned `default_model`. The override is resolved in **one** place and
+  used by the health probe, the completion call and the reported model, so the
+  three can never disagree. A call that omits `model` uses the same id the probe
+  verified. `BLACKHEART_GEMINI_MODEL` is the Gemini override:
+
+  ```bash
+  GEMINI_API_KEY=... BLACKHEART_GEMINI_MODEL=gemini-3.5-flash \
+    blackheart models reviewer          # available: true, INDEPENDENT_MODEL
+  ```
+
+  With no override, the retired pin still fails its probe and the tool reports
+  `available: false` with the reason -- honestly unavailable, never silently
+  broken and never fabricated as independent. The override is a *credential
+  repair*, not an independence bypass: `_same_model_family` compares the resolved
+  ids, so an override naming the primary's weights is rejected as `SAME_MODEL`.
 
 ## 8. Commands
 

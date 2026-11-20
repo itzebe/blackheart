@@ -465,12 +465,29 @@ def test_cli_models_reviewer_is_optional_and_never_fails(capsys, monkeypatch):
     assert "optional" in payload["note"]
 
 
-def test_cli_models_benchmark(capsys):
+def test_cli_models_benchmark(capsys, monkeypatch):
+    # ``correct == 0`` is a claim about *zero-provider* mode: with no reachable
+    # provider every case is unavailable, so none can be scored correct. That only
+    # holds if the mode is actually set up, so the ambient keys are cleared -- the
+    # same isolation the list and reviewer tests above use. Without it the test
+    # measures whatever credential the host happens to hold: it passed on a host
+    # whose pinned model id was retired (every call failed), and failed on a host
+    # with a live model override (a real call answered one case correctly).
+    from blackheart.providers.registry import all_providers
+
+    for spec in all_providers():
+        monkeypatch.delenv(spec.env_key, raising=False)
+        if spec.model_env_key:
+            monkeypatch.delenv(spec.model_env_key, raising=False)
     rc = cli.main(["models", "benchmark"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["cases"] == len(BENCHMARK_CASES)
     assert payload["correct"] == 0
+    # The local engine answers every case as inconclusive rather than unavailable,
+    # which is why "no case is correct" is the right claim and "all unavailable"
+    # would be a false one.
+    assert payload["inconclusive"] == len(BENCHMARK_CASES)
 
 
 def test_cli_models_usage(capsys):
