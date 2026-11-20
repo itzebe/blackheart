@@ -1,0 +1,307 @@
+{
+  "count": 7,
+  "suppressed_duplicates": 73,
+  "skipped": [],
+  "hypotheses": [
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):cross-user:INV-SOLVENCY",
+      "strategy_id": "cross-user",
+      "category": "cross-user",
+      "title": "Cross-user interaction: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "borrower",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "actor roles",
+        "victim asset balance before/after",
+        "invariant id"
+      ],
+      "falsification": [
+        "the second actor cannot affect the first actor's asset"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 85,
+      "rationale": "Can one actor's operation move or lock another actor's asset? Sequence: monocooler.borrow(borrower) -> monocooler.borrow(attacker). Object-level authorization is often checked at the route but not on the object, so a different principal can act on it.",
+      "created_at": "2026-11-20T20:42:29.196015+00:00"
+    },
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):privilege-change:INV-SOLVENCY",
+      "strategy_id": "privilege-change",
+      "category": "privilege",
+      "title": "Privilege change between operations: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke dm.deposit, monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "dm.deposit",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "role/grant state",
+        "gated operation result",
+        "invariant id"
+      ],
+      "falsification": [
+        "the gated operation is refused after the grant, or requires a right the attacker never holds"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 85,
+      "rationale": "Can a privilege be granted, then the gated operation run with stale rights? Sequence: monocooler.borrow(attacker) -> dm.deposit(attacker). If a right is checked once and cached, a later revocation or grant does not take effect for the in-flight operation.",
+      "created_at": "2026-11-20T20:42:29.196114+00:00"
+    },
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):replay:INV-SOLVENCY",
+      "strategy_id": "replay",
+      "category": "replay",
+      "title": "Replay / re-submission: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "both invocations' effects",
+        "single-use marker state",
+        "invariant id"
+      ],
+      "falsification": [
+        "the authorization is bound to a single use (nonce/consumed flag)"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 85,
+      "rationale": "Can a valid authorization be reused for a second effect? Sequence: monocooler.borrow(attacker) -> monocooler.borrow(attacker) -> monocooler.borrow(attacker). Signatures and one-time tokens without single-use binding can be replayed to repeat a privileged effect.",
+      "created_at": "2026-11-20T20:42:29.196637+00:00"
+    },
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):concurrency:INV-SOLVENCY",
+      "strategy_id": "concurrency",
+      "category": "concurrency",
+      "title": "Interleaved operations: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "borrower",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "interleaved snapshots",
+        "final state",
+        "invariant id"
+      ],
+      "falsification": [
+        "no interleaving produces a state a single-actor sequence could not"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 65,
+      "rationale": "Can two actors' operations interleave to bypass a guard neither bypasses alone? Sequence: monocooler.borrow(attacker) -> monocooler.borrow(borrower) -> monocooler.borrow(attacker). Guards evaluated per-call do not compose; interleaving can violate a system-level invariant no single call violates.",
+      "created_at": "2026-11-20T20:42:29.196414+00:00"
+    },
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):ordering:INV-SOLVENCY",
+      "strategy_id": "ordering",
+      "category": "state-ordering",
+      "title": "Operation reordering: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke monocooler.addCollateral, monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "monocooler.addCollateral",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.addCollateral",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "final state snapshot",
+        "per-step snapshot",
+        "invariant id"
+      ],
+      "falsification": [
+        "the reversed order also violates the invariant (order-independent, so not a sequencing bug)"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 65,
+      "rationale": "Does the outcome change if these two operations run in the other order? Sequence: monocooler.addCollateral(attacker) -> monocooler.borrow(attacker) -> monocooler.addCollateral(attacker). Many guards assume a canonical order; a legal permutation can reach a state the guard never anticipated.",
+      "created_at": "2026-11-20T20:42:29.195761+00:00"
+    },
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):partial-failure:INV-SOLVENCY",
+      "strategy_id": "partial-failure",
+      "category": "partial-failure",
+      "title": "Partial failure mid-sequence: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke monocooler.addCollateral, monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.addCollateral",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "per-step outcome",
+        "state after the failing step",
+        "invariant id"
+      ],
+      "falsification": [
+        "the sequence is atomic, leaving no exploitable partial state"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 65,
+      "rationale": "If an operation fails halfway, is the partial state exploitable? Sequence: monocooler.borrow(attacker) -> monocooler.addCollateral(attacker) -> monocooler.borrow(attacker). Non-atomic multi-step writes can leave a half-applied state that a second sequence finishes into an unauthorized outcome.",
+      "created_at": "2026-11-20T20:42:29.196323+00:00"
+    },
+    {
+      "hyp_id": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault):repetition:INV-SOLVENCY",
+      "strategy_id": "repetition",
+      "category": "idempotency",
+      "title": "Repeated operation: INV-SOLVENCY",
+      "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+      "capability": "Be the unprivileged actor 'attacker' and invoke monocooler.borrow in the stated order; no privileged role required.",
+      "preconditions": [
+        "collateral > 0 and resulting LTV <= maxOriginationLtv"
+      ],
+      "asset": "USDS",
+      "vulnerable_sequence": [
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        },
+        {
+          "actor": "attacker",
+          "operation": "monocooler.borrow",
+          "params": {}
+        }
+      ],
+      "expected_secure": "The invariant 'INV-SOLVENCY' holds after every prefix of the sequence: For every operator, deposited assets + borrowed >= liabilities.",
+      "evidence_needed": [
+        "second-invocation result",
+        "state after the repeat",
+        "invariant id"
+      ],
+      "falsification": [
+        "the second invocation is rejected or has no additional effect"
+      ],
+      "authorization_boundary": "operation 'monocooler.borrow' is guarded by '_validateOriginationLtv after state write' (the declared guard)",
+      "invariant_id": "INV-SOLVENCY",
+      "invariant_statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "transition": "",
+      "priority": 65,
+      "rationale": "What happens if the same operation runs twice before any state settles? Sequence: monocooler.borrow(attacker) -> monocooler.borrow(attacker). Operations that assume single invocation (nonces, one-shot init, first-depositor) can be re-entered or replayed.",
+      "created_at": "2026-11-20T20:42:29.195926+00:00"
+    }
+  ]
+}

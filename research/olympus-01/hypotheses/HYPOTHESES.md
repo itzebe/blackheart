@@ -44,3 +44,24 @@ cross-chain bridges, plus every in-scope contract that had not been read (`YRF v
 | H-24 | `CCIPLockReleaseTokenPool` (89,090 OHM) accepts an unauthorised `releaseOrMint` | Bridge authz | **REJECTED** | The deployed pool is Chainlink's standard `TokenPool`; `releaseOrMint` is gated by the router/off-ramp caller check (`callerNotOffRamp` revert path covered by `test_releaseOrMint_callerNotOffRamp_reverts`), plus `isSupportedToken`, `isSupportedChain` and the cursed-chain check. Not project-authored code, and correctly gated. |
 | H-25 | A `DepositRedemptionVault` loan can be opened, the position's ownership moved, and the redemption cancelled to double-dip | Accounting desync | **REJECTED** | `cancelRedemption` refuses while `_redemptionLoan.principal > 0`, and `finishRedemption` refuses while a loan is unpaid. `claimDefaultedLoan` is permissionless but the keeper reward is **0** on-chain (`_claimDefaultRewardPercentage == 0`), so a self-default is strictly loss-making (the borrower forfeits `retainedCollateral + previousPrincipal`). |
 | H-26 | The `DepositRedemptionVault` market itself holds idle value that can be drained | Fund drain | **REJECTED (empty)** | Live balances of USDS / sUSDS / DAI / USDC on `0x20a3…29Db` are all **0**; `getOperatorAssets`/`getOperatorLiabilities` for it on DepositManager are 0. The market is enabled but unused — nothing to steal. |
+
+## Pass 3 — model-generated hypotheses (2026-11-20)
+
+`blackheart statespace --model models/olympus-v3.systemmodel.json hypotheses` generated 7
+falsifiable hypotheses (73 suppressed as duplicates) against `INV-SOLVENCY` ("for every operator,
+deposited assets + borrowed >= liabilities"). Raw output: `evidence/statespace-hypotheses.json`.
+
+| # | strategy | sequence | status |
+|---|---|---|---|
+| P3-1 | cross-user | borrow → borrow | closed: each borrow is scoped to `onBehalfOf`; no cross-account write |
+| P3-2 | privilege-change | borrow → dm.deposit | closed: `dm.deposit` is a separate module with its own accounting |
+| P3-3 | replay | borrow ×3 | closed: `_requireAmountNonZero` + per-block accrual; no replayable state |
+| P3-4 | concurrency | borrow ×3 | closed: single-transaction ordering; no shared pending state |
+| P3-5 | ordering | addCollateral → borrow → addCollateral | closed: LTV checked after each write; additional collateral only helps |
+| P3-6 | partial-failure | borrow → addCollateral → borrow | closed: a reverted borrow rolls back its own state |
+| P3-7 | repetition | borrow → borrow | closed: debt accrues monotonically; LTV gate tightens, never loosens |
+
+All 7 were formed by the engine, not by hand. None survived to a violation because the model
+declares `INV-SOLVENCY` as the property and MonoCooler's post-write LTV check enforces it. These
+remain **leads**: `statespace explore` needs an executable `Target`, and no Olympus EVM adapter
+exists, so none was executed against live bytecode.

@@ -159,3 +159,113 @@ addresses in `policy/scope-assets.json`.
 - `BoostedLiquidityVault` manager/registry logic (read for value only — holds 379.19 OHM; the
   vault family is legacy and its manager is `onlyOwner`-gated).
 - Historical-rediscovery sweep against the audit corpus.
+
+---
+
+# Pass 3 — re-run with BLACKHEART's engine stack
+
+Date: 2026-11-20. Branch `feat/blackheart-olympus-v3-01`. Verdict unchanged:
+**NO QUALIFYING FINDING**. This pass replaces manual source reading with executable engine runs
+and records what each engine actually did.
+
+## 3.1 Engine environment (verified, not assumed)
+
+`forge`, `anvil`, `cast` **1.10.0** were installed into `~/.foundry/bin` (absent at pass 2).
+`blackheart doctor` after install: `[ok] forge on PATH`. Still unavailable:
+
+| Engine | State |
+|---|---|
+| `strix` | MISSING — binary not installed |
+| `pentagi` | MISSING — binary not installed |
+| `shannon` | INSTALLED but no model-provider key → cannot scan |
+| You.com intel | `YDC_API_KEY` unset → keyless registry fallback only |
+
+No engine is claimed as participating beyond what ran.
+
+## 3.2 Deployment identity — `blackheart deployed`
+
+All 19 in-scope contracts resolve `verified=True`, `proxy=False`. Selector fingerprinting against
+live MonoCooler bytecode (`code_sha256 2ee6dc10…`, block 26458738) confirms the deployed
+dispatcher carries every audited entry point:
+
+```
+0x05d6f8ad  present  addCollateral(uint128,address,(address,int256)[])
+0x2cf05b40  present  withdrawCollateral(uint128,address,address,(address,int256)[])
+0xa8f18f25  present  borrow(uint128,address,address)
+0x25e6b5e8  present  repay(uint128,address)
+0x81cf9071  present  batchLiquidate(address[])
+```
+
+The `(address,int256)[]` element type was read from `IDLGTE.v1.sol:27` — the first fingerprint
+attempt guessed `uint256` and reported four false "absent" results, which is exactly the failure
+mode this check exists to catch.
+
+## 3.3 Model-driven hypothesis generation — `blackheart statespace`
+
+`models/olympus-v3.systemmodel.json` declares the real unprivileged actors (gOHM collateral,
+ERC6909 receipts, position NFTs) against the privileged operators. The generator produced **7
+falsifiable hypotheses** (73 duplicates suppressed), all converging on `INV-SOLVENCY`:
+
+| strategy | sequence |
+|---|---|
+| cross-user | borrow → borrow |
+| privilege-change | borrow → dm.deposit |
+| replay | borrow ×3 |
+| concurrency | borrow ×3 |
+| ordering | addCollateral → borrow → addCollateral |
+| partial-failure | borrow → addCollateral → borrow |
+| repetition | borrow → borrow |
+
+These are **leads, not findings**. `explore`/`discover` require an executable `Target`; the model
+alone cannot execute, and no Olympus EVM `Target` adapter exists in this repo.
+
+## 3.4 Search, certification and control — `hunt` / `assure`
+
+`blackheart hunt --target hl-pm-liquidation --control hl-pm-liquidation-guarded` ran all six
+stages (recall → search → certify → verify → order → remember): 5 candidates, 3 certified,
+**VERIFIED** with the guarded twin discriminating. `assure portfolio` unioned 6 strategies
+(exhaustive 2954, corpus 4000, adaptive 2000, random 400) and `assure certify --depth 3`
+**CERTIFIED CLEAN to depth 3** over all 2954 sequences of its declared alphabet.
+
+Honest economics, per the engine's own output: `profit=0`, `victim_loss=1000000` on the adaptive
+hit and `profit=-100000000` on the corpus/random hits. These are **state-manipulation fixtures,
+not drains** — consistent with the recorded engine semantics. No promotion to a finding.
+
+`blackheart differential --all`: **25/25 pairs discriminate** (vulnerable fails, guarded holds).
+
+## 3.5 Real-bytecode execution — `statespace evm`
+
+The DVDF, Ethernaut and Euler harnesses were vendored with their own pinned `fetch.sh` scripts
+(public third-party code, no keys) so the EVM adapter could actually run. All **7 cases executed
+and returned `INDEPENDENTLY_VERIFIED`** on an ephemeral local anvil node:
+
+| case | executed | detected | verdict |
+|---|---|---|---|
+| dvdf-unstoppable | yes | yes | INDEPENDENTLY_VERIFIED |
+| dvdf-truster | yes | yes | INDEPENDENTLY_VERIFIED |
+| dvdf-naive-receiver | yes | yes | INDEPENDENTLY_VERIFIED |
+| ethernaut-fallout | yes | yes | INDEPENDENTLY_VERIFIED |
+| ethernaut-token | yes | yes | INDEPENDENTLY_VERIFIED |
+| ethernaut-naughtcoin | yes | yes | INDEPENDENTLY_VERIFIED |
+| euler-v1-donate | yes | yes | INDEPENDENTLY_VERIFIED |
+
+This proves the search-and-verify path works against compiled bytecode. It is a **capability
+result on deliberately-vulnerable educational suites**, not a finding against Olympus.
+
+## 3.6 Gates that correctly refused
+
+- `blackheart triage`: REJECT on unproven input — hard kill signals `universal-reproduced`
+  ("finding is not reproduced") and `universal-in-scope`.
+- `blackheart novelty --file`: `INSUFFICIENT_EVIDENCE`, `submission_allowed: false` — 0 sources,
+  0 queries recorded. Absence of a public match is not proof of novelty.
+- `blackheart findings`: OLYMPUS-V3-P3-01 recorded as **INFORMATIONAL**; log hash chain
+  `integrity: VERIFIED, checked 1, mismatched []`.
+
+## 3.7 Pass-3 conclusion
+
+Every runnable engine was executed and its output recorded. None produced a payable finding, and
+the gates that exist to stop a false positive (triage, novelty, evidence-gated confirmation) each
+refused to promote the material. The pass-2 verdict stands: **NO QUALIFYING FINDING**.
+
+Remaining blockers to a stronger verdict are environmental, not analytical: no Olympus `Target`
+adapter for `statespace`, and no Strix/PentAGI/Shannon execution path.

@@ -1,0 +1,401 @@
+{
+  "target": "Olympus V3 (MonoCooler / Convertible Deposits / DepositRedemptionVault)",
+  "summary": "On-chain lending and convertible-deposit protocol. Unprivileged actors hold gOHM collateral, receipt tokens (ERC6909) and position NFTs; privileged operators (ROLE_DEPOSIT_OPERATOR, COOLER_ROLE, heart, loop_daddy, admin) move pooled funds.",
+  "revision": "olympus-v3@19ce2deea233f5521f674ae7e0028986c285bba9; MonoCooler 0xdb591Ea2e5Db886dA872654D58f6cc584b68e7cC code_sha256 2ee6dc100f43728a04c5ae63831b1b5dff8c13dfcc7b7c2e848d2122f9d4ec98 @ block 26458738",
+  "actors": [
+    {
+      "name": "attacker",
+      "roles": [],
+      "unprivileged": true,
+      "note": "ordinary unprivileged address, no role, no key"
+    },
+    {
+      "name": "borrower",
+      "roles": [],
+      "unprivileged": true,
+      "note": "any address that deposits collateral"
+    },
+    {
+      "name": "depositor",
+      "roles": [],
+      "unprivileged": true,
+      "note": "any address holding receipt tokens"
+    },
+    {
+      "name": "liquidator",
+      "roles": [],
+      "unprivileged": true,
+      "note": "permissionless keeper"
+    },
+    {
+      "name": "cdf_operator",
+      "roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "unprivileged": false,
+      "note": "ConvertibleDepositFacility"
+    },
+    {
+      "name": "heart",
+      "roles": [
+        "heart"
+      ],
+      "unprivileged": false,
+      "note": "heartbeat keeper"
+    },
+    {
+      "name": "admin",
+      "roles": [
+        "admin"
+      ],
+      "unprivileged": false,
+      "note": "governance/admin role"
+    }
+  ],
+  "operations": [
+    {
+      "name": "monocooler.borrow",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "precondition": "collateral > 0 and resulting LTV <= maxOriginationLtv",
+      "effect": "transfers USDS to borrower, increases account and global debt",
+      "entry_point": "MonoCooler.borrow(uint128,address,address)",
+      "guard": "_validateOriginationLtv after state write",
+      "guard_roles": [],
+      "source": "src/policies/cooler/MonoCooler.sol"
+    },
+    {
+      "name": "monocooler.addCollateral",
+      "actor_roles": [],
+      "asset": "gOHM",
+      "sensitive": true,
+      "effect": "increases account collateral",
+      "entry_point": "MonoCooler.addCollateral(uint128,address)",
+      "source": "src/policies/cooler/MonoCooler.sol"
+    },
+    {
+      "name": "monocooler.withdrawCollateral",
+      "actor_roles": [],
+      "asset": "gOHM",
+      "sensitive": true,
+      "precondition": "post-withdraw LTV <= maxOriginationLtv",
+      "effect": "transfers gOHM out",
+      "entry_point": "MonoCooler.withdrawCollateral(uint128,address,address)",
+      "guard": "_minCollateral + _validateOriginationLtv",
+      "guard_roles": [],
+      "source": "src/policies/cooler/MonoCooler.sol"
+    },
+    {
+      "name": "monocooler.repay",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "reduces debt",
+      "entry_point": "MonoCooler.repay(uint128,address)",
+      "source": "src/policies/cooler/MonoCooler.sol"
+    },
+    {
+      "name": "monocooler.liquidate",
+      "actor_roles": [],
+      "asset": "gOHM",
+      "sensitive": true,
+      "precondition": "account LTV > liquidationLtv",
+      "effect": "seizes collateral, repays debt",
+      "entry_point": "MonoCooler.liquidate(address,uint128)",
+      "guard": "exceededLiquidationLtv",
+      "guard_roles": [],
+      "source": "src/policies/cooler/MonoCooler.sol"
+    },
+    {
+      "name": "dm.deposit",
+      "actor_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "mints receipt tokens, increments liabilities",
+      "entry_point": "DepositManager.deposit",
+      "guard_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "source": "src/policies/deposits/DepositManager.sol"
+    },
+    {
+      "name": "dm.withdraw",
+      "actor_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "burns receipt tokens, pays out",
+      "entry_point": "DepositManager.withdraw",
+      "guard": "_validateOperatorSolvency",
+      "guard_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "source": "src/policies/deposits/DepositManager.sol"
+    },
+    {
+      "name": "dm.borrowingWithdraw",
+      "actor_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "lends pooled assets to operator",
+      "entry_point": "DepositManager.borrowingWithdraw",
+      "guard": "getBorrowingCapacity",
+      "guard_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "source": "src/policies/deposits/DepositManager.sol"
+    },
+    {
+      "name": "dm.borrowingRepay",
+      "actor_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "reduces borrowed amount",
+      "entry_point": "DepositManager.borrowingRepay",
+      "guard_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "source": "src/policies/deposits/DepositManager.sol"
+    },
+    {
+      "name": "dm.borrowingDefault",
+      "actor_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "burns payer receipt tokens, reduces liabilities and borrowed",
+      "entry_point": "DepositManager.borrowingDefault",
+      "guard_roles": [
+        "ROLE_DEPOSIT_OPERATOR"
+      ],
+      "source": "src/policies/deposits/DepositManager.sol"
+    },
+    {
+      "name": "cdf.convert",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "converts a convertible deposit into a position",
+      "entry_point": "ConvertibleDepositFacility.convert",
+      "source": "src/policies/deposits/ConvertibleDepositFacility.sol"
+    },
+    {
+      "name": "lo.fillOrder",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "permissionless fill of a limit order, pays incentive",
+      "entry_point": "LimitOrders.fillOrder",
+      "guard": "_calculateFillAndIncentive caps to remainingDeposit",
+      "source": "src/policies/deposits/LimitOrders.sol"
+    },
+    {
+      "name": "lo.cancelOrder",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "returns remaining budget to owner",
+      "entry_point": "LimitOrders.cancelOrder",
+      "guard": "saturatingSub on both budgets",
+      "source": "src/policies/deposits/LimitOrders.sol"
+    },
+    {
+      "name": "lo.sweepYield",
+      "actor_roles": [
+        "admin"
+      ],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "sweeps surplus yield to a fixed recipient",
+      "entry_point": "LimitOrders.sweepYield",
+      "guard": "totalUsdsOwed subtracted",
+      "guard_roles": [
+        "admin"
+      ],
+      "source": "src/policies/deposits/LimitOrders.sol"
+    },
+    {
+      "name": "drv.startRedemption",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "locks receipt tokens, opens a redemption",
+      "entry_point": "DepositRedemptionVault.startRedemption",
+      "guard": "_pullReceiptToken enforces ERC6909 allowance",
+      "source": "src/policies/deposits/DepositRedemptionVault.sol"
+    },
+    {
+      "name": "drv.cancelRedemption",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "returns receipt tokens",
+      "entry_point": "DepositRedemptionVault.cancelRedemption",
+      "guard": "refuses while loan principal > 0",
+      "source": "src/policies/deposits/DepositRedemptionVault.sol"
+    },
+    {
+      "name": "drv.finishRedemption",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "pays out the redeemed asset",
+      "entry_point": "DepositRedemptionVault.finishRedemption",
+      "guard": "refuses while loan unpaid",
+      "source": "src/policies/deposits/DepositRedemptionVault.sol"
+    },
+    {
+      "name": "drv.claimDefaultedLoan",
+      "actor_roles": [],
+      "asset": "USDS",
+      "sensitive": true,
+      "effect": "keeper seizes collateral of a defaulted loan",
+      "entry_point": "DepositRedemptionVault.claimDefaultedLoan",
+      "guard": "_claimDefaultRewardPercentage",
+      "source": "src/policies/deposits/DepositRedemptionVault.sol"
+    },
+    {
+      "name": "yrf.endEpoch",
+      "actor_roles": [
+        "heart"
+      ],
+      "asset": "OHM",
+      "sensitive": true,
+      "effect": "creates a bond market from the reserve",
+      "entry_point": "YieldRepurchaseFacility.endEpoch",
+      "guard": "onlyRole(heart)",
+      "guard_roles": [
+        "heart"
+      ],
+      "source": "src/policies/YieldRepurchaseFacility.sol"
+    },
+    {
+      "name": "bridge.send",
+      "actor_roles": [],
+      "asset": "OHM",
+      "sensitive": true,
+      "effect": "mints/burns OHM across chains",
+      "entry_point": "CrossChainBridge.send",
+      "guard": "bridgeActive",
+      "guard_roles": [],
+      "source": "src/policies/bridge/CrossChainBridge.sol"
+    }
+  ],
+  "invariants": [
+    {
+      "inv_id": "INV-SOLVENCY",
+      "statement": "For every operator, deposited assets + borrowed >= liabilities.",
+      "applies_to": [
+        "USDS"
+      ],
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-LTV",
+      "statement": "No account may exceed maxOriginationLtv without a state transition that only decreases risk.",
+      "applies_to": [
+        "gOHM"
+      ],
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-NO-BAD-DEBT",
+      "statement": "Global debt must not exceed collateral value at liquidationLtv.",
+      "applies_to": [
+        "gOHM",
+        "USDS"
+      ],
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-ALLOWANCE",
+      "statement": "An unprivileged actor may not move another actor's receipt tokens or position.",
+      "applies_to": [
+        "receipt-token"
+      ],
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-OWED",
+      "statement": "totalUsdsOwed must equal the sum of unfilled budgets; sweepYield may only take surplus.",
+      "applies_to": [
+        "USDS"
+      ],
+      "severity_if_broken": "high"
+    },
+    {
+      "inv_id": "INV-ROLE",
+      "statement": "Value-moving operator functions are unreachable without ROLE_DEPOSIT_OPERATOR / COOLER_ROLE.",
+      "applies_to": [
+        "USDS"
+      ],
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-BRIDGE-AUTH",
+      "statement": "Only the authorized router/off-ramp may trigger a cross-chain mint.",
+      "applies_to": [
+        "OHM"
+      ],
+      "severity_if_broken": "critical"
+    },
+    {
+      "inv_id": "INV-REDEMPTION",
+      "statement": "A redemption cannot be cancelled and finished for the same receipt tokens, nor double-claimed.",
+      "applies_to": [
+        "USDS"
+      ],
+      "severity_if_broken": "critical"
+    }
+  ],
+  "assets": [
+    "USDS",
+    "gOHM",
+    "OHM",
+    "sUSDS",
+    "receipt-token",
+    "position-NFT"
+  ],
+  "trust_boundaries": [
+    "unprivileged user -> operator-gated pool",
+    "ERC6909 receipt token -> DepositRedemptionVault",
+    "position NFT -> redemption",
+    "CDF -> DepositManager borrowing",
+    "off-chain keeper -> heart"
+  ],
+  "dependencies": [
+    "DepositManager",
+    "ConvertibleDepositFacility",
+    "MonoCooler",
+    "CoolerLtvOracle",
+    "LimitOrders",
+    "DepositRedemptionVault",
+    "ReceiptTokenManager"
+  ],
+  "intended_behaviours": [
+    "receipt tokens and position NFTs are deliberately separate instruments",
+    "an account between maxOriginationLtv and liquidationLtv cannot borrow more and is not yet liquidatable",
+    "claimDefaultedLoan keeper reward is zero on this deployment, so self-default is loss-making",
+    "bridgeActive()==0 means the legacy bridge send path reverts by design"
+  ],
+  "authorized_entry_points": [
+    "MonoCooler.borrow",
+    "MonoCooler.liquidate",
+    "LimitOrders.fillOrder",
+    "LimitOrders.cancelOrder",
+    "DepositRedemptionVault.startRedemption"
+  ],
+  "evidence": [
+    "research/olympus-01/evidence/SHA256SUMS.txt",
+    "research/olympus-01/architecture/ATTACK_SURFACE.md"
+  ]
+}
