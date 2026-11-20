@@ -240,6 +240,8 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and You.com as the enforced search provider
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
+- [docs/PRIOR_ART.md](docs/PRIOR_ART.md) — the free prior-art source (GitHub Advisory database): what its API actually supports, why a sentence query is refused, and why quota exhaustion is an error rather than an empty result
+- [docs/EVM_BENCH.md](docs/EVM_BENCH.md) — measuring against EVMbench without a paid key: fix-diff ground truth, the three separate recall numbers, and why a 100% line score from noise detectors is worse than a 0% one
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream projects, licenses, and why the boundaries are drawn where they are
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/CAPABILITIES.md](docs/CAPABILITIES.md) — deployed-contract intelligence (read-only on-chain verification)

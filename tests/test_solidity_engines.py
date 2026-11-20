@@ -406,6 +406,115 @@ def test_engine_candidates_are_never_confirmed_by_the_engine(name, tmp_path):
         assert finding.verification_status == "unverified"
 
 
+# --------------------------------------------------------------------------- #
+# Slither target resolution and the "clean scan of nothing" defect
+# --------------------------------------------------------------------------- #
+
+def test_slither_targets_a_framework_project_at_the_root(tmp_path):
+    """A declared framework means ``slither .`` can compile; use the root."""
+    (tmp_path / "foundry.toml").write_text("[profile.default]\n")
+    adapter = get_adapter("slither", tmp_path)
+    assert adapter._target_args(tmp_path) == ["."]
+
+
+def test_slither_targets_the_contracts_directory_without_a_framework(tmp_path):
+    """A bare ``contracts/`` layout is not compilable as ``.``.
+
+    crytic-compile analyses *zero* contracts for a framework-less directory and
+    Slither still reports ``success: true``; the adapter must point at the
+    source directory instead so real code is compiled.
+    """
+    contracts = tmp_path / "contracts"
+    contracts.mkdir()
+    (contracts / "Vault.sol").write_text("pragma solidity ^0.8.0;\ncontract V {}\n")
+    adapter = get_adapter("slither", tmp_path)
+    assert adapter._target_args(tmp_path) == ["contracts"]
+
+
+def test_slither_targets_src_directory_as_a_fallback(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Vault.sol").write_text("pragma solidity ^0.8.0;\ncontract V {}\n")
+    adapter = get_adapter("slither", tmp_path)
+    assert adapter._target_args(tmp_path) == ["src"]
+
+
+def test_slither_lists_solidity_files_when_no_conventional_layout(tmp_path):
+    (tmp_path / "A.sol").write_text("pragma solidity ^0.8.0;\ncontract A {}\n")
+    adapter = get_adapter("slither", tmp_path)
+    assert adapter._target_args(tmp_path) == ["A.sol"]
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_slither_scan_of_nothing_is_never_reported_clean(stream, tmp_path):
+    """A zero-contract run is unparseable, not a clean scan.
+
+    Slither writes ``{"success": true, "results": {}}`` both for a genuinely
+    clean project and for a project it could not compile into a unit. Only the
+    contract count on the console distinguishes them, and it is printed to
+    stderr by current releases, so both streams must be inspected.
+    """
+    adapter = get_adapter("slither", tmp_path)
+    report = tmp_path / "slither_results.json"
+    report.write_text(json.dumps({"success": True, "error": None, "results": {}}))
+    adapter.config["json_out"] = str(report)
+    message = ". analyzed (0 contracts with 100 detectors), 0 result(s) found"
+    kwargs = {"stdout": message} if stream == "stdout" else {"stderr": message}
+    artifacts, records = adapter._collect(tmp_path, **kwargs)
+    assert records is None, f"a 0-contract scan read as clean via {stream}"
+
+
+def test_slither_argv_carries_the_resolved_target(tmp_path):
+    """The resolved target must reach the command line, not just the helper."""
+    contracts = tmp_path / "contracts"
+    contracts.mkdir()
+    (contracts / "Vault.sol").write_text("pragma solidity ^0.8.0;\ncontract V {}\n")
+    adapter = get_adapter("slither", tmp_path)
+    argv = adapter._build_argv(tmp_path, {})
+    assert "contracts" in argv, argv
+    assert "." not in argv, f"bare '.' would analyse zero contracts: {argv}"
+
+
+def test_slither_genuinely_clean_scan_is_parsed(tmp_path):
+    """The counterpart: a real 1-contract clean run must still be COMPLETED."""
+    adapter = get_adapter("slither", tmp_path)
+    report = tmp_path / "slither_results.json"
+    report.write_text(json.dumps({"success": True, "error": None, "results": {}}))
+    adapter.config["json_out"] = str(report)
+    _, records = adapter._collect(
+        tmp_path, ". analyzed (1 contracts with 100 detectors), 0 result(s) found")
+    assert records == []
+
+
+def test_foundry_evm_version_is_pinned_to_the_solc_ceiling(tmp_path):
+    """forge's default EVM target outran the pinned solc and broke compilation.
+
+    crytic-compile forwards forge's default (``osaka``) to solc 0.8.26, which
+    rejects it, so every Foundry target failed to compile for a reason unrelated
+    to its own code. The adapter pins the compiler's ceiling via the environment.
+    """
+    (tmp_path / "foundry.toml").write_text("[profile.default]\nsrc = 'src'\n")
+    adapter = get_adapter("medusa", tmp_path)
+    env = adapter._build_env(tmp_path)
+    assert env["FOUNDRY_EVM_VERSION"] == "cancun"
+
+
+def test_a_targets_own_evm_version_is_left_alone(tmp_path):
+    """An explicit choice by the target's author is not overridden."""
+    (tmp_path / "foundry.toml").write_text(
+        "[profile.default]\nsrc = 'src'\nevm_version = 'paris'\n")
+    adapter = get_adapter("medusa", tmp_path)
+    env = adapter._build_env(tmp_path)
+    assert "FOUNDRY_EVM_VERSION" not in env
+
+
+def test_an_operator_supplied_evm_version_wins(tmp_path, monkeypatch):
+    (tmp_path / "foundry.toml").write_text("[profile.default]\n")
+    monkeypatch.setenv("FOUNDRY_EVM_VERSION", "shanghai")
+    adapter = get_adapter("medusa", tmp_path)
+    assert adapter._build_env(tmp_path)["FOUNDRY_EVM_VERSION"] == "shanghai"
+
+
 def _sample_record(name: str) -> list[dict]:
     """One minimal record in each engine's own format."""
     if name == "slither":

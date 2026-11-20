@@ -74,6 +74,12 @@ from .defi_targets import (
     SlippageAmm,
 )
 from .mev_targets import GuardedSandwichPool, SandwichPool
+from .multicontract_targets import (
+    GuardedStrategyVault,
+    GuardedTrustingMarket,
+    StrategyVault,
+    TrustingMarket,
+)
 from .mcp_targets import (
     AudienceConfusedVerifier,
     CorsResource,
@@ -104,6 +110,12 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
+    TargetSpec("cross-contract-oracle", "cross-contract", TrustingMarket),
+    TargetSpec("cross-contract-oracle-guarded", "cross-contract",
+               GuardedTrustingMarket, guarded=True),
+    TargetSpec("cross-protocol-strategy", "cross-protocol", StrategyVault),
+    TargetSpec("cross-protocol-strategy-guarded", "cross-protocol",
+               GuardedStrategyVault, guarded=True),
     TargetSpec("access-control", "access-control", AccessRegistry),
     TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
     TargetSpec("rounding-precision", "rounding", RoundingVault),
@@ -161,6 +173,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "re-callable initializer hands the owner role to an attacker"),
     ("callback-reentrancy", "callback-guarded",
      "reentrant withdrawal drains the vault before state is updated"),
+    ("cross-contract-oracle", "cross-contract-oracle-guarded",
+     "a market trusts an external oracle contract's report, so an attacker who "
+     "controls that contract borrows far beyond their collateral's true value"),
+    ("cross-protocol-strategy", "cross-protocol-strategy-guarded",
+     "a vault prices redemptions off a strategy contract's self-reported assets, "
+     "so an attacker who controls the strategy redeems more than it holds"),
     ("access-control", "access-guarded",
      "ungated privileged setter lets a non-owner overwrite protected state"),
     ("rounding-precision", "rounding-guarded",

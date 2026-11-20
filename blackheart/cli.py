@@ -1937,6 +1937,44 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return 0 if report["all_controls_pass"] else 1
 
 
+def cmd_evmbench(args: argparse.Namespace) -> int:
+    """Score an analyser's JSON report against EVMbench fix locations (key-free).
+
+    The dataset is the MIT-licensed audit set from ``openai/frontier-evals``; the
+    findings are whatever an engine wrote (Slither today). No API key, no Docker,
+    no network at score time.
+    """
+    from . import evmbench
+
+    root = Path(args.dataset).expanduser()
+    if not (root / "audits").is_dir():
+        print(f"no audits directory under {root}; point --dataset at the evmbench "
+              "dataset root (it must contain audits/)", file=sys.stderr)
+        return 2
+
+    findings: list[evmbench.Finding] = []
+    for path in args.findings:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            print(f"missing findings file: {p}", file=sys.stderr)
+            return 2
+        findings.extend(evmbench.load_slither_findings(p))
+
+    report = evmbench.evaluate(root, findings,
+                               audits=args.audit or None)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(evmbench.format_report(report))
+
+    if args.out:
+        out = Path(args.out).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+        print(f"report={out}")
+    return 0
+
+
 def cmd_intel(args: argparse.Namespace) -> int:
     """External intelligence via You.com (search, contents, research, health, mcp)."""
     from .intelligence import CostRefusal, YouComClient, YouComError, frame_question
@@ -3312,6 +3350,14 @@ def cmd_novelty(args: argparse.Namespace) -> int:
             review,
             lambda q, count: router.search(q, count=count, cross_check=False),
         )
+
+    if getattr(args, "advisories", False):
+        # A free source that needs no paid key. It only understands package
+        # names and CVE ids, so a sentence query is recorded as a limitation --
+        # which is the honest outcome, not a silent zero.
+        from .prior_art import advisory_search_fn
+
+        collect_disclosures(review, advisory_search_fn())
 
     review = gate.record(review)
     payload = review.to_dict()
@@ -4767,6 +4813,20 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--workdir", default="", help="write the JSON report here")
     ev.set_defaults(func=cmd_evaluate)
 
+    eb = sub.add_parser(
+        "evmbench",
+        help="score an analyser report against EVMbench fix locations (key-free)")
+    eb.add_argument("--dataset", required=True,
+                    help="dataset root containing audits/ (openai/frontier-evals "
+                         "project/evmbench)")
+    eb.add_argument("--findings", nargs="+", required=True,
+                    help="one or more engine JSON reports (Slither format)")
+    eb.add_argument("--audit", action="append", default=[],
+                    help="restrict to an audit id (repeatable; default: all)")
+    eb.add_argument("--json", action="store_true", help="machine-readable report")
+    eb.add_argument("--out", default="", help="write the JSON report here")
+    eb.set_defaults(func=cmd_evmbench)
+
     it = sub.add_parser("intel", help="external intelligence via You.com (search, contents, research)")
     itsub = it.add_subparsers(dest="sub", required=True)
 
@@ -5612,6 +5672,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="populate the public search from live providers "
                          "(You.com -> keyless fallbacks) before adjudicating; "
                          "requires YDC_API_KEY for the primary provider")
+    nv.add_argument("--advisories", action="store_true",
+                    help="also query the free GitHub Advisory database (needs no "
+                         "paid key; understands package names and CVE ids only)")
     nv.set_defaults(func=cmd_novelty)
 
     ig = sub.add_parser("integrity", help="verify the hash chain of an append-only JSONL log")
