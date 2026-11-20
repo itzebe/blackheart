@@ -1,0 +1,22 @@
+<stdin>:6: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+# Provider liveness probe -- evidence about whether an INDEPENDENT reviewer existed
+# Captured: 2026-11-20T16:26:13Z
+# Method: OpenAICompatibleProvider(...).health() = a real 1-token request.
+# 'configured' means a key is present; 'healthy' means the request succeeded.
+
+openrouter   configured=False  -> NO KEY SET
+groq         configured=True healthy=False  <- HTTP 403: error code: 1010 
+gemini       configured=True healthy=False  <- HTTP 429: [{   "error": {     "code": 429,     "message": "You exceeded your current quota, please c
+nvidia-nim   configured=False  -> NO KEY SET
+sambanova    configured=False  -> NO KEY SET
+zai          configured=False  -> NO KEY SET
+cloudflare   configured=False  -> NO KEY SET
+mistral      configured=False  -> NO KEY SET
+cohere       configured=False  -> NO KEY SET
+llm7         configured=False  -> NO KEY SET
+cerebras     configured=False  -> NO KEY SET
+kilo         configured=False  -> NO KEY SET
+together     configured=False  -> NO KEY SET
+
+VERDICT: no provider other than the primary answered a liveness probe,
+so no INDEPENDENT_MODEL review pass was possible in this environment.
