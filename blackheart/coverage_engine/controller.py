@@ -304,6 +304,12 @@ class ResearchController:
                     f"backend error probing {chosen.class_key}: "
                     f"{type(exc).__name__}: {exc}"
                 )
+            if (not outcome.ok
+                    and outcome.failure_kind == FailureKind.INCONCLUSIVE.value):
+                # Blocked, not searched: a policy refusal or an unreachable
+                # dependency. Recorded so the class cannot be closed as clean.
+                rec.record_blocked(chosen.class_key)
+
             result.probes += 1
             attempt = Attempt(
                 hyp_id=chosen.hyp_id, strategy=strategy, ok=outcome.ok,
@@ -367,6 +373,18 @@ class ResearchController:
                 reason=(
                     f"{cov.backend_faults} attempt(s) never ran because the backend "
                     "faulted; this class was not searched"
+                ),
+            )
+            return
+        if cov.blocked_attempts:
+            # The same rule for a *policy* block: an authorization refusal or a DNS
+            # failure is not evidence about the class. "Not executed" is not
+            # "not vulnerable", so the class stays open rather than closing clean.
+            rec.set_state(
+                class_key, CoverageState.BLOCKED,
+                reason=(
+                    f"{cov.blocked_attempts} attempt(s) were blocked before execution "
+                    "(authorization, DNS or dependency); this class was not searched"
                 ),
             )
             return

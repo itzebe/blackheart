@@ -46,11 +46,23 @@ from blackheart.environments import (
     validate_declaration,
 )
 from blackheart.coverage_engine.fixtures import MultiTenantDocs
+from blackheart.environments.destination import DestinationPolicy
 
 
 # --------------------------------------------------------------------------- #
 # Helpers: a real authorized asset, and a real local HTTP server
 # --------------------------------------------------------------------------- #
+
+def _loopback_adapter(**kw) -> HttpServiceAdapter:
+    """An HTTP backend allowed to reach a loopback fixture.
+
+    Loopback is refused by the default policy; a test that runs a real server on
+    127.0.0.1 has to say so, which is exactly the operator opt-in the adapter
+    records in its audit trail.
+    """
+    kw.setdefault("policy", DestinationPolicy(allow_private=True))
+    return HttpServiceAdapter(**kw)
+
 
 def _authorized_record(asset: str):
     """A record that genuinely passes the central gate: asset AUTHORIZED + every
@@ -116,7 +128,7 @@ def test_two_real_backends_run_the_same_probe_workflow(tmp_path, http_server):
     (tmp_path / "README.md").write_text("# svc\n", encoding="utf-8")
 
     local = LocalSourceAdapter(str(tmp_path))
-    http_adapter = HttpServiceAdapter()
+    http_adapter = _loopback_adapter()
     registry = EnvironmentRegistry()
     registry.register(local)
     registry.register(http_adapter)
@@ -155,7 +167,7 @@ def test_two_real_backends_run_the_same_probe_workflow(tmp_path, http_server):
 
 def test_disabling_one_backend_leaves_the_other_working(tmp_path, http_server):
     local = LocalSourceAdapter(str(tmp_path))
-    http_adapter = HttpServiceAdapter()
+    http_adapter = _loopback_adapter()
     registry = EnvironmentRegistry()
     registry.register(local)
     registry.register(http_adapter)
@@ -324,7 +336,7 @@ def test_unsupported_operation_is_a_capability_error(tmp_path):
 # --------------------------------------------------------------------------- #
 
 def test_http_backend_refuses_write_methods(http_server):
-    adapter = HttpServiceAdapter()
+    adapter = _loopback_adapter()
     adapter.probe()
     obs = adapter.execute(ProbeRequest(
         target=http_server, target_type="http-service", operation="inspect",
@@ -343,21 +355,24 @@ def test_http_backend_refuses_non_http_scheme():
         authorization=_authorized_record("file:///etc/passwd"),
     ))
     assert obs.ok is False
-    assert "not an acceptable" in obs.error.lower()
+    assert "scheme" in obs.error.lower() and "not http/https" in obs.error.lower()
 
 
-def test_http_backend_does_not_follow_redirects(http_server):
-    """A redirect to another host is NOT followed -- it becomes a limitation, not a hop."""
-    adapter = HttpServiceAdapter()
+def test_http_backend_refuses_redirect_to_an_unauthorized_host(http_server):
+    """A redirect to another host is re-authorized and refused; it is never a hop."""
+    adapter = _loopback_adapter()
     adapter.probe()
     obs = adapter.execute(ProbeRequest(
         target=http_server, target_type="http-service", operation="inspect",
         authorization=_authorized_record(http_server),
         params={"url": http_server + "/redirect"},
     ))
-    # The 302 is reported honestly (status), and no request reaches evil.example.
-    assert obs.ok is True
-    assert obs.facts["status"] == 302
+    # The redirect is refused as an authorization decision: no request reaches
+    # evil.example, and the outcome is BLOCKED rather than a successful probe.
+    assert obs.ok is False
+    assert obs.facts["blocked"] is True
+    assert "evil.example.net" in obs.error
+    assert obs.facts["egress"]["hops"][0]["status"] == 302
 
 
 def test_http_backend_host_allowlist_narrows_scope():
@@ -368,7 +383,7 @@ def test_http_backend_host_allowlist_narrows_scope():
         operation="inspect", authorization=_authorized_record("http://notallowed.example"),
     ))
     assert obs.ok is False
-    assert "not an acceptable" in obs.error.lower()
+    assert "allowlist" in obs.error.lower()
 
 
 # --------------------------------------------------------------------------- #
@@ -471,7 +486,7 @@ def test_missing_repository_is_missing_state(tmp_path):
 
 
 def test_unreachable_http_endpoint_is_a_limitation_not_a_crash():
-    adapter = HttpServiceAdapter(timeout_s=2)
+    adapter = _loopback_adapter(timeout_s=2)
     adapter.probe()
     obs = adapter.execute(ProbeRequest(
         # A reserved-for-documentation address that cannot be connected to.
@@ -528,7 +543,7 @@ def test_http_backend_refuses_to_fetch_a_host_other_than_the_authorized_asset():
 
 
 def test_http_backend_allows_a_url_on_the_authorized_host(http_server):
-    adapter = HttpServiceAdapter()
+    adapter = _loopback_adapter()
     adapter.probe()
     obs = adapter.execute(ProbeRequest(
         target=http_server, target_type="http-service", operation="inspect",
