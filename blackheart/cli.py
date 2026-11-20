@@ -4257,6 +4257,20 @@ def cmd_chrome_doctor(args: argparse.Namespace) -> int:
     return 0 if ok and control["detected"] else 1
 
 
+def cmd_forgotten(args: argparse.Namespace) -> int:
+    """Forgotten-path & assumption-breaking discovery.
+
+    Every value printed comes from a real run against a local target; nothing is
+    fabricated. An assumption is a question, a behavioural difference is not a
+    vulnerability, and only the existing independent verifier -- with a
+    discriminating control, the asset in scope and active testing authorized --
+    may return INDEPENDENTLY_VERIFIED.
+    """
+    from .forgotten.cli import cmd_forgotten as _run
+
+    return _run(args)
+
+
 def cmd_chrome_run(args: argparse.Namespace) -> int:
     """Run the Chrome VRP hypotheses and record evidence + ledger events."""
     from .chrome import run_engagement
@@ -5584,6 +5598,48 @@ def build_parser() -> argparse.ArgumentParser:
     chrun.add_argument("--only", help="comma-separated hypothesis ids (e.g. H1,H2)")
     chrun.add_argument("--json", action="store_true")
     chrun.set_defaults(func=cmd_chrome_run)
+
+    # -- forgotten-path & assumption-breaking discovery ------------------ #
+    fg = sub.add_parser(
+        "forgotten",
+        help="forgotten-path & assumption-breaking discovery: derive assumptions, "
+             "plan environment mutations, judge the differential, verify",
+    )
+    fg.add_argument("--fixture", help="a built-in controlled fixture (or its -guarded twin)")
+    fg.add_argument("--target", help="an invariant-engine target name")
+    fg.add_argument("--control", help="the guarded control fixture (default: the "
+                                      "--fixture's -guarded twin)")
+    fg.add_argument("--seed", type=int, default=0)
+    fg.add_argument("--steps", type=int, default=4, help="max sequence length")
+    fg.add_argument("--sequences", type=int, default=400)
+    fg.add_argument("--random-runs", type=int, default=120)
+    fg.add_argument("--no-combine", action="store_true",
+                    help="do not form combined (multi-condition) experiments")
+    fg.add_argument("--no-paths", action="store_true",
+                    help="skip the forgotten-path axis (full alphabet, clean environment)")
+    fg.add_argument("--no-verify", action="store_true",
+                    help="stop at candidates; do not run the independent verifier")
+    fg.add_argument("--no-price", action="store_true",
+                    help="do not price verified findings with the value engine")
+    fg.add_argument("--in-scope", action="store_true",
+                    help="assert the target is in the authorized scope (required for "
+                         "INDEPENDENTLY_VERIFIED)")
+    fg.add_argument("--authorized", action="store_true",
+                    help="assert the authorization gate has passed (required for "
+                         "active testing)")
+    fg.add_argument("--scope", default="", help="the scope reference to record")
+    fg.add_argument("--out", help="write the full JSON payload here")
+    fgsub = fg.add_subparsers(dest="sub", required=True)
+    for name, help_ in (
+        ("assumptions", "derive the implicit assumptions the target rests on"),
+        ("paths", "enumerate the reachable-but-overlooked execution paths"),
+        ("plan", "the applicable environment mutations, each with its reason"),
+        ("discover", "run both axes, judge the differential, verify with a control"),
+        ("benchmark", "measure the enhanced engine against the existing pipeline"),
+        ("mutations", "list the environment mutation catalogue"),
+        ("fixtures", "list the controlled fixtures and their guarded controls"),
+    ):
+        fgsub.add_parser(name, help=help_).set_defaults(func=cmd_forgotten)
 
     return p
 

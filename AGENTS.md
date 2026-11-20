@@ -142,7 +142,8 @@ See `docs/MULTI_MODEL.md` §7.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
-  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`.
+  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
+  `docs/FORGOTTEN.md`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
@@ -298,6 +299,28 @@ See `docs/MULTI_MODEL.md` §7.
   SHA-256); a policy change re-evaluates without rewriting prior decisions.
   Submission is *prepared*, never sent. Acceptance bar: `tests/test_bounty.py`.
   See `docs/BOUNTY.md`.
+- **Forgotten paths & assumption-breaking discovery** lives in `blackheart/forgotten/`
+  and is driven by `blackheart forgotten`. It attacks the *surface*, not the intended
+  behaviour: it derives the implicit assumptions a target rests on (16 categories, each
+  with grounding, confidence and an explicit unknown — an assumption is a **question**,
+  never a finding), enumerates 15 kinds of overlooked execution path and reconciles
+  source against the **executable** target (a source-only path is `UNREACHABLE`, never
+  assumed dead), and plans the 20 environmental mutations the target can actually honour
+  (`NOT_APPLICABLE` is a value, never a silent "no difference"). It introduces **no new
+  engine and no new verifier**: every experiment runs the existing explorer and fuzzer,
+  and every verdict is the existing `IndependentSequenceVerifier`'s. Two axes, measured
+  separately — environment mutation falsifies an assumption on the known alphabet,
+  forgotten-path discovery widens the alphabet on the known environment. Honesty rules
+  are non-negotiable: a behavioural difference is classified not celebrated; a mutation
+  is credited with a break only when the **full** alphabet holds it clean (otherwise a
+  forgotten path exposed it, and it is moved to `unattributed`); scope and authorization
+  **fail closed**, so an assumption-break found under a fabricated environment can never
+  be read as a finding. Benchmark: 6 controlled fixture pairs (vulnerable + a `-guarded`
+  twin overriding exactly one method, plus a negative-control decoy) —
+  **baseline 0/5, enhanced 5/5, 5 independently verified, 0 false positives, 0
+  over-reports**, including one *seeded* case whose documentation never mentions the
+  vulnerability, so the only route in is the derived assumption. Acceptance bar:
+  `tests/test_forgotten.py`. See `docs/FORGOTTEN.md`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 
