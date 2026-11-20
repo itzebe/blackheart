@@ -897,6 +897,21 @@ def cmd_engines(args: argparse.Namespace) -> int:
                 print(f"         {r['upstream_url']}")
         return 0
 
+    if sub in ("bootstrap", "doctor"):
+        from .engines.toolchain import bootstrap, doctor, format_doctor
+
+        only = [args.engine] if args.engine else None
+        if sub == "bootstrap":
+            report = bootstrap(only=only, python=args.python,
+                               log=lambda m: print(m, file=sys.stderr))
+        else:
+            report = doctor(only=args.engine or None)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(format_doctor(report))
+        return 0 if report["ok"] else 1
+
     if sub == "capabilities":
         if not args.engine:
             print("--engine is required", file=sys.stderr)
@@ -5144,6 +5159,19 @@ def build_parser() -> argparse.ArgumentParser:
     end.add_argument("--findings-dir", default="research/private/findings")
     end.add_argument("--name", default="findings")
     end.set_defaults(func=cmd_engines)
+
+    enb = ensub.add_parser("bootstrap", parents=[en_common],
+                           help="install the pinned Solidity engine toolchain")
+    enb.add_argument("--engine", help="one engine (default: all)")
+    enb.add_argument("--python", help="interpreter used to build the venvs")
+    enb.add_argument("--json", action="store_true")
+    enb.set_defaults(func=cmd_engines)
+
+    endoc = ensub.add_parser("doctor", parents=[en_common],
+                             help="verify installed engines against the pinned manifest")
+    endoc.add_argument("--engine", help="one engine (default: all)")
+    endoc.add_argument("--json", action="store_true")
+    endoc.set_defaults(func=cmd_engines)
 
     enrp = ensub.add_parser("report", parents=[en_common],
                             help="render the unified report (md/json/sarif)")

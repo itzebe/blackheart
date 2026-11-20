@@ -1,0 +1,104 @@
+{
+  "$comment": "Pinned toolchain for BLACKHEART's Solidity analysis engines. This file is the single source of truth for what `blackheart engines bootstrap` installs and what `blackheart engines doctor` verifies. Versions are pinned exactly: a floating version would make a finding unreproducible in another sandbox. Update a pin only with a note explaining why.",
+  "schema_version": 1,
+  "python": {
+    "$comment": "The venvs are built with the interpreter that runs blackheart. Requires >=3.11 (the package floor).",
+    "min": "3.11"
+  },
+  "engines": {
+    "slither": {
+      "version": "0.11.3",
+      "kind": "pip",
+      "package": "slither-analyzer==0.11.3",
+      "venv": "slither",
+      "upstream": "https://github.com/crytic/slither",
+      "license": "AGPL-3.0",
+      "methods": ["static-analysis"],
+      "target_types": ["solidity-project", "solidity-file"],
+      "resource_notes": "CPU-bound; a 30k-LOC project compiles in tens of seconds. No network needed after install.",
+      "extra_packages": [
+        "crytic-compile==0.3.11",
+        "solc-select==1.2.0"
+      ],
+      "provides_shared": ["crytic-compile", "solc-select"]
+    },
+    "wake": {
+      "version": "4.22.2",
+      "kind": "pip",
+      "package": "eth-wake==4.22.2",
+      "venv": "wake",
+      "upstream": "https://github.com/Ackee-Blockchain/wake",
+      "license": "ISC",
+      "methods": ["static-analysis", "property-fuzzing"],
+      "target_types": ["solidity-project", "solidity-file"],
+      "resource_notes": "Ships its own Solidity front end, so it needs no solc. Static detectors are fast; its fuzzer is slower.",
+      "extra_packages": []
+    },
+    "halmos": {
+      "version": "0.3.3",
+      "kind": "pip",
+      "package": "halmos==0.3.3",
+      "venv": "halmos",
+      "upstream": "https://github.com/a16z/halmos",
+      "license": "AGPL-3.0",
+      "methods": ["symbolic-execution"],
+      "target_types": ["foundry-project"],
+      "resource_notes": "Symbolic execution needs a Foundry project and a solver (z3 is bundled via its dependency). Memory- and time-heavy: a single test can take minutes and the solver can diverge. Always bounded by --solver-timeout and the adapter's wall clock.",
+      "extra_packages": [],
+      "requires_toolchain": ["forge"]
+    },
+    "echidna": {
+      "version": "2.4.0",
+      "kind": "github-release",
+      "repo": "crytic/echidna",
+      "asset_template": "echidna-{version}-{arch}-linux.tar.gz",
+      "asset_arch": {"x86_64": "x86_64", "aarch64": "aarch64"},
+      "binary": "echidna",
+      "upstream": "https://github.com/crytic/echidna",
+      "license": "AGPL-3.0",
+      "methods": ["property-fuzzing"],
+      "target_types": ["solidity-file", "foundry-project"],
+      "resource_notes": "Native binary, no Python. Needs crytic-compile (from the slither venv) and forge to compile a Foundry target. Fuzzing is CPU-bound; --test-limit bounds the work.",
+      "requires_shared": ["crytic-compile"],
+      "requires_toolchain": ["forge"]
+    },
+    "medusa": {
+      "version": "1.5.1",
+      "kind": "github-release",
+      "repo": "crytic/medusa",
+      "asset_template": "medusa-linux-{arch}.tar.gz",
+      "asset_arch": {"x86_64": "x64", "aarch64": "arm64"},
+      "binary": "medusa",
+      "upstream": "https://github.com/crytic/medusa",
+      "license": "AGPL-3.0",
+      "methods": ["sequence-fuzzing"],
+      "target_types": ["foundry-project", "solidity-file"],
+      "resource_notes": "Native Go binary. Coverage-guided sequence fuzzing is the heaviest engine here: bound testLimit and workers. Needs crytic-compile and forge to compile.",
+      "requires_shared": ["crytic-compile"],
+      "requires_toolchain": ["forge"]
+    }
+  },
+  "toolchain": {
+    "forge": {
+      "version": "1.10.0",
+      "kind": "foundryup",
+      "upstream": "https://github.com/foundry-rs/foundry",
+      "license": "MIT OR Apache-2.0",
+      "install_dir": "~/.foundry/bin",
+      "resource_notes": "Required by crytic-compile's Foundry platform, which Slither, Echidna and Medusa all use to compile a Foundry target. Without it, compilation raises FileNotFoundError and the engine exits non-zero -- which must never be read as a clean scan."
+    },
+    "solc": {
+      "version": "0.8.26",
+      "kind": "solc-select",
+      "upstream": "https://github.com/ethereum/solidity",
+      "license": "GPL-3.0",
+      "install_dir": "~/.solc-select/artifacts",
+      "resource_notes": "Installed through solc-select (in the slither venv). A target that pins a different pragma needs that version added; the adapter does not guess a compiler version."
+    }
+  },
+  "notes": [
+    "Every engine is installed into its own venv under ~/.blackheart/venvs (or a downloaded binary under ~/.blackheart/bin), never into the system interpreter: slither-analyzer ships a top-level `tests` package that shadows this repository's tests/ directory.",
+    "The shared venv path means crytic-compile is available to Echidna and Medusa without a second install.",
+    "Nothing here needs a paid service, an API key, or network access after installation."
+  ]
+}
