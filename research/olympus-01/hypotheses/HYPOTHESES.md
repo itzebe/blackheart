@@ -1,0 +1,24 @@
+# OLYMPUS-V3-01 — Hypothesis ledger
+
+Every hypothesis below was formed, pursued in source, and closed. No hypothesis is recorded
+as a finding without a reproduction. Status values: `REJECTED` (disproved), `CLOSED`
+(not exploitable as designed), `INCONCLUSIVE` (could not be settled in this environment).
+
+| ID | Hypothesis | Class | Status | Why it closed |
+|---|---|---|---|---|
+| H-01 | `_computeLiquidity` returns `isUnderwater=1` with `isLiquidatable=0` → liquidation gate broken | Liquidation logic | **REJECTED** | Struct is `(collateral, currentDebt, currentLtv, exceededLiqLtv, exceededMaxOrigLtv, incentive)`. The probed account sat at LTV 3.1232, above origination 3.12318 but below liquidation 3.15442. Correct behaviour: borrowable headroom exhausted, not yet liquidatable. |
+| H-02 | Transferring a position NFT orphans the receipt-token claim → double claim or lost funds | Accounting desync | **REJECTED** | `OlympusDepositPositionManager.transferFrom` moves the position record; receipt tokens are a separate ERC6909 claim held by the user and are **not** moved by design. `cancelRedemption` correctly restores `remainingDeposit` only for the redemption owner. Explicit test `test_positionBased_givenPositionTransferred` passes. |
+| H-03 | `startRedemption(positionId)` lets a user redeem more than their position backs | Double spend | **REJECTED** | Path validates `position.owner == msg.sender`, `amount <= position.remainingDeposit`, decrements `remainingDeposit` via `handlePositionRedemption`, **and** pulls receipt tokens in the same non-reentrant call. All three move together. |
+| H-04 | Second `startRedemption` overload creates a redemption without pulling receipt tokens | Unbacked claim | **REJECTED** | Overload does call `_pullReceiptToken` before returning. |
+| H-05 | Permissionless `LimitOrders.fillOrder` lets the filler extract the incentive repeatedly | Incentive theft | **REJECTED** | `_calculateFillAndIncentive` caps `cappedFill` to `remainingDeposit`, computes incentive pro-rata from `incentiveBudget/depositBudget`, and the final fill takes exactly `remainingIncentive`. `depositSpent`/`incentiveSpent`/`totalUsdsOwed` are all decremented. No repeat. |
+| H-06 | `cancelOrder` can withdraw more sUSDS than the order funded | Fund drain | **REJECTED** | Uses `saturatingSub` on both budgets, decrements `totalUsdsOwed` before `SUSDS.withdraw`, and `totalUsdsOwed` is the exact accounting mirror of `createOrder`'s increment. |
+| H-07 | `_getCurrentTick` decay loop is unbounded → gas DoS when `minPrice == 0` | DoS | **REJECTED** | `_setAuctionParameters` reverts when `target_ > 0 && minPrice_ == 0`. The unbounded branch is unreachable while the auction is active. |
+| H-08 | `_ohmScale = 1e9` hardcoded → mis-pricing if OHM decimals differ | Precision | **CLOSED** | Correct for OHM (9 dp). Not validated in the constructor, but OHM is fixed for this deployment and the contract is not upgradeable in place. No attacker lever. |
+| H-09 | `claimDefaultedLoan` keeper reward lets the borrower self-default for profit | Economic | **REJECTED** | On-chain `_claimDefaultRewardPercentage == 0` → keeper reward is zero, so self-defaulting is strictly loss-making. |
+| H-10 | `withdrawCollateral(type(uint128).max)` rounding lets a user withdraw past origination LTV | Rounding | **REJECTED** | `_minCollateral` is used and `_validateOriginationLtv` re-checks after the state write. `_maxDebt` rounds down. |
+| H-11 | `_autoRescindDelegations` fails to reclaim delegated gOHM during liquidation → stuck collateral | Liquidation | **REJECTED** | `withdrawUndelegatedGohm` is called with `autoRescindMaxNumDelegates = type(uint256).max` in `batchLiquidate`, rescinding across all delegates; the loop is bounded by the delegate count. |
+| H-12 | `DelegateEscrow` allows a third party to rescind another user's delegation | Access control | **REJECTED** | `delegations[msg.sender][onBehalfOf]` — the caller namespace is part of the key. Only the delegating policy can rescind. |
+| H-13 | `CoolerTreasuryBorrower.repay` mis-accounts debt on overpayment | Accounting | **REJECTED** | `_reduceDebtToTreasury` floors at zero deliberately; overpayment is documented as non-credited. Debt can only decrease. |
+| H-14 | Olympus indexer API exposes cross-user data (IDOR) | API authz | **REJECTED** | 79 paths, all `GET`, no auth scheme, no user-owned resources — chain-derived public data only. |
+| H-15 | Interest accumulator (`_initGlobalStateCache`) can be griefed to over-accrue debt | Interest math | **CLOSED** | Compounds only on `timeElapsed > 0` from a monotonic timestamp; no external input to the accumulator. |
+| H-16 | `ReceiptTokenManager` clone immutable-args offsets disagree with `abi.encodePacked` order | Memory layout | **REJECTED** | `abi.encodePacked(owner, asset, depositPeriod, operator)` packs to `0x41/0x55/0x69/0x6A` exactly as `CloneableReceiptToken` reads them. Offsets match. |
