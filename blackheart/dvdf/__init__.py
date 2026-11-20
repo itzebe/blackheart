@@ -25,6 +25,29 @@ from ..evidence import EvidenceStore
 DEFAULT_HARNESS = Path(__file__).resolve().parents[2] / "harnesses" / "dvdf"
 
 
+def forge_env() -> dict:
+    """The environment a forge invocation needs, with the standard install on PATH."""
+    env = dict(os.environ)
+    foundry = str(Path.home() / ".foundry" / "bin")
+    if foundry not in env.get("PATH", ""):
+        env["PATH"] = env.get("PATH", "") + os.pathsep + foundry
+    return env
+
+
+def clear_replay_cache(path: Path | str = DEFAULT_HARNESS) -> None:
+    """Drop forge's persisted invariant counterexamples so a run really re-executes.
+
+    forge stores a discovered counterexample under
+    ``cache/invariant/failures/<contract>/`` and *replays* it on the next run. A
+    replay prints only ``[FAIL: <invariant> replay failure]``: it neither re-runs
+    the handler nor prints the violated assertion. Left in place the cache makes
+    results order-dependent -- the same command reports a violation once and a
+    bare replay afterwards. Only a derived artifact is removed, never a source or
+    an evidence file.
+    """
+    shutil.rmtree(Path(path) / "cache" / "invariant" / "failures", ignore_errors=True)
+
+
 @dataclass
 class ChallengeResult:
     name: str
@@ -56,12 +79,7 @@ class DVDFHarness:
         return (self.path / "foundry.toml").exists() and (self.path / "src").exists()
 
     def _env(self) -> dict:
-        env = dict(os.environ)
-        # Put foundry on PATH if it is installed in the standard location.
-        foundry = str(Path.home() / ".foundry" / "bin")
-        if foundry not in env.get("PATH", ""):
-            env["PATH"] = env.get("PATH", "") + os.pathsep + foundry
-        return env
+        return forge_env()
 
     def build(self, timeout: int = 600) -> ChallengeResult:
         return self._run(["build"], "build", timeout=timeout, require_suite_ok=False)
@@ -74,7 +92,21 @@ class DVDFHarness:
         return self._run(args, f"challenge:{contract}", timeout=timeout)
 
     def run_invariant(self, contract: str, timeout: int = 900) -> ChallengeResult:
-        """Run an invariant test contract (expected to FAIL when it finds a bug)."""
+        """Run an invariant test contract (expected to FAIL when it finds a bug).
+
+        forge persists a discovered counterexample under
+        ``cache/invariant/failures/<contract>/`` and *replays* it on the next run.
+        A replay prints only ``[FAIL: <invariant> replay failure]`` -- it does not
+        re-execute the handler or print the violated assertion. Left in place, the
+        cache makes the run order-dependent: the same command reports a violation
+        the first time and a bare replay the second, so a test asserting on the
+        violation message fails depending on which test ran before it.
+
+        The cache is therefore cleared before each run. This removes only a
+        derived artifact, never a source or an evidence file, so the run always
+        executes the campaign and the output always says what actually happened.
+        """
+        clear_replay_cache(self.path)
         return self._run(
             ["test", "--match-contract", contract, "-vvv"],
             f"invariant:{contract}", timeout=timeout,
@@ -110,4 +142,5 @@ class DVDFHarness:
         return result
 
 
-__all__ = ["DVDFHarness", "ChallengeResult", "DEFAULT_HARNESS"]
+__all__ = ["DVDFHarness", "ChallengeResult", "DEFAULT_HARNESS",
+           "forge_env", "clear_replay_cache"]
