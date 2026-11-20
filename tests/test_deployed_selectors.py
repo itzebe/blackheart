@@ -23,13 +23,21 @@ from blackheart.deployed_selectors import (
 
 
 def _dispatch(*sels: str) -> str:
-    """Build the classic Solidity dispatcher shape for the given selectors."""
-    body = "8063"  # DUP1 PUSH4
-    out = "6080"
+    """Build a *valid* classic dispatcher: every destination is a real JUMPDEST.
+
+    The destinations must land on ``JUMPDEST``. An earlier version of this helper
+    pointed them at arbitrary offsets (inside a ``PUSH4`` payload), which is not
+    valid EVM: the jump would revert, so the fixture proved a byte *shape* rather
+    than reachability. Each selector now has its own ``JUMPDEST`` after the chain.
+    """
+    prefix = "6080"
+    n = len(sels)
+    body_len = len(prefix) // 2 + 11 * n  # 11 bytes per dispatch entry
+    out = prefix
     for i, sel in enumerate(sels):
-        dest = f"{0x10 + i:04x}"
-        out += f"8063{sel}14 61{dest}57".replace(" ", "")
-    return "0x" + out + "00"
+        dest = body_len + i  # offset of this selector's JUMPDEST
+        out += f"8063{sel}14" + "61" + f"{dest:04x}" + "57"
+    return "0x" + out + "5b" * n + "00"
 
 
 def test_dispatch_is_reachable_and_data_is_not():
@@ -125,7 +133,7 @@ def test_a_clobbering_instruction_breaks_the_dispatch_link(between, why):
     comparison result was thrown away. That is a false lead.
     """
     sel = function_selector("sweep(address)")
-    code = "0x63" + sel + "14" + between + "61" + "0010" + "57" + "00"
+    code = "0x63" + sel + "14" + between + "61" + "000c" + "57" + "5b" + "00"
     rep = analyse_selectors(code)
     assert [s.status for s in rep.selectors] == [PRESENT_ONLY], why
 
@@ -137,6 +145,7 @@ def test_dup1_between_the_comparison_and_its_jump_is_still_reachable():
     real dispatcher shape.
     """
     sel = function_selector("pause()")
-    code = "0x63" + sel + "14" + "80" + "61" + "0010" + "57" + "00"
+    # 63 <sel> 14 80 61 000b 57 5b 00 -- the destination (0x0b) is the JUMPDEST.
+    code = "0x63" + sel + "14" + "80" + "61" + "000b" + "57" + "5b" + "00"
     rep = analyse_selectors(code)
     assert [s.status for s in rep.selectors] == [REACHABLE]

@@ -236,6 +236,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/FUZZING.md](docs/FUZZING.md) — coverage-guided corpus fuzzing: the behavioural coverage signal, the beam growth, the honest corpus-vs-random ablation
 - [docs/VALUE.md](docs/VALUE.md) — the universal value & profitability engine: structural classification, the priced account, the profit-guided search
 - [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound), the search portfolio (the union of every strategy, with a coverage ledger) and the class-coverage ledger (which attack classes the engine can break)
+- [docs/CONTINUOUS_EVALUATION.md](docs/CONTINUOUS_EVALUATION.md) — continuous adversarial evaluation: executable tests (TestSparker), honest metrics with explicit denominators, a fail-closed authorization gate, baselines, and controlled learning; the reviewer model is optional, so review is recorded as SAME_MODEL unless a verified reviewer exists
 - [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and You.com as the enforced search provider
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
