@@ -160,6 +160,19 @@ See `docs/MULTI_MODEL.md` §7.
   the executor, and on recovery. It adds reliability, not research insight: every
   job runs an existing engine and records its verdict verbatim. Acceptance bar:
   `tests/test_scheduler.py`. See `docs/SCHEDULER.md`.
+- **The reviewer model is optional and must stay optional.** BLACKHEART's core
+  research and release workflow never requires a separately configured reviewer API
+  key. `resolve_reviewer_model` (`blackheart/providers/router.py`) returns
+  `available=False` with a reason when no *verified* credential exists, and the
+  workflow performs a **same-model adversarial review in a fresh context**, recorded
+  as `ReviewIndependence.SAME_MODEL` — never as an independent-model review. A
+  present key is `configured`, not `available`: only a successful liveness probe
+  makes it available, and `_same_model_family` refuses to call two providers serving
+  identical weights independent. `FindingRecord.missing_confirmation_fields` refuses
+  `CONFIRMED` on a same-model review, so the limitation can never be laundered into
+  a confirmation. The mandatory release gates (`doctor`, `coverage`, `differential`)
+  run with every provider key stripped; `tests/test_reviewer_optional.py` is the
+  acceptance bar that fails if a hard dependency is reintroduced. Do not add one.
 - **Universal RPC resolution** lives in `blackheart/rpc.py`. No fork test or
   `deployed` check hardcodes an endpoint any more: `resolve_rpc` honours the
   operator's `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then the keyless
@@ -177,6 +190,35 @@ See `docs/MULTI_MODEL.md` §7.
   minimises a violation while *keeping* the value movement. Never fabricate an
   impact: an untracked account, not an assumed zero. Acceptance bar:
   `tests/test_value.py`, `tests/test_adaptive_discovery.py`. See `docs/VALUE.md`.
+- **Universal research intake** lives in four packages and makes the research
+  workflow independent of the environment a target lives in. They add **no new
+  search engine**: each plugs into the existing pipeline and keeps its verdicts.
+  * `blackheart/coverage_engine/` (`blackheart coverage-engine {taxonomy,assess}`) —
+    an extensible 39-class taxonomy, target-aware applicability (a thin profile is
+    `UNRESOLVED`, never a guessed `INAPPLICABLE`), multi-stage attack-path
+    composition, an adaptive strategy space that terminates, and a coverage ledger
+    that **refuses** `INAPPLICABLE`/`BLOCKED`/`REPRODUCED` without a reason or
+    evidence. Its linkage invariant is enforced in both directions by test: a
+    taxonomy link must resolve to a **modelled** objective category, and every
+    modelled category must be nameable by the taxonomy.
+  * `blackheart/environments/` (`blackheart environment {list,route}`) — pluggable
+    execution backends (local source, HTTP service, sequence model) that declare
+    only capabilities **probed on this host**, behind a **single central
+    authorization gate an adapter may not override**. Evidence tier is carried and
+    never upgraded.
+  * `blackheart/program_intel/` (`blackheart program {normalize,requirement}`) —
+    normalizes a published policy while preserving scope, class rules, the derived
+    severity floor and provenance; anything unparsed is an **uncertainty**, never a
+    guess. Eligibility is three-valued: unknown is not excluded.
+  * `blackheart/mail_intel/` (`blackheart mail {status,import}`) — read-only Gmail
+    (`gmail.readonly` only; no write method exists), an honest restricted-scope
+    blocker with sources, an untrusted-data boundary that flags injection and never
+    follows links, and a **zero-OAuth manual-import** fallback. An email creates an
+    opportunity *candidate*, never an authorization — delivery still passes the
+    `TriggerReceiver` gate. Acceptance bars: `tests/test_coverage_engine.py`,
+    `tests/test_environments.py`, `tests/test_environment_agnostic.py`,
+    `tests/test_program_intel.py`, `tests/test_mail_intel.py`.
+    See `docs/UNIVERSAL_RESEARCH.md`.
 - **Adversarial state-machine discovery** lives in `blackheart/statespace/` and is
   driven by `blackheart statespace`. It reuses the invariant engine's `Target`,
   `OpSpec` and `InvariantSpec`; do not introduce a parallel target model. The ten
