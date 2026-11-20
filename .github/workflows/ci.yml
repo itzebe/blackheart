@@ -20,6 +20,20 @@ jobs:
         run: python -m pytest tests/ -q
       - name: Differential (vulnerable breaks, guarded holds)
         run: python -m blackheart differential
+      - name: Engine compatibility gate refuses an unauthorised run
+        run: |
+          # An engine run without a validated compatibility record must exit 2 and
+          # must not start a stage. Exit 1 (a lead, no proof) would also be wrong.
+          set +e
+          python -m blackheart hunt --target vulnerable --stages search > hunt.out 2>&1
+          rc=$?
+          set -e
+          cat hunt.out
+          if [ "$rc" -ne 2 ]; then
+            echo "hunt did not refuse an unauthorised run (exit $rc)"; exit 1
+          fi
+          grep -q "compatibility gate BLOCKED" hunt.out
+          echo "hunt correctly refused to run without a compatibility record"
       - name: Attack-class coverage gate (fails on any unmodelled category)
         run: python -m blackheart coverage
       - name: Doctor (engine health; setup steps are warnings, not failures)

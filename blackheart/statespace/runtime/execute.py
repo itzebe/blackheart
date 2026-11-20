@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ...toolchain.enforce import ExecutionTarget, guarded
 from ..explore import ExploreConfig, ExploreReport, StateSpaceExplorer
 from ..hypotheses import HypothesisGenerator
 from ..verify import IndependentSequenceVerifier, VerifyConfig, VerifyResult
@@ -95,14 +96,24 @@ def build_http_target(app_name: str, *, scope: Optional[LocalScope] = None,
 
 
 def run_runtime_discovery(app_name: str, *, cfg: Optional[ExploreConfig] = None,
-                          verify: bool = True) -> RuntimeReport:
+                          verify: bool = True,
+                          compatibility: object = None) -> RuntimeReport:
     """Run the full pipeline against a live harness app and return a report.
 
     Steps: start the app -> load the adapter (scope-checked) -> derive the model
     from the app's own declaration -> generate hypotheses -> explore with *real
     execution* -> minimise -> independently re-execute and verify.
+
+    Compatibility-gated before the app is started: the gate is checked here, so an
+    unauthorised run never launches the process.
     """
-    cfg = cfg or ExploreConfig()
+    with guarded(compatibility, ExecutionTarget(name=app_name),
+                 "statespace.runtime.run_runtime_discovery"):
+        return _run_runtime_discovery(app_name, cfg=cfg or ExploreConfig(), verify=verify)
+
+
+def _run_runtime_discovery(app_name: str, *, cfg: ExploreConfig,
+                           verify: bool) -> RuntimeReport:
     server, adapter, target = build_http_target(app_name)
     report = RuntimeReport(target=app_name)
     try:

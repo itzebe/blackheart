@@ -74,6 +74,34 @@ def _target_choices() -> list[str]:
 # Commands
 # --------------------------------------------------------------------------- #
 
+def _fixture_command(fn):
+    """Run a CLI command that executes the repository's *own* fixtures.
+
+    Commands that take a target from the repository's target registry, fixture
+    pairs or corpus are engine executions too, so they run under the repository
+    self-test record -- a record that passes the same gate and is bound to this
+    repository. A command that accepts an arbitrary target is *not* decorated: it
+    takes ``--compatibility`` and validates the record against that target.
+    """
+    import functools as _functools
+
+    @_functools.wraps(fn)
+    def wrapper(args: argparse.Namespace) -> int:
+        from .toolchain.enforce import CompatibilityError, self_test_authority
+
+        name = (getattr(args, "target", None) or getattr(args, "app", None)
+                or getattr(args, "case", None) or getattr(args, "asset", None)
+                or "repository self-test")
+        try:
+            with self_test_authority(str(name)):
+                return fn(args)
+        except CompatibilityError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+    return wrapper
+
+
 def cmd_tools_verify(args: argparse.Namespace) -> int:
     reg = ToolRegistry(args.out)
     records = reg.verify_all()
@@ -167,6 +195,7 @@ def cmd_chains(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_fuzz(args: argparse.Namespace) -> int:
     target = _make_target(args.target)
     strategy = getattr(args, "strategy", "random")
@@ -204,6 +233,7 @@ def cmd_fuzz(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_fuzz_bench(args: argparse.Namespace) -> int:
     """Coverage-guided vs random ablation over the hard/deep fixtures."""
     from .fuzz.benchmark import run_fuzz_benchmark
@@ -222,6 +252,7 @@ def cmd_fuzz_bench(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_reproduce(args: argparse.Namespace) -> int:
     from .invariants.engine import run_sequence
 
@@ -256,7 +287,13 @@ def cmd_campaign(args: argparse.Namespace) -> int:
           f"status={decision.status.value}")
     for b in decision.blockers:
         print(f"  blocker: {b}")
-    result = camp.run_active(args.asset)
+    from .toolchain.enforce import CompatibilityError
+
+    try:
+        result = camp.run_active(args.asset, compatibility=args.compatibility)
+    except CompatibilityError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     path = camp.write_summary(result)
     print(f"campaign summary written to {path}")
     if not result.allowed:
@@ -535,6 +572,7 @@ def cmd_mail(args: argparse.Namespace) -> int:
     return 2
 
 
+@_fixture_command
 def cmd_value(args: argparse.Namespace) -> int:
     """The universal value and profitability engine, from the CLI.
 
@@ -623,6 +661,7 @@ def cmd_value(args: argparse.Namespace) -> int:
     return 2
 
 
+@_fixture_command
 def cmd_assure(args: argparse.Namespace) -> int:
     """The assurance layer: bounded-exhaustive certification and the search portfolio.
 
@@ -750,7 +789,13 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         scope_reference=args.scope_reference or "",
         authorization_gate_passed=(True if args.authorized else None),
     )
-    result = hunt(args.target, cfg)
+    from .toolchain.enforce import CompatibilityError
+
+    try:
+        result = hunt(args.target, cfg, compatibility=args.compatibility)
+    except CompatibilityError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     payload = result.to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -788,6 +833,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                  or result.ordering) else 1
 
 
+@_fixture_command
 def cmd_differential(args: argparse.Namespace) -> int:
     """Run each vulnerable/guarded pair and assert the expected contrast.
 
@@ -825,6 +871,7 @@ def cmd_differential(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+@_fixture_command
 def cmd_verify(args: argparse.Namespace) -> int:
     finding = Finding.from_dict(json.loads(Path(args.finding).read_text(encoding="utf-8")))
     ctx_data = json.loads(Path(args.ctx).read_text(encoding="utf-8"))
@@ -948,10 +995,17 @@ def cmd_engines(args: argparse.Namespace) -> int:
         engines = [e.strip() for e in (args.engines or "").split(",") if e.strip()] or None
         authz = _load_authz(args.authz) if args.authz else None
         opts = json.loads(Path(args.options).read_text(encoding="utf-8")) if args.options else {}
-        outcome = eng_session.run_session(
-            args.workdir, args.target, engines=engines, authz=authz,
-            asset=args.asset or "", allow_local=args.allow_local, engine_options=opts,
-        )
+        from .toolchain.enforce import CompatibilityError
+
+        try:
+            outcome = eng_session.run_session(
+                args.workdir, args.target, engines=engines, authz=authz,
+                asset=args.asset or "", allow_local=args.allow_local,
+                engine_options=opts, compatibility=args.compatibility,
+            )
+        except CompatibilityError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         if not outcome.allowed:
             print(f"BLOCKED: {outcome.blocked_reason}", file=sys.stderr)
             return 2
@@ -1124,6 +1178,7 @@ def cmd_research_deployed(args: argparse.Namespace) -> int:
     is also never reported as a clean result.
     """
     from .deployed_experiment import run_deployed_experiment
+    from .toolchain.enforce import CompatibilityError
 
     try:
         rec = run_deployed_experiment(
@@ -1132,7 +1187,11 @@ def cmd_research_deployed(args: argparse.Namespace) -> int:
             block_number=args.block,
             rpc_urls=[args.rpc] if args.rpc else None,
             execute=args.execute,
+            compatibility=args.compatibility,
         )
+    except CompatibilityError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except Exception as exc:  # noqa: BLE001 -- an infrastructure crash is BLOCKED
         # A crashed retrieval or executor is not an investigation result. Report
         # it as blocked with the cause, and never let it read as "nothing found".
@@ -1259,6 +1318,7 @@ def cmd_monitor_baseline(args: argparse.Namespace) -> int:
     return 2 if unverified else 0
 
 
+@_fixture_command
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Portability and health check: python, package, agents/skills, forge, registry."""
     import shutil
@@ -1442,6 +1502,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_demonstrate(args: argparse.Namespace) -> int:
     from .demonstrations import run_class_demonstration
 
@@ -1461,6 +1522,7 @@ def cmd_demonstrate(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_adversarial(args: argparse.Namespace) -> int:
     """Run the multi-engine adversarial harness and print the verdicts."""
     from .adversarial import run_adversarial_engagement
@@ -1477,6 +1539,7 @@ def cmd_adversarial(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_chain(args: argparse.Namespace) -> int:
     """List or execute the executable attack-chain database."""
     from .attackdb import all_chains, get_chain, run_chain, run_chain_control
@@ -1509,6 +1572,7 @@ def cmd_chain(args: argparse.Namespace) -> int:
     return 0 if payload["verified"] else 1
 
 
+@_fixture_command
 def cmd_regress(args: argparse.Namespace) -> int:
     """Run the fuzzer and emit a deterministic regression test per failure."""
     from .regress import emit_from_fuzz_report
@@ -2030,6 +2094,7 @@ def cmd_compat(args: argparse.Namespace) -> int:
     return 2
 
 
+@_fixture_command
 def cmd_evaluate(args: argparse.Namespace) -> int:
     """Run the controlled adversarial research-quality suite (local targets only)."""
     from .research_quality import CASES, run_evaluation, write_evaluation_report
@@ -2584,6 +2649,7 @@ def cmd_hypothesize(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_statespace(args: argparse.Namespace) -> int:
     """Adversarial state-machine discovery: model -> hypotheses -> violations.
 
@@ -2727,6 +2793,7 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     return 2
 
 
+@_fixture_command
 def cmd_discovery(args: argparse.Namespace) -> int:
     """Historical-rediscovery discovery engine (mission 3.A/3.B/3.D/3.E/3.G/3.H/3.I).
 
@@ -4852,6 +4919,9 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--seed", type=int, default=0)
     hn.add_argument("--json", action="store_true")
     hn.add_argument("--out")
+    hn.add_argument("--compatibility", metavar="RECORD",
+                    help="language-aware compatibility record (JSON) for this target; "
+                         "required unless an enclosing run already authorised it")
     hn.set_defaults(func=cmd_hunt)
 
     df = sub.add_parser(
@@ -4872,6 +4942,10 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--workdir", default="research/private/engagements")
     cm.add_argument("--findings-dir", default="research/private/findings",
                     help="where campaign findings are automatically documented")
+    cm.add_argument("--compatibility", metavar="RECORD",
+                    help="language-aware compatibility record (JSON) for this target; "
+                         "see `blackheart compat template` and "
+                         "docs/SECURITY_TOOL_COMPATIBILITY.md")
     cm.set_defaults(func=cmd_campaign)
 
     v = sub.add_parser("verify", help="independent verification of a finding")
@@ -5352,6 +5426,8 @@ def build_parser() -> argparse.ArgumentParser:
     enr.add_argument("--options", help="per-engine options JSON")
     enr.add_argument("--report", help="write reports to this directory")
     enr.add_argument("--engagement", help="engagement name for the report")
+    enr.add_argument("--compatibility", metavar="RECORD",
+                     help="language-aware compatibility record (JSON) for this target")
     enr.set_defaults(func=cmd_engines)
 
     ens = ensub.add_parser("status", parents=[en_common],
@@ -5545,6 +5621,9 @@ def build_parser() -> argparse.ArgumentParser:
     rd.add_argument("--execute", action="store_true",
                     help="also run the candidate sequence on an isolated local fork")
     rd.add_argument("--experiment-id", help="stable id for the evidence record")
+    rd.add_argument("--compatibility", metavar="RECORD",
+                    help="language-aware compatibility record (JSON); required for "
+                         "--execute, which runs a sequence on a fork")
     rd.add_argument("--json", action="store_true")
     rd.set_defaults(func=cmd_research_deployed)
 

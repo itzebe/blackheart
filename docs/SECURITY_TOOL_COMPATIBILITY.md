@@ -141,6 +141,72 @@ The gate fails closed (exit 2 on BLOCK). It refuses a record that:
 The gate decides **whether a tool may run**. It does not run the tool, and an
 ADMIT is not a result.
 
+### The record is bound to a target, not to a research session
+
+A record that admits *something* is not a record that admits *this*. Two more
+fields bind it, and `bind()` (`blackheart/toolchain/enforce.py`) refuses a record
+whose identity does not match the execution:
+
+- `target_component` -- the component the record describes. It must name the
+  target about to run (equal, case-insensitively, or equal by basename, so a
+  record for `Vault.sol` covers `contracts/Vault.sol`). A record for protocol A
+  never authorises protocol B. `*` is accepted **only** for a repository-bound
+  record, and only for an execution that declares that repository.
+- `repository` and `commit` -- when the execution declares them, the record must
+  declare them too and they must match (a commit may be given as a full-length
+  prefix of 7+ characters). A record verified at one commit does not silently
+  cover another.
+
+The registry also proves one class of language error without judgement:
+`cross_language_mismatch()` rejects a record whose framework or runtime names a
+tool that belongs to a *different* registered language -- Solidity + `FRAME`,
+Rust + `anvil`, Python + `Next.js` -- because such a record describes two stacks.
+
+## E2. The gate is enforced at the engine boundary
+
+Section E is a rule; a rule that only the command line applies is a rule a
+library caller can walk around. Enforcement therefore lives where a target is
+actually acted upon, in `blackheart/toolchain/enforce.py`:
+
+| Boundary | What it protects |
+|---|---|
+| `statespace.run_sequence` | the in-process sequence executor -- every statespace run funnels through it |
+| `invariants.run_sequence` | the invariant engine's executor (fuzzing, differential, corpus) |
+| `StateSpaceExplorer.explore` | the statespace search entry point |
+| `hunt()` | the universal hunt (recall -> search -> certify -> verify -> order -> remember) |
+| `Campaign.run_active` | the authorization-gated attack loop |
+| `EngineOrchestrator.run` | dispatch to external engines |
+| every `EngineAdapter.execute_scan` | the subprocess boundary, wrapped for subclasses that do not exist yet |
+| `run_evm_case`, `run_runtime_discovery` | the EVM and live-harness runtimes |
+
+Each entry point takes `compatibility=` (a record object, a dict, a JSON path or
+JSON text) and validates it against the target *before* anything runs. On the
+command line that is `--compatibility RECORD` for `blackheart hunt`,
+`blackheart campaign` and `blackheart engines run`. A blocked run exits 2 and
+prints the failed field and the remedy.
+
+**Nested runs inherit, they do not widen.** The validated record is installed for
+the duration of the run (a `ContextVar`, so concurrent runs cannot share it), and
+every internal primitive calls `require_execution_authorized()`, which re-checks
+the target name. An engine cannot reach a *different* target by calling an
+already-authorised engine, and an engine that forgot to ask its caller for a
+record still cannot execute: the chokepoint has no default and no bypass flag.
+
+**The repository's own fixtures run under a self-test record.** The vulnerable /
+guarded pairs, the historical corpus, the benchmarks and the runtime harness apps
+are engine executions too, so they declare their stack like any other target:
+`self_test_record()` (`target_component="*"`, `repository="blackheart"`). It is a
+record, not an exemption -- it passes `bind()` and can only authorise targets that
+declare this repository. Commands that execute only those fixtures are marked
+`@_fixture_command` in `blackheart/cli.py`; the test suite installs the same
+record in `tests/conftest.py`, and the enforcement tests suspend it to prove
+denial.
+
+**A failed gate is not a research result.** BLOCKED means the tool did not run.
+It never means "no findings", and it never closes an investigation: section G
+applies -- select the correct language-native method and continue from the last
+verified state.
+
 ## F. Honest execution reporting
 
 Use these exact statuses, and only these:
@@ -429,7 +495,10 @@ mission already reads.
 | `docs/BOUNTY.md` | the bounty workflow's gate | bounty missions |
 | `templates/tool-compatibility.json` | the record a mission fills in | every mission artefact |
 | `blackheart/toolchain/` + `blackheart compat check` | the fail-closed gate | the command line |
-| `tests/test_tool_compatibility.py` | the acceptance bar | CI |
+| `blackheart/toolchain/enforce.py` | the gate at the engine boundary | every engine, Python API and CLI |
+| `docs/HUNT.md`, `docs/STATESPACE.md`, `docs/ENGINES.md` | `--compatibility` at the entry points | the hunt, the explorer, engine dispatch |
+| `tests/test_tool_compatibility.py` | the acceptance bar for the record | CI |
+| `tests/test_engine_enforcement.py` | the acceptance bar for enforcement | CI |
 
 Changing the policy means changing `blackheart/doctrine.py` and this document
 together; the test fails otherwise.
@@ -456,3 +525,19 @@ together; the test fails otherwise.
 - **The detector sees structure, not semantics.** It classifies by path segment
   and manifest, so an unusual repository layout may need a manual correction --
   which is why the record is written by a researcher, not generated by the scan.
+- **Enforcement covers the execution primitives, not every helper.** The
+  chokepoints are the two sequence executors, the four engine entry points, the
+  orchestrator, the adapter `execute_scan` and the two runtimes. A pure function
+  that *builds* a model or generates hypotheses touches no target state and is not
+  gated; it also cannot produce a result. A future engine must call one of these
+  primitives -- if it grows its own executor, add it to the chokepoint list and to
+  `tests/test_engine_enforcement.py`.
+- **The self-test record is broad by construction.** It authorises any target
+  that declares `repository="blackheart"`, because that is what the repository's
+  fixtures are. It cannot authorise a target that declares another repository, or
+  none. It is the one place where the record does not name a single component,
+  and it is confined to repository fixtures.
+- **`compatibility=` is a parameter, not a proof of honesty.** A caller can pass a
+  fabricated record. The gate proves the record is complete, official, smoke
+  tested and bound to the target; it cannot prove the researcher told the truth.
+  Fabricating a record is fabrication (section F).

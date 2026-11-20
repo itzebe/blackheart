@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ...toolchain.enforce import ExecutionTarget, guarded
 from ..explore import ExploreConfig, StateSpaceExplorer, run_sequence
 from ..hypotheses import HypothesisGenerator
 from ..verify import IndependentSequenceVerifier, VerifyConfig
@@ -94,8 +95,16 @@ class EvmRunReport:
 
 
 def run_evm_case(name: str, *, cfg: Optional[ExploreConfig] = None,
-                 verify: bool = True) -> EvmRunReport:
-    cfg = cfg or ExploreConfig()
+                 verify: bool = True, compatibility: object = None) -> EvmRunReport:
+    """Run one EVM case under the compatibility gate, bound to the case's target."""
+    target_info = target_for(name)
+    identity = ExecutionTarget(name=name, repository=target_info.repository,
+                               commit=target_info.commit)
+    with guarded(compatibility, identity, "statespace.runtime.run_evm_case"):
+        return _run_evm_case(name, cfg=cfg or ExploreConfig(), verify=verify)
+
+
+def _run_evm_case(name: str, *, cfg: ExploreConfig, verify: bool) -> EvmRunReport:
     case = get_case(name)
     target_info = target_for(name)
     adapter, target = build_evm_target(name)

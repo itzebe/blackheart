@@ -89,6 +89,22 @@ reproduction and a clean scan is not a secure protocol. Policy and registry:
 `docs/SECURITY_TOOL_COMPATIBILITY.md`; acceptance bar:
 `tests/test_tool_compatibility.py`.
 
+**The gate is enforced at the engine boundary, not only at the CLI**
+(`blackheart/toolchain/enforce.py`). `run_sequence` in both executors, the statespace
+explorer, `hunt()`, `Campaign.run_active`, `EngineOrchestrator.run`, every
+`EngineAdapter.execute_scan` (wrapped in `__init_subclass__`, so adapters written
+later are covered) and the EVM/live runtimes take `compatibility=` and refuse to
+touch a target without a validated record **bound to it** (`target_component`,
+`repository`, `commit`); nested runs inherit an authority and cannot widen it. On
+the CLI that is `--compatibility RECORD` for `hunt`, `campaign` and `engines run`;
+a blocked run exits 2 and names the failed field and the remedy. The repository's
+own fixtures execute under `self_test_record()` (wildcard component, bound to
+`repository="blackheart"`, which is why it cannot authorise a third-party target),
+installed by `@_fixture_command` for fixture-only commands and by
+`tests/conftest.py` for the suite. Acceptance bar:
+`tests/test_engine_enforcement.py` — a blocked run must leave the engine's
+invocation count at zero, not merely print an error.
+
 The **findings repository** (`blackheart/findings/`, `blackheart findings`) is
 where every meaningful investigation leaves its permanent record. Confirmation is
 evidence-gated: a finding cannot become `CONFIRMED` without evidence, an

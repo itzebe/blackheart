@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .deployed import ChainClient
+from .toolchain.enforce import ExecutionTarget, guarded
 
 __all__ = [
     "ContractNode",
@@ -270,11 +271,20 @@ class SequenceResult:
         }
 
 
+def _node_name(node) -> str:
+    for attr in ("address", "name", "target"):
+        value = getattr(node, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return type(node).__name__
+
+
 def run_sequence(
     node,
     steps: list[SequenceStep],
     *,
     observe: Optional[list[tuple[str, str, str]]] = None,
+    compatibility: object = None,
 ) -> SequenceResult:
     """Execute ``steps`` on the fork, recording the receipt and observations.
 
@@ -282,6 +292,13 @@ def run_sequence(
     whole sequence. A revert is recorded and stops the sequence -- a partial run
     is never reported as a completed one.
     """
+    with guarded(compatibility, ExecutionTarget(name=_node_name(node)),
+                 "deployed_multicontract.run_sequence"):
+        return _run_sequence(node, steps, observe=observe)
+
+
+def _run_sequence(node, steps: list[SequenceStep], *,
+                  observe: Optional[list[tuple[str, str, str]]] = None) -> SequenceResult:
     result = SequenceResult()
     for step in steps:
         tx = {"from": step.sender, "to": step.to, "data": step.data}

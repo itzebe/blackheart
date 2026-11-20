@@ -122,6 +122,12 @@ reviewer can move a cluster to `CONFIRMED` — exactly as for a native finding.
   passed BLACKHEART's authorization gate or the operator passed the explicit
   `--allow-local` opt-in for a local/disposable target. The gate is checked
   *before* any adapter is invoked.
+- **Compatibility is a second choke point.** Dispatch also requires a validated
+  language-aware compatibility record bound to the target
+  (`--compatibility`, or an enclosing authorised run). `EngineOrchestrator.run`
+  checks it once for the whole dispatch, and `EngineAdapter.__init_subclass__`
+  wraps every adapter's `execute_scan` -- including adapters written later -- so
+  no engine process starts without it. See `docs/SECURITY_TOOL_COMPATIBILITY.md`.
 - **Engine output is untrusted.** A self-declared `CONFIRMED` disposition is
   reset to the honest "not yet proven" value at ingestion (its claim is preserved
   under `raw` for provenance). An engine cannot confirm its own finding.
@@ -144,7 +150,8 @@ blackheart engines capabilities --engine strix [--json]
 blackheart engines verify [--engine strix]           # health + configuration (exit 1 if requested engine missing)
 blackheart engines run --target URL --engines strix,shannon \
         --authz authz.json --asset app-1 [--report DIR]
-blackheart engines run --target ./local --allow-local --engines strix
+blackheart engines run --target ./local --allow-local --engines strix \
+        --compatibility compatibility.json
 blackheart engines status                            # run state + per-engine health
 blackheart engines cancel                            # cooperative cancellation of a running run
 blackheart engines findings                          # normalized clusters from the last run

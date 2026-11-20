@@ -378,6 +378,53 @@ GATE_FIELD_MAP: dict[str, tuple[str, ...]] = {
 _URL_RE = re.compile(r"^https?://\S+$")
 _REGISTRY_REF_RE = re.compile(r"^registry:[^/\s]+/[^\s]+$")
 
+#: Framework and runtime names that belong to exactly one registered language.
+#: A record pairing a language with *another* language's toolchain is a
+#: compatibility error the registry can prove, so the gate rejects it rather than
+#: leaving it to the researcher's judgement. Only distinctive names are listed:
+#: a token that is also ordinary prose would cause false blocks.
+FOREIGN_TOKENS: dict[str, tuple[str, ...]] = {
+    "Solidity": ("Foundry", "forge", "anvil", "Hardhat", "Truffle"),
+    "Rust/Substrate": ("FRAME", "ink!", "Substrate", "cargo-build-sbf"),
+    "Python": ("Django", "Flask", "FastAPI", "CPython"),
+    "Go": ("Cosmos SDK", "go-ethereum", "golang"),
+    "C/C++": ("CMake", "Autotools"),
+    "Move": ("Aptos Framework", "Sui Framework", "Move VM"),
+    "Cairo": ("Scarb", "Starknet Foundry", "snforge", "sncast", "Cairo VM"),
+    "JavaScript/TypeScript": ("React", "Next.js", "Express", "Node.js"),
+}
+
+
+def cross_language_mismatch(record: "CompatibilityRecord",
+                            chain: Optional["LanguageToolchain"] = None) -> tuple[str, ...]:
+    """Framework/runtime names in the record that belong to another language.
+
+    ``Solidity`` + ``FRAME`` is not a judgement call: ``FRAME`` is the Substrate
+    framework, so the record describes two different stacks. Reported as blockers
+    by :func:`admit`.
+    """
+    if chain is None:
+        chain = resolve_language(record.language)
+    if chain is None:
+        return ()
+    own = tuple(tok.casefold() for tok in FOREIGN_TOKENS.get(chain.language, ()))
+    text = f"{record.framework} {record.runtime}"
+    reasons: list[str] = []
+    for language, tokens in FOREIGN_TOKENS.items():
+        if language == chain.language:
+            continue
+        for token in tokens:
+            # "Starknet Foundry" is Cairo's own harness, not Solidity's: a token
+            # that is part of a phrase this language owns is not foreign.
+            if any(token.casefold() in phrase for phrase in own):
+                continue
+            if re.search(rf"(?<![\w.]){re.escape(token)}(?![\w])", text, re.IGNORECASE):
+                reasons.append(
+                    f"framework/runtime names '{token}', which is a {language} tool, "
+                    f"not a {chain.language} one; a record describes one stack"
+                )
+    return tuple(reasons)
+
 
 @dataclass(frozen=True)
 class CompatibilityRecord:
@@ -394,6 +441,11 @@ class CompatibilityRecord:
     expected_coverage: str = ""
     known_limitations: str = ""
     smoke_test: str = "not-run"       # "passed" | "failed" | "not-run"
+    #: Identity binding, enforced by :func:`blackheart.toolchain.enforce.bind`:
+    #: the record must name the target it was verified against, and the
+    #: repository and commit when the execution declares them.
+    repository: str = ""
+    commit: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> "CompatibilityRecord":
@@ -492,6 +544,9 @@ def admit(record: CompatibilityRecord) -> GateDecision:
                 f"(verified: {available}); a tool that worked on another protocol "
                 f"is not evidence of compatibility here"
             )
+
+    if chain is not None:
+        blockers.extend(cross_language_mismatch(record, chain))
 
     if record.compatibility_evidence.strip() and not evidence_is_official(
         record.compatibility_evidence, chain, record.tool
@@ -601,6 +656,7 @@ def template() -> dict:
 __all__ = [
     "REGISTRY_VERIFIED_AT", "NativeTool", "LanguageToolchain", "TOOLCHAINS",
     "TOOLCHAIN_BY_LANGUAGE", "resolve_language", "registry",
+    "FOREIGN_TOKENS", "cross_language_mismatch",
     "GATE_FIELD_MAP", "CompatibilityRecord", "GateDecision",
     "evidence_is_official", "admit",
     "statuses", "status_meaning", "COMPLETION_FIELD_MAP", "CompletionReport",

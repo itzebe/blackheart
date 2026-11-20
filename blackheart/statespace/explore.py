@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
 from ..models import AttackStep
+from ..toolchain.enforce import ExecutionTarget, guarded, require_execution_authorized
 from .hypotheses import Hypothesis, SequenceStep
 from .model import SequenceTarget, violated
 
@@ -114,8 +115,27 @@ class ExploreReport:
 # Sequence execution
 # --------------------------------------------------------------------------- #
 
-def run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep]) -> tuple[Any, list[str]]:
-    """Run a concrete sequence from a fresh state; return (final_state, violated_ids)."""
+def _target_name(target: SequenceTarget) -> str:
+    return str(getattr(target, "name", "") or "")
+
+
+def run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep],
+                 compatibility: object = None) -> tuple[Any, list[str]]:
+    """Run a concrete sequence from a fresh state; return (final_state, violated_ids).
+
+    This is where a target is actually acted upon, so it is a compatibility
+    chokepoint: it runs only inside an authorised execution -- one started by an
+    engine entry point with a validated record -- or with a record supplied here.
+    """
+    if compatibility is not None:
+        with guarded(compatibility, ExecutionTarget(name=_target_name(target)),
+                     "statespace.run_sequence"):
+            return _run_sequence(target, sequence)
+    require_execution_authorized(_target_name(target), "statespace.run_sequence")
+    return _run_sequence(target, sequence)
+
+
+def _run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep]) -> tuple[Any, list[str]]:
     state = target.reset()
     invs = target.invariants()
     bad: set[str] = set()
@@ -410,7 +430,14 @@ class StateSpaceExplorer:
         self.target = target
         self.config = config or ExploreConfig()
 
-    def explore(self, hypotheses: list[Hypothesis]) -> ExploreReport:
+    def explore(self, hypotheses: list[Hypothesis],
+                compatibility: object = None) -> ExploreReport:
+        """Search the target's operation space. Compatibility-gated at the boundary."""
+        with guarded(compatibility, ExecutionTarget(name=_target_name(self.target)),
+                     "StateSpaceExplorer.explore"):
+            return self._explore(hypotheses)
+
+    def _explore(self, hypotheses: list[Hypothesis]) -> ExploreReport:
         import time
 
         cfg = self.config
