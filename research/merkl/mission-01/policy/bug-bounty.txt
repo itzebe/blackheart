@@ -1,0 +1,163 @@
+Bug Bounty Program | Merkl Docs
+Docs
+Toggle Sidebar
+Ctrl
+K
+Merkl Documentation Portal
+Merkl mechanisms
+Technical Overview
+Incentive Mechanisms
+Campaign Types
+Non-EVM Integrations
+Distribution Types
+Scoring Types
+Reward Forwarding
+Customization Options
+Additional Features
+Keep Custody with Token Wrappers
+Campaign Configuration
+Distribute with Merkl
+Before You Start
+Create Campaigns
+Create from a multisig or Safe
+Point Programs
+Credits
+Pre-TGE Campaigns
+Private Campaigns
+Campaign Management
+Fee Model
+Merkl Services
+Reward Claiming
+Advanced Reward Claiming
+Autoclaim
+Integrate Merkl
+Integrate Merkl API
+Security at Merkl
+Bug Bounty Program
+Docs
+Bug Bounty Program
+Copy as Markdown
+Bug Bounty Program
+Report security vulnerabilities in Merkl and get rewarded for responsible disclosure
+Security is central to Merkl — see
+Security at Merkl
+for an overview of our security practices. Merkl rewards security researchers who find and report vulnerabilities responsibly, with rewards of up to $100,000. This page describes the scope of the program, the severity levels, the submission requirements, and the rules.
+Scope
+In scope
+Merkl App
+—
+app.merkl.xyz
+Merkl Studio
+—
+studio.merkl.xyz
+Merkl API
+—
+api.merkl.xyz
+Merkl smart contracts
+— the audited, deployed contracts (
+DistributionCreator
+,
+Distributor
+)
+Merkl token wrappers
+— the deployed token wrapper contracts (
+contracts/partners/tokenWrappers/
+), deprecated wrappers excluded
+Merkl reward computation
+— errors in the Merkl engine that cause incorrect reward distributions
+Out of scope
+Vulnerabilities in third-party protocols incentivized through Merkl
+Vulnerabilities in third-party vendors used by Merkl
+Attacks on the underlying blockchains (L1/L2 infrastructure)
+Attacks that require leaked keys, credentials, or privileged access
+Denial-of-service (DoS/DDoS) attacks, spam, or rate-limit testing against production services
+Social engineering, phishing, or physical attacks against Merkl team members or users
+Issues already reported by another researcher, already known to the team, or identified in a prior audit
+Non-production, experimental, or unaudited code
+Best-practice findings without a demonstrated security impact (missing headers, SPF/DMARC records, clickjacking on static pages, etc.)
+Reports whose findings are not in the body of the email or in an encrypted
+report.age
+file
+Severity levels
+Rewards depend on severity, impact, and report quality, up to $100,000 for critical vulnerabilities. Merkl assesses each report case by case, using the following classification:
+Severity
+Definition
+Critical
+Theft or permanent freezing of user rewards or funds, manipulation of reward distributions at scale, or full compromise of Merkl infrastructure
+High
+Impact on individual users: unauthorized claim of another user's rewards, significant data exposure, or account-level compromise
+Medium
+Griefing or disruption without direct loss of funds, incorrect data with financial implications, or bypass of campaign restrictions (blacklists, whitelists)
+Low
+Limited-impact issues and deviations from security best practices with a plausible attack path
+Higher severity and a clear, reproducible report lead to a higher reward.
+How to submit a report
+Send your report by email to
+[email protected]
+. You can write in English or French.
+Write the findings in the body of the email. Merkl does not open links or attachments in a report, except an encrypted
+report.age
+file (see below). A report whose findings are only in a link, a file, a video, or a repository is not reviewed.
+Encrypt a report only if it contains sensitive material, such as a working exploit against an unfixed issue. To encrypt it, use
+age
+with the SSH public key published at
+github.com/leomerkl.keys
+:
+curl
+-s
+https://github.com/leomerkl.keys
+-o
+merkl.keys
+age
+-R
+merkl.keys
+-o
+report.age
+report.txt
+Then attach
+report.age
+to your email.
+A good report contains:
+Title and category
+— a short summary and the type of vulnerability
+Description
+— a detailed explanation, with your severity assessment
+Reproduction steps
+— precise step-by-step instructions
+Proof of Concept
+— code or a transaction hash, in the email body, that demonstrates the vulnerability
+Impact
+— who is affected and what an attacker can achieve
+Payout address
+— an address you control, for the reward
+Merkl acknowledges valid reports and keeps you informed of the remediation progress.
+Machine-readable contact information is always available at
+app.merkl.xyz/.well-known/security.txt
+.
+Rules
+Report a vulnerability as soon as you find it. Do not exploit it beyond what a Proof of Concept requires.
+Do not access, modify, or destroy data that does not belong to you. Use your own test accounts and funds.
+Do not disclose the vulnerability publicly before Merkl confirms that a fix is deployed.
+Only the first researcher to report a given vulnerability is eligible for a reward.
+Automated scanner output without a validated, exploitable finding is not eligible.
+Merkl team members, contractors, and their close relatives are not eligible.
+Act in good faith. Merkl does not pursue legal action against researchers who follow these rules.
+Contact
+Email:
+[email protected]
+Discord:
+discord.com/invite/Gs8MUrUVP3
+Encryption key (age / ssh-ed25519):
+github.com/leomerkl.keys
+Languages:
+English, French
+Previous
+Security at Merkl
+On this page
+Scope
+In scope
+Out of scope
+Severity levels
+How to submit a report
+Rules
+Contact

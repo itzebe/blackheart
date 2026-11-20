@@ -1,0 +1,77 @@
+{
+ "finding_id": "MERKL-01-F02",
+ "title": "Distributor.claim reverts with arithmetic underflow when a leaf is reduced below an amount already claimed",
+ "component": "Distributor (0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae, chain 1; same logic on all chains)",
+ "classification": "STATE-TRANSITION INCONSISTENCY \u2014 INFORMATIONAL / LOW (no attacker path, no fund loss, no user-facing DoS observed)",
+ "status": "VALID BUT NOT BOUNTY-WORTHY",
+ "severity_rationale": "Not eligible. Merkl pays High/Critical only. This requires the trusted tree updater to publish a reduced leaf after a user already claimed a larger amount under an earlier root. It is not attacker-controllable, loses no funds, and the Merkl API already reports pending=0 for every affected user, so no user is induced into a reverting claim.",
+ "root_cause": "Distributor._claim computes `uint256 toSend = amount - claimed[user][token].amount;` with Solidity 0.8 checked arithmetic (Distributor.sol:461). `claimed[user][token]` is written on every claim as the amount of the *current* leaf (line 462). If a later tree publishes a smaller amount for that (user, token) pair than one already claimed under a previous root, the subtraction underflows and the whole claim call reverts with panic 0x11.",
+ "on_chain_evidence": {
+  "chain": 1,
+  "root": "0x130f9792b0283e90f0e072ee5b5b1bdc87cac59b0187058145dde07bbd1c36db",
+  "pinned_block": 26452074,
+  "affected_leaves_in_current_tree": 15,
+  "total_excess_already_claimed_base_units": "33752652421554728190241",
+  "examples": [
+   {
+    "user": "0x3c5F3763B326c96386cc42a949b135Ca5579cFD2",
+    "token": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984 (UNI)",
+    "leaf_amount_now": "759437177968124311",
+    "claimed": "977904977470478270"
+   },
+   {
+    "user": "0x4A277e11f55Be48b27C453188A74F115a327BB2e",
+    "token": "0x31429d1856aD1377A8A0079410B297e1a9e214c2 (ANGLE)",
+    "leaf_amount_now": "29134136821326953500000",
+    "claimed": "56980939030161899000000"
+   }
+  ],
+  "live_revert_proof": "eth_call Distributor.claim([0x3c5F...],[UNI],[759437177968124311],[proof]) from 0x3c5F... returns 'execution reverted: panic: arithmetic underflow or overflow (0x11)' at pinned block 26452074."
+ },
+ "reproduction": [
+  "Reproduce on-chain (read-only): for each leaf in the live chain-1 tree read Distributor.claimed(user, token). 15 leaves have claimed > leaf amount.",
+  "eth_call claim() for any of those 15 leaves -> reverts panic 0x11 (recorded above).",
+  "Reproduce in Foundry: research/merkl/mission-01/regression-tests/BlackheartMerklEdge.t.sol test_E1_claimRevertsWhenLeafDropsBelowClaimed - a claim at 100e18 under root A, then the governor publishes a 60e18 leaf under root B; the next claim reverts.",
+  "Run: forge test --match-path test/unit/BlackheartMerklEdge.t.sol  (3/3 pass)"
+ ],
+ "why_it_is_not_exploitable": [
+  "test_E3_attackerCannotInduceLeafDrop proves an unprivileged caller cannot call updateTree (reverts NotTrusted).",
+  "claimed[] is only ever written inside _claim as the current leaf amount (Distributor.sol:462); no external actor can raise it independently of a valid proof.",
+  "The condition needs the trusted/off-chain engine to publish a *lower* amount after a higher one was claimed. That is an engine accounting decision, not an attacker action.",
+  "The Merkl API returns pending=0 and amount == current leaf for all 15 users, so the frontend does not offer a claim that would revert; there is no user-facing denial of service.",
+  "No funds are lost or created: the excess was already legitimately paid under an earlier root."
+ ],
+ "impact_if_a_later_tree_raises_the_leaf_again": "None. Once the leaf returns to >= claimed, claim() pays only the difference (test_E2_reducedLeafPaysOnlyDifference: 100e18 then 130e18 pays exactly 30e18). The revert is transient and self-healing.",
+ "suggested_remediation": "Guard the subtraction: `uint256 toSend = amount > claimed[user][token].amount ? amount - claimed[user][token].amount : 0;` so a reduced leaf pays nothing instead of reverting, which keeps a claim call from failing for reasons outside the user's control. Alternatively have the engine guarantee monotonic non-decreasing cumulative entitlements per (user, token).",
+ "artifacts": {
+  "foundry_test": "regression-tests/BlackheartMerklEdge.t.sol",
+  "pinned_reconciliation": "reward-engine/pinned-solvency.json",
+  "analysis": "reward-engine/PINNED_SOLVENCY_ANALYSIS.md"
+ },
+ "independent_reverification_2026_11_19": {
+  "block": 26454455,
+  "method": "Fresh eth_call at latest block with a decoder calibrated against a fully-claimed control leaf (CT: decoded on-chain amount == API amount to the wei). 'claimed(address,address)' decoded as (uint208 amount, uint48 ts, bytes32 root).",
+  "decoder_calibration": "PASS \u2014 control leaf reproduced exactly",
+  "cases": [
+   {
+    "user": "0x3c5F3763B326c96386cc42a949b135Ca5579cFD2",
+    "token": "UNI",
+    "onchain_claimed": "977904977470478270",
+    "api_leaf": "759437177968124311",
+    "claimed_gt_leaf": true,
+    "claim_eth_call": "REVERT panic 0x4e487b71\u20260011",
+    "api_pending": "0"
+   },
+   {
+    "user": "0x4A277e11f55Be48b27C453188A74F115a327BB2e",
+    "token": "ANGLE",
+    "onchain_claimed": "56980939030161899000000",
+    "api_leaf": "29134136821326953500000",
+    "claimed_gt_leaf": true,
+    "claim_eth_call": "REVERT panic 0x4e487b71\u20260011",
+    "api_pending": "0"
+   }
+  ],
+  "conclusion": "Reproduced live on the current root (not only the older pinned block). Both users' claim() reverts with arithmetic-underflow panic, and the Merkl API already reports pending=0 for both, so no user is induced into a reverting claim and no value is lost. Severity unchanged: informational, not bounty-eligible."
+ }
+}

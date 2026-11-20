@@ -1,0 +1,25 @@
+{
+ "invariant": "for every token, sum(max(0, leaf - claimed)) <= balanceOf(Distributor)",
+ "tokens_checked": 229,
+ "leaves_checked": 505385,
+ "apparent_violations": [
+  "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984 (UNI)",
+  "0xec53bf9167f50cdeb3ae105f56099aaab9061f83 (EIGEN)"
+ ],
+ "resolution": {
+  "UNI": {
+   "total_deposited": 5302685848519223689285448,
+   "sum_current_tree": 5302685728877027634948917,
+   "deposited_minus_tree": 119642196054336531,
+   "overpaid_from_prior_trees": 5066489716241106456
+  },
+  "EIGEN": {
+   "total_deposited": 291687105948245651546141,
+   "sum_current_tree": 291687097775862650555884,
+   "deposited_minus_tree": 8172383000990257,
+   "overpaid_from_prior_trees": 1416514229194610000
+  }
+ },
+ "conclusion": "Deposited minus current tree is POSITIVE for both tokens: the contract holds at least the entire current tree. The small shortfall is exactly accounted for by rewards already paid out from earlier (cumulative) trees whose leaf was later reduced. Merkle trees are cumulative snapshots; claimed[user][token] is a monotonic high-water mark. No insolvency.",
+ "verdict": "SOLVENT"
+}

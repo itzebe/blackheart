@@ -1,0 +1,31 @@
+{
+ "live_wrapper_contracts_found": 3,
+ "method": "isTokenWrapper()==1 across all 229 root tokens, then token()/totalSupply()/balanceOf(underlying)",
+ "wrappers": [
+  {
+   "wrapper": "0x6a9F585e990e72Fc1eD1C938d2674F02b5937385",
+   "name": "!Merkl Token Wrapper - Angle",
+   "token": "0x8d652c6d4a8f3db96cd866c1a9220b1447f29898",
+   "totalSupply": "958099109527926556",
+   "underlyingHeld": "970000000000000000",
+   "surplus": "11900890472073444"
+  },
+  {
+   "wrapper": "0x8A5A5DE9db5770123Ff2145F59e9F20047f0A8EC",
+   "name": "Merkl Token Wrapper - Carrot",
+   "token": "0x282a69142bac47855c3fbe1693fcc4ba3b4d5ed6",
+   "totalSupply": "6841792753819122410105530",
+   "underlyingHeld": "18218670634887431326245771",
+   "surplus": "11376877881068308916140241"
+  },
+  {
+   "wrapper": "0xf16373CC9C00F7332e225eceD2569C286A95B0Db",
+   "name": "Eden Token (wrapped)",
+   "token": "0x24a3d725c37a8d1a66eb87f0e5d07fe67c120035",
+   "totalSupply": "360816726094874326922001",
+   "underlyingHeld": "360816726094874326922001",
+   "surplus": "0"
+  }
+ ],
+ "verdict": "all three live wrappers fully collateralised (underlyingHeld >= totalSupply)"
+}

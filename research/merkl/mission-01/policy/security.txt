@@ -1,0 +1,7 @@
+Contact: mailto:security@merkl.xyz
+Contact: https://discord.com/invite/Gs8MUrUVP3
+Encryption: https://github.com/leomerkl.keys
+Expires: 2027-08-07T14:44:00Z
+Policy: https://docs.merkl.xyz/security-practices
+Policy: https://docs.merkl.xyz/bug-bounty
+Preferred-Languages: en, fr

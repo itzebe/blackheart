@@ -1,0 +1,6 @@
+{
+ "hypothesis": "POST /v4/campaigns/{id}/access/grant on another owner's campaign grants attacker access (IDOR).",
+ "test": "Correct body {userAddress, canManageAccess}; target campaign owned by 0x99Be52f6...; JWT and API key.",
+ "result": "401 without auth ('Authentication required to manage campaign access'); 404 'The requested campaign was not found' for both JWT and API key. No existence oracle, no grant.",
+ "verdict": "REJECTED \u2014 authorization correct."
+}

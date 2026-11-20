@@ -1,0 +1,11 @@
+{
+ "method": "pinned single-block reconciliation",
+ "block": 26452074,
+ "tokens": 229,
+ "exact_match": 112,
+ "surplus_tokens": 117,
+ "shortfall_tokens": 0,
+ "total_surplus_base_units": "2360633270106530210077431929770",
+ "shortfalls": [],
+ "conclusion": "Distributor is solvent for every token at a single pinned block; all mismatches are unclaimed surplus, zero shortfalls."
+}

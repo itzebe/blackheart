@@ -74,6 +74,76 @@ deterministic local reproduction possible; no account fee; KYC not required.
 
 ---
 
+## 2. Sky (MakerDAO) — Immunefi
+
+| Field | Value |
+| --- | --- |
+| Program | Sky (MakerDAO) |
+| Platform | Immunefi |
+| Policy URL | https://immunefi.com/bug-bounty/sky/ |
+| Page retrieved | 2026-11-19, sha256 `b92f5a918548953edea098b0047ab959775d65aff19861b59b8ac9d1a463753c` |
+| Rewards | Critical $10,000,000 · High $1,000,000 · Medium $50,000 · Low $5,000 |
+| PoC | **Required** |
+| KYC | Not required |
+| Submission fee | None |
+
+### In-scope assets (258, captured verbatim)
+
+Full table with per-asset pinned commits in
+`research/sky-agent-stack-01/policy/SCOPE_VERBATIM.md`. Composition:
+
+The agent-stack cluster the mission focused on:
+
+- **PAS** (4): `BeamState`, `Configurator`, `Timelock`, `PASMom` — all pinned to `947e71c`.
+- **diamond-pau** (28): 25 facets, `Beacon`, `PAUFactory` (`dev`), `L2_PAU_Factory` (`cbf71b2`).
+- **Agent factory** (2): `AdministeredAgentFactory` (`master`), `L2_ADMINISTERED_AGENT_FACTORY`
+  (`5e6b52f`).
+- **Standalone** (3): `DefaultPAUAssembler`, `SubProxyMethods`, `ValueRegistry`.
+
+The remaining ~221 assets are MakerDAO core, five bridge families, `lockstake`,
+`dss-allocator`, `dss-emergency-spells`, `protego`, `sp-beam`, `sky-oapp-oft`, `rwa-toolkit`,
+`dss-psm`, `usds`, `sky`, `sdai`, `vote-delegate`, `dss-flappers` and 62 `dss-interfaces`
+abstracts. Full per-asset list: `research/sky-agent-stack-01/evidence/immunefi-sky-assets.json`.
+
+**Capture method matters.** The rendered page exposes only page 1 of the asset table;
+`?page=N` returns byte-identical HTML. The full array is inside the streamed RSC payload
+(`self.__next_f.push([1,"…"])`). Two parses gave wrong counts before the correct one: parsing
+HTML gave **12** (MakerDAO core only, missing every PAS/PAU asset), and a regex over the payload
+gave **43** because it matched the *audit* records (`{"id","url","date","auditor"}`) instead of
+assets. The correct method is to brace-match the `"assets":[` array; real asset IDs are cuid
+strings, not numeric. True count: **258**.
+
+**Scope pins commits, not just files.** The L2 entries pin the *audited* commits
+(`5e6b52f`, `cbf71b2`) while the deployment registry ships newer builds (`6d09622`,
+`b0b7efd`). "Deployed code is unaudited" therefore does not imply "unaudited code is in scope".
+`SwapAssetFacet` — the largest post-audit addition and the most attractive target — is **not**
+in the table.
+
+### Testing restrictions
+
+- Read-only on-chain probing (`eth_call`, `eth_getStorageAt`, `eth_getCode`, `eth_getLogs`) is
+  what BLACKHEART performs. No transaction has been sent; no funds touched.
+- Local compile-and-compare for deployment identity is permitted and is the primary technique.
+- Prohibited: production DoS, social engineering, attacks requiring leaked credentials,
+  unauthorized administrative actions, public disclosure.
+
+### Authorization status
+
+`AUTHORIZED` for public-source review, local build/reproduction, and read-only mainnet
+probing. `PASSIVE_ONLY` for anything that would submit a transaction.
+
+### Investigation status
+
+**NO QUALIFYING FINDING** (SKY-AGENT-STACK-01) — but note the coverage honestly: ~12 of 258
+assets were reviewed. PAS proven in-scope = audited = deployed, byte-for-byte. Ethereum facets
+proven to be the `b0b7efd` build (executable code identical). Nine hypotheses rejected with
+root-cause analysis. **Not reviewed:** MakerDAO core, all five bridge families, `lockstake`,
+`dss-allocator`, the 12 `dss-emergency-spells`, `SBEBeam`/`FarmOwner`, `protego`, `sp-beam`,
+`sky-oapp-oft`, `rwa-toolkit`.
+See `research/sky-agent-stack-01/reports/MISSION_REPORT.md`.
+
+---
+
 ## Programs evaluated but not selected
 
 | Program | Reason not selected |

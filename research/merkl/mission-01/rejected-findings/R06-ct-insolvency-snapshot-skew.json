@@ -1,0 +1,17 @@
+{
+  "id": "R06",
+  "hypothesis": "The Distributor is insolvent for token CT (0x5a642be07e166c3f23efab23e47972a68d3e220a): outstanding rewards exceed the contract's token balance by 15,178,916,238,714,161,152 base units.",
+  "status": "REJECTED - measurement artifact",
+  "reason": "The apparent shortfall came from reading claimed[] and balanceOf across different block heights while claims were landing. Reading every value at ONE pinned block removes it.",
+  "pinned_evidence": {
+    "block": 26452074,
+    "sum_leaf": "5000000000000000000000001",
+    "sum_claimed": "3970441561758479008204800",
+    "outstanding": "1029558438241520991795201",
+    "distributor_balance": "1029558438241520991795201",
+    "overpaid": 0,
+    "reconciles_exactly": true
+  },
+  "wider_check": "Full pinned pass over 229 tokens at the same block: 112 exact, 117 surplus (unclaimed leftovers), 0 shortfalls.",
+  "lesson": "Never reconcile a balance against an aggregate read at a different block. Pin both to one block (Multicall3 with a block tag)."
+}

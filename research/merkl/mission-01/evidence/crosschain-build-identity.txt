@@ -1,0 +1,37 @@
+CROSS-CHAIN BUILD IDENTITY — DistributionCreator (MERKL-01-F04)
+read 2026-11-19; impl read from EIP-1967 slot 0x360894a1...2bbc on each chain
+
+chain       DC proxy (same address everywhere)         impl                                        runtime
+---------- ------------------------------------------ -------------------------------------------
+ethereum   0x8BB4C975Ff3c250e0ceEA271728547f3802B36Fd 0xe9dac26794c857982455bc7e69f22573b0e9e492   19,342
+base       same                                       0x8880c188b0c8193d12766dde89926fccecedfd55   19,342
+arbitrum   same                                       0x03c7d5c55920be7f641328acde652227b10b2968   19,002
+optimism   same                                       0x8fe0eb54bd1cd9cd32646bee130d4a147b93b299   19,002
+gnosis     same                                       0x035281f5d8b81cdb49eb4e2b2456312f56d140bf   19,002
+avalanche  same                                       0x72bc7e2bbbdb1ac8f7abde4a3ae4ead595c1f424   19,002
+polygon    same                                       0x6cf5a6f2794b4d5827a5364652a53ae80509545c   21,270
+
+Distributor is identical on every chain: 11,804 bytes
+  ethereum 0x33cc998fd4af3b6be42bac9a67fe97e9e275d2ae
+  arbitrum 0xf3ec8c6a306fb010ed8ae693a21481f639aa5119
+  base     0x64455a45d85d872bfd7f833e367686108d13d6e6
+  optimism 0x10fb9a037a68d60730fb7fc2fe77bf8495223094
+  polygon  0x48978d35f6751582e0f5b5d7e38151db1278c800
+  gnosis   0xcd2a70ccc10711656047a5060a3a92b6268c233c
+  avalanche 0x0d3fbed505a8f7819c86c6e16e275e8f27996160
+
+BUILD PROVENANCE (compiled locally from AngleProtocol/merkl-contracts, solc 0.8.25, optimizer 100)
+  19,342 bytes == commit 6055e6b  "chore: upgrade distrib creator (#152)"  2026-03-16  (mainnet, base)
+  19,002 bytes == commit 01c99d0  "chore: audit review (#146)"              2026-01-26  (4 chains)
+  21,270 bytes == NO MATCHING COMMIT in the public repo                       (polygon)
+
+DIFF 01c99d0 -> 6055e6b is exactly one added function:
+  signAndCreateCampaign(CampaignParameters, bytes)  ->  _createCampaign(...)
+i.e. a pure alias of createCampaign whose `bytes` signature argument is unused.
+
+So the 340-byte gap between the two deployed builds is functionally inert.
+The Polygon build is 1,928 bytes larger than the audited-era build and is NOT
+reproducible from the public repository: it is an unaccounted-for variant.
+
+CONCLUSION: every chain runs post-audit code, but three different builds are live,
+and the Polygon one cannot be reproduced from public source.

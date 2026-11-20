@@ -1,0 +1,5 @@
+{
+ "hypothesis": "POST /v4/ledger/claims can be used to forge a claim (garbage or empty signature).",
+ "result": "403 claims-disabled: claims on chain 1 are off \u2014 rejected before signature validation.",
+ "verdict": "REJECTED \u2014 feature disabled server-side."
+}

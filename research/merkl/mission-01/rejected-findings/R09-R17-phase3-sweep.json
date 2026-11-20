@@ -1,0 +1,69 @@
+{
+ "record": "MERKL-01 phase-3 rejected candidates (R09–R17)",
+ "method": "Each candidate was stated as a falsifiable hypothesis, then tested against deployed bytecode, live RPC state, the public API, or the cloned source. A candidate is rejected only with a concrete disproof, never by assertion.",
+ "rejected": [
+  {
+   "id": "R09",
+   "hypothesis": "The address(0) leaves in the reward tree are lost/unclaimable user rewards (phase-1 finding F01).",
+   "disproof": "All 79 address(0) leaves carry NO campaign breakdowns; 64/79 are exactly amount 0; they share the identical root as paying user rewards (0xe4bfcf360eb2ccb5a3cda28b5b9cf9d6a8ef2c57b638a106ad4993905d7b5eac) and that root equals the live on-chain getMerkleRoot(). The count moved 16 -> 15 and the root changed between sessions. The Merkl API documents reallocations as staging a marker at the zero address and states drained markers survive at amount zero.",
+   "verdict": "REJECTED — F01 RETRACTED. By-design reallocation markers.",
+   "evidence": "evidence/address0-marker-disproof.json, evidence/address0-marker-lifecycle.json"
+  },
+  {
+   "id": "R10",
+   "hypothesis": "An attacker can forge a reallocation to redirect other users' unclaimed rewards.",
+   "disproof": "Every /v4/reallocations/* path declares auth (x-api-key or global:backoffice.view) and is a read-only report. On-chain, reallocateCampaignRewards calls _isSenderValidOperatorForCampaign(_campaign.creator), and campaignOperators is only set by the user themselves via toggleCampaignOperator (onlyUserOrGovernor). No third party can call it for a victim's campaign.",
+   "verdict": "REJECTED — not attacker-reachable.",
+   "evidence": "contracts/DistributionCreator.sol:268-272,592-596,344; reconnaissance/openapi-v4.json"
+  },
+  {
+   "id": "R11",
+   "hypothesis": "The public API exposes an unauthenticated write or an IDOR that lets one user act on another.",
+   "disproof": "All 242 declared OpenAPI paths declare a security requirement. POST /v4/users/{a}/recipient/{t} returns 404 (no write route exists). GET recipient/operator/wrapped return only data already derivable from public chain state. No cross-user write was found.",
+   "verdict": "REJECTED.",
+   "evidence": "reconnaissance/openapi-v4.json"
+  },
+  {
+   "id": "R12",
+   "hypothesis": "The Merkl app bundle leaks an API key, bearer token or other credential.",
+   "disproof": "Scanned the 1.57 MB app shell and the AuthModal / AutoclaimSetupDrawer / AutoclaimRulesDrawer chunks for apiKey, secret, bearer, JWT and projectId patterns: zero hits. Endpoints are resolved at runtime, not embedded.",
+   "verdict": "REJECTED.",
+   "evidence": "evidence/app-bundle-secret-scan.txt"
+  },
+  {
+   "id": "R13",
+   "hypothesis": "disputeTree is permissionless, so anyone can freeze the reward tree and deny claims.",
+   "disproof": "disputeTree requires safeTransferFrom of disputeAmount = 100 EURA (0x1a7e4e63778b4f12a199c062f3efdd288afcbce8) and only blocks updateTree. claim() continues to work against the current root, and a governor resolves the dispute. It is a designed, collateralised governance lever.",
+   "verdict": "REJECTED — by design.",
+   "evidence": "contracts/Distributor.sol:283-289,348-360; deployed disputeAmount read = 100e18"
+  },
+  {
+   "id": "R14",
+   "hypothesis": "overrideCampaign does not preserve duration, so an attacker can move the reallocation end-gate forward and force an early reallocation.",
+   "disproof": "True that duration is not in the preserved set, but overrideCampaign requires _isSenderValidOperatorForCampaign(campaign.creator). Only the creator (or their own operator) can do it, so the only victim is the caller.",
+   "verdict": "REJECTED — no privilege gain.",
+   "evidence": "contracts/DistributionCreator.sol:243-260"
+  },
+  {
+   "id": "R15",
+   "hypothesis": "The reward engine publishes a leaf amount that does not equal the sum of its own breakdowns.",
+   "disproof": "Across 29 real-user leaves that carry breakdowns, sum(breakdown.amount) == leaf amount exactly, 29/29.",
+   "verdict": "REJECTED.",
+   "evidence": "evidence/engine-breakdown-reconciliation.txt"
+  },
+  {
+   "id": "R16",
+   "hypothesis": "The wrapper _beforeTokenTransfer mint branch (to == distributor) can be reached during a claim to mint unbacked wrapper tokens.",
+   "disproof": "A claim transfer originates FROM the distributor, so the `to == distributor` branch is not taken. Distributor.sol never calls approve/allowance on any token, so the wrapper cannot pull from it. PublicWrapperBase's mint path is 1:1 against underlying pulled from the sender. PullTokenWrapperAllowImmutable has no public mint at all.",
+   "verdict": "REJECTED.",
+   "evidence": "contracts/partners/tokenWrappers/PublicWrapperBase.sol:30-50; grep approve in Distributor.sol = none"
+  },
+  {
+   "id": "R17",
+   "hypothesis": "setAmountToTransfer lets an attacker drain third-party underlying through the wrapper.",
+   "disproof": "amountToTransfer is keyed by msg.sender only (self-service), returns 0 when to == holder, and _underlyingToTransfer clamps the cap to the claimed amount. The recipient can therefore never pull more underlying than the wrapper amount being claimed.",
+   "verdict": "REJECTED.",
+   "evidence": "contracts/partners/tokenWrappers/PullTokenWrapperImmutableBase.sol:120-145"
+  }
+ ]
+ }

@@ -1,0 +1,62 @@
+{
+ "finding_id": "MERKL-01-F01",
+ "title": "Reward engine publishes claimable Merkle leaves to address(0), which are permanently unclaimable",
+ "component": "Merkl reward computation engine / Distributor (on-chain root for chain 1)",
+ "classification": "INCORRECT REWARD DISTRIBUTION \u2014 LOW severity (no attacker, no theft, recoverable by governor)",
+ "status": "RETRACTED",
+ "root_cause": "The reward computation engine emits Merkle leaves whose `recipient` is address(0). The Distributor cannot pay such a leaf: safeTransfer to address(0) reverts in standard ERC20 (`ERC20: transfer to the zero address`), and no third party can claim it because `msg.sender != user` with user=address(0) is never an approved operator (NotWhitelisted). The tokens therefore sit in the Distributor until a governor calls recoverERC20.",
+ "evidence": {
+  "chain": 1,
+  "root": "0x130f9792b0283e90f0e072ee5b5b1bdc87cac59b0187058145dde07bbd1c36db",
+  "zero_recipient_leaves": 16,
+  "leaf_set_size": 505385,
+  "proofs_verify": true,
+  "notional_value_usd_approx": 1384.08,
+  "largest": {
+   "token": "0x8c223a82E07feCB49D602150d7C2B3A4c9630310 (NFTE)",
+   "amount": "6700242112702597100000000",
+   "share_of_that_tokens_total": "62.80%",
+   "usd": 8.15
+  },
+  "most_valuable": {
+   "token": "CAKE",
+   "amount": "514.874655924600000000",
+   "usd": 807.55
+  }
+ },
+ "reproduction": [
+  "GET https://api.merkl.xyz/v4/users/0x0000000000000000000000000000000000000000/rewards?chainId=1 returns 16 non-zero rewards to recipient address(0) \u2014 the engine itself reports address(0) as a recipient.",
+  "Recompute the leaf keccak256(abi.encode(address(0),token,amount)) and verify the published proof against the live on-chain root: it verifies (part of the 505,385 verified proofs).",
+  "eth_call Distributor.claim([address(0)],[token],[amount],[proof]) from an arbitrary address -> revert NotWhitelisted().",
+  "eth_call the same from address(0) -> revert 'ERC20: transfer to the zero address'.",
+  "=> the leaf is provably unclaimable by anyone."
+ ],
+ "impact_assessment": {
+  "attacker_control": "NONE \u2014 there is no attacker; no unprivileged actor can redirect, claim, or profit from these leaves.",
+  "user_loss": "NONE \u2014 no legitimate user's rewards are reduced; the amounts are not owed to any identifiable holder.",
+  "fund_status": "RECOVERABLE \u2014 Distributor.recoverERC20(token,to,amount) (onlyGovernor, selector 0x1171bda9 confirmed present in deployed impl 0x33cc998f...) can move them out at any time.",
+  "economic_materiality": "~$1,384 notional across 16 leaves; NFTE is ~$8.15. Immaterial."
+ },
+ "why_not_payable": [
+  "Bounty Critical requires 'theft or permanent freezing of user rewards or funds, manipulation at scale, or full infrastructure compromise'. These funds are neither a user's rewards nor permanently frozen (governor-recoverable).",
+  "No attacker-controlled path: the three attacker outcomes (obtain more than entitled, bypass a restriction, make another user absorb your loss) are not reachable.",
+  "Best-practice/QA class: an engine hygiene defect with a demonstrated but non-security impact."
+ ],
+ "recommended_remediation": "Have the reward engine reject or remap address(0) recipients before publishing a tree (e.g. drop the leaf, or route to a designated treasury/sink), and add a dispute-bot assertion that no leaf recipient is address(0).",
+ "reviewer_verdict": "Upheld. The technical claim (unclaimable address(0) leaves exist and are recoverable only by governance) is proven and reproducible. The severity claim of anything above Low is rejected.",
+ "retracted_by_researcher": true,
+ "retraction_reason": "Live re-query disproves the finding: reallocation markers are staged at the zero address by design (documented in GET /v4/reallocations/report/{campaignId}: 'stages a marker at the zero address (tmp_reallocation_{from}_{to})' and 'Drained markers survive at amount zero'). All 79 address(0) leaves carry NO campaign breakdowns, 64/79 are exactly amount 0, they share the SAME root as paying user rewards, and that root equals the live on-chain getMerkleRoot(). The count changed 16 -> 15 and the root changed between sessions, which a permanent loss cannot do.",
+ "disproof": {
+  "address0_leaves_total": 79,
+  "with_campaign_breakdowns": 0,
+  "amount_zero": 64,
+  "amount_nonzero": 15,
+  "root_shared_with_real_rewards": "0xe4bfcf360eb2ccb5a3cda28b5b9cf9d6a8ef2c57b638a106ad4993905d7b5eac",
+  "onchain_getMerkleRoot_matches": true,
+  "nonzero_count_prior_session": 16,
+  "nonzero_count_now": 15,
+  "root_changed_since_recording": true,
+  "documentation": "reconnaissance/openapi-v4.json -> GET /v4/reallocations/report/{campaignId}"
+ },
+ "original_claim_preserved": "Reward engine publishes claimable Merkle leaves to address(0), which are permanently unclaimable"
+}

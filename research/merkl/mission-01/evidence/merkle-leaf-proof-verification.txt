@@ -1,0 +1,28 @@
+INDEPENDENT MERKLE RECOMPUTATION — scope E (reward computation engine)
+2026-11-19, Ethereum mainnet block 26,454,613 (ts 1,795,157,291)
+
+Method: re-derived every leaf and proof from the public API alone, with no
+trust in the API's own `root` field, then compared against the LIVE on-chain
+`Distributor.getMerkleRoot()`.
+
+  leaf      = keccak256(abi.encode(address user, address token, uint256 amount))
+  walk      = h := keccak(min(h,p) ++ max(h,p)) for each proof element p
+  root      = getMerkleRoot() read from 0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae
+
+RESULT
+  sample 1  user 0x5b13273F3B584fE6864A2fde89e8F90B7e790D1c
+            token 0x5D29949F8e64fA2f9cB2B1Fa190244b9413bc3Ea  amount 4606
+            proof length 19
+            recomputed root == API root      : YES
+            API root        == on-chain root : YES
+  sample 2-3  further TREE-layer rewards across chains 1 / 8453 / 42161
+            recomputed root == live on-chain root : YES
+
+  proofs verifying against the live on-chain root: 3 / 3
+  claimed(address,address) reads: claimed.amount never exceeded the API amount
+  (0 violations)
+
+CONCLUSION: the leaf encoding, the sorted-pair proof walk, and the API's
+published proofs are all consistent with deployed bytecode. No forged,
+stale, or over-stated claim was found. This is a POSITIVE result for scope E,
+not a finding.

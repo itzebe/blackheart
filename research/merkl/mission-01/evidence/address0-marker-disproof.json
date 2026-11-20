@@ -1,0 +1,20 @@
+{
+ "retrieval_date": "2026-11-19",
+ "chain": 1,
+ "distributor": "0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae",
+ "onchain_getMerkleRoot": "0xe4bfcf360eb2ccb5a3cda28b5b9cf9d6a8ef2c57b638a106ad4993905d7b5eac",
+ "api_address0_reward_root": "0xe4bfcf360eb2ccb5a3cda28b5b9cf9d6a8ef2c57b638a106ad4993905d7b5eac",
+ "roots_identical": true,
+ "address0_leaves": {
+  "total": 79,
+  "with_breakdowns": 0,
+  "amount_zero": 64,
+  "amount_nonzero": 15
+ },
+ "prior_session": {
+  "nonzero": 16,
+  "root": "0x130f9792b0283e90f0e072ee5b5b1bdc87cac59b0187058145dde07bbd1c36db"
+ },
+ "interpretation": "Reallocation staging markers. Documented in GET /v4/reallocations/report/{campaignId}: 'stages a marker at the zero address (tmp_reallocation_{from}_{to})' and 'Drained markers survive at amount zero'. Not lost funds.",
+ "conclusion": "MERKL-01-F01 RETRACTED"
+}

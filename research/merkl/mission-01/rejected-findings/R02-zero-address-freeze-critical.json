@@ -1,0 +1,5 @@
+{
+ "hypothesis": "address(0) leaves constitute permanent freezing of user funds (Critical).",
+ "disproof": "No user owns those leaves; they are not owed to anyone identifiable, and the governor can recover them via recoverERC20. 'Permanent freezing of user rewards/funds' does not apply.",
+ "verdict": "REJECTED as Critical. Recorded as LOW under MERKL-01-F01."
+}

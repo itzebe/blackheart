@@ -1,0 +1,38 @@
+{
+ "method": "compile audited source with forge (solc 0.8.25, same metadata hash), strip CBOR metadata, diff against eth_getCode of EIP-1967 implementation",
+ "Distributor": {
+  "proxy": "0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae",
+  "implementation": "0x33cc998fd4af3b6be42bac9a67fe97e9e275d2ae",
+  "runtime_bytes": 11804,
+  "code_without_metadata": 11751,
+  "differing_bytes": 100,
+  "differing_runs": 5,
+  "all_differences_are_immutable_self_address": true,
+  "metadata_cbor_identical": true,
+  "verdict": "IDENTICAL to audited source modulo immutables"
+ },
+ "DistributionCreator": {
+  "proxy": "0x8BB4C975Ff3c250e0ceEA271728547f3802B36Fd",
+  "implementation": "0xe9dac26794c857982455bc7e69f22573b0e9e492",
+  "runtime_bytes": 19342,
+  "code_without_metadata": 19289,
+  "differing_bytes": 102,
+  "differing_runs": 7,
+  "diff_offsets_match_declared_immutableReferences": true,
+  "immutableReferences": {
+   "11994": [
+    4220,
+    4284,
+    6450,
+    6514,
+    7059
+   ],
+   "569": [
+    1928,
+    6079
+   ]
+  },
+  "verdict": "IDENTICAL to audited source modulo immutables"
+ },
+ "note": "Earlier probe address 0xeaC6A75e... has NO CODE; it is not the deployed DistributionCreator. Canonical address from developers.merkl.xyz/resources/chains-and-contracts is 0x8BB4C975Ff3c250e0ceEA271728547f3802B36Fd."
+}
