@@ -17,6 +17,7 @@ Design rules enforced here, not by convention:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..models import utcnow
+from ..toolchain.enforce import ExecutionTarget, guarded
 
 
 class EngineState(str, Enum):
@@ -349,6 +351,30 @@ class EngineAdapter:
     def __init__(self, workspace: str | Path, *, config: Optional[dict] = None):
         self.workspace = Path(workspace)
         self.config = dict(config or {})
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Wrap every adapter's ``execute_scan`` in the compatibility gate.
+
+        The gate has to hold for adapters that do not exist yet, so it is applied
+        here rather than trusted to each implementation: an adapter author cannot
+        forget it, and cannot opt out by overriding the method. Execution runs
+        only inside an authorised execution (an ``Orchestrator`` run that passed
+        the gate) or with an explicit ``compatibility=`` record.
+        """
+        super().__init_subclass__(**kwargs)
+        original = cls.__dict__.get("execute_scan")
+        if original is None or getattr(original, "_compatibility_guarded", False):
+            return
+
+        @functools.wraps(original)
+        def execute_scan(self, target, *args, **kw):
+            compatibility = kw.pop("compatibility", None)
+            with guarded(compatibility, ExecutionTarget(name=str(target)),
+                         f"{type(self).__name__}.execute_scan"):
+                return original(self, target, *args, **kw)
+
+        execute_scan._compatibility_guarded = True
+        cls.execute_scan = execute_scan
 
     # -- discovery --------------------------------------------------------- #
     def detect_installation(self) -> bool:

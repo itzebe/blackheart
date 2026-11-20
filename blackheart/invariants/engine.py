@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol, Sequence
 
 from ..models import AttackStep, InvariantFailure
+from ..toolchain.enforce import ExecutionTarget, guarded, require_execution_authorized
 
 
 # --------------------------------------------------------------------------- #
@@ -101,9 +102,24 @@ class RunResult:
 
 
 def run_sequence(
-    target: Target, sequence: Sequence[AttackStep]
+    target: Target, sequence: Sequence[AttackStep], compatibility: object = None
 ) -> RunResult:
-    """Execute a concrete sequence from a fresh state and report violations."""
+    """Execute a concrete sequence from a fresh state and report violations.
+
+    The invariant engine's execution primitive, and therefore a compatibility
+    chokepoint: it runs only inside an authorised execution or with a record
+    supplied here.
+    """
+    if compatibility is not None:
+        with guarded(compatibility, ExecutionTarget(name=str(getattr(target, "name", ""))),
+                     "invariants.run_sequence"):
+            return _run_sequence(target, sequence)
+    require_execution_authorized(str(getattr(target, "name", "")),
+                                 "invariants.run_sequence")
+    return _run_sequence(target, sequence)
+
+
+def _run_sequence(target: Target, sequence: Sequence[AttackStep]) -> RunResult:
     state = target.reset()
     actors: list[str] = []
     violated: list[str] = []

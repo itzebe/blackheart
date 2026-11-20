@@ -90,6 +90,7 @@ def run_deployed_experiment(
     steps: Optional[list] = None,
     observe: Optional[list[tuple[str, str, str]]] = None,
     node_factory: Optional[Any] = None,
+    compatibility: object = None,
 ) -> ExperimentRecord:
     """Retrieve, hypothesise, optionally execute -- and classify honestly.
 
@@ -168,7 +169,8 @@ def run_deployed_experiment(
                 "so no test result exists"
             )
             return rec
-        result: SequenceResult = run_sequence(node, steps, observe=observe)
+        result: SequenceResult = run_sequence(node, steps, observe=observe,
+                                              compatibility=compatibility)
         rec.execution = result.to_dict()
         rec.execution["fork_pin"] = pin
         if result.reverted_at:

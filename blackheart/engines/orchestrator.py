@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..models import Classification, sha256_of, utcnow
+from ..toolchain.enforce import ExecutionTarget, guarded
 from .contract import EngineAdapter, EngineState, ExecutionResult
 from .schema import NormalizedFinding, SEVERITY_ORDER
 
@@ -295,7 +296,21 @@ class EngineOrchestrator:
 
     # -- run --------------------------------------------------------------- #
     def run(self, target: str, *, engine_options: Optional[dict] = None,
-            cancel_event: Any = None) -> OrchestrationResult:
+            cancel_event: Any = None,
+            compatibility: object = None) -> OrchestrationResult:
+        """Dispatch every adapter at ``target``, behind the compatibility gate.
+
+        The gate is checked once here, for the whole dispatch, and again inside
+        every adapter's ``execute_scan``, so a target that is not covered by a
+        validated record never reaches an engine process.
+        """
+        with guarded(compatibility, ExecutionTarget(name=str(target)),
+                     "Orchestrator.run"):
+            return self._run(target, engine_options=engine_options,
+                             cancel_event=cancel_event)
+
+    def _run(self, target: str, *, engine_options: Optional[dict] = None,
+             cancel_event: Any = None) -> OrchestrationResult:
         engine_options = engine_options or {}
         result = OrchestrationResult(target=target)
         for adapter in self.adapters:

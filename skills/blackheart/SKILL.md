@@ -87,7 +87,10 @@ A tool aimed at the wrong language, version, runtime or harness reports nothing,
 and nothing is read as "no findings". This is a hard gate, not advice — the
 policy is `docs/SECURITY_TOOL_COMPATIBILITY.md`, the machine-readable form is
 `blackheart.doctrine.LANGUAGE_AWARE_POLICY`, and `blackheart.toolchain` enforces
-it.
+it. Enforcement is at the engine boundary, not only the command line: `hunt`,
+`campaign`, `engines run`, the state-space explorer and the Python API take
+`--compatibility` / `compatibility=` and refuse a target with no validated record
+bound to it (`blackheart/toolchain/enforce.py`).
 
 ```bash
 # 0a. Identify the stack from source, manifests, compiler config and build system

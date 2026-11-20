@@ -158,6 +158,12 @@ blackheart statespace --model threat-model.json model           # adapt a Threat
 blackheart statespace --model threat-model.json hypotheses      # its hypotheses
 ```
 
+Every command above executes the repository's own fixtures, so it runs under the
+repository self-test record. The Python API is gated too: `run_sequence`,
+`StateSpaceExplorer.explore`, `run_evm_case` and `run_runtime_discovery` take
+`compatibility=` and refuse to touch a target without a validated record bound to
+it. See `docs/SECURITY_TOOL_COMPATIBILITY.md` section E2.
+
 `--model` accepts either a `SystemModel` JSON or a `ThreatModel` JSON (adapted via
 `model_from_threatmodel`). A model alone supports `model` and `hypotheses`;
 `explore` and `discover` need an *executable* target and therefore a `--fixture`,

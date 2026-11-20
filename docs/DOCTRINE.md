@@ -184,7 +184,7 @@ Have a separate agent try to break the conclusion, not approve it.
 
 > RESEARCH FIRST. IDENTIFY THE STACK. VERIFY COMPATIBILITY. TEST NATIVELY. REPRODUCE INDEPENDENTLY. REPORT HONESTLY.
 
-This policy overrides generic tool-selection defaults. The verified tool registry, with official documentation and known incompatibilities, is `docs/SECURITY_TOOL_COMPATIBILITY.md`; the gate is enforced by `blackheart.toolchain` and `blackheart compat`.
+This policy overrides generic tool-selection defaults. The verified tool registry, with official documentation and known incompatibilities, is `docs/SECURITY_TOOL_COMPATIBILITY.md`; the gate is enforced by `blackheart.toolchain` and `blackheart compat`, and at the engine boundary by `blackheart/toolchain/enforce.py` -- `hunt`, `campaign`, `engines run`, the state-space explorer and the Python API take `--compatibility`/`compatibility=` and refuse a target with no validated record bound to it.
 
 ### A. Repository reconnaissance comes first
 

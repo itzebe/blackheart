@@ -832,7 +832,11 @@ def doctrine_document() -> str:
     lines.append("This policy overrides generic tool-selection defaults. The "
                  "verified tool registry, with official documentation and known "
                  "incompatibilities, is `docs/SECURITY_TOOL_COMPATIBILITY.md`; the "
-                 "gate is enforced by `blackheart.toolchain` and `blackheart compat`.")
+                 "gate is enforced by `blackheart.toolchain` and `blackheart compat`, "
+                 "and at the engine boundary by `blackheart/toolchain/enforce.py` -- "
+                 "`hunt`, `campaign`, `engines run`, the state-space explorer and the "
+                 "Python API take `--compatibility`/`compatibility=` and refuse a "
+                 "target with no validated record bound to it.")
     lines.append("")
     lines.append("### A. Repository reconnaissance comes first")
     lines.append("")

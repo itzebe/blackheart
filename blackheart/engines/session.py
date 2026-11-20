@@ -97,6 +97,7 @@ def run_session(
     allow_local: bool = False,
     engine_options: Optional[dict] = None,
     ledger_fingerprints: Optional[set[str]] = None,
+    compatibility: object = None,
 ) -> SessionOutcome:
     ws = Path(workspace)
     ws.mkdir(parents=True, exist_ok=True)
@@ -118,7 +119,8 @@ def run_session(
         opts.setdefault("cancel_event", cancel)
 
     orch = EngineOrchestrator(ws, adapters, ledger_fingerprints=ledger_fingerprints)
-    result = orch.run(target, engine_options=engine_options, cancel_event=cancel)
+    result = orch.run(target, engine_options=engine_options, cancel_event=cancel,
+                     compatibility=compatibility)
 
     state_path = ws / STATE_FILENAME
     state_path.write_text(json.dumps(result.to_dict(), indent=2, default=str), encoding="utf-8")
