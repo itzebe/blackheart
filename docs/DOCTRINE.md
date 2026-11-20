@@ -180,6 +180,105 @@ Have a separate agent try to break the conclusion, not approve it.
 - data exfiltration
 - unauthorized access
 
+## Language-aware security research (mandatory)
+
+> RESEARCH FIRST. IDENTIFY THE STACK. VERIFY COMPATIBILITY. TEST NATIVELY. REPRODUCE INDEPENDENTLY. REPORT HONESTLY.
+
+This policy overrides generic tool-selection defaults. The verified tool registry, with official documentation and known incompatibilities, is `docs/SECURITY_TOOL_COMPATIBILITY.md`; the gate is enforced by `blackheart.toolchain` and `blackheart compat`.
+
+### A. Repository reconnaissance comes first
+
+Before selecting or executing security tools:
+
+- verify repository, branch, commit and target scope
+- identify every security-relevant implementation language
+- inspect source files, manifests, compiler configurations, dependencies and build systems
+- identify protocol architecture, framework, runtime and execution environment
+- identify existing native test and exploit harnesses
+- distinguish production code from tests, documentation, generated code and frontend code
+- never infer the complete technology stack from README files or file extensions alone
+
+### B. Tool compatibility verification
+
+For every proposed tool, verify against the actual target:
+
+- supported language
+- supported language version
+- supported framework and runtime
+- required compiler and build configuration
+- instrumentation and execution requirements
+- relevant vulnerability classes
+- known limitations
+
+Use official tool documentation and verify compatibility against the actual target. Never assume a tool is appropriate because it worked on a previous protocol.
+
+### C. Select technology-native testing methods
+
+| Language | Native tooling (examples, not exhaustive) |
+|---|---|
+| Solidity | Foundry, Slither, Echidna, Medusa |
+| Rust/Substrate | Cargo, FRAME tests, Rust integration harnesses, proptest, cargo-fuzz |
+| Python | pytest, Hypothesis, Bandit |
+| Go | go test, native fuzzing, govulncheck |
+| C/C++ | compiler sanitizers, libFuzzer, AFL++ |
+| Move | native Move testing, framework-specific Move tooling |
+| Cairo | Cairo testing, Starknet-specific tooling |
+| JavaScript/TypeScript | native test frameworks, property-based testing, compatible static analysis |
+
+Research additional languages and specialised frameworks whenever encountered; this table is a starting point, not a ceiling.
+
+### D. Mixed-language protocols
+
+- treat every security-relevant component independently
+- map cross-component interactions: serialisation, message validation, signature verification, authorization, bridge operations and asset accounting
+- never claim complete protocol coverage after examining only one language or component
+
+### E. Mandatory pre-execution compatibility gate
+
+Before executing a security engine, document:
+
+- target component
+- identified language and version
+- framework and runtime
+- selected tool
+- official compatibility evidence
+- reason for tool selection
+- expected test coverage
+- known limitations
+
+run a compatibility smoke test before full analysis; if compatibility cannot be established, BLOCK execution and research an appropriate alternative.
+
+### F. Honest execution reporting
+
+Use these exact statuses:
+
+- `PASS` -- Analysis completed successfully.
+- `BLOCKED` -- Tool incompatible or required prerequisites unavailable.
+- `INCOMPLETE` -- Analysis started but did not complete or coverage is insufficient.
+- `NO_FINDINGS` -- Analysis completed successfully without identifying an issue.
+
+- A parser failure is not a vulnerability reproduction failure.
+- A successful build is not proof of security.
+- A clean scanner result is not proof that the protocol is secure.
+- Never fabricate tool output, exploit results, test coverage or vulnerability confirmation.
+
+### G. Research continuity
+
+- preserve the original vulnerability hypothesis and approved target scope
+- never abandon a valid investigation because an inappropriate tool failed
+- select the correct language-native testing method and continue from the last verified research state
+
+### H. Final acceptance criteria
+
+No investigation can be marked complete until:
+
+- technology stack is documented
+- tool compatibility is verified
+- relevant security-critical components have been examined
+- appropriate native tests have been performed
+- vulnerability hypotheses have been independently assessed
+- coverage gaps and untested components are disclosed
+
 ## Validation and verdicts
 
 A suspicion is a confirmed vulnerability only when all of these hold:

@@ -25,7 +25,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .mindset import ATTACKER_QUESTION, BLACKHEART_PERSONA, PERSONA_TRAITS
+from .mindset import (
+    ATTACKER_QUESTION,
+    BLACKHEART_PERSONA,
+    PERSONA_TRAITS,
+    TOOLING_DOCTRINE,
+)
 
 # --------------------------------------------------------------------------- #
 # Operational identity
@@ -281,6 +286,149 @@ FORBIDDEN_OPERATIONS: tuple[str, ...] = (
     "data exfiltration",
     "unauthorized access",
 )
+
+
+# --------------------------------------------------------------------------- #
+# Language-aware security research policy (mandatory)
+# --------------------------------------------------------------------------- #
+
+# The governing principle, in one line, so it can be quoted verbatim.
+LANGUAGE_AWARE_PRINCIPLE = (
+    "RESEARCH FIRST. IDENTIFY THE STACK. VERIFY COMPATIBILITY. TEST NATIVELY. "
+    "REPRODUCE INDEPENDENTLY. REPORT HONESTLY."
+)
+
+# A. Repository reconnaissance comes first.
+RECONNAISSANCE_REQUIREMENTS: tuple[str, ...] = (
+    "verify repository, branch, commit and target scope",
+    "identify every security-relevant implementation language",
+    "inspect source files, manifests, compiler configurations, dependencies and "
+    "build systems",
+    "identify protocol architecture, framework, runtime and execution environment",
+    "identify existing native test and exploit harnesses",
+    "distinguish production code from tests, documentation, generated code and "
+    "frontend code",
+    "never infer the complete technology stack from README files or file "
+    "extensions alone",
+)
+
+# B. Tool compatibility verification -- every item is checked against the target.
+TOOL_COMPATIBILITY_REQUIREMENTS: tuple[str, ...] = (
+    "supported language",
+    "supported language version",
+    "supported framework and runtime",
+    "required compiler and build configuration",
+    "instrumentation and execution requirements",
+    "relevant vulnerability classes",
+    "known limitations",
+)
+
+# C. Technology-native testing methods. Examples, never a ceiling: a language not
+# listed here is researched, not skipped. The verified detail (tool versions,
+# official documentation, known incompatibilities) lives in
+# ``docs/SECURITY_TOOL_COMPATIBILITY.md`` and ``blackheart.toolchain``.
+NATIVE_TESTING_METHODS: dict[str, tuple[str, ...]] = {
+    "Solidity": ("Foundry", "Slither", "Echidna", "Medusa"),
+    "Rust/Substrate": ("Cargo", "FRAME tests", "Rust integration harnesses",
+                       "proptest", "cargo-fuzz"),
+    "Python": ("pytest", "Hypothesis", "Bandit"),
+    "Go": ("go test", "native fuzzing", "govulncheck"),
+    "C/C++": ("compiler sanitizers", "libFuzzer", "AFL++"),
+    "Move": ("native Move testing", "framework-specific Move tooling"),
+    "Cairo": ("Cairo testing", "Starknet-specific tooling"),
+    "JavaScript/TypeScript": ("native test frameworks", "property-based testing",
+                              "compatible static analysis"),
+}
+
+# D. Mixed-language protocols: every security-relevant component is its own target.
+MIXED_LANGUAGE_REQUIREMENTS: tuple[str, ...] = (
+    "treat every security-relevant component independently",
+    "map cross-component interactions: serialisation, message validation, "
+    "signature verification, authorization, bridge operations and asset accounting",
+    "never claim complete protocol coverage after examining only one language or "
+    "component",
+)
+
+# E. The mandatory pre-execution compatibility gate: what must be documented
+# before a security engine runs.
+COMPATIBILITY_GATE_FIELDS: tuple[str, ...] = (
+    "target component",
+    "identified language and version",
+    "framework and runtime",
+    "selected tool",
+    "official compatibility evidence",
+    "reason for tool selection",
+    "expected test coverage",
+    "known limitations",
+)
+
+COMPATIBILITY_GATE_SMOKE_TEST = (
+    "run a compatibility smoke test before full analysis; if compatibility cannot "
+    "be established, BLOCK execution and research an appropriate alternative"
+)
+
+# F. Honest execution reporting -- the only four statuses, each with one meaning.
+EXECUTION_STATUSES: dict[str, str] = {
+    "PASS": "Analysis completed successfully",
+    "BLOCKED": "Tool incompatible or required prerequisites unavailable",
+    "INCOMPLETE": "Analysis started but did not complete or coverage is insufficient",
+    "NO_FINDINGS": "Analysis completed successfully without identifying an issue",
+}
+
+HONEST_EXECUTION_RULES: tuple[str, ...] = (
+    "a parser failure is not a vulnerability reproduction failure",
+    "a successful build is not proof of security",
+    "a clean scanner result is not proof that the protocol is secure",
+    "never fabricate tool output, exploit results, test coverage or vulnerability "
+    "confirmation",
+)
+
+# G. Research continuity -- a blocked tool never cancels a valid investigation.
+RESEARCH_CONTINUITY_RULES: tuple[str, ...] = (
+    "preserve the original vulnerability hypothesis and approved target scope",
+    "never abandon a valid investigation because an inappropriate tool failed",
+    "select the correct language-native testing method and continue from the last "
+    "verified research state",
+)
+
+# H. Final acceptance criteria -- no investigation is complete until all hold.
+COMPLETION_ACCEPTANCE: tuple[str, ...] = (
+    "technology stack is documented",
+    "tool compatibility is verified",
+    "relevant security-critical components have been examined",
+    "appropriate native tests have been performed",
+    "vulnerability hypotheses have been independently assessed",
+    "coverage gaps and untested components are disclosed",
+)
+
+#: The whole policy as one machine-readable value. The Markdown policy document
+#: (``docs/SECURITY_TOOL_COMPATIBILITY.md``) is checked against this dict, and the
+#: compatibility gate in :mod:`blackheart.toolchain` reads the field list and the
+#: status set from here, so the policy cannot drift from what is enforced.
+LANGUAGE_AWARE_POLICY: dict = {
+    "principle": LANGUAGE_AWARE_PRINCIPLE,
+    "repository_reconnaissance": list(RECONNAISSANCE_REQUIREMENTS),
+    "tool_compatibility_verification": list(TOOL_COMPATIBILITY_REQUIREMENTS),
+    "native_testing_methods": {k: list(v) for k, v in NATIVE_TESTING_METHODS.items()},
+    "mixed_language_protocols": list(MIXED_LANGUAGE_REQUIREMENTS),
+    "pre_execution_gate": {
+        "fields": list(COMPATIBILITY_GATE_FIELDS),
+        "smoke_test": COMPATIBILITY_GATE_SMOKE_TEST,
+    },
+    "execution_statuses": dict(EXECUTION_STATUSES),
+    "honest_execution": list(HONEST_EXECUTION_RULES),
+    "research_continuity": list(RESEARCH_CONTINUITY_RULES),
+    "completion_acceptance": list(COMPLETION_ACCEPTANCE),
+    "tooling_bar": list(TOOLING_DOCTRINE),
+    "registry": "docs/SECURITY_TOOL_COMPATIBILITY.md",
+    "enforced_by": [
+        "blackheart.toolchain",
+        "blackheart.toolchain.detect",
+        "blackheart compat",
+        "tests/test_tool_compatibility.py",
+    ],
+    "overrides": "generic tool-selection defaults",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -572,6 +720,7 @@ def doctrine_dict() -> dict:
         "hypothesis_prompts": list(HYPOTHESIS_PROMPTS),
         "investigation_methods": list(INVESTIGATION_METHODS),
         "forbidden_operations": list(FORBIDDEN_OPERATIONS),
+        "language_aware_policy": LANGUAGE_AWARE_POLICY,
         "validation_requirements": list(VALIDATION_REQUIREMENTS),
         "finding_verdicts": list(FINDING_VERDICTS),
         "review_questions": list(REVIEW_QUESTIONS),
@@ -604,7 +753,12 @@ def doctrine_prompt_block() -> str:
         "Never fabricate a finding or an execution result; never promote a "
         "hypothesis to a confirmed vulnerability without evidence and independent "
         "verification; never run an active test without a fail-closed "
-        f"authorization. Non-negotiable: {rules}."
+        "authorization. Before running any tool, identify every implementation "
+        "language from the source and build configuration, verify the tool's "
+        "documented compatibility with that language and version, and smoke-test "
+        "it; a tool is never assumed appropriate because it worked on another "
+        "protocol, and an incompatible tool is BLOCKED, never substituted. "
+        f"Non-negotiable: {rules}."
     )
 
 
@@ -671,6 +825,79 @@ def doctrine_document() -> str:
     for f in FORBIDDEN_OPERATIONS:
         lines.append(f"- {f}")
     lines.append("")
+    lines.append("## Language-aware security research (mandatory)")
+    lines.append("")
+    lines.append("> " + LANGUAGE_AWARE_PRINCIPLE)
+    lines.append("")
+    lines.append("This policy overrides generic tool-selection defaults. The "
+                 "verified tool registry, with official documentation and known "
+                 "incompatibilities, is `docs/SECURITY_TOOL_COMPATIBILITY.md`; the "
+                 "gate is enforced by `blackheart.toolchain` and `blackheart compat`.")
+    lines.append("")
+    lines.append("### A. Repository reconnaissance comes first")
+    lines.append("")
+    lines.append("Before selecting or executing security tools:")
+    lines.append("")
+    for r in RECONNAISSANCE_REQUIREMENTS:
+        lines.append(f"- {r}")
+    lines.append("")
+    lines.append("### B. Tool compatibility verification")
+    lines.append("")
+    lines.append("For every proposed tool, verify against the actual target:")
+    lines.append("")
+    for r in TOOL_COMPATIBILITY_REQUIREMENTS:
+        lines.append(f"- {r}")
+    lines.append("")
+    lines.append("Use official tool documentation and verify compatibility against "
+                 "the actual target. Never assume a tool is appropriate because it "
+                 "worked on a previous protocol.")
+    lines.append("")
+    lines.append("### C. Select technology-native testing methods")
+    lines.append("")
+    lines.append("| Language | Native tooling (examples, not exhaustive) |")
+    lines.append("|---|---|")
+    for language, tools in NATIVE_TESTING_METHODS.items():
+        lines.append(f"| {language} | {', '.join(tools)} |")
+    lines.append("")
+    lines.append("Research additional languages and specialised frameworks whenever "
+                 "encountered; this table is a starting point, not a ceiling.")
+    lines.append("")
+    lines.append("### D. Mixed-language protocols")
+    lines.append("")
+    for r in MIXED_LANGUAGE_REQUIREMENTS:
+        lines.append(f"- {r}")
+    lines.append("")
+    lines.append("### E. Mandatory pre-execution compatibility gate")
+    lines.append("")
+    lines.append("Before executing a security engine, document:")
+    lines.append("")
+    for r in COMPATIBILITY_GATE_FIELDS:
+        lines.append(f"- {r}")
+    lines.append("")
+    lines.append(COMPATIBILITY_GATE_SMOKE_TEST + ".")
+    lines.append("")
+    lines.append("### F. Honest execution reporting")
+    lines.append("")
+    lines.append("Use these exact statuses:")
+    lines.append("")
+    for status, meaning in EXECUTION_STATUSES.items():
+        lines.append(f"- `{status}` -- {meaning}.")
+    lines.append("")
+    for r in HONEST_EXECUTION_RULES:
+        lines.append(f"- {r[0].upper() + r[1:]}.")
+    lines.append("")
+    lines.append("### G. Research continuity")
+    lines.append("")
+    for r in RESEARCH_CONTINUITY_RULES:
+        lines.append(f"- {r}")
+    lines.append("")
+    lines.append("### H. Final acceptance criteria")
+    lines.append("")
+    lines.append("No investigation can be marked complete until:")
+    lines.append("")
+    for r in COMPLETION_ACCEPTANCE:
+        lines.append(f"- {r}")
+    lines.append("")
     lines.append("## Validation and verdicts")
     lines.append("")
     lines.append("A suspicion is a confirmed vulnerability only when all of these hold:")
@@ -721,6 +948,12 @@ __all__ = [
     "ATTACK_SURFACES",
     "HYPOTHESIS_REQUIRED_FIELDS", "HYPOTHESIS_PROMPTS",
     "INVESTIGATION_METHODS", "FORBIDDEN_OPERATIONS",
+    "LANGUAGE_AWARE_PRINCIPLE", "RECONNAISSANCE_REQUIREMENTS",
+    "TOOL_COMPATIBILITY_REQUIREMENTS", "NATIVE_TESTING_METHODS",
+    "MIXED_LANGUAGE_REQUIREMENTS", "COMPATIBILITY_GATE_FIELDS",
+    "COMPATIBILITY_GATE_SMOKE_TEST", "EXECUTION_STATUSES",
+    "HONEST_EXECUTION_RULES", "RESEARCH_CONTINUITY_RULES",
+    "COMPLETION_ACCEPTANCE", "LANGUAGE_AWARE_POLICY",
     "VALIDATION_REQUIREMENTS", "FINDING_VERDICTS", "NON_CONFIRMED_VERDICTS",
     "REVIEW_QUESTIONS",
     "FindingSection", "FINDING_SECTIONS", "CONFIRMATION_REQUIRED_FIELDS",

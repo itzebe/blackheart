@@ -67,10 +67,12 @@ Run every investigation through these phases, in order. Do not skip a gate.
 4. **Adversarial investigation** — test with the most appropriate method (source
    analysis, static/dependency/protocol analysis, cryptographic review, local
    adversarial testing, fault injection, malicious-input, boundary-condition,
-   property-based, differential, regression, reproducible PoC). **The
-   authorization gate must classify the asset AUTHORIZED before any active test.**
-   Forbidden: destructive operations, persistence, credential theft, data
-   exfiltration, unauthorized access.
+   property-based, differential, regression, reproducible PoC). **Two gates apply
+   here.** The authorization gate must classify the asset AUTHORIZED before any
+   active test. The *language gate* must identify the stack and verify the tool's
+   compatibility with it before any engine runs (see below). Forbidden:
+   destructive operations, persistence, credential theft, data exfiltration,
+   unauthorized access.
 5. **Exploit validation** — a suspicion is not a vulnerability until it is
    reproduced, the precise root cause is identified, the violated security
    property is evidenced, attacker capabilities and prerequisites are confirmed,
@@ -80,6 +82,41 @@ Run every investigation through these phases, in order. Do not skip a gate.
 6. **Independent adversarial review** — a separate agent tries to *break* the
    conclusion, not approve it. **An unverified finding is never promoted to
    confirmed, however many agents agree.**
+
+## The language gate (mandatory, phase 4)
+
+The wrong tool is a silent miss: a parser that cannot read the target's language
+or version reports nothing, and "nothing" is read as "no findings". Before an
+engine runs:
+
+1. **Identify the stack** from source, manifests, compiler configuration,
+   dependencies and build system — never from a README or a file extension alone.
+   Separate production code from tests, documentation, generated code and frontend
+   code (`blackheart compat detect --root <path>`).
+2. **Verify the tool against this target** from official documentation: language
+   and version, framework and runtime, compiler and build configuration,
+   instrumentation, the classes it can reach, and its known limitations
+   (`blackheart compat registry --language <language>`).
+3. **Record the gate** — target component, language and version, framework and
+   runtime, tool, official evidence, reason, expected coverage, known limitations —
+   and smoke-test it (`blackheart compat check --file record.json --smoke-test passed`).
+   If compatibility cannot be established the tool is `BLOCKED` and an alternative
+   is researched; a tool that happens to be installed is never substituted.
+4. **Report exactly one status**: `PASS`, `BLOCKED`, `INCOMPLETE` or `NO_FINDINGS`.
+   A parser failure is not a failed reproduction; a successful build is not proof
+   of security; a clean scan is not a secure protocol.
+
+A mixed-language protocol is several targets: each security-relevant component is
+gated separately, and cross-component interactions (serialisation, message
+validation, signature verification, authorization, bridge operations, asset
+accounting) are mapped explicitly. No investigation is complete until the stack is
+documented, compatibility verified, the security-critical components examined,
+native tests performed, hypotheses independently assessed, and coverage gaps
+disclosed.
+
+Full policy and the verified per-language registry:
+`docs/SECURITY_TOOL_COMPATIBILITY.md`; machine-readable:
+`blackheart.doctrine.LANGUAGE_AWARE_POLICY`; enforced by `blackheart.toolchain`.
 
 ## Verdicts (kept distinct)
 
