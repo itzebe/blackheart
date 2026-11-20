@@ -311,7 +311,7 @@ class SolidityEngineAdapter(EngineAdapter):
         # of these engines use one non-zero code for both "found something" and
         # "internal error" (Slither exits 255 for both). Only a parseable report
         # distinguishes the two, so the artifact has to be in hand first.
-        artifacts, records = self._collect(Path(meta.cwd), out.stdout)
+        artifacts, records = self._collect(Path(meta.cwd), out.stdout, out.stderr)
         meta.state, meta.note = self._classify_exit(
             out.returncode, out.timed_out, out.cancelled, parsed=records is not None)
 
@@ -367,7 +367,7 @@ class SolidityEngineAdapter(EngineAdapter):
         raise NotImplementedError
 
     def _collect(self, root: Path,
-                 stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
+                 stdout: str = "", stderr: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
         """Return ``(artifacts, records)``; ``records is None`` means unparseable.
 
         ``stdout`` is passed because some engines (Echidna) stream their result to

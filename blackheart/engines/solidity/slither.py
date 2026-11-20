@@ -21,6 +21,7 @@ Mapping notes that matter for correctness:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -101,7 +102,16 @@ class SlitherAdapter(SolidityEngineAdapter):
         # project, so a run cannot mutate a tracked fixture or collide with
         # another sandbox analysing the same target.
         out = Path(options.get("json_out") or (self._scratch_dir() / "slither_results.json"))
-        argv = [binary, ".", "--json", str(out)]
+        # Slither refuses to overwrite an existing report ("the overwrite is
+        # prevented") and then exits 255 with a stale artifact in place, which
+        # reads as a failed scan. Removing it first makes a re-run behave exactly
+        # like a first run -- the difference between a reproducible scan and a
+        # confusing one.
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        argv = [binary, *self._target_args(root), "--json", str(out)]
         # Vendored dependencies and test scaffolding are not the target's code;
         # reporting them inflates the finding count with third-party noise.
         filter_paths = options.get("filter_paths", "lib,node_modules,test,script")
@@ -121,8 +131,47 @@ class SlitherAdapter(SolidityEngineAdapter):
             argv += ["--solc", paths.solc]
         return argv
 
+    #: crytic-compile can only resolve a bare directory when a compilation
+    #: framework declares how to build it. Without one it does not fail: it
+    #: analyses *zero* contracts and exits 0, which Slither reports as
+    #: ``success: true`` with an empty detector list -- a silent "clean" scan of
+    #: nothing. These files are the frameworks it detects.
+    _FRAMEWORK_FILES = (
+        "foundry.toml", "hardhat.config.js", "hardhat.config.ts",
+        "truffle-config.js", "truffle.js", "brownie-config.yaml",
+        "ape-config.yaml", "brownie-config.yml",
+    )
+
+    def _target_args(self, root: Path) -> list[str]:
+        """The path argument(s) that make crytic-compile analyse real code."""
+        if any((root / f).is_file() for f in self._FRAMEWORK_FILES):
+            return ["."]
+        # No framework: hand crytic-compile the source directory it can walk
+        # directly, preferring the conventional layout over the project root
+        # (which would also pull in node_modules/lib).
+        for name in ("contracts", "src"):
+            candidate = root / name
+            if candidate.is_dir() and solidity_files(candidate):
+                return [name]
+        files = solidity_files(root)
+        if files:
+            return [str(p.relative_to(root)) for p in files]
+        return ["."]
+
+    #: ``". analyzed (0 contracts with 100 detectors), 0 result(s) found"`` --
+    #: the message a framework-less project produces. Also covers the wording
+    #: older Slither releases use ("No contract was analyzed").
+    _NOTHING_ANALYSED = re.compile(
+        r"analy[sz]ed\s*\(\s*0\s+contracts?\b|No contract was analy[sz]ed",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _analysed_nothing(cls, stdout: str) -> bool:
+        return bool(stdout and cls._NOTHING_ANALYSED.search(stdout))
+
     def _collect(self, root: Path,
-                 stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
+                 stdout: str = "", stderr: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
         candidates = [self._scratch_dir() / "slither_results.json"]
         if self.config.get("json_out"):
             candidates.insert(0, Path(str(self.config["json_out"])))
@@ -142,6 +191,12 @@ class SlitherAdapter(SolidityEngineAdapter):
                 return artifacts, None
             results = data.get("results")
             if not isinstance(results, dict):
+                return artifacts, None
+            # A genuinely clean scan and a scan of *nothing* produce the same
+            # JSON (``success: true``, ``results: {}``), so the report alone
+            # cannot tell them apart. Slither prints the contract count only on
+            # stdout; a zero-contract run is an unanalysed target, never "clean".
+            if self._analysed_nothing(stdout) or self._analysed_nothing(stderr):
                 return artifacts, None
             detectors = results.get("detectors")
             if detectors is None:

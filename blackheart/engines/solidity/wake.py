@@ -79,7 +79,7 @@ class WakeAdapter(SolidityEngineAdapter):
         return argv
 
     def _collect(self, root: Path,
-                 stdout: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
+                 stdout: str = "", stderr: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
         path = root / ".wake" / "detections.json"
         if not path.is_file():
             return {}, None
