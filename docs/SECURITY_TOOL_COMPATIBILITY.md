@@ -202,6 +202,23 @@ declare this repository. Commands that execute only those fixtures are marked
 record in `tests/conftest.py`, and the enforcement tests suspend it to prove
 denial.
 
+**What is not gated yet, and why it is named.** Four surfaces still run an
+external binary on a real target without passing the compatibility gate, because
+each one needs a record per *target* and its tests require `forge`, which is
+absent here and in CI (so the change could not be verified):
+
+| Surface | What it runs |
+|---|---|
+| `blackheart fork run` / `fork verify` | `FoundryRunner` against a vendored fork |
+| `blackheart dvdf` | `forge test` invariant campaigns over a DVDF project |
+| `blackheart evmbench` | the EVM benchmark harness |
+| `blackheart investigate` | an operator-supplied command through `SubprocessRunner` |
+
+`blackheart tools` runs web adapters (ffuf, nuclei, sqlmap, ...) behind the
+target-authorization gate, not the language gate: they are HTTP tools, not a
+language toolchain, and the registry does not model them. A named gap is
+better than a silent one; closing these is tracked work, not a claim.
+
 **A failed gate is not a research result.** BLOCKED means the tool did not run.
 It never means "no findings", and it never closes an investigation: section G
 applies -- select the correct language-native method and continue from the last
