@@ -1,0 +1,10 @@
+# Verified 2026-11-20 against live RPCs (read-only eth_call / eth_getCode)
+arb_bridge_active=false
+base_bridge_active=false
+arb_selectors=28
+base_selectors=28
+arb_code_bytes=11024
+base_code_bytes=11513
+solc=0.8.15+commit.e14f2714 (both)
+optimizer=on,runs=10,london (both)
+body_bytes_differing=6257/10971
