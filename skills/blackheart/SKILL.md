@@ -81,12 +81,56 @@ evidence plus an independent verification can make it `CONFIRMED`.
 10. Do not modify unrelated repositories.
 11. Report uncertainty honestly.
 
+## Language-aware tooling (mandatory before any engine)
+
+A tool aimed at the wrong language, version, runtime or harness reports nothing,
+and nothing is read as "no findings". This is a hard gate, not advice — the
+policy is `docs/SECURITY_TOOL_COMPATIBILITY.md`, the machine-readable form is
+`blackheart.doctrine.LANGUAGE_AWARE_POLICY`, and `blackheart.toolchain` enforces
+it.
+
+```bash
+# 0a. Identify the stack from source, manifests, compiler config and build system
+python3 -m blackheart compat detect --root <target-source>
+
+# 0b. The verified native tools for that language, with official documentation
+python3 -m blackheart compat registry --language <language>
+
+# 0c. Record the gate and smoke-test it (exit 2 on BLOCK)
+python3 -m blackheart compat template --out compatibility.json   # fill it in
+python3 -m blackheart compat check --file compatibility.json --smoke-test passed
+```
+
+- **Never infer the stack from a README or a file extension.** A language seen only
+  by extension is unconfirmed; a manifest confirms it.
+- **Never reuse a tool because it worked on a previous protocol.** Verify it
+  against this target's language, version, framework and runtime from official
+  documentation.
+- **Test natively.** Solidity: Foundry/Slither/Echidna/Medusa. Rust/Substrate:
+  cargo/FRAME/proptest/cargo-fuzz. Python: pytest/Hypothesis/Bandit. Go: go
+  test/fuzzing/govulncheck. C/C++: sanitizers/libFuzzer/AFL++. Move and Cairo:
+  their own frameworks. JS/TS: native runners, fast-check, Semgrep. Anything else:
+  research it and add it to the registry.
+- **A mixed-language protocol is several targets.** Gate each component; map
+  serialisation, message validation, signature verification, authorization, bridge
+  operations and asset accounting across them. Never claim protocol coverage from
+  one component.
+- **Report exactly one status:** `PASS`, `BLOCKED`, `INCOMPLETE`, `NO_FINDINGS`.
+  A parser failure is not a failed reproduction, a successful build is not proof of
+  security, and a clean scan is not a secure protocol.
+- **A BLOCKED tool is a tool problem.** Change the tool, never the hypothesis or
+  the approved scope, and continue from the last verified research state.
+
 ## The engine
 
 The Python package in this repository **is** the engine. Use it; do not
 re-implement it by hand.
 
 ```bash
+# 0. Language-aware gate: identify the stack, verify the tool, smoke-test it
+python3 -m blackheart compat detect --root <target-source>
+python3 -m blackheart compat check --file compatibility.json --smoke-test passed
+
 # 1. Verify the toolchain (installed / version-verified / functional / missing)
 python3 -m blackheart tools verify
 

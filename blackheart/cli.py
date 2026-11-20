@@ -1320,6 +1320,32 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"{len(skills_with_rule)}/{len(skill_docs)} skills",
     ))
 
+    # Language-aware tooling must be universal for the same reason: a tool aimed at
+    # the wrong language reports nothing, and the silence is read as "no findings".
+    # A missing registry entry, policy document, or agent bar is a hard failure.
+    from .doctrine import LANGUAGE_AWARE_POLICY
+    from .toolchain import TOOLCHAINS
+
+    agents_with_bar = [p for p in agent_docs
+                       if "## The language bar" in p.read_text(encoding="utf-8")]
+    policy_doc = root / "docs" / "SECURITY_TOOL_COMPATIBILITY.md"
+    registry_ok = bool(TOOLCHAINS) and all(
+        chain.verified_at and chain.tools
+        and all(t.official_docs.startswith("https://") for t in chain.tools)
+        for chain in TOOLCHAINS
+    )
+    gate_fields = LANGUAGE_AWARE_POLICY.get("pre_execution_gate", {}).get("fields", [])
+    lang_ok = (registry_ok and bool(gate_fields)
+               and len(agents_with_bar) == len(agent_docs) and policy_doc.is_file())
+    checks.append((
+        "language-aware tooling universal",
+        lang_ok,
+        f"{len(agents_with_bar)}/{len(agent_docs)} agents, "
+        f"{len(TOOLCHAINS)} languages registered, "
+        f"{len(gate_fields)} gate fields, policy doc "
+        f"{'present' if policy_doc.is_file() else 'MISSING'}",
+    ))
+
     # The .openhands discovery layout must be *functional* for OpenHands to load
     # the project's own skills and agents. Merely existing is not enough: a stale
     # link, an empty directory, or a link that no longer resolves leaves OpenHands
@@ -1909,6 +1935,99 @@ def cmd_doctrine(args: argparse.Namespace) -> int:
         return 0
     print(doctrine_document())
     return 0
+
+
+def cmd_compat(args: argparse.Namespace) -> int:
+    """Language-aware tool compatibility: registry, stack detection, gate, statuses."""
+    from .toolchain import (
+        CompatibilityRecord,
+        admit,
+        registry,
+        statuses,
+        template,
+    )
+
+    action = args.compat_action
+    if action == "registry":
+        data = registry(args.language or "")
+        if args.json:
+            print(json.dumps(data, indent=2))
+            return 0
+        if not data["languages"]:
+            print(f"no verified toolchain for {args.language!r}; research one and add "
+                  f"it to docs/SECURITY_TOOL_COMPATIBILITY.md", file=sys.stderr)
+            return 2
+        for chain in data["languages"]:
+            print(f"{chain['language']}  (verified {chain['verified_at']})")
+            print(f"  versions: {chain['versions']}")
+            print(f"  frameworks: {', '.join(chain['frameworks'])}")
+            print(f"  runtime: {chain['runtime']}")
+            for tool in chain["tools"]:
+                print(f"  - {tool['name']}: {tool['official_docs']}")
+            for note in chain["known_incompatibilities"]:
+                print(f"  ! {note}")
+        return 0
+
+    if action == "detect":
+        from .toolchain.detect import detect_stack
+
+        report = detect_stack(args.root or ".")
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2))
+            return 0
+        data = report.to_dict()
+        print(f"root: {data['root']}")
+        for entry in data["languages"]:
+            roles = ", ".join(f"{k}={v}" for k, v in entry["by_role"].items())
+            state = "confirmed" if entry["confirmed"] else "UNCONFIRMED"
+            manifests = ", ".join(entry["manifests"][:3])
+            print(f"  {entry['language']:<24} {state:<11} files={entry['files']:<5} "
+                  f"{roles}")
+            if manifests:
+                print(f"    manifests: {manifests}")
+        for note in data["limitations"]:
+            print(f"  note: {note}")
+        print(f"security-relevant: {', '.join(data['security_relevant']) or 'none'}")
+        print(f"complete: {data['complete']}")
+        return 0
+
+    if action == "check":
+        record = CompatibilityRecord.from_dict(json.loads(Path(args.file).read_text()))
+        if args.smoke_test:
+            record = CompatibilityRecord.from_dict(
+                {**record.to_dict(), "smoke_test": args.smoke_test}
+            )
+        decision = admit(record)
+        if args.json:
+            print(json.dumps({"record": record.to_dict(), **decision.to_dict()},
+                             indent=2))
+        else:
+            print(f"decision: {decision.decision}")
+            for reason in decision.reasons:
+                print(f"  - {reason}")
+            if decision.admitted:
+                print("  the tool may run; report the result with exactly one of "
+                      + ", ".join(statuses()))
+        return 0 if decision.admitted else 2
+
+    if action == "statuses":
+        data = statuses()
+        print(json.dumps(data, indent=2) if args.json else
+              "\n".join(f"{k:<12} {v}" for k, v in data.items()))
+        return 0
+
+    if action == "template":
+        data = template()
+        if args.out:
+            Path(args.out).write_text(json.dumps(data, indent=2) + "\n")
+            print(f"wrote {args.out}")
+        else:
+            print(json.dumps(data, indent=2))
+        return 0
+
+    print("usage: blackheart compat {registry,detect,check,statuses,template}",
+          file=sys.stderr)
+    return 2
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
@@ -4803,6 +4922,39 @@ def build_parser() -> argparse.ArgumentParser:
     do.add_argument("--prompt", action="store_true", help="emit the compact doctrine prompt block")
     do.add_argument("--phase", metavar="KEY", help="show one lifecycle phase (e.g. EXPLOIT_VALIDATION)")
     do.set_defaults(func=cmd_doctrine)
+
+    cp = sub.add_parser(
+        "compat",
+        help="language-aware tool compatibility: registry, stack detection, gate")
+    cp_sub = cp.add_subparsers(dest="compat_action", required=True)
+
+    cp_reg = cp_sub.add_parser("registry", help="the verified per-language toolchain")
+    cp_reg.add_argument("--language", help="narrow to one language (e.g. Rust, C++)")
+    cp_reg.add_argument("--json", action="store_true")
+    cp_reg.set_defaults(func=cmd_compat)
+
+    cp_det = cp_sub.add_parser(
+        "detect", help="identify the stack from source, manifests and build config")
+    cp_det.add_argument("--root", default=".", help="repository root to scan")
+    cp_det.add_argument("--json", action="store_true")
+    cp_det.set_defaults(func=cmd_compat)
+
+    cp_chk = cp_sub.add_parser(
+        "check", help="the pre-execution compatibility gate (exit 2 on BLOCK)")
+    cp_chk.add_argument("--file", required=True,
+                        help="compatibility record JSON (templates/tool-compatibility.json)")
+    cp_chk.add_argument("--smoke-test", choices=("passed", "failed", "not-run"),
+                        help="record the smoke-test result before deciding")
+    cp_chk.add_argument("--json", action="store_true")
+    cp_chk.set_defaults(func=cmd_compat)
+
+    cp_st = cp_sub.add_parser("statuses", help="the four permitted execution statuses")
+    cp_st.add_argument("--json", action="store_true")
+    cp_st.set_defaults(func=cmd_compat)
+
+    cp_tpl = cp_sub.add_parser("template", help="print or write a blank record")
+    cp_tpl.add_argument("--out", default="", help="write the record here")
+    cp_tpl.set_defaults(func=cmd_compat)
 
     ev = sub.add_parser("evaluate",
                         help="controlled adversarial research-quality suite (local targets only)")

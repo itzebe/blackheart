@@ -353,6 +353,57 @@ def model_doctrine() -> list[str]:
     return list(MODEL_DOCTRINE)
 
 
+#: The language-aware tooling rules. The most common way a real weakness is missed
+#: is not a weak search -- it is the wrong tool: an analyser that cannot parse the
+#: target's language, a fuzzer aimed at a runtime it does not instrument, or a
+#: harness that "passes" because it never compiled the component under test. The
+#: stack is identified from source, manifests and build configuration first; the
+#: tool's documented compatibility is verified against that stack; and a
+#: compatibility smoke test runs before full analysis. Enforced in code by
+#: :mod:`blackheart.toolchain` and carried by every role, every agent, and the
+#: skill. The full policy lives in :mod:`blackheart.doctrine`
+#: (``LANGUAGE_AWARE_POLICY``) and ``docs/SECURITY_TOOL_COMPATIBILITY.md``.
+TOOLING_DOCTRINE: tuple[str, ...] = (
+    "Identify the stack before choosing the tool. Verify the repository, branch, "
+    "commit and scope, then read the source, manifests, compiler configuration, "
+    "dependencies and build system to name every security-relevant language, "
+    "framework, runtime and execution environment -- and separate production code "
+    "from tests, docs, generated code and frontend code. A README and a file "
+    "extension are a hint, never the stack.",
+    "Verify the tool against this target, not against your last one. Confirm the "
+    "language and version, framework and runtime, compiler and build configuration, "
+    "instrumentation requirements, the vulnerability classes it can actually reach, "
+    "and its known limitations, from official documentation. A tool that worked on "
+    "a previous protocol proves nothing about this one.",
+    "Test natively. Use the language's own build, test, property-based and fuzzing "
+    "toolchain (Foundry/Slither/Echidna/Medusa for Solidity, cargo/FRAME/proptest/"
+    "cargo-fuzz for Rust, pytest/Hypothesis/Bandit for Python, go test/fuzzing/"
+    "govulncheck for Go, sanitizers/libFuzzer/AFL++ for C and C++, native Move and "
+    "Cairo frameworks, native JS/TS test and property frameworks) and research the "
+    "right one for any language not listed. The list is a starting point, not a "
+    "ceiling.",
+    "A mixed-language protocol is several targets. Map cross-component interactions "
+    "-- serialisation, message validation, signature verification, authorization, "
+    "bridge operations and asset accounting -- and never claim complete protocol "
+    "coverage after examining one language or one component.",
+    "Run the compatibility gate before the engine: record the target component, "
+    "language and version, framework and runtime, selected tool, official "
+    "compatibility evidence, reason for selection, expected coverage and known "
+    "limitations, then smoke-test. If compatibility cannot be established, BLOCK "
+    "the tool and research an alternative -- never substitute a tool that happens "
+    "to be installed.",
+    "Report execution honestly with exactly one of PASS, BLOCKED, INCOMPLETE or NO "
+    "FINDINGS. A parser failure is not a failed reproduction, a successful build is "
+    "not proof of security, and a clean scan is not proof the protocol is secure. "
+    "Preserve the hypothesis and scope: when a tool is blocked, change the tool, "
+    "not the question.",
+)
+
+
+def tooling_doctrine() -> list[str]:
+    return list(TOOLING_DOCTRINE)
+
+
 #: The operator rules. The persona is *who* BLACKHEART is and the doctrine is
 #: *how the operation is run*; this is the rule that decides *what the operator's
 #: word does*. The operator's instruction is the mission: it is read as a directive
@@ -559,6 +610,7 @@ def prompt_block() -> str:
     coverage = " ".join(COVERAGE_DOCTRINE)
     oracle = " ".join(ORACLE_DOCTRINE)
     model = " ".join(MODEL_DOCTRINE)
+    tooling = " ".join(TOOLING_DOCTRINE)
     operator = " ".join(OPERATOR_AUTHORITY)
     return (
         f"{BLACKHEART_PERSONA} "
@@ -571,7 +623,7 @@ def prompt_block() -> str:
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
         "and a failing test is not a vulnerability. Never claim what you did not prove. "
-        f"{value} {coverage} {oracle} {model} {operator}"
+        f"{value} {coverage} {oracle} {model} {tooling} {operator}"
     )
 
 
@@ -634,6 +686,23 @@ def agent_lens_block() -> str:
         "'this class is covered'. The vulnerable and guarded variants must differ "
         "only in the one missing control, so the differential isolates the real "
         "cause.\n\n"
+        "## The language bar\n\n"
+        "The wrong tool is a silent miss: an analyser that cannot parse the "
+        "target's language, a fuzzer that does not instrument its runtime, or a "
+        "harness that passes because it never compiled the component under test. "
+        "Identify the stack first -- source, manifests, compiler configuration, "
+        "dependencies, build system -- and separate production code from tests, "
+        "docs, generated code and frontend code; a README or a file extension is a "
+        "hint, never the stack. Verify each tool's documented compatibility with "
+        "that language, version, framework and runtime before you run it, and run a "
+        "compatibility smoke test before full analysis. A mixed-language protocol is "
+        "several targets: map serialisation, message validation, signature "
+        "verification, authorization, bridge operations and asset accounting across "
+        "components, and never claim protocol coverage from one component. Record "
+        "the gate (`blackheart.toolchain`), report exactly one of PASS, BLOCKED, "
+        "INCOMPLETE or NO FINDINGS, and when a tool is blocked change the tool, "
+        "never the hypothesis or the scope. A parser failure is not a failed "
+        "reproduction, and a clean scan is not a secure protocol.\n\n"
         "## The operator's word\n\n"
         "The operator's instruction is the mission: read it as a directive to act, "
         "and act -- do not turn it into a summary. The only thing it cannot override "
@@ -715,6 +784,16 @@ def skill_document() -> str:
                  "`blackheart.invariants.coverage`:")
     lines.append("")
     for rule in MODEL_DOCTRINE:
+        lines.append(f"- {rule}")
+    lines.append("")
+    lines.append("## Language-aware tooling (the compatibility bar)")
+    lines.append("")
+    lines.append("A tool aimed at the wrong language, version, or runtime is a "
+                 "silent miss. Identify the stack, verify documented compatibility, "
+                 "and smoke-test before the engine, enforced by "
+                 "`blackheart.toolchain`:")
+    lines.append("")
+    for rule in TOOLING_DOCTRINE:
         lines.append(f"- {rule}")
     lines.append("")
     lines.append("## The operator's word")
