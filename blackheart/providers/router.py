@@ -43,6 +43,7 @@ from .registry import (
     all_providers,
     get_spec,
     may_transmit,
+    resolved_model,
 )
 from .roles import ROLES, RoleResult, summarise
 from ..doctrine import doctrine_prompt_block
@@ -216,7 +217,7 @@ class ModelRouter:
         chosen = self.prefer[0] if self.prefer and self.prefer[0] in self._providers \
             else self.available()[0]
         try:
-            model = get_spec(chosen).default_model
+            model = resolved_model(get_spec(chosen))
         except KeyError:
             # An injected provider (e.g. a test mock) has no registry entry; the
             # caller supplies the model, so do not fabricate one here.
@@ -494,7 +495,7 @@ def resolve_reviewer_model(
     primary_model = ""
     if primary:
         try:
-            primary_model = get_spec(primary).default_model
+            primary_model = resolved_model(get_spec(primary))
         except KeyError:
             primary_model = ""
     if not primary_model and primary and primary != LOCAL_PROVIDER:
@@ -510,7 +511,7 @@ def resolve_reviewer_model(
     first_rejection = None  # the most informative reason if nothing qualifies
     for candidate in candidates:
         try:
-            candidate_model = get_spec(candidate).default_model
+            candidate_model = resolved_model(get_spec(candidate))
         except KeyError:  # an injected test provider has no registry entry
             candidate_model = ""
         if not candidate_model:

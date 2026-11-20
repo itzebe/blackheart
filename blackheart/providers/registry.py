@@ -17,6 +17,7 @@ probes a provider, and it says so.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 # --------------------------------------------------------------------------- #
@@ -76,12 +77,32 @@ class ProviderSpec:
     base_url: str
     env_key: str
     default_model: str
+    #: Optional per-provider model override env var. Providers retire model ids
+    #: routinely (``gemini-2.0-flash`` was retired), and a retired id makes a
+    #: perfectly valid credential probe as unavailable. Without an override the
+    #: operator has no way to point at a live model short of editing source.
+    model_env_key: str = ""
     requires_key: bool = True
     openai_compatible: bool = True
     free_tier_note: str = ""
     data_terms_url: str = ""
     verified_on: str = ""
     notes: str = ""
+
+
+def resolved_model(spec: "ProviderSpec") -> str:
+    """The model id actually to use: the operator override, else the pinned default.
+
+    Resolution lives here so the health probe, the completion call and the
+    *reported* model can never disagree about which id was used. They previously
+    could: a probe could succeed against an overridden id while the resolution
+    record still named the registry default, which reported a model that was never
+    called.
+    """
+    override = ""
+    if spec.model_env_key:
+        override = os.environ.get(spec.model_env_key, "").strip()
+    return override or spec.default_model
 
 
 # The registry. Every entry carries a note about the free tier and a data-terms
@@ -118,6 +139,7 @@ PROVIDERS: list[ProviderSpec] = [
         base_url="https://generativelanguage.googleapis.com/v1beta/openai",
         env_key="GEMINI_API_KEY",
         default_model="gemini-2.0-flash",
+        model_env_key="BLACKHEART_GEMINI_MODEL",
         free_tier_note=(
             "Google AI Studio offers a free tier for several Gemini models with "
             "daily request limits; the OpenAI-compatibility endpoint is beta."
