@@ -1,0 +1,8 @@
+{
+ "chain": 1,
+ "root": "0x130f9792b0283e90f0e072ee5b5b1bdc87cac59b0187058145dde07bbd1c36db",
+ "leaves": 505385,
+ "mismatches": 0,
+ "method": "recompute keccak256(abi.encode(recipient,token,amount)) and Merkle-verify each proof against the live on-chain root",
+ "verdict": "all 505,385 published proofs verify against the on-chain root"
+}

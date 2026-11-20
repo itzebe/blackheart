@@ -1,0 +1,37 @@
+{
+ "1": {
+  "impl": "0x33cc998fd4af3b6be42bac9a67fe97e9e275d2ae",
+  "impl_codelen": 11804,
+  "impl_hash": "0x86c9090609b4bbddb98864b0eeb866e73d740904d312c7655ab6101246f8f3ea"
+ },
+ "42161": {
+  "impl": "0xf3ec8c6a306fb010ed8ae693a21481f639aa5119",
+  "impl_codelen": 11804,
+  "impl_hash": "0x8821e086bc8b77fe352022f1cd6691118077e3ebf9f3324a7afba405903f330a"
+ },
+ "8453": {
+  "impl": "0x64455a45d85d872bfd7f833e367686108d13d6e6",
+  "impl_codelen": 11804,
+  "impl_hash": "0xe2b8b259c681e55f0c264fcd7150ea5e21b05a20da26a12f0f02406be9bbd360"
+ },
+ "10": {
+  "impl": "0x10fb9a037a68d60730fb7fc2fe77bf8495223094",
+  "impl_codelen": 11804,
+  "impl_hash": "0x18621351261d4f82a01884346b1697bf8bc0f8712ba7a1cb58f3e516c57b7b67"
+ },
+ "137": {
+  "impl": "0x48978d35f6751582e0f5b5d7e38151db1278c800",
+  "impl_codelen": 11804,
+  "impl_hash": "0x5f6120647c32e99eb11d0698ece76cce4a02a3737613cea9a8e9f9c09471d8df"
+ },
+ "43114": {
+  "impl": "0x0d3fbed505a8f7819c86c6e16e275e8f27996160",
+  "impl_codelen": 11804,
+  "impl_hash": "0xc07d3de7cdbcbbb47846b790b82d4cd79457f9e5b9e2598a74903e2df15dab1a"
+ },
+ "100": {
+  "impl": "0xcd2a70ccc10711656047a5060a3a92b6268c233c",
+  "impl_codelen": 11804,
+  "impl_hash": "0x6cf53b20afba56d0342472875a7baac7fe67cf524625b6c206c7eb7bb32cdbf0"
+ }
+}

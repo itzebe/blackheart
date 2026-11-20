@@ -1,0 +1,20 @@
+{
+ "id": "R18",
+ "hypothesis": "The Merkl public API /v4/rewards/token/ and /v4/rewards/token/unclaimed report per-recipient `claimed` values that disagree with on-chain Distributor.claimed(user,token), so an integrator computing outstanding rewards from the API overstates them.",
+ "status": "CONFIRMED as a data defect, REJECTED as a security finding",
+ "evidence": {
+  "USDD_chain1_user": "0xd537c1e6EA50C257A0aF2cCc0c366D54a0DbFBD3",
+  "api_claimed_basis_owed": 150435294305035204094,
+  "onchain_claimed": 496478768434480153053,
+  "distributor_balance": 0,
+  "claim_result": "eth_call claim(...) SUCCEEDS (toSend = 0)"
+ },
+ "why_not_a_security_finding": [
+  "Not attacker-controlled: no unprivileged actor gains assets or blocks another user.",
+  "The Merkl UI does not rely on it: the API returns pending=0 for affected users, so no user is offered a reverting claim.",
+  "No financial loss is realised by anyone; it is an index/chain divergence.",
+  "Low tier under Merkl policy requires a plausible attack path; there is none here."
+ ],
+ "how_it_fooled_this_mission": "It produced a false CRITICAL/MEDIUM insolvency claim (R19). The API's `claimed` is a stale index; on-chain `claimed` is authoritative and it reconciles exactly (27/54 exact, 13/54 surplus).",
+ "verdict": "REJECTED as security; report only as a courtesy data-quality note if at all."
+}

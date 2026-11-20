@@ -1,0 +1,7 @@
+{
+  "id": "R07",
+  "hypothesis": "Leaves where claimed > leaf amount let an attacker grief claims or deny service.",
+  "status": "REJECTED as a security issue - retained as LOW finding F02",
+  "reason": "The condition is real (15 live leaves) and claim() does revert with panic 0x11, but it is not attacker-reachable: claimed[] is only written inside _claim (Distributor.sol:462), and only the trusted updater or governor can move the tree. The Merkl API reports pending=0 for all 15 users, so no user is offered a reverting claim. No funds are lost.",
+  "promoted_to": "verified-findings/MERKL-01-F02-claim-underflow-on-leaf-decrease.json"
+}

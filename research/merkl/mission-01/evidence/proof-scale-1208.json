@@ -1,0 +1,55 @@
+{
+ "verified": 1208,
+ "failed": 0,
+ "errors": 0,
+ "chains": {
+  "1": {
+   "root": "5a8d599e61e35f7cf6b4ac066c9674f7ef3ea74832aad1f14dd6774104dae5dd",
+   "disputer": 0,
+   "verified": 502,
+   "failed": 0,
+   "errors": 0,
+   "failures": []
+  },
+  "10": {
+   "root": "a467da5101f4fc5b7b945e05881528a709d4ffe7229b162425685361ff3b5fe7",
+   "disputer": 0,
+   "verified": 80,
+   "failed": 0,
+   "errors": 0,
+   "failures": []
+  },
+  "100": {
+   "root": "ef17071fae98732e511e3a802df320d606a7f4ad6ab1007bceed5ae6e2d46636",
+   "disputer": 0,
+   "verified": 104,
+   "failed": 0,
+   "errors": 0,
+   "failures": []
+  },
+  "137": {
+   "root": "ad71eb689f6556dd7e6a29d177b473becc54442a57c7c6d217fe8722442132a4",
+   "disputer": 0,
+   "verified": 132,
+   "failed": 0,
+   "errors": 0,
+   "failures": []
+  },
+  "8453": {
+   "root": "c2b4195c443d3082d62fd613ced913f5a2b1e4ccbe038f876193ca15cdee7b9a",
+   "disputer": 0,
+   "verified": 327,
+   "failed": 0,
+   "errors": 0,
+   "failures": []
+  },
+  "42161": {
+   "root": "70aec9923b84489166f84ddeb141513d1a960cc90bce995aba8c6e7b43b64b42",
+   "disputer": 0,
+   "verified": 63,
+   "failed": 0,
+   "errors": 0,
+   "failures": []
+  }
+ }
+}

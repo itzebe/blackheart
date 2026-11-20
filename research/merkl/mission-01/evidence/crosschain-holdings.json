@@ -1,0 +1,27 @@
+{
+ "42161": {
+  "tokens": 41,
+  "with_balance": 34,
+  "total_nonzero": 34
+ },
+ "8453": {
+  "tokens": 63,
+  "with_balance": 45,
+  "total_nonzero": 45
+ },
+ "10": {
+  "tokens": 7,
+  "with_balance": 5,
+  "total_nonzero": 5
+ },
+ "137": {
+  "tokens": 30,
+  "with_balance": 26,
+  "total_nonzero": 26
+ },
+ "100": {
+  "tokens": 10,
+  "with_balance": 9,
+  "total_nonzero": 9
+ }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "R08",
+  "hypothesis": "An unprivileged third party can claim reward leaves whose recipient is the Distributor itself or another contract, by calling claim() with those arguments.",
+  "status": "REJECTED",
+  "reason": "Every tested claim reverts NotWhitelisted() (0x584a7938). The authorization gate checks msg.sender != user, tx.origin != user, mainOperators (per token and wildcard), operators (per user, per token and wildcard), and governor/guardian. A caller who satisfies none of these cannot claim for anyone else.",
+  "evidence": "contracts/Distributor.sol:445-454; live eth_call simulations on 17 Distributor-targeted leaves."
+}

@@ -1,0 +1,37 @@
+CREATOR-SPOOF / hasSigned GATE PROBE — MERKL-01 second pass
+read-only eth_call with state override (no broadcast), mainnet, 2026-11-19
+
+Question: `_createCampaign` takes `newCampaign.creator` verbatim and `_pullTokens`
+spends `creatorBalance[creator][token]`. Can a stranger name a VICTIM as creator
+and spend the victim's predeposited balance?
+
+Code path (_pullTokens, commit 6055e6b):
+  userBalance = creatorBalance[creator][token]
+  if userBalance >= campaignAmount:
+      if msg.sender != creator:
+          senderAllowance = creatorAllowance[creator][msg.sender][token]
+          if senderAllowance >= campaignAmount: spend creator's balance
+          else: pull from msg.sender (attacker) directly and RETURN
+  else: pull from msg.sender directly
+
+So an attacker who names a victim as creator either
+  (a) has an allowance granted by the victim -> spends it (documented, opt-in), or
+  (b) has none -> pays from their OWN funds and the victim's balance is untouched.
+
+LIVE PROBE (userSignatures[attacker] overridden to messageHash to clear hasSigned):
+  creator=attacker  amount=1e18   -> revert ERC20: insufficient allowance  (pulls from attacker)
+  creator=VICTIM    amount=1e18   -> revert ERC20: insufficient allowance  (STILL pulls from attacker,
+                                                                          victim balance NOT touched)
+  creator=attacker  amount=1       -> revert 0x912f27bf CampaignRewardTooLow (min-amount guard fires)
+
+Control: without the override, both calls revert 0xa72952d8 NotSigned, i.e. the
+hasSigned gate fires before any token logic.
+
+CONCLUSION: creator spoofing cannot reach a third party's funds. No finding.
+
+NOTE on campaignId(): it hashes (CHAIN_ID, creator, rewardToken, campaignType,
+startTimestamp, duration, campaignData) and deliberately EXCLUDES `amount`, so two
+campaigns with identical parameters collide. A mempool front-runner could pre-empt a
+victim's createCampaign with the same tuple, but the attacker's own deposit is then
+locked in the attacker's own campaign and the victim can simply vary any field
+(campaignData is arbitrary bytes). Griefing cost is borne by the griefer. No finding.

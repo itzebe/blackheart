@@ -1,0 +1,5 @@
+{
+ "hypothesis": "A newly created API key is issued at tier 999, implying privilege escalation.",
+ "disproof": "999 is the documented 'Free, lowest tier' value (10 req/s). Not an escalation. The key reaches only its own workspace (403 otherwise).",
+ "verdict": "REJECTED \u2014 documented behaviour."
+}

@@ -1,0 +1,33 @@
+DEPLOYED vs AUDITED SOURCE IDENTITY — MERKL-01-F03
+retrieved 2026-11-19
+
+Deployed (Ethereum mainnet, latest block):
+  DistributionCreator proxy  0x8BB4C975Ff3c250e0ceEA271728547f3802B36Fd
+  EIP-1967 impl              0xe9dac26794c857982455bc7e69f22573b0e9e492
+  runtime size               19,342 bytes
+  Distributor proxy          0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae
+  EIP-1967 impl              0x33cc998fd4af3b6be42bac9a67fe97e9e275d2ae
+  runtime size               11,804 bytes
+
+Local compile of AngleProtocol/merkl-contracts commit 6055e6b
+("chore: upgrade distrib creator (#152)", 2026-03-16), solc 0.8.25, optimizer 100:
+  DistributionCreator deployed len 19,342  -> MATCHES deployed
+  Distributor         deployed len 11,804  -> MATCHES deployed
+
+Byte diff (excluding immutables + metadata):
+  Distributor         differing runs at byte offsets 2485-2504, 2558-2577, 3097-3116,
+                      3161-3180, 3284-3303, 11761-11792  (immutables + metadata)
+  DistributionCreator differing runs at 1959, 4232-4251, 4296-4315, 6110, 6462-6481,
+                      6526-6545, 7071-7090, 19299-19330   (immutables + metadata)
+  No differing run falls inside executable dispatcher/function bodies.
+
+Selector probe against deployed impl code:
+  recover(address,address,uint256)              [1ec82cb8]  PRESENT
+  getLatestCampaignParams(bytes32)              [9414de3a]  PRESENT
+  getCampaignListReallocationAt(bytes32,uint256) [48380162] PRESENT
+  signAndCreateCampaign(...)                    [e55f577b]  PRESENT
+  recoverFees(address[],address)                [141df503]  ABSENT   <- audited-only
+
+CONCLUSION: deployed code == commit 6055e6b (2026-03-16).
+            Code4rena 2025-11-merkl snapshot (contest 2025-11-25..2025-12-01) is
+            NOT the deployed code. Auditing the snapshot audits the wrong code.

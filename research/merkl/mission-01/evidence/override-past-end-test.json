@@ -1,0 +1,33 @@
+{
+ "block": 26454499,
+ "now": 1795155923,
+ "results": [
+  {
+   "campaign": "f74c403c254cebcc093406782dceffa1b8fe18971512baf80b5b99360b18bbc1",
+   "label": "duration=1  => end in PAST",
+   "new_duration": 1,
+   "revert": false,
+   "data": null
+  },
+  {
+   "campaign": "f74c403c254cebcc093406782dceffa1b8fe18971512baf80b5b99360b18bbc1",
+   "label": "duration=60 => end in PAST",
+   "new_duration": 60,
+   "revert": false,
+   "data": null
+  },
+  {
+   "campaign": "f74c403c254cebcc093406782dceffa1b8fe18971512baf80b5b99360b18bbc1",
+   "label": "duration unchanged",
+   "new_duration": 406800,
+   "revert": false,
+   "data": null
+  },
+  {
+   "campaign": "f74c403c254cebcc093406782dceffa1b8fe18971512baf80b5b99360b18bbc1",
+   "label": "control-stranger",
+   "revert": true,
+   "data": "0x8a109193"
+  }
+ ]
+}

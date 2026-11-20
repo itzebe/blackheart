@@ -1,0 +1,37 @@
+F03 CROSS-CHAIN REPRODUCTION — overrideCampaign accepts a past end time
+read-only eth_call (no state change, no broadcast), 2026-11-19
+for each chain: took LIVE campaigns from api.merkl.xyz/v4/campaigns?status=LIVE,
+read campaign(bytes32) on-chain, then simulated two calls:
+  A) overrideCampaign(cid, same params but duration=1)  from the campaign CREATOR
+  B) identical call from an unrelated address
+
+chain      campaign           creator dur=1    stranger
+---------- ------------------ ---------------- -------------------------
+arbitrum   79e762a483…        ACCEPTED         revert
+arbitrum   5fc11243f3…        ACCEPTED         revert
+polygon    8d56b4c7ae…        ACCEPTED         revert
+polygon    4f1226b2b7…        ACCEPTED         revert
+optimism   14e74231ce…        ACCEPTED         revert
+base       c228dd805c…        ACCEPTED         revert
+base       422cbdc3f6…        ACCEPTED         revert
+gnosis     684607c1bd…        ACCEPTED         revert
+gnosis     5bbaaa6401…        ACCEPTED         revert
+avalanche  0499079410…        ACCEPTED         revert
+avalanche  605f8c7f45…        ACCEPTED         revert
+
+CONCLUSION: the missing end-time guard is present on every chain and every
+build (A, B and C), i.e. it is not a Polygon-only or single-build defect.
+The creator-only gate holds everywhere, so the finding remains
+creator-scoped and non-exploitable by a third party — unchanged verdict.
+
+TWO-STEP CHAIN TEST (mainnet, campaigns a61805d5…, cadd8fc1…, 982df3c2…)
+  reallocateCampaignRewards while the campaign is LIVE  -> revert 0x2dfd9c39
+                                                          (InvalidReallocation) CORRECT
+  overrideCampaign(duration=1)                          -> ACCEPTED
+i.e. truncation removes the only on-chain obstacle to a subsequent
+reallocation, but the reallocation itself is creator-scoped and draws on
+that campaign's own deposited budget. No third-party value is reachable.
+
+HISTORICAL USE: scanned 400,000 blocks of mainnet CampaignOverride and
+CampaignReallocation logs — 0 events of either. The surface is live but has
+never been exercised in production.

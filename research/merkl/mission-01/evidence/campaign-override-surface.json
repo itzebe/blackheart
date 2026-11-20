@@ -1,0 +1,84 @@
+{
+ "block": 26454505,
+ "now": 1795155995,
+ "campaigns": [
+  {
+   "campaign": "f74c403c254cebcc093406782dceffa1b8fe18971512baf80b5b99360b18bbc1",
+   "creator": "0xe34c255e1ace082294bd6306e9d3dfe109743c7a",
+   "amount": "28906000000000000000000000",
+   "start": 1795143600,
+   "duration": 406800,
+   "ends_at": 1795550400,
+   "live": true,
+   "already_overridden": true,
+   "override_duration": 406800,
+   "min_amount": "1500000000000000000000",
+   "duration1_passes_amount_gate": true
+  },
+  {
+   "campaign": "765be43fa5bce965e63d3214d2c442b430d66d372de8de02702a4e3ead0d55ed",
+   "creator": "0x43076bcfae3d19d8a839dfa10597ec3012151609",
+   "amount": "19700000000",
+   "start": 1795114800,
+   "duration": 604800,
+   "ends_at": 1795719600,
+   "live": true,
+   "already_overridden": true,
+   "override_duration": 604800,
+   "min_amount": "100000",
+   "duration1_passes_amount_gate": true
+  },
+  {
+   "campaign": "2269fb5a13c0a53b4c8eacce49fbdbfd5c33b7c0625dedc7c8196b4e1f98ccd4",
+   "creator": "0xe34c255e1ace082294bd6306e9d3dfe109743c7a",
+   "amount": "4947000000000000000000",
+   "start": 1795230000,
+   "duration": 604740,
+   "ends_at": 1795834740,
+   "live": true,
+   "already_overridden": true,
+   "override_duration": 604740,
+   "min_amount": "5000000000000000000",
+   "duration1_passes_amount_gate": true
+  },
+  {
+   "campaign": "bef5c4dc54022caf34863b0796bf6d201db4d895e4152377d2cbbc4d03d3d969",
+   "creator": "0x3033d2a52e69bfe4ae439f61ca724ca978a1e871",
+   "amount": "30205000000000000000000",
+   "start": 1795132800,
+   "duration": 604800,
+   "ends_at": 1795737600,
+   "live": true,
+   "already_overridden": true,
+   "override_duration": 604800,
+   "min_amount": "100000000000000000",
+   "duration1_passes_amount_gate": true
+  },
+  {
+   "campaign": "af7a2da2490964d880db8e6d66961650bc49a67696b6f97ccf027d9056bd868c",
+   "creator": "0x3033d2a52e69bfe4ae439f61ca724ca978a1e871",
+   "amount": "50345000000000000000000",
+   "start": 1795132800,
+   "duration": 604800,
+   "ends_at": 1795737600,
+   "live": true,
+   "already_overridden": true,
+   "override_duration": 604800,
+   "min_amount": "100000000000000000",
+   "duration1_passes_amount_gate": true
+  },
+  {
+   "campaign": "3c3d92a0b9a10ebea108aab8b6d006ed64bd298b30def57e994f5576132284cb",
+   "creator": "0x3033d2a52e69bfe4ae439f61ca724ca978a1e871",
+   "amount": "668835000000000000000000",
+   "start": 1795132800,
+   "duration": 604800,
+   "ends_at": 1795737600,
+   "live": true,
+   "already_overridden": true,
+   "override_duration": 604800,
+   "min_amount": "100000000000000000",
+   "duration1_passes_amount_gate": true
+  }
+ ]
+}

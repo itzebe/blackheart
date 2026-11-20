@@ -1,0 +1,27 @@
+{
+ "42161": {
+  "onchain_root": "0xc1de39107c94c5cd2e6cd54e64a0b7d6b65fb44c73c2fded4f58da0a6f513dcd",
+  "api_root_sampled": "0xc1de39107c94c5cd2e6cd54e64a0b7d6b65fb44c73c2fded4f58da0a6f513dcd",
+  "match": true
+ },
+ "8453": {
+  "onchain_root": "0x23869de0e49f2bd9be3e8428c9917ce4041189339b5d3e1ca401851c228eb933",
+  "api_root_sampled": "0x23869de0e49f2bd9be3e8428c9917ce4041189339b5d3e1ca401851c228eb933",
+  "match": true
+ },
+ "10": {
+  "onchain_root": "0xb1e541135ad84ca64f3e787a04d1f3400f11dcdca98f51a9790b835177f77eb9",
+  "api_root_sampled": null,
+  "match": null
+ },
+ "137": {
+  "onchain_root": "0x3246a6e35c6ed7601f4b356850bca9a63372f4f378752e5e997dfac30ebab6ae",
+  "api_root_sampled": "0x3246a6e35c6ed7601f4b356850bca9a63372f4f378752e5e997dfac30ebab6ae",
+  "match": true
+ },
+ "100": {
+  "onchain_root": "0xace2ab6ea9ae7596ef1e965733edba9e623603abb4ee6b77ae3c9430ef032399",
+  "api_root_sampled": "0xace2ab6ea9ae7596ef1e965733edba9e623603abb4ee6b77ae3c9430ef032399",
+  "match": true
+ }
+}

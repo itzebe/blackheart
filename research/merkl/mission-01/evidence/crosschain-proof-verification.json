@@ -1,0 +1,38 @@
+{
+ "1": {
+  "onchain_root": "0xe4bfcf360eb2ccb5a3cda28b5b9cf9d6a8ef2c57b638a106ad4993905d7b5eac",
+  "proofs_verified": 2,
+  "proofs_failed": 0,
+  "failures": []
+ },
+ "42161": {
+  "onchain_root": "0xc1de39107c94c5cd2e6cd54e64a0b7d6b65fb44c73c2fded4f58da0a6f513dcd",
+  "proofs_verified": 13,
+  "proofs_failed": 0,
+  "failures": []
+ },
+ "8453": {
+  "onchain_root": "0x23869de0e49f2bd9be3e8428c9917ce4041189339b5d3e1ca401851c228eb933",
+  "proofs_verified": 7,
+  "proofs_failed": 0,
+  "failures": []
+ },
+ "10": {
+  "onchain_root": "0xb1e541135ad84ca64f3e787a04d1f3400f11dcdca98f51a9790b835177f77eb9",
+  "proofs_verified": 0,
+  "proofs_failed": 0,
+  "failures": []
+ },
+ "137": {
+  "onchain_root": "0x3246a6e35c6ed7601f4b356850bca9a63372f4f378752e5e997dfac30ebab6ae",
+  "proofs_verified": 8,
+  "proofs_failed": 0,
+  "failures": []
+ },
+ "100": {
+  "onchain_root": "0xace2ab6ea9ae7596ef1e965733edba9e623603abb4ee6b77ae3c9430ef032399",
+  "proofs_verified": 3,
+  "proofs_failed": 0,
+  "failures": []
+ }
+}

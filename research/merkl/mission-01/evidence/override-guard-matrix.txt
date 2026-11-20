@@ -1,0 +1,18 @@
+OVERRIDE GUARD MATRIX — MERKL-01-F03
+read-only eth_call, block 26,454,485 (ts 1,795,155,935), from = campaign creator
+campaign 0xf74c403c254cebcc093406782dceffa1b8fe18971512baf80b5b99360b18bbc1
+  start 1795143600  duration 406800  end 1795550400  (394,465 s remaining)
+
+case                                             result
+------------------------------------------------ ------------------------------
+duration = 1            (end in the PAST)         ACCEPTED  <- guard absent
+duration = 60           (end in the PAST)         ACCEPTED  <- guard absent
+duration unchanged                                ACCEPTED
+move startTimestamp +1 day (post-start)           revert 0x49085953 (InvalidOverride)
+duration = 3.5e9 (min-amount ratio gate)          revert 0x49085953 (InvalidOverride)
+same duration=1 call from a stranger              revert 0x8a109193 (OperatorNotAllowed)
+
+CONCLUSION: exactly one guard is missing — the audited
+"new end time must be in the future" check. The other two overrides guards
+(no start move after start; min-amount ratio) are intact in the deployed build.
+The only account able to exploit the missing guard is the campaign creator.

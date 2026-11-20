@@ -1,0 +1,50 @@
+# Live on-chain state probes — SKY-AGENT-STACK-01
+# Retrieved 2026-11-19 via public RPC (base-rpc.publicnode.com, arbitrum-one-rpc.publicnode.com)
+# All calls are read-only eth_call / eth_getStorageAt / eth_getCode.
+
+## PAS BeamState — wards (slot 0) and stopped (slot 12)
+Base     BeamState 0x29840a8519013F483d94781b5C1671b552A109e1
+  slot12 (stopped)                    = 0x00..00  => false
+  wards(0x148eF923d764CBdc1597CcADBbbC66499C1A1432 PAS_CORE_COUNCIL) = 0
+  wards(0x492aae70E59551768BAF3c7159d3f951B6ed76Fe PAS_SPARK_CBEAM)  = 0
+  wards(0xBE8E3e3618f7474F8cB1d074A26afFef007E98FB MCD_PAUSE_PROXY)  = 0
+
+Arbitrum BeamState 0x11CFefeA67B18de9046a6250555D438854fFEEDa
+  slot12 (stopped)                    = 0x00..00  => false
+  wards(PAS_CORE_COUNCIL / PAS_SPARK_CBEAM / MCD_PAUSE_PROXY)        = 0 / 0 / 0
+
+## PAS Timelock — pause state
+Base     Timelock 0x2ACADc011b4fc13072F92231D1216c16deac5188
+  paused()      = 1
+  getMinDelay() = 1209600 sec (14 days)
+  hasRole(DEFAULT_ADMIN_ROLE, *) = 0 for self, PAS_CORE_COUNCIL, PAS_SPARK_CBEAM,
+                                   MCD_PAUSE_PROXY, address(0)
+  hasRole(PAUSER_ROLE, *)        = 0 for the same candidates
+
+Arbitrum Timelock 0x66d3653e66F7edb973549CFA3b46F22298B8f983
+  paused()      = 1
+  hasRole(DEFAULT_ADMIN_ROLE / PAUSER_ROLE, *) = 0 for the same candidates
+
+  RoleGranted events for the Arbitrum Timelock between deployment block 523870836 and
+  head 525946305: 0 events. Consistent with L2PASDeployer's paused-start path
+  (deploy/L2PASDeployer.sol:75-76 -> PASInit.pauseTimelock), where pausers are granted
+  later by PASInit.unpauseTimelock (deploy/PASInit.sol:169-179).
+
+## Facet deployment identity (Ethereum mainnet, chain 1)
+SWAP_ASSET_FACET     0xdEF461199cAd81c65AbA3Ab406743fC40c68C5B6  runtime 6122 B  VERSION()=1.0.0
+TRANSFER_ASSET_FACET 0x4DA7608C331b8f135df5b985018933780eCd089D  runtime 1884 B  VERSION()=1.0.0
+MERKL_FACET          0x321138Db5E056e9d0080D4c278e10A1EdC091Eb0  runtime 1849 B  VERSION()=1.0.0
+  Compiled at diamond-pau@b0b7efd with solc 0.8.34 and compared to eth_getCode:
+  executable code identical for all three; only the trailing 32-byte IPFS metadata hash differs.
+
+## PAS bytecode identity
+BeamState     compiled 7168 B  == live 7168 B  exact match
+Configurator  compiled 4129 B  == live 4129 B  exact match after substituting the live
+                                               `beamState` immutable (9 occurrences)
+Timelock      compiled 10865 B == live 10865 B exact match
+
+## Endpoint limitations encountered (recorded, not worked around by weakening anything)
+- eth_getLogs: 403 on base-rpc.publicnode.com; "limited to 0-50 blocks" on 1rpc.io;
+  unsupported on meowrpc; blockpi 503; llamarpc 525. arb1.arbitrum.io/rpc allows a
+  10,000,000-block span and was used for the RoleGranted scan.
+- Basescan/Arbiscan V1 API: deprecated. Etherscan V2: free tier does not cover Base/Arbitrum.

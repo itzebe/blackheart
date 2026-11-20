@@ -1,0 +1,7 @@
+{
+ "hypothesis": "The Distributor is insolvent for UNI and EIGEN: sum of outstanding leaves exceeds its token balance, so some users cannot claim.",
+ "test": "For all 229 tokens read balanceOf(Distributor) and every claimed(user,token) at a pinned block; compute sum(max(0,leaf-claimed)).",
+ "result": "Apparent shortfall UNI 4,946,847,520,186,769,925 wei and EIGEN 1,408,341,846,193,619,743 wei.",
+ "disproof": "Total deposited D = sum(claimed) + balance. D - sum(current tree) is POSITIVE (UNI +119,642,196,054,336,531; EIGEN +8,172,383,000,990,257): the contract holds MORE than the entire current tree. The shortfall equals exactly the overpayment from earlier cumulative trees (UNI 5,066,489,716,241,106,456; EIGEN 1,416,514,229,194,610,000). Merkle trees are cumulative and claimed[] is a monotonic high-water mark, so a leaf can shrink below a prior claim. Arithmetic reconciles to the wei.",
+ "verdict": "REJECTED \u2014 not insolvent; mechanism is by design."
+}
