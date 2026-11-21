@@ -23,13 +23,8 @@
   "repos": [
     {
       "repo": "lidofinance/core",
-      "role": "core protocol contracts",
+      "role": "core protocol contracts (includes the former lido-dao repository)",
       "provenance": "https://github.com/lidofinance/core"
-    },
-    {
-      "repo": "lidofinance/lido-dao",
-      "role": "DAO, withdrawal and accounting contracts",
-      "provenance": "https://github.com/lidofinance/lido-dao"
     }
   ],
   "contracts": [

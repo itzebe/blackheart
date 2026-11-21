@@ -1414,6 +1414,44 @@ def cmd_watch_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_watch_due(args: argparse.Namespace) -> int:
+    """Is a cycle due? Exit 0 when due, 3 when the last cycle is too recent.
+
+    GitHub's scheduler is best-effort and can delay a cron slot by many minutes.
+    Several slots an hour plus this freshness gate give at least one real cycle
+    per hour without ever running two cycles back to back.
+    """
+    from datetime import datetime, timezone
+
+    from .watch.state import WatchState
+
+    state = WatchState.load(args.state)
+    last = str(state.summary().get("last_cycle_at") or "")
+    age: Optional[float] = None
+    if last:
+        try:
+            then = datetime.fromisoformat(last)
+            if then.tzinfo is None:
+                then = then.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - then).total_seconds() / 60.0
+        except ValueError:
+            age = None
+    due = age is None or age >= args.min_interval
+    result = {
+        "due": due,
+        "last_cycle_at": last or None,
+        "age_minutes": None if age is None else round(age, 1),
+        "min_interval_minutes": args.min_interval,
+        "reason": (
+            "no previous cycle recorded"
+            if age is None
+            else f"last cycle was {age:.1f} min ago"
+        ),
+    }
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if due else 3
+
+
 def cmd_watch_selftest(args: argparse.Namespace) -> int:
     """Real-network smoke test: one official policy, one repo, one contract.
 
@@ -5010,6 +5048,14 @@ def build_parser() -> argparse.ArgumentParser:
     ws.add_argument("--state", default="research/bounty-monitor/state")
     ws.add_argument("--json", action="store_true")
     ws.set_defaults(func=cmd_watch_status)
+
+    wd = wsub.add_parser(
+        "due", help="exit 0 when a cycle is due, 3 when the last one is too recent"
+    )
+    wd.add_argument("--state", default="research/bounty-monitor/state")
+    wd.add_argument("--min-interval", type=float, default=50.0,
+                    help="minimum minutes between cycles (default: 50)")
+    wd.set_defaults(func=cmd_watch_due)
 
     wst = wsub.add_parser("selftest", help="real-network smoke test (policy + GitHub + RPC)")
     wst.add_argument("--registry")

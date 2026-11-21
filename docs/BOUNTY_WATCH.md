@@ -63,8 +63,9 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 | C | 15 | additional programs |
 | D | 11 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **52 policy URLs**, **30 repositories**, **32 contracts** across
-5 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1). Six records have a
+Recorded sources: **52 policy URLs**, **30 repositories**, **67 contracts** across
+9 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Zircuit 12, Frax 11,
+Whitechain 4, Morpheus 8). Six records have a
 named known-issue exclusion. Six have **no public program** and say so rather
 than inventing one.
 
@@ -73,7 +74,7 @@ Coverage is deliberately uneven and honest:
 - 37 of 43 have an official policy URL; the 6 without one are named in the
   registry (`NO_PUBLIC_PROGRAM_FOUND`).
 - 18 of 43 have a verified repository; 25 are named gaps.
-- 5 of 43 have a verified contract inventory; 38 are named gaps. A target with no
+- 9 of 43 have a verified contract inventory; 34 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
@@ -209,12 +210,18 @@ A matching event is `KNOWN / DUPLICATE` and cannot be promoted.
 
 Primary: `.github/workflows/bounty-watch.yml`.
 
-- Cron `7 * * * *` (hourly, UTC, off the hour).
+- Cron `7,27,47 * * * *` (three slots an hour, UTC). GitHub's scheduler is
+  best-effort: a single hourly slot can slip by hours, so three slots plus a
+  freshness gate keep the real cadence at about one cycle an hour. The gate is
+  `blackheart watch due --min-interval 50` (exit 0 due, 3 too recent); when it
+  says "not due", every expensive step is skipped and the run costs seconds.
 - `concurrency: bounty-watch` with `cancel-in-progress: false` — no two cycles
   interleave.
 - `actions/cache/restore` and `actions/cache/save` around
   `research/bounty-monitor/state`, so the baseline survives a fresh runner.
 - Artifacts: reports, investigation records and state, 90-day retention.
+- The state is also committed under `research/bounty-monitor/state/`, so a cache
+  eviction cannot erase the baseline.
 - Issues: four rolling, deduplicated issues (`actionable`, `investigate`,
   `policy-blocked`, `source gaps`), updated only when their content hash changes.
 - A partial source gap is a **warning and an issue**, not a red job; the job fails
@@ -230,8 +237,9 @@ scheduler and persists the state in the automation KV store. It is committed but
 
 Zero. The engine is stdlib-only Python and the runner's preinstalled interpreter;
 there is no `pip install`, no paid API and no paid RPC. On a private repository,
-hourly runs are ~720 job-minutes/month against the 2,000 free minutes; a public
-repository is free. GitHub Actions may delay a scheduled run under load; the
+hourly runs are ~720 job-minutes/month against the 2,000 free minutes; the two
+extra cron slots are no-ops that cost seconds each, so the total stays well under
+the free allowance. GitHub Actions may delay a scheduled run under load; the
 engine does not claim an exact minute.
 
 ## Running it
@@ -244,6 +252,7 @@ python3 -m blackheart watch cycle                   # one full read-only cycle
 python3 -m blackheart watch cycle --target lido --json
 python3 -m blackheart watch cycle --skip-source      # no Sourcify fetch/diff
 python3 -m blackheart watch status                  # durable state summary
+python3 -m blackheart watch due                     # exit 0 if a cycle is due, 3 if not
 python3 -m blackheart watch selftest                # real policy + GitHub + RPC smoke test
 ```
 
@@ -279,6 +288,12 @@ first observations, not changes.
   stable server-rendered text; a client-side-only policy change may be missed.
   The `selftest` proves the page is reachable, not that every dynamic field is
   captured.
+- **Public RPC endpoints rate-limit.** A keyless endpoint answers a burst of
+  `eth_getCode` calls with HTTP 429, so every chain carries an ordered fallback
+  list (`RPC_FALLBACKS`); a contract observation is a `SOURCE INACCESSIBLE` gap
+  only after every endpoint for that chain has failed, and the observation names
+  the endpoint that answered. `test_rpc_falls_back_when_the_primary_endpoint_fails`
+  and `test_rpc_reports_a_gap_only_when_every_endpoint_fails` are the bar.
 - **Open Bug Bounty returns HTTP 403 to automated clients.** It is recorded as
   `SOURCE INACCESSIBLE` every cycle; the gap is visible, not hidden.
 - **Source diffing is EVM-only and depends on Sourcify coverage.** 31 of the 32
@@ -295,13 +310,16 @@ first observations, not changes.
   reflects the operator's prior research; a policy change is surfaced for review,
   never auto-applied.
 - **The GitHub Actions `schedule` is configured but has not been observed to
-  fire on time.** `bounty-watch` (cron `7 * * * *`) produced **zero scheduled
-  runs** across the 09:07, 10:07 and 11:07 UTC slots on 2026-11-21, while the
-  sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and 15:50Z**
-  on the two previous days. GitHub does run schedules in this repository, but
-  with delays of hours. Manual dispatch is verified; hourly cadence is **not**
-  claimed. A reliable hourly trigger needs an external cron with a scoped token
-  or the OpenHands automation, both pending operator approval.
+  fire on time.** `bounty-watch` (then cron `7 * * * *`) produced **zero
+  scheduled runs** across the 09:07, 10:07 and 11:07 UTC slots on 2026-11-21,
+  while the sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and
+  15:50Z** on the two previous days. GitHub does run schedules in this
+  repository, but with delays of hours. The workflow now asks for three slots an
+  hour behind the `watch due` gate, so a late delivery still yields about one
+  cycle an hour instead of a burst; even so, manual dispatch is the only
+  verified trigger and hourly cadence is **not** claimed. A reliable hourly
+  trigger needs an external cron with a scoped token or the OpenHands
+  automation, both pending operator approval.
 
 ## Acceptance evidence
 
@@ -310,11 +328,11 @@ first observations, not changes.
 | 1 | every target has an independent record | 43 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
 | 2 | official policies and scope recorded | 52 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
 | 3 | a real repository change is detected and deduplicated | real Spotify Backstage `HEAD moved` event in cycle 8; local test `test_repo_change_is_not_deployment_evidence`; dedupe `test_second_cycle_deduplicates_and_survives_restart` |
-| 4 | a deployed-contract observation is compared to a baseline | 32 contracts fingerprinted; 31 verified source bundles captured; Safe singleton matches the official `codeHash`; a real two-version source diff is archived (`research/bounty-monitor/evidence/2026-11-21-real-source-diff-demo.md`); `test_contract_bytecode_change_is_a_deployment_change` |
+| 4 | a deployed-contract observation is compared to a baseline | 67 contracts fingerprinted across 9 targets; 31 verified source bundles captured; Safe singleton matches the official `codeHash`; a real two-version source diff is archived (`research/bounty-monitor/evidence/2026-11-21-real-source-diff-demo.md`); `test_contract_bytecode_change_is_a_deployment_change` |
 | 5 | source changes distinguished from deployments | `deployment_evidence: false` on every repo event; `test_repo_change_is_not_deployment_evidence`; a deployment change carries a real Sourcify delta (`test_deployment_change_carries_a_verified_source_diff`), and unchanged code never re-fetches (`test_source_is_not_refetched_when_nothing_moved`) |
 | 6 | known-issue exclusions enforced | six known issues; `test_known_issue_is_suppressed` |
 | 7 | restricted targets cannot be promoted | `test_permitted_target_can_reach_actionable_but_blocked_cannot`; all 43 default to monitor-only |
-| 8 | hourly scheduler configured and execution verified | cron `7 * * * *`; YAML + embedded Python validated; **manual dispatch runs 1 and 2 succeeded**; `test_hourly_workflow_is_guarded_and_runs_the_real_cycle`. The scheduled trigger itself was **not** observed: 0 runs across three hourly slots, while the sibling daily workflow ran ~9 h late |
+| 8 | hourly scheduler configured and execution verified | cron `7,27,47 * * * *` behind a `watch due` freshness gate; YAML + embedded Python parsed by `test_hourly_workflow_is_guarded_and_runs_the_real_cycle`; gate exercised by `test_due_gate_prevents_back_to_back_cycles`; **manual dispatches succeeded on `main` and on this branch**; the scheduled trigger itself was **not** observed (0 runs across the 09:07/10:07/11:07 slots, while the sibling daily workflow ran ~9 h late) |
 | 9 | state survives a restart | `test_second_cycle_deduplicates_and_survives_restart` reloads from disk; cache restore/save in the workflow |
 | 10 | a failed source is reported honestly | Open Bug Bounty 403 recorded as `SOURCE INACCESSIBLE`; `test_failed_source_is_reported_honestly` |
 | 11 | no paid services or unauthorized actions | stdlib only, public endpoints, read-only RPC; `test_hourly_workflow...` asserts no `pip install` and no `eth_sendRawTransaction` |
@@ -334,3 +352,18 @@ detected real changes, and exposed four noise bugs that were fixed:
 The steady state (cycle 9) is **42 `NO CHANGE`, 1 `SOURCE INACCESSIBLE`** (Open
 Bug Bounty 403), with the repeated 403 deduplicated. No actionable lead was found
 in this window; none is fabricated.
+
+Cycle 10 (11:14 UTC) added the first real deployment inventory beyond Ethereum
+L1: 35 verified contracts for Zircuit (12 L1 bridge/registry proxies), Frax
+(11 tokens and AMM/lending contracts), Whitechain (Bridge and Mapper on both
+Ethereum and Whitechain, chain 1875) and Morpheus (BuildersV4, TreasuryV2,
+FeeConfig and RewardPool on Arbitrum One and Base). Every address was checked
+for runtime code and, where a proxy, for an EIP-1967 implementation slot before
+it was recorded. The same cycle produced one real repository event — Spotify's
+Backstage `HEAD` moved with 19 changed files, scored 53 and held at
+`POLICY BLOCKED` because the operator excludes HackerOne — and the same Open Bug
+Bounty 403.
+
+Cycle 11 (11:16 UTC) re-observed all 67 contracts, reproduced the 403, and
+deduplicated the Backstage event instead of re-reporting it: the evidence that
+state survives a restart and that a repeat is not a lead.

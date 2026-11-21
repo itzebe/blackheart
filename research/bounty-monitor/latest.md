@@ -1,8 +1,8 @@
-# Bounty watch cycle 20261121T102601Z
+# Bounty watch cycle 20261121T120248Z
 
-- **Started (UTC):** 2026-11-21T10:26:01.021547+00:00
-- **Started (Africa/Lagos):** 2026-11-21 11:26:01 Africa/Lagos
-- **Duration:** 69.7s
+- **Started (UTC):** 2026-11-21T12:02:48.923801+00:00
+- **Started (Africa/Lagos):** 2026-11-21 13:02:48 Africa/Lagos
+- **Duration:** 97.0s
 - **Targets monitored:** 43 (registry: 43)
 - **Exit code:** 2 (0 = no change, 1 = change, 2 = source failure/incomplete)
 
@@ -28,14 +28,14 @@
 | `lido` | A | ACTIVE | 2 | 1 | 17 | 0 | NO CHANGE |
 | `safe` | A | CLOSED | 2 | 3 | 4 | 0 | NO CHANGE |
 | `phala` | A | ACTIVE | 3 | 2 | 0 | 0 | NO CHANGE |
-| `zircuit` | A | ACTIVE | 2 | 2 | 0 | 0 | NO CHANGE |
-| `frax` | A | ACTIVE | 1 | 2 | 0 | 0 | NO CHANGE |
-| `whitechain` | A | ACTIVE | 1 | 1 | 0 | 0 | NO CHANGE |
+| `zircuit` | A | ACTIVE | 2 | 2 | 12 | 0 | NO CHANGE |
+| `frax` | A | ACTIVE | 1 | 2 | 11 | 0 | NO CHANGE |
+| `whitechain` | A | ACTIVE | 1 | 1 | 4 | 0 | NO CHANGE |
 | `ticko` | A | TESTNET_ONLY | 2 | 0 | 0 | 0 | NO CHANGE |
 | `cygnus` | B | ACTIVE | 1 | 0 | 0 | 0 | NO CHANGE |
 | `across` | B | ACTIVE | 2 | 1 | 3 | 0 | NO CHANGE |
 | `bnb` | B | ACTIVE | 2 | 1 | 0 | 0 | NO CHANGE |
-| `morpheus` | B | ACTIVE | 2 | 2 | 0 | 0 | NO CHANGE |
+| `morpheus` | B | ACTIVE | 2 | 2 | 8 | 0 | NO CHANGE |
 | `opensea` | B | ACTIVE | 1 | 1 | 0 | 0 | NO CHANGE |
 | `uniswap` | B | ACTIVE | 2 | 3 | 7 | 0 | NO CHANGE |
 | `folks` | B | ACTIVE | 2 | 3 | 0 | 0 | NO CHANGE |
@@ -116,9 +116,9 @@
   - [program] https://docs.zircuit.com/info/security/bug-bounty
   - [scope] https://docs.zircuit.com/info/security/bug-bounty-zircuit-core
 - Repositories: `zircuit-labs/zkr-monorepo-public`, `zircuit-labs/consensus-proxy`
+- Contracts: `zircuit-l1-cross-domain-messenger` (1), `zircuit-l1-standard-bridge` (1), `zircuit-proxy-admin` (1), `zircuit-system-config` (1), `zircuit-sp1-verifier-gateway` (1), `zircuit-optimism-portal` (1), `zircuit-mintable-erc20-factory` (1), `zircuit-l2-output-oracle` (1), `zircuit-l1-erc721-bridge` (1), `zircuit-superchain-config` (1), `zircuit-resolver-registry` (1), `zircuit-crisis-control-registry` (1)
 - Restrictions: The previous delayed NAV / stale PPS issue is explicitly excluded and must never be recycled.
 - Eligibility notes: Official docs program; AI-agent permission not stated.
-- Gaps: no verified contract address recorded
 
 ### Frax Finance (`frax`)
 
@@ -127,9 +127,9 @@
 - Official policy:
   - [program] https://docs.frax.finance/smart-contracts/bug-bounty
 - Repositories: `FraxFinance/frax-solidity`, `FraxFinance/fraxtal`
+- Contracts: `frax-token` (1), `fxs-token` (1), `frxeth-token` (1), `sfrxeth-token` (1), `sfrax-token` (1), `vefxs` (1), `fpi-token` (1), `fpis-token` (1), `fraxswap-factory-v2` (1), `fraxswap-router-v2` (1), `fraxlend-pair-frax-fxs` (1)
 - Restrictions: FraxNet, Hop v2 and FXB were previously reviewed without an attacker-profitable live-deployment path.; Require concrete new code, deployment or state changes before reopening those paths.; Also monitor Fraxlend, Fraxswap, frxETH and Flox.
 - Eligibility notes: Official docs program; AI-agent permission not stated.
-- Gaps: no verified contract address recorded
 
 ### Whitechain Bridge (`whitechain`)
 
@@ -138,19 +138,19 @@
 - Official policy:
   - [program] https://hackenproof.com/programs/whitechain-bridge
 - Repositories: `whitechain-labs/bridge-contracts`
+- Contracts: `whitechain-bridge-eth` (1), `whitechain-mapper-eth` (1), `whitechain-bridge-l2` (1875), `whitechain-mapper-l2` (1875)
 - Restrictions: Smart-contract scope only (WCH-ETH Bridge, WCH-TRON Bridge, Mapper and direct dependencies).; Strict confidentiality; no public disclosure.; Investigate signature verification, replay protection, authorization, cross-chain accounting and UUPS upgrades.
 - Eligibility notes: HackenProof program; platform participation is excluded by the operator.; AI-agent permission not stated.
-- Gaps: no verified contract address recorded
 
 ### Ticko (`ticko`)
 
 - Group: A; value class: medium; program: **TESTNET_ONLY**
 - Focus: testnet, authorization
 - Official policy:
+  - [program] https://docs.ticko.xyz/resources/ticko-bug-bounty.md
   - [program] https://bug-bounties.as93.net/ticko/
-  - [program] https://github.com/lissy93/bug-bounties/issues/301
-- Restrictions: Testnet only unless current official rules clearly authorize Mainnet/Beta/production.; Conflicting authorization language must be resolved before any testing.
-- Eligibility notes: Prior authorization was Testnet-only.; Do not test Mainnet, Beta or production unless current official rules clearly authorize it and conflicting language is resolved.
+- Restrictions: Testnet only. The official page: "Do not test on Ticko Mainnet or any production system." Reports based on production testing are disqualified.; Ticko Mainnet (Beta) is in scope as impact, not as a testing target: real-funds vulnerabilities are assessed by Mainnet standards, but testing there is prohibited activity.; Beta limits published before a report (e.g. the deposit cap) are not vulnerabilities; bypassing them is.; No AI-agent participation is stated; do not treat silence as authorization.
+- Eligibility notes: Official policy is silent on AI-agent participation; unknown is not permission.; KYC/KYB, sanctions screening and USDT payout are required.; Submission is by direct email to security@ticko.market, not a third-party platform.
 - Gaps: no verified contract address recorded; no verified repository recorded
 
 ### Cygnus Finance (`cygnus`)
@@ -195,9 +195,9 @@
   - [program] https://gitbook.mor.org/security-audits/morpheus-bug-bounty-program
   - [program] https://github.com/MorpheusAIs/Docs/blob/main/Security%20Audit%20Reports/Bug%20Bounty%20Program.md
 - Repositories: `MorpheusAIs/SmartContracts`, `MorpheusAIs/Docs`
+- Contracts: `morpheus-buildersv4-arbitrum` (42161), `morpheus-treasuryv2-arbitrum` (42161), `morpheus-feeconfig-arbitrum` (42161), `morpheus-rewardpool-arbitrum` (42161), `morpheus-buildersv4-base` (8453), `morpheus-treasuryv2-base` (8453), `morpheus-feeconfig-base` (8453), `morpheus-rewardpool-base` (8453)
 - Restrictions: Previously identified Base target families: BuildersV4, BuildersTreasuryV2, RewardPool, FeeConfig and the Distribution library.; Revalidate the current official scope and deployed addresses before any action.
 - Eligibility notes: Official GitBook program; AI-agent permission not stated.
-- Gaps: no verified contract address recorded
 
 ### OpenSea (`opensea`)
 
