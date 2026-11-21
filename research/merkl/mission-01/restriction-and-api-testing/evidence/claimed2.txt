@@ -1,0 +1,8 @@
+
+=== BWLK chain 1 ===
+  users: 10
+
+=== USDC chain 1 ===
+  users: 10
+
+=== RESULT === checked=24 mismatches=0

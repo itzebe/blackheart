@@ -1,0 +1,78 @@
+whitelist campaigns to test: 147
+
+campaign 18417892590425716022 chain=56 sym=Orbital Points whitelist=1
+   token recipients on chain: 0
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 0
+campaign 5372584340551077933 chain=56 sym=Orbital Points whitelist=1
+   token recipients on chain: 0
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 0
+campaign 2382019366314494291 chain=5042 sym=USDC whitelist=1
+   token recipients on chain: 800
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 0
+campaign 13863108575269652228 chain=42161 sym=USDG whitelist=13
+   token recipients on chain: 2
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 1
+      0x62cceb1d45268c47d1b25cdbdbdc9ee3b1fca457 amount=17654394123
+campaign 4993935183774082386 chain=137 sym=WFRAX whitelist=1
+   token recipients on chain: 69
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 55
+      0x6e74053a3798e0fc9a9775f7995316b27f21c4d2 amount=6051930651998706383
+      0x6053cc3bc8c0edc367a6348ae02fb74f4efa4e52 amount=8368856403951491017
+      0xee01c2f5be9b09ae4cfcb33a80d91b253eab6e62 amount=6976704062439341644
+      0x5275817b74021e97c980e95ede6bbac0d0d6f3a2 amount=4289406088773189298
+      0x8e6bf84c3fdd45e60bed8ae233df200f389abe0c amount=3718808786423367933
+campaign 10478441229645241766 chain=1 sym=WFRAX whitelist=2
+   token recipients on chain: 592
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 16
+      0x6e74053a3798e0fc9a9775f7995316b27f21c4d2 amount=44154462502063716
+      0x4b45d73b83686e69d08e61105fdb7f7b51f41bc1 amount=4311427666920752173311
+      0xf930ebbd05ef8b25b1797b9b2109ddc9b0d43063 amount=299024319624109102850
+      0xbdfa4f4492dd7b7cf211209c4791af8d52bf5c50 amount=210284448836333
+      0x00d406a7512ab8c93fb3aba33495dfd4a3e8b000 amount=567195059514083299888
+campaign 10215411054166716460 chain=137 sym=WFRAX whitelist=1
+   token recipients on chain: 69
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 0
+campaign 15167418034531572536 chain=1 sym=aEthUSDS whitelist=1
+   token recipients on chain: 326
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 47
+      0xbe75e27b264faf5fe4bee09085ff6274de0b868a amount=213052432372386948207
+      0x89587ebe7cff64c6527fe2deccc3521d75763e8d amount=5864192306073026111
+      0x5f7e0e573ba403915e3dc934d71f6c8ebe2250f6 amount=65758338220332658774
+      0xac140648435d03f784879cd789130f22ef588fcd amount=47795449900655023987
+      0x1d194c6ac9d5459f3a17afcd572fdfad65d21ca4 amount=52784582858840490132
+campaign 7753443025349813575 chain=43114 sym=WAVAX whitelist=1
+   token recipients on chain: 706
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 0
+campaign 7848250255725385681 chain=143 sym=WMON whitelist=1
+   token recipients on chain: 800
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 0
+campaign 2123837709242017210 chain=1 sym=USDS whitelist=1
+   token recipients on chain: 800
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 16
+      0xe52ea6b2230cd7e2aee1805c3aebd34b9c74fcc3 amount=700048490644488542618
+      0xdf2ca7fcc8e4d8d2c70d4e2abd45a59569aaa9f7 amount=252665153129975703642
+      0x2291f52bddc937b5b840d15e551e1da8c80c2b3c amount=565691291719798320890
+      0xde1b0df68104c28e1f11ed5ddb3ec3a8e9414535 amount=541783349555616276697
+      0x31f4ee28f2fb544e54a981eaa9a7a4eac7b9a07b amount=435183051517708906709
+campaign 14571532698091312556 chain=137 sym=BRZ whitelist=1
+   token recipients on chain: 40
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 17
+      0x97c18f7ee9b811261feb9b30552e9f90bc86413d amount=9267436852905712914521
+      0xb2043c543bb60fb7aa7265cdca359a35c4bc09fa amount=242385000738148129023
+      0x7061ea30ae741ccffd0515b6f2fccd1320c749b8 amount=255300075359316622330
+      0xcd8d86e0722107f342dd394136775ced500042c8 amount=139559274488528888882
+      0xa464afbe33932d1c98d03e5e6a44f9e89c9c8b47 amount=123517751573916308062
+campaign 7899020175993566418 chain=43114 sym=WAVAX whitelist=1
+   token recipients on chain: 706
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 1
+      0x89587ebe7cff64c6527fe2deccc3521d75763e8d amount=396739017855248751018
+campaign 9705767119502297475 chain=1 sym=aEthUSDS whitelist=1
+   token recipients on chain: 326
+   NON-whitelisted recipients with rewards FROM THIS CAMPAIGN: 49
+      0xbe75e27b264faf5fe4bee09085ff6274de0b868a amount=987878133432724862611
+      0x89587ebe7cff64c6527fe2deccc3521d75763e8d amount=25477756611592459428
+      0x5f7e0e573ba403915e3dc934d71f6c8ebe2250f6 amount=304907217887081284784
+      0xac140648435d03f784879cd789130f22ef588fcd amount=221909926848261182286
+      0x1d194c6ac9d5459f3a17afcd572fdfad65d21ca4 amount=244750715154823369556
+
+=== TOTAL whitelist-bypass candidates: 32 ===

@@ -1,0 +1,14 @@
+
+=== BWLK chain 1 ===
+  recipients sampled: 16
+
+=== USDG chain 42161 ===
+  recipients sampled: 2
+
+=== USDC chain 1 ===
+  recipients sampled: 200
+
+=== RESULT ===
+  verified OK : 32/32
+  MISMATCH    : 0
+  skipped     : 0

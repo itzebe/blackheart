@@ -1,0 +1,6 @@
+USDC chain 1: 200 recipients sampled
+USDT chain 1: 200 recipients sampled
+USDC chain 42161: 200 recipients sampled
+USDC chain 8453: 200 recipients sampled
+
+=== RESULT === checked=62  blocked=0

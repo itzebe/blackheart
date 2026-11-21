@@ -1,0 +1,21 @@
+=== Distributor state (Ethereum) ===
+  root            = 0x20e53977e09917c32fd547467218b2f968ed11e26d4c86a48a4d2b99eac53452
+  epochDuration   = 3600
+  currentEpoch    -> FAILED (None)
+  disputePeriod   = 1
+
+=== BWLK campaign 7772424586270261909 ===
+  lastOverrideTimestamp: None
+  params.lastOverrideTimestamp: 1785411503
+  params.blacklist: ["0xd69e65facfF6c6389a794893293179bBE007E63e"]
+  params.whitelist: []
+  blacklist: ['0xd69e65facfF6c6389a794893293179bBE007E63e']
+
+=== amount samples for blacklisted 0xd69e65facfF6c6389a794893293179bBE007E63e ===
+  sample0: amount=488825937831390343821 root=0x20e53977e09917c32f...
+  sample1: amount=488825937831390343821 root=0x20e53977e09917c32f...
+    delta = 0
+  sample2: amount=488825937831390343821 root=0x20e53977e09917c32f...
+    delta = 0
+  sample3: amount=488825937831390343821 root=0x20e53977e09917c32f...
+    delta = 0
