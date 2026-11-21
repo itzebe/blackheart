@@ -78,17 +78,21 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         "solidity-execution",
-        "no",
-        "Nothing in-engine compiles or runs Solidity. Foundry/Echidna are not integrated.",
-        "not implemented",
-        "Every reproduction in the UMA/NegRisk missions was a hand-written Foundry harness.",
+        "partial",
+        "`ingest/runner.py` runs `forge test --json` behind the compatibility gate and "
+        "maps the result to PASS / BLOCKED / INCOMPLETE / NO_FINDINGS.",
+        "`blackheart.ingest.runner`; tests/test_runner.py",
+        "Execution needs the tool installed on the host; the generated harness is a "
+        "skeleton a human completes. Nothing in-engine compiles Solidity itself.",
     ),
     Capability(
         "model-synthesis-from-source",
-        "no",
-        "No automatic Target/OpSpec synthesis from an ingested contract.",
-        "not implemented",
-        "`ingest` extracts the surface; a human still writes the executable model.",
+        "partial",
+        "`ingest --synthesize` builds a Target from a contract's own external functions, "
+        "derives conservation invariants, and runs the certifier on it.",
+        "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
+        "Only a fixed statement subset is interpreted (assignment, +=/-=, mapping "
+        "writes, require/if-revert). Unmodelled operations do not move state.",
     ),
     Capability(
         "deployment-truth",
@@ -143,15 +147,16 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
     ),
     Diagnosis(
         "No Solidity execution in-engine",
-        "Reproduction is manual Foundry work, so throughput is one hypothesis at a time.",
-        "open",
-        "Integrate a compile+invariant runner (Foundry/Echidna) behind the compatibility gate.",
+        "Reproduction was manual Foundry work, so throughput was one hypothesis at a time.",
+        "partial",
+        "Gated `forge test` runner added; the tool and a completed harness are still required.",
     ),
     Diagnosis(
         "No model synthesis",
-        "`ingest` stops at the surface; the executable model is still authored by hand.",
-        "open",
-        "Derive OpSpecs from function surfaces and state writes, then let the explorer run.",
+        "The executable model was authored by hand for every target.",
+        "partial",
+        "OpSpecs are derived from function surfaces and a statement subset is interpreted; "
+        "arbitrary Solidity is still not modelled.",
     ),
     Diagnosis(
         "No deployment-truth layer",
@@ -167,10 +172,11 @@ def as_dict() -> dict:
         "can_find_payable_bug_unaided": False,
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 25 bug classes, "
-            "searches state machines and now ingests real source into an attack surface. It "
-            "cannot compile or execute third-party Solidity, cannot synthesise the executable "
-            "model from source, and cannot read closed components. A payable bug therefore "
-            "still requires a human hypothesis plus a hand-built reproduction."
+            "searches state machines, ingests real source, synthesises an executable model "
+            "for a common statement subset, and runs Foundry behind the compatibility gate "
+            "when the tool is present. It still cannot compile or execute arbitrary Solidity "
+            "itself, cannot model arbitrary statements, and cannot read closed components. A "
+            "payable bug therefore still needs a human hypothesis and a real reproduction."
         ),
         "capabilities": [
             {
@@ -193,8 +199,9 @@ def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, search state machines and now read real source. It cannot compile or run "
-        "third-party Solidity, synthesise the executable model, or see closed components."
+        "classes, search state machines, read real source, synthesise a model for a common "
+        "statement subset, and run Foundry behind the gate when present. It cannot compile or "
+        "run arbitrary Solidity itself, model arbitrary statements, or see closed components."
     )
     lines.append("")
     lines.append("## Capabilities")

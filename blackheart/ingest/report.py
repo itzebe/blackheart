@@ -84,3 +84,51 @@ def render_markdown(report: SurfaceReport, flags: tuple[CandidateFlag, ...]) -> 
         lines.append(f"- Attacker question: {f.question}")
         lines.append("")
     return "\n".join(lines)
+
+
+def synthesis_as_dict(results) -> list[dict]:
+    """Serialise (SynthesisReport, certificate) pairs for the JSON surface."""
+    out = []
+    for srep, cert in results:
+        out.append({
+            "contract": srep.contract,
+            "path": srep.path,
+            "modelled_ops": list(srep.modelled_ops),
+            "unmodelled_ops": list(srep.unmodelled_ops),
+            "unmodelled_statements": list(srep.unmodelled_statements),
+            "invariants": list(srep.invariants),
+            "notes": list(srep.notes),
+            "broke": cert.broke,
+            "verdict": cert.verdict_line(),
+            "violations": cert.violations[:5],
+        })
+    return out
+
+
+def render_synthesis(results) -> str:
+    lines = ["## Synthesised model (executable)", ""]
+    lines.append(
+        "> The certifier ran on a model built from the contract's own functions. A "
+        "violation here is a lead about the source under the modelled subset -- confirm "
+        "it against the real contract before calling it a finding."
+    )
+    lines.append("")
+    for srep, cert in results:
+        lines.append(f"### `{srep.contract}` - {srep.path}")
+        lines.append("")
+        lines.append(f"- Modelled operations: {', '.join(srep.modelled_ops) or '(none)'}")
+        if srep.unmodelled_ops:
+            lines.append(f"- Unmodelled operations (not simulated): {', '.join(srep.unmodelled_ops)}")
+        lines.append(f"- Derived invariants: {', '.join(srep.invariants) or '(none)'}")
+        for note in srep.notes:
+            lines.append(f"- Note: {note}")
+        lines.append(f"- Verdict: {cert.verdict_line()}")
+        lines.append("")
+        for v in cert.violations[:3]:
+            seq = " -> ".join(
+                f"{step.get('actor')}.{step.get('action')}({step.get('params')})"
+                for step in v.get("minimal_sequence", [])
+            )
+            lines.append(f"  - `{v.get('invariant_id')}` broken by: {seq}")
+        lines.append("")
+    return "\n".join(lines)
