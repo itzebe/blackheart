@@ -171,3 +171,25 @@ def test_resolve_mainnet_rpc_returns_empty_string_when_unavailable(monkeypatch):
 
     monkeypatch.setattr(disc, "discover_rpc_endpoints", lambda chain, **k: _Empty())
     assert rpc.resolve_mainnet_rpc() == ""
+
+
+def test_numeric_chain_never_returns_another_chain(monkeypatch):
+    """A request for chain 1135 must not be satisfied by a mainnet endpoint."""
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://eth": 1}))
+    monkeypatch.setattr(rpc, "FALLBACKS", ["http://eth"])
+    import blackheart.intelligence.discover as disc
+
+    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
+    res = rpc.resolve_rpc(1135, use_search=False)
+    assert res.ok is False and res.url == ""
+    assert "no endpoint answered" in res.error
+
+
+def test_numeric_chain_accepts_the_matching_chain(monkeypatch):
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://lisk": 1135}))
+    monkeypatch.setattr(rpc, "FALLBACKS", ["http://lisk"])
+    import blackheart.intelligence.discover as disc
+
+    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
+    res = rpc.resolve_rpc(1135, use_search=False)
+    assert res.ok and res.url == "http://lisk" and res.chain_id == 1135

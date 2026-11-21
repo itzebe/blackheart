@@ -10,6 +10,9 @@ latest.md                  most recent cycle report
 reports/                   one .md + .json per cycle, plus INDEX.md
 targets/                   one JSON record per target, grouped A–D
 investigation-leads/       17-field records for actionable/investigate/blocked
+known-issues/              post-hoc classifications of recorded non-issues
+source-diffs/              unified verified-source diffs for a deployment change
+evidence/                  archived real-source demonstrations and captures
 state/state.json           hashes, heads, fingerprints, dedupe, failures
 state/state.lock           process lock (not committed)
 state/snapshots/policy/    latest + archived policy text per URL

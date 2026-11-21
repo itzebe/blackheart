@@ -35,6 +35,9 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
                                   dedupe)        eligibility)      record)
                                                      │
                                                      ▼
+                                       source.py (verified-source diff)
+                                                     │
+                                                     ▼
                                                 notify.py (SMTP, opt-in)
 ```
 
@@ -44,7 +47,8 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 | `fetch.py` | Real `urllib` clients: `HttpFetcher` (ETag, retry, size cap), `GitHubClient` (REST, token, rate-limit aware), `RpcClient` (chain id, block, code, EIP-1967/1822/admin slots, `owner()`). |
 | `state.py` | Atomic JSON state, `flock` against concurrent cycles, event dedupe, failure ledger, `seen_events` pruning. |
 | `classify.py` | Event model, 7 statuses, 100-point score, fail-closed eligibility gates, known-issue matching. |
-| `cycle.py` | One cycle: policy snapshots and diffs, repository heads/releases/tags, contract fingerprints, report assembly. |
+| `cycle.py` | One cycle: policy snapshots and diffs, repository heads/releases/tags, contract fingerprints, source-diff trigger, report assembly. |
+| `source.py` | Sourcify verified-source client, per-file manifest, bounded unified diff, changed-function extraction. |
 | `report.py` | Cycle markdown, the 17-field investigation record, Africa/Lagos timestamps, the GitHub-issue body. |
 | `notify.py` | Optional SMTP delivery; refuses without explicit configuration and never logs the password. |
 
@@ -96,6 +100,36 @@ The Safe singleton v1.4.1 fingerprint observed on chain 1 is
 exactly the `codeHash` published by `safe-deployments` for that singleton. That
 is the cross-check that the fingerprint reader is correct.
 
+## Verified source diff (what changed, not just that it changed)
+
+A moved fingerprint says a deployment changed; it does not say what changed.
+When the fingerprint or the proxy implementation actually moves, `source.py`
+fetches the verified source for the **old** and the **new** implementation
+address from [Sourcify](https://sourcify.dev) — free, no API key, no account —
+and attaches a real delta to the deployment event:
+
+- per-file SHA-256 manifest and a bundle fingerprint;
+- files added, removed and modified;
+- changed function/constructor/modifier names, with a security-sensitive subset
+  (`withdraw`, `upgrade`, `oracle`, `verify`, `nonce`, …) called out;
+- added lines that call out of the contract (`transfer`, `call`, `delegatecall`,
+  …) as a review pointer, never as a finding;
+- a unified diff capped at 200 kB, archived to `research/bounty-monitor/source-diffs/`.
+
+It is deliberately bounded and quiet:
+
+- the baseline is fetched **once** per contract (31 of the 32 recorded contracts
+  are verified on Sourcify today);
+- an unchanged address is never re-fetched, because deployed code is immutable;
+- a change costs two requests (old and new implementation);
+- a contract Sourcify does not verify is recorded `not_verified` and retried
+  weekly — a gap, never a claim that the source is unchanged;
+- no source text is stored in `state.json`, only hashes.
+
+This is change intelligence, not semantic audit: it names the delta and the
+functions, and the 17-field record still requires a human/agent to trace callers
+and prove impact.
+
 ## Noise controls (learned from real cycles)
 
 Hourly monitoring is only useful if it is quiet. The engine implements:
@@ -114,7 +148,10 @@ Hourly monitoring is only useful if it is quiet. The engine implements:
 - **Counter/timestamp stabilisation.** View counters, submission counts, epoch
   values, ISO timestamps and long hex build ids are replaced before hashing.
 - **Numeric-only diff suppression.** If the only difference between two policy
-  snapshots is a number, it is a metric change, not a policy change.
+  snapshots is a number, it is a metric change, not a policy change. This covers
+  integer counters *and* decimals/currency amounts: a live program page ticked
+  `Vault TVL $79,950.72` to `$79,952` and produced a false `POLICY_CHANGED`
+  before the decimal case was neutralised (2026-11-21, Plether).
 - **Unconditional snapshot archiving on a detected change.** The previous text is
   archived before the new text is written, so a real diff is never downgraded to
   "previous text unavailable".
@@ -205,6 +242,7 @@ python3 -m blackheart watch targets --write DIR     # one JSON record per target
 python3 -m blackheart watch policy                  # policy pages only
 python3 -m blackheart watch cycle                   # one full read-only cycle
 python3 -m blackheart watch cycle --target lido --json
+python3 -m blackheart watch cycle --skip-source      # no Sourcify fetch/diff
 python3 -m blackheart watch status                  # durable state summary
 python3 -m blackheart watch selftest                # real policy + GitHub + RPC smoke test
 ```
@@ -221,6 +259,9 @@ research/bounty-monitor/
   reports/                      # one .md + .json per cycle, plus INDEX.md
   targets/                      # one record per target, grouped A–D
   investigation-leads/          # 17-field records for actionable/investigate/blocked
+  known-issues/                 # post-hoc classification of a recorded non-issue
+  source-diffs/                 # unified diffs for a deployment change
+  evidence/                     # archived real-source captures and demos
   state/state.json              # hashes, heads, fingerprints, dedupe, failures
   state/state.lock              # process lock (not committed)
   state/snapshots/policy/       # latest + archived policy text per URL
@@ -240,16 +281,27 @@ first observations, not changes.
   captured.
 - **Open Bug Bounty returns HTTP 403 to automated clients.** It is recorded as
   `SOURCE INACCESSIBLE` every cycle; the gap is visible, not hidden.
-- **No Solidity source-level diff yet.** The engine detects repository changes
-  (files/messages) and deployment changes (bytecode/implementation/admin/owner).
-  It does not fetch verified source and diff functions; that is the next
-  research-depth step, and it is not claimed as done.
+- **Source diffing is EVM-only and depends on Sourcify coverage.** 31 of the 32
+  recorded contracts are verified there today; Across periphery is not and is
+  recorded `not_verified`. Non-EVM targets (Babylon/Cosmos, Solana-style) are
+  monitored at policy/repository level only.
+- **The diff names the delta; it does not prove impact.** Changed files and
+  function names are extracted mechanically; the extractor also matches words in
+  comments and NatSpec (`call`, `like`, `of`), so the sensitive subset is the
+  reliable signal. Tracing callers, invariants and a reproducible exploit
+  remains the investigation step. A real two-version demo (Safe 1.3.0 -> 1.4.1)
+  is archived under `research/bounty-monitor/evidence/`.
 - **Eligibility is a recorded fact, not a legal determination.** The registry
   reflects the operator's prior research; a policy change is surfaced for review,
   never auto-applied.
-- **The GitHub Actions schedule is configured but not yet live** until the
-  workflow is merged to the default branch with the operator's approval. No
-  hourly execution is claimed before that.
+- **The GitHub Actions `schedule` is configured but has not been observed to
+  fire on time.** `bounty-watch` (cron `7 * * * *`) produced **zero scheduled
+  runs** across the 09:07, 10:07 and 11:07 UTC slots on 2026-11-21, while the
+  sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and 15:50Z**
+  on the two previous days. GitHub does run schedules in this repository, but
+  with delays of hours. Manual dispatch is verified; hourly cadence is **not**
+  claimed. A reliable hourly trigger needs an external cron with a scoped token
+  or the OpenHands automation, both pending operator approval.
 
 ## Acceptance evidence
 
@@ -258,11 +310,11 @@ first observations, not changes.
 | 1 | every target has an independent record | 43 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
 | 2 | official policies and scope recorded | 52 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
 | 3 | a real repository change is detected and deduplicated | real Spotify Backstage `HEAD moved` event in cycle 8; local test `test_repo_change_is_not_deployment_evidence`; dedupe `test_second_cycle_deduplicates_and_survives_restart` |
-| 4 | a deployed-contract observation is compared to a baseline | 32 contracts fingerprinted; Safe singleton matches the official `codeHash`; `test_contract_bytecode_change_is_a_deployment_change` |
-| 5 | source changes distinguished from deployments | `deployment_evidence: false` on every repo event; `test_repo_change_is_not_deployment_evidence` |
+| 4 | a deployed-contract observation is compared to a baseline | 32 contracts fingerprinted; 31 verified source bundles captured; Safe singleton matches the official `codeHash`; a real two-version source diff is archived (`research/bounty-monitor/evidence/2026-11-21-real-source-diff-demo.md`); `test_contract_bytecode_change_is_a_deployment_change` |
+| 5 | source changes distinguished from deployments | `deployment_evidence: false` on every repo event; `test_repo_change_is_not_deployment_evidence`; a deployment change carries a real Sourcify delta (`test_deployment_change_carries_a_verified_source_diff`), and unchanged code never re-fetches (`test_source_is_not_refetched_when_nothing_moved`) |
 | 6 | known-issue exclusions enforced | six known issues; `test_known_issue_is_suppressed` |
 | 7 | restricted targets cannot be promoted | `test_permitted_target_can_reach_actionable_but_blocked_cannot`; all 43 default to monitor-only |
-| 8 | hourly scheduler configured and verified | workflow cron `7 * * * *`; YAML + embedded Python validated; exact job command run locally; `test_hourly_workflow_is_guarded_and_runs_the_real_cycle` |
+| 8 | hourly scheduler configured and execution verified | cron `7 * * * *`; YAML + embedded Python validated; **manual dispatch runs 1 and 2 succeeded**; `test_hourly_workflow_is_guarded_and_runs_the_real_cycle`. The scheduled trigger itself was **not** observed: 0 runs across three hourly slots, while the sibling daily workflow ran ~9 h late |
 | 9 | state survives a restart | `test_second_cycle_deduplicates_and_survives_restart` reloads from disk; cache restore/save in the workflow |
 | 10 | a failed source is reported honestly | Open Bug Bounty 403 recorded as `SOURCE INACCESSIBLE`; `test_failed_source_is_reported_honestly` |
 | 11 | no paid services or unauthorized actions | stdlib only, public endpoints, read-only RPC; `test_hourly_workflow...` asserts no `pip install` and no `eth_sendRawTransaction` |

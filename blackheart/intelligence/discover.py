@@ -76,7 +76,7 @@ def _registry_entries(*, timeout: int = 15) -> list[dict]:
 
 def _registry_match(chain: str) -> list[dict]:
     """Registry entries whose name, short name, chain alias, or id is ``chain``."""
-    key = chain.strip().lower()
+    key = str(chain).strip().lower()
     out: list[dict] = []
     for entry in _registry_entries():
         names = [str(entry.get("name", "")).lower(),

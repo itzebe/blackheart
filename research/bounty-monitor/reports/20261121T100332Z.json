@@ -1,0 +1,5201 @@
+{
+  "counts": {
+    "INVESTIGATE": 0,
+    "KNOWN / DUPLICATE": 0,
+    "NEW ACTIONABLE CHANGE": 0,
+    "NO CHANGE": 42,
+    "POLICY BLOCKED": 0,
+    "SOURCE INACCESSIBLE": 1,
+    "WATCH": 0,
+    "deduped": 1,
+    "events": 1,
+    "failures": 1,
+    "targets": 43
+  },
+  "cycle_id": "20261121T100332Z",
+  "duration_s": 70.617,
+  "exit_code": 2,
+  "finished_at": "2026-11-21T10:04:43.405177+00:00",
+  "notifications": {},
+  "out_dir": "research/bounty-monitor",
+  "registry_count": 43,
+  "started_at": "2026-11-21T10:03:32.788456+00:00",
+  "state_dir": "research/bounty-monitor/state",
+  "targets": [
+    {
+      "contracts": [
+        {
+          "address": "0xC1d0b3DE6792Bf6b4b37EccdcC24e45978Cfd2Eb",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462757,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x45b8b5a35b9a159816427699255d872c13912b6a3f7bd4a5616503c4aaa988be",
+          "implementation": "0x60e09f1791f1168d0450e4f100616b4a3f95119c",
+          "implementation_code_keccak256": "0x45b8b5a35b9a159816427699255d872c13912b6a3f7bd4a5616503c4aaa988be",
+          "key": "lido-locator",
+          "limitations": [],
+          "name": "LidoLocator",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:34.529114+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462757,
+          "chain_id": 1,
+          "code_keccak256": "0xb9c1c929064cd21734c102a698e68bf617feefcfa5a9f62407c45401546736bf",
+          "code_size": 1035,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xb9c1c929064cd21734c102a698e68bf617feefcfa5a9f62407c45401546736bf",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "lido-steth",
+          "limitations": [],
+          "name": "stETH",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:35.018497+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x028271E30a695c0527A0C50cA30603feD004cDb0",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462757,
+          "chain_id": 1,
+          "code_keccak256": "0xb74d1082863f9295e1691cb1c609062dbfd0e388ae52f0243017801b7556e488",
+          "code_size": 23855,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xb74d1082863f9295e1691cb1c609062dbfd0e388ae52f0243017801b7556e488",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "lido-steth-impl",
+          "limitations": [],
+          "name": "Lido (stETH implementation)",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:35.454355+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462757,
+          "chain_id": 1,
+          "code_keccak256": "0x630181884786c962140041cffa3acffbf39d8c93bde1a62b7b55046e57400557",
+          "code_size": 6492,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x630181884786c962140041cffa3acffbf39d8c93bde1a62b7b55046e57400557",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "lido-wsteth",
+          "limitations": [],
+          "name": "wstETH",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:35.975787+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x23ED611be0e1a820978875C0122F92260804cdDf",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462757,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x5925368af59e767dc0f6f801c9512fd0870ebdba09870833cd38c071511ea862",
+          "implementation": "0x3aa937ac2ab89cdd363edc6b5a4d4a42df5bc043",
+          "implementation_code_keccak256": "0x5925368af59e767dc0f6f801c9512fd0870ebdba09870833cd38c071511ea862",
+          "key": "lido-accounting",
+          "limitations": [],
+          "name": "Accounting",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:36.382531+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x889edC2eDab5f40e902b864aD4d7AdE8E412F9B1",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x7606999c03ae51ffb1d29b8b80a0d0cf85912f32f088ba1a52c45df312c36e64",
+          "implementation": "0xe42c659dc09109566720ea8b2de186c2be7d94d9",
+          "implementation_code_keccak256": "0x7606999c03ae51ffb1d29b8b80a0d0cf85912f32f088ba1a52c45df312c36e64",
+          "key": "lido-withdrawal-queue",
+          "limitations": [],
+          "name": "WithdrawalQueueERC721",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:36.946554+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xb9d7934878b5fb9610b3fe8a5e441e8fad7e293f",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x8da7c1e4cf62d121c9a60aebc8fecb8d6cb2364e36291aa350b13c0348fe2ed9",
+          "code_size": 1959,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xd1e0d1b48e4f5abd04bdfd14805366f0cf7946b7bb41b7a5ad8652361f3e3d36",
+          "implementation": "0xfb4521bd151bfb45db6045d2d07e58e0f597e340",
+          "implementation_code_keccak256": "0xd1e0d1b48e4f5abd04bdfd14805366f0cf7946b7bb41b7a5ad8652361f3e3d36",
+          "key": "lido-withdrawal-vault",
+          "limitations": [],
+          "name": "WithdrawalVault",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:37.539010+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xE76c52750019b80B43E36DF30bf4060EB73F573a",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x2b6842df55893aaebafb5c490ddca0f252288bd9ec68ad6e1ba9fa5c8d0614e2",
+          "implementation": "0xee1e3b4f047122650086985f794f0db5f10ae49d",
+          "implementation_code_keccak256": "0x2b6842df55893aaebafb5c490ddca0f252288bd9ec68ad6e1ba9fa5c8d0614e2",
+          "key": "lido-burner",
+          "limitations": [],
+          "name": "Burner",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:37.989927+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x1d201BE093d847f6446530Efb0E8Fb426d176709",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xdf53808eabaf128c63f50f3987456439d771ddb73e7a2b9ea6f40725ff9c8322",
+          "implementation": "0x6330fe7756fbe8649adfb9a541d61c5edb8b4d70",
+          "implementation_code_keccak256": "0xdf53808eabaf128c63f50f3987456439d771ddb73e7a2b9ea6f40725ff9c8322",
+          "key": "lido-vault-hub",
+          "limitations": [],
+          "name": "VaultHub",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:38.480392+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xF4bF42c6D6A0E38825785048124DBAD6c9eaaac3",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xa0d7dc31a656464aa53546031b0c232662c1784bba8c546311efce16dbd281ac",
+          "implementation": "0xe78717192c45736df0e4be55c0219ee7f9addd0d",
+          "implementation_code_keccak256": "0xa0d7dc31a656464aa53546031b0c232662c1784bba8c546311efce16dbd281ac",
+          "key": "lido-predeposit-guarantee",
+          "limitations": [],
+          "name": "PredepositGuarantee",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:39.089362+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xC69685E89Cefc327b43B7234AC646451B27c544d",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x77634ee8abac0a2f943e77b9de8283c02234868d411c85308da85d823f527d0c",
+          "implementation": "0xa612e30d71d7d54aeaf4e5a21023f3f270932c2c",
+          "implementation_code_keccak256": "0x77634ee8abac0a2f943e77b9de8283c02234868d411c85308da85d823f527d0c",
+          "key": "lido-operator-grid",
+          "limitations": [],
+          "name": "OperatorGrid",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:39.584312+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x5DB427080200c235F2Ae8Cd17A7be87921f7AD6c",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xdab0727ef2cfaaaba0e1f8a471dc5427f0f08947574b3fb9f302fe03af87d3a8",
+          "implementation": "0x96c9a897d116ef660086d3aa67b3af653324ab37",
+          "implementation_code_keccak256": "0xdab0727ef2cfaaaba0e1f8a471dc5427f0f08947574b3fb9f302fe03af87d3a8",
+          "key": "lido-lazy-oracle",
+          "limitations": [],
+          "name": "LazyOracle",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:40.064462+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x852deD011285fe67063a08005c71a85690503Cee",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xf8312f2b0c6973525ea0fd0b38d6b1a98afcfe214babd614498648fc254cef20",
+          "implementation": "0xe4f03d1107d1905b6f2a28fcb6af221e0ce19136",
+          "implementation_code_keccak256": "0xf8312f2b0c6973525ea0fd0b38d6b1a98afcfe214babd614498648fc254cef20",
+          "key": "lido-accounting-oracle",
+          "limitations": [],
+          "name": "AccountingOracle",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:40.568187+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xFdDf38947aFB03C621C71b06C9C70bce73f12999",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x9cd5d45ddde5f74d3867aa22c98fd79a85df89d202145bc588173d92e00600ec",
+          "implementation": "0xdd76927045435c7605cf6f5f978cfb8cabdb5f80",
+          "implementation_code_keccak256": "0x9cd5d45ddde5f74d3867aa22c98fd79a85df89d202145bc588173d92e00600ec",
+          "key": "lido-staking-router",
+          "limitations": [],
+          "name": "StakingRouter",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:41.113913+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x02Ca7772FF14a9F6c1a08aF385aA96bb1b34175A",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x0b3a51d5647ae552bcd0504b84d391c8f540df1298d21e6c1cdefe6044f25781",
+          "code_size": 5109,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x0b3a51d5647ae552bcd0504b84d391c8f540df1298d21e6c1cdefe6044f25781",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "lido-staking-vault-factory",
+          "limitations": [],
+          "name": "StakingVaultFactory",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:41.708053+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x0De4Ea0184c2ad0BacA7183356Aea5B8d5Bf5c6e",
+          "admin": "0x3e40d73eb977dc6a537af587d48316fee66e9c8c",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x9bc25fa4b2f98d56db4aa4156a6dc98360ccd4ef9c7bc7f891797b0024272100",
+          "code_size": 2497,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x28e65165a6649ae2169b3e1848c5544227b285020d3ca2f457010a73dd5987a0",
+          "implementation": "0x2c3386b39db89eef0f362a3be0c05a6811e809e3",
+          "implementation_code_keccak256": "0x28e65165a6649ae2169b3e1848c5544227b285020d3ca2f457010a73dd5987a0",
+          "key": "lido-validators-exit-bus-oracle",
+          "limitations": [],
+          "name": "ValidatorsExitBusOracle",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:03:42.159734+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xD624B08C83bAECF0807Dd2c6880C3154a5F0B288",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462758,
+          "chain_id": 1,
+          "code_keccak256": "0x6ea7bf85038c3fffa4b909373e773cd899ee4278c582ea3c1d6524b35a69dfa4",
+          "code_size": 13199,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x6ea7bf85038c3fffa4b909373e773cd899ee4278c582ea3c1d6524b35a69dfa4",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "lido-hash-consensus",
+          "limitations": [],
+          "name": "HashConsensus",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:42.721236+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        }
+      ],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 206230,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/bug-bounty/lido/information/",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "57759dca11a25c415e0dacd4da38803b4cb1613cc5b3852b55d043f839997190",
+          "retrieved_at": "2026-11-21T10:03:32.793367+00:00",
+          "status": 200,
+          "text_sha256": "3785ad935885bc3d4b97e9ddd20a75816bcf003d97ba648a4a9a5202d5e01237",
+          "title": "Lido Bug Bounty",
+          "url": "https://immunefi.com/bug-bounty/lido/information/"
+        },
+        {
+          "bytes": 256202,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/bug-bounty/lido/scope/",
+          "kind": "scope",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "921468dc88831dd952cd393d2e5c3bc2fd01e3bf7b7312f9710c11cc4e2a0612",
+          "retrieved_at": "2026-11-21T10:03:33.092277+00:00",
+          "status": 200,
+          "text_sha256": "91969228378eaa75f52b788802547f4ab76a2c905866c6c449e149aed770ddf4",
+          "title": "Lido Bug Bounty Scope",
+          "url": "https://immunefi.com/bug-bounty/lido/scope/"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "2bd532298d85cdf520169fdc0c5fb0cc9baf03c3",
+          "head_date": "2026-10-13T16:55:27Z",
+          "head_message": "Merge pull request #1995 from lidofinance/feature/oss-scanner",
+          "observed_at": "2026-11-21T10:03:34.529052+00:00",
+          "pushed_at": "2026-11-20T16:47:20Z",
+          "release": "v4.1.0",
+          "repo": "lidofinance/core",
+          "role": "core protocol contracts (includes the former lido-dao repository)",
+          "tags": [
+            "v4.1.0",
+            "v4.0.1",
+            "v4.0.0",
+            "v3.1.0-rc.1",
+            "v3.0.2"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [
+          {
+            "address": "0xC1d0b3DE6792Bf6b4b37EccdcC24e45978Cfd2Eb",
+            "chain_id": 1,
+            "key": "lido-locator",
+            "name": "LidoLocator",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84",
+            "chain_id": 1,
+            "key": "lido-steth",
+            "name": "stETH",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0x028271E30a695c0527A0C50cA30603feD004cDb0",
+            "chain_id": 1,
+            "key": "lido-steth-impl",
+            "name": "Lido (stETH implementation)",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": false
+          },
+          {
+            "address": "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0",
+            "chain_id": 1,
+            "key": "lido-wsteth",
+            "name": "wstETH",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": false
+          },
+          {
+            "address": "0x23ED611be0e1a820978875C0122F92260804cdDf",
+            "chain_id": 1,
+            "key": "lido-accounting",
+            "name": "Accounting",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0x889edC2eDab5f40e902b864aD4d7AdE8E412F9B1",
+            "chain_id": 1,
+            "key": "lido-withdrawal-queue",
+            "name": "WithdrawalQueueERC721",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xb9d7934878b5fb9610b3fe8a5e441e8fad7e293f",
+            "chain_id": 1,
+            "key": "lido-withdrawal-vault",
+            "name": "WithdrawalVault",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xE76c52750019b80B43E36DF30bf4060EB73F573a",
+            "chain_id": 1,
+            "key": "lido-burner",
+            "name": "Burner",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0x1d201BE093d847f6446530Efb0E8Fb426d176709",
+            "chain_id": 1,
+            "key": "lido-vault-hub",
+            "name": "VaultHub",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xF4bF42c6D6A0E38825785048124DBAD6c9eaaac3",
+            "chain_id": 1,
+            "key": "lido-predeposit-guarantee",
+            "name": "PredepositGuarantee",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xC69685E89Cefc327b43B7234AC646451B27c544d",
+            "chain_id": 1,
+            "key": "lido-operator-grid",
+            "name": "OperatorGrid",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0x5DB427080200c235F2Ae8Cd17A7be87921f7AD6c",
+            "chain_id": 1,
+            "key": "lido-lazy-oracle",
+            "name": "LazyOracle",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0x852deD011285fe67063a08005c71a85690503Cee",
+            "chain_id": 1,
+            "key": "lido-accounting-oracle",
+            "name": "AccountingOracle",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xFdDf38947aFB03C621C71b06C9C70bce73f12999",
+            "chain_id": 1,
+            "key": "lido-staking-router",
+            "name": "StakingRouter",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0x02Ca7772FF14a9F6c1a08aF385aA96bb1b34175A",
+            "chain_id": 1,
+            "key": "lido-staking-vault-factory",
+            "name": "StakingVaultFactory",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": false
+          },
+          {
+            "address": "0x0De4Ea0184c2ad0BacA7183356Aea5B8d5Bf5c6e",
+            "chain_id": 1,
+            "key": "lido-validators-exit-bus-oracle",
+            "name": "ValidatorsExitBusOracle",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": true
+          },
+          {
+            "address": "0xD624B08C83bAECF0807Dd2c6880C3154a5F0B288",
+            "chain_id": 1,
+            "key": "lido-hash-consensus",
+            "name": "HashConsensus",
+            "provenance": "https://docs.lido.fi/deployed-contracts/",
+            "proxy": false
+          }
+        ],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Immunefi program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated in the registry; review policy before any action."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "stVaults",
+          "VaultHub",
+          "StakingVault",
+          "OperatorGrid",
+          "WithdrawalQueue",
+          "Accounting",
+          "Burner",
+          "Lido",
+          "LazyOracle",
+          "AccountingOracle",
+          "StakingRouter",
+          "PredepositGuarantee"
+        ],
+        "group": "A",
+        "known_issues": [],
+        "name": "Lido Finance",
+        "notes": "Deployed addresses are read from the official deployed-contracts page; every one is fingerprinted on-chain.",
+        "platforms": [
+          "immunefi"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/bug-bounty/lido/information/"
+          },
+          {
+            "kind": "scope",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/bug-bounty/lido/scope/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/lidofinance/core",
+            "repo": "lidofinance/core",
+            "role": "core protocol contracts (includes the former lido-dao repository)"
+          }
+        ],
+        "restrictions": [
+          "Revalidate current program scope and deployed-release requirements before testing.",
+          "Prioritise stVaults, VaultHub, StakingVault, OperatorGrid, WithdrawalQueue, Accounting, Burner, Lido, LazyOracle, AccountingOracle, StakingRouter and PredepositGuarantee."
+        ],
+        "slug": "lido",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [
+        {
+          "address": "0x41675C099F32341bf84BFc5382aF534df5C7461a",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462759,
+          "chain_id": 1,
+          "code_keccak256": "0x1fe2df852ba3299d6534ef416eefa406e56ced995bca886ab7a553e6d0c5e1c4",
+          "code_size": 23579,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x1fe2df852ba3299d6534ef416eefa406e56ced995bca886ab7a553e6d0c5e1c4",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "safe-singleton-1.4.1",
+          "limitations": [],
+          "name": "Safe singleton v1.4.1",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:48.621159+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462759,
+          "chain_id": 1,
+          "code_keccak256": "0x50c3cdc4074750a7a974204a716c999edd37482f907608d960b2b025ee0b3317",
+          "code_size": 3054,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x50c3cdc4074750a7a974204a716c999edd37482f907608d960b2b025ee0b3317",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "safe-proxy-factory-1.4.1",
+          "limitations": [],
+          "name": "SafeProxyFactory v1.4.1",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:49.095833+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462759,
+          "chain_id": 1,
+          "code_keccak256": "0x7c6007a5d711cea8dfd5d91f5940ec29c7f200fe511eb1fc1397b367af3c42f9",
+          "code_size": 5637,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x7c6007a5d711cea8dfd5d91f5940ec29c7f200fe511eb1fc1397b367af3c42f9",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "safe-fallback-handler-1.4.1",
+          "limitations": [],
+          "name": "CompatibilityFallbackHandler v1.4.1",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:49.516013+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x9641d764fc13c8B624c04430C7356C1C7C8102e2",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462759,
+          "chain_id": 1,
+          "code_keccak256": "0xecd5bd14a08c5d2122379900b2f272bdf107a7e92423c10dd5fe3254386c9939",
+          "code_size": 410,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xecd5bd14a08c5d2122379900b2f272bdf107a7e92423c10dd5fe3254386c9939",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "safe-multisend-1.4.1",
+          "limitations": [],
+          "name": "MultiSendCallOnly v1.4.1",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:03:49.956653+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        }
+      ],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.safefoundation.org/security/bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:03:43.236944+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.safefoundation.org/security/bug-bounty"
+        },
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.safe.global/advanced/smart-account-bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:03:43.427749+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.safe.global/advanced/smart-account-bug-bounty"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "247b8ce3bdbf204a120e77f5b369d137424ddc58",
+          "head_date": "2026-10-20T11:53:48Z",
+          "head_message": "Bind Approved Hash Signatures to dataHash When s Is Non-Zero (#1126)",
+          "observed_at": "2026-11-21T10:03:45.964865+00:00",
+          "pushed_at": "2026-10-30T09:16:45Z",
+          "release": "v1.5.0",
+          "repo": "safe-fndn/safe-smart-account",
+          "role": "Safe smart account contracts",
+          "tags": [
+            "v1.5.0",
+            "v1.5.0-base",
+            "v1.4.1",
+            "v1.4.1-build.0",
+            "v1.4.1-3"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "ca9cb0d2d5f5175fc8e41d579f356748d2bc1c62",
+          "head_date": "2026-11-05T09:13:52Z",
+          "head_message": "chores: bump Version to v1.37.67 (#1722)",
+          "observed_at": "2026-11-21T10:03:47.392819+00:00",
+          "pushed_at": "2026-11-05T09:15:00Z",
+          "release": "v1.37.67",
+          "repo": "safe-global/safe-deployments",
+          "role": "canonical deployment addresses and code hashes",
+          "tags": [
+            "v1.37.67",
+            "v1.37.66",
+            "v1.37.65",
+            "v1.37.64",
+            "v1.37.63"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "dev",
+          "empty": false,
+          "head": "c802d58f6b89b926ea3695f5a5d207f2fae9afba",
+          "head_date": "2026-11-20T16:14:25Z",
+          "head_message": "tests(e2e): add a local checkout to the billing mock (#9711)",
+          "observed_at": "2026-11-21T10:03:48.621101+00:00",
+          "pushed_at": "2026-11-20T20:43:00Z",
+          "release": "web-v1.106.0",
+          "repo": "safe-global/safe-wallet-monorepo",
+          "role": "Safe web wallet monorepo",
+          "tags": [
+            "web-v1.106.0",
+            "web-v1.105.0",
+            "web-v1.104.2",
+            "web-v1.104.1",
+            "web-v1.104.0"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [
+          {
+            "address": "0x41675C099F32341bf84BFc5382aF534df5C7461a",
+            "chain_id": 1,
+            "key": "safe-singleton-1.4.1",
+            "name": "Safe singleton v1.4.1",
+            "provenance": "https://github.com/safe-global/safe-deployments",
+            "proxy": false
+          },
+          {
+            "address": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
+            "chain_id": 1,
+            "key": "safe-proxy-factory-1.4.1",
+            "name": "SafeProxyFactory v1.4.1",
+            "provenance": "https://github.com/safe-global/safe-deployments",
+            "proxy": false
+          },
+          {
+            "address": "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99",
+            "chain_id": 1,
+            "key": "safe-fallback-handler-1.4.1",
+            "name": "CompatibilityFallbackHandler v1.4.1",
+            "provenance": "https://github.com/safe-global/safe-deployments",
+            "proxy": false
+          },
+          {
+            "address": "0x9641d764fc13c8B624c04430C7356C1C7C8102e2",
+            "chain_id": 1,
+            "key": "safe-multisend-1.4.1",
+            "name": "MultiSendCallOnly v1.4.1",
+            "provenance": "https://github.com/safe-global/safe-deployments",
+            "proxy": false
+          }
+        ],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Prior research recorded the Safe Foundation program closed until 2026-12-01; re-check on/after that date.",
+            "Do not treat the reachable docs page as an active program without re-verification."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "safe-smart-account",
+          "approved hash",
+          "nonce",
+          "signature"
+        ],
+        "group": "A",
+        "known_issues": [
+          {
+            "do_not_report": true,
+            "evidence": "prior research record",
+            "id": "SAFE-APPROVED-HASH-REPLAY-187",
+            "keywords": [
+              "approved hash",
+              "hash replay",
+              "#187"
+            ],
+            "monitor": false,
+            "status": "PUBLIC_FIXED",
+            "summary": "Approved-hash replay issue #187 (public/fixed)"
+          }
+        ],
+        "name": "Safe",
+        "notes": "Program status is CLOSED per prior research; the official pages are still monitored for a reopening.",
+        "platforms": [
+          "direct",
+          "immunefi"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.safefoundation.org/security/bug-bounty"
+          },
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.safe.global/advanced/smart-account-bug-bounty"
+          }
+        ],
+        "program_status": "CLOSED",
+        "repos": [
+          {
+            "provenance": "https://github.com/safe-global/safe-smart-account",
+            "repo": "safe-fndn/safe-smart-account",
+            "role": "Safe smart account contracts"
+          },
+          {
+            "provenance": "https://github.com/safe-global/safe-deployments",
+            "repo": "safe-global/safe-deployments",
+            "role": "canonical deployment addresses and code hashes"
+          },
+          {
+            "provenance": "https://github.com/safe-global/safe-wallet-web",
+            "repo": "safe-global/safe-wallet-monorepo",
+            "role": "Safe web wallet monorepo"
+          }
+        ],
+        "restrictions": [
+          "Do not recycle the already-public/fixed approved-hash replay issue #187.",
+          "Do not reopen previously exhausted non-payable paths without materially new evidence."
+        ],
+        "slug": "safe",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 147018,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"318b0b5d5e9a5edcda5eb036d08382cb\"",
+          "final_url": "https://github.com/Phala-Network/phala-cloud/security/policy",
+          "kind": "security-policy",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "2dd03fab8da6a5eaed08347c57c98a3383bc0acf3b19dd2414813f3c58e3f5b4",
+          "retrieved_at": "2026-11-21T10:03:50.375094+00:00",
+          "status": 200,
+          "text_sha256": "58ae83d7f2e3a687673950f0346f5bb49876ce3af34a1f734c0a07b2ee7ce5d6",
+          "title": "Build software better, together",
+          "url": "https://github.com/Phala-Network/phala-cloud/security/policy"
+        },
+        {
+          "bytes": 173354,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"9692a5a8a491bfb2ecd50d2bce8a34b2\"",
+          "final_url": "https://github.com/Phala-Network/phala-blockchain/blob/master/docs/responsible-disclosure.md",
+          "kind": "security-policy",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "9c3d823530fcc6547fb81d5c9be1d7f4bbac73fd8c74593dba2c61039e2a680d",
+          "retrieved_at": "2026-11-21T10:03:50.803124+00:00",
+          "status": 200,
+          "text_sha256": "39a292fe705a0ccd40a7d9c804a214bc5d4b11386fb7c3c18818228f531856e8",
+          "title": "phala-blockchain/docs/responsible-disclosure.md at master \u00b7 Phala-Network/phala-blockchain",
+          "url": "https://github.com/Phala-Network/phala-blockchain/blob/master/docs/responsible-disclosure.md"
+        },
+        {
+          "bytes": 215339,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"72c488ba5b3d9976b306a10d2c09c456\"",
+          "final_url": "https://github.com/Phala-Network/bounty-program",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "762d680a176a05e63fe297575e7d43f073859017db35e7109ca90eb9b29090ec",
+          "retrieved_at": "2026-11-21T10:03:51.285043+00:00",
+          "status": 200,
+          "text_sha256": "9c25e5923dd49dbbf8c42154e776ac07093928a9b6958f48e339d407c749f3df",
+          "title": "GitHub - Phala-Network/bounty-program: Let's build Phala together",
+          "url": "https://github.com/Phala-Network/bounty-program"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "a452ea9e6201026300943dc70ea05e5e7c46a7d8",
+          "head_date": "2026-09-02T01:12:26Z",
+          "head_message": "Merge pull request #1671 from Phala-Network/docs/redirect-responsible-disclosure",
+          "observed_at": "2026-11-21T10:03:53.007324+00:00",
+          "pushed_at": "2026-09-02T01:12:29Z",
+          "release": "pruntime-v2.1.0",
+          "repo": "Phala-Network/phala-blockchain",
+          "role": "TEE blockchain",
+          "tags": [
+            "v1-rc2",
+            "tag-name",
+            "runtime-release-v1291",
+            "runtime-release-v1272",
+            "runtime-release-v1271"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "6b437ef21a5a1dec81cd0cccadabcc3c2b4ae206",
+          "head_date": "2026-11-20T01:14:40Z",
+          "head_message": "Merge pull request #634 from Phala-Network/fix/go-keyless-client",
+          "observed_at": "2026-11-21T10:03:54.080718+00:00",
+          "pushed_at": "2026-11-21T06:12:51Z",
+          "release": "cli-v1.2.8",
+          "repo": "Phala-Network/phala-cloud",
+          "role": "Cloud, KMS, CLI and SDK",
+          "tags": [
+            "sdks/go/v0.3.0",
+            "sdks/go/v0.2.0",
+            "sdks/go/v0.1.1",
+            "python-v0.4.4",
+            "python-v0.4.3"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Responsible-disclosure policy and bounty-program repository; no third-party platform confirmed.",
+            "AI-agent permission not stated; review before action."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "KMS",
+          "secret sealing",
+          "CLI",
+          "SDK",
+          "key substitution"
+        ],
+        "group": "A",
+        "known_issues": [
+          {
+            "do_not_report": true,
+            "evidence": "prior research record",
+            "id": "PHALA-001-KMS-KEY-SUBSTITUTION",
+            "keywords": [
+              "phala-001",
+              "key substitution",
+              "kms key",
+              "sealing key"
+            ],
+            "monitor": true,
+            "status": "PREVIOUSLY_REPORTED",
+            "summary": "PHALA-001: KMS key-substitution research (previously reported)"
+          }
+        ],
+        "name": "Phala Network / Phala Cloud",
+        "notes": "No on-chain contract inventory recorded; monitoring is repository and advisory based.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "security-policy",
+            "note": "",
+            "official": true,
+            "url": "https://github.com/Phala-Network/phala-cloud/security/policy"
+          },
+          {
+            "kind": "security-policy",
+            "note": "",
+            "official": true,
+            "url": "https://github.com/Phala-Network/phala-blockchain/blob/master/docs/responsible-disclosure.md"
+          },
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://github.com/Phala-Network/bounty-program"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/Phala-Network/phala-blockchain",
+            "repo": "Phala-Network/phala-blockchain",
+            "role": "TEE blockchain"
+          },
+          {
+            "provenance": "https://github.com/Phala-Network/phala-cloud",
+            "repo": "Phala-Network/phala-cloud",
+            "role": "Cloud, KMS, CLI and SDK"
+          }
+        ],
+        "restrictions": [
+          "Monitor Phala Cloud KMS, secret sealing, CLI, SDK and key-substitution security.",
+          "Include PHALA-001 remediation changes but never re-report PHALA-001 as new."
+        ],
+        "slug": "phala",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.zircuit.com/info/security/bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:03:54.080778+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.zircuit.com/info/security/bug-bounty"
+        },
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.zircuit.com/info/security/bug-bounty-zircuit-core",
+          "kind": "scope",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:03:54.243004+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.zircuit.com/info/security/bug-bounty-zircuit-core"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "a466268eed0d0c0c3cb83611afa04b060b021818",
+          "head_date": "2026-06-04T15:29:18Z",
+          "head_message": "Bot: Update upstream version v1.138.8",
+          "observed_at": "2026-11-21T10:03:55.817176+00:00",
+          "pushed_at": "2026-06-04T15:29:20Z",
+          "release": "v1.132.6",
+          "repo": "zircuit-labs/zkr-monorepo-public",
+          "role": "L2/bridge monorepo",
+          "tags": [
+            "v1.138.8",
+            "v1.132.6",
+            "v1.125.6-nov26-hotfix-e2698405",
+            "v1.117.9"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "7daf7206707d01f7e2902e1746ae5defabacd651",
+          "head_date": "2026-06-30T10:41:59Z",
+          "head_message": "Merge pull request #1 from zircuit-labs/ci/pin-actions",
+          "observed_at": "2026-11-21T10:03:57.119979+00:00",
+          "pushed_at": "2026-06-30T10:42:00Z",
+          "release": "",
+          "repo": "zircuit-labs/consensus-proxy",
+          "role": "consensus proxy",
+          "tags": []
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official docs program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "bridge",
+          "withdrawal",
+          "NAV",
+          "price per share",
+          "accounting"
+        ],
+        "group": "A",
+        "known_issues": [
+          {
+            "do_not_report": true,
+            "evidence": "",
+            "id": "ZIRCUIT-DELAYED-NAV-STALE-PPS",
+            "keywords": [
+              "delayed nav",
+              "stale nav",
+              "stale pps",
+              "price per share"
+            ],
+            "monitor": false,
+            "status": "EXCLUDED",
+            "summary": "Delayed NAV / stale price-per-share issue (excluded)"
+          }
+        ],
+        "name": "Zircuit",
+        "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.zircuit.com/info/security/bug-bounty"
+          },
+          {
+            "kind": "scope",
+            "note": "",
+            "official": true,
+            "url": "https://docs.zircuit.com/info/security/bug-bounty-zircuit-core"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/zircuit-labs/zkr-monorepo-public",
+            "repo": "zircuit-labs/zkr-monorepo-public",
+            "role": "L2/bridge monorepo"
+          },
+          {
+            "provenance": "https://github.com/zircuit-labs/consensus-proxy",
+            "repo": "zircuit-labs/consensus-proxy",
+            "role": "consensus proxy"
+          }
+        ],
+        "restrictions": [
+          "The previous delayed NAV / stale PPS issue is explicitly excluded and must never be recycled."
+        ],
+        "slug": "zircuit",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.frax.finance/smart-contracts/bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:03:57.120034+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.frax.finance/smart-contracts/bug-bounty"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "2702e7e147212b85a28e198a7eba1c3bab9119db",
+          "head_date": "2026-11-02T17:43:09Z",
+          "head_message": "Add files via upload",
+          "observed_at": "2026-11-21T10:03:58.576318+00:00",
+          "pushed_at": "2026-11-02T17:43:12Z",
+          "release": "",
+          "repo": "FraxFinance/frax-solidity",
+          "role": "Solidity contracts (Fraxlend, Fraxswap, frxETH, Flox)",
+          "tags": []
+        },
+        {
+          "archived": false,
+          "branch": "fraxtal-develop",
+          "empty": false,
+          "head": "a9ea07cad072401b2732890af02584c278f30515",
+          "head_date": "2025-07-15T12:14:56Z",
+          "head_message": "Update isthmus l2 contracts",
+          "observed_at": "2026-11-21T10:03:59.692354+00:00",
+          "pushed_at": "2026-11-06T01:25:49Z",
+          "release": "1.20.1-frax-1.2.1",
+          "repo": "FraxFinance/fraxtal",
+          "role": "Fraxtal chain",
+          "tags": [
+            "upstream-proposer-1.16.1",
+            "upstream-proposer-1.10.0",
+            "upstream-node-v1.4.2",
+            "upstream-node-batcher-proposer-1.9.5",
+            "upstream-node-batcher-proposer-1.9.2"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official docs program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "Fraxlend",
+          "Fraxswap",
+          "frxETH",
+          "Flox"
+        ],
+        "group": "A",
+        "known_issues": [
+          {
+            "do_not_report": true,
+            "evidence": "",
+            "id": "FRAX-FRAXNET-HOPV2-FXB",
+            "keywords": [
+              "fraxnet",
+              "hop v2",
+              "fxb"
+            ],
+            "monitor": false,
+            "status": "PREVIOUSLY_INVESTIGATED",
+            "summary": "FraxNet / Hop v2 / FXB paths previously investigated without a live fund-loss path"
+          }
+        ],
+        "name": "Frax Finance",
+        "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.frax.finance/smart-contracts/bug-bounty"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/FraxFinance/frax-solidity",
+            "repo": "FraxFinance/frax-solidity",
+            "role": "Solidity contracts (Fraxlend, Fraxswap, frxETH, Flox)"
+          },
+          {
+            "provenance": "https://github.com/FraxFinance/fraxtal",
+            "repo": "FraxFinance/fraxtal",
+            "role": "Fraxtal chain"
+          }
+        ],
+        "restrictions": [
+          "FraxNet, Hop v2 and FXB were previously reviewed without an attacker-profitable live-deployment path.",
+          "Require concrete new code, deployment or state changes before reopening those paths.",
+          "Also monitor Fraxlend, Fraxswap, frxETH and Flox."
+        ],
+        "slug": "frax",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 254552,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://hackenproof.com/programs/whitechain-bridge",
+          "kind": "program",
+          "last_modified": "Sat, 21 Nov 2026 09:59:37 GMT",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "c90668a6e4d59705714ecb773faa0e803eb7510dd8d3622e63540b029beeb980",
+          "retrieved_at": "2026-11-21T10:03:59.692409+00:00",
+          "status": 200,
+          "text_sha256": "4dee3978aab52077b7544019367248fdc1d3f89775092d7c34e61a2e606a0b27",
+          "title": "Whitechain Bridge: Program Info | HackenProof",
+          "url": "https://hackenproof.com/programs/whitechain-bridge"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "a9b7a82ee115dda92bf417d63711950d79f136fe",
+          "head_date": "2025-12-16T11:15:49Z",
+          "head_message": "Merge pull request #1 from whitechain-labs/release-3.0.0",
+          "observed_at": "2026-11-21T10:04:01.212933+00:00",
+          "pushed_at": "2025-12-16T11:18:20Z",
+          "release": "v3.0.0",
+          "repo": "whitechain-labs/bridge-contracts",
+          "role": "WCH-ETH / WCH-TRON bridge and mapper contracts",
+          "tags": [
+            "v3.0.0",
+            "v2.1.1"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackenProof program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "signature verification",
+          "replay protection",
+          "authorization",
+          "cross-chain accounting",
+          "UUPS upgrade",
+          "mapper"
+        ],
+        "group": "A",
+        "known_issues": [],
+        "name": "Whitechain Bridge",
+        "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded.",
+        "platforms": [
+          "hackenproof"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackenproof.com/programs/whitechain-bridge"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/whitechain-labs/bridge-contracts",
+            "repo": "whitechain-labs/bridge-contracts",
+            "role": "WCH-ETH / WCH-TRON bridge and mapper contracts"
+          }
+        ],
+        "restrictions": [
+          "Smart-contract scope only (WCH-ETH Bridge, WCH-TRON Bridge, Mapper and direct dependencies).",
+          "Strict confidentiality; no public disclosure.",
+          "Investigate signature verification, replay protection, authorization, cross-chain accounting and UUPS upgrades."
+        ],
+        "slug": "whitechain",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 24082,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://bug-bounties.as93.net/ticko/",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": false,
+          "ok": true,
+          "raw_sha256": "80c993638d90e303ae46e718ca3300a08bb384b9f94adec7edb5d94be4ab3522",
+          "retrieved_at": "2026-11-21T10:04:01.212986+00:00",
+          "status": 200,
+          "text_sha256": "741c30b8e33dcd0349b5294a1f882ab4e32167c5434638676c3e49c61a798d9b",
+          "title": "Ticko Bug Bounty Program - Bug Bounties",
+          "url": "https://bug-bounties.as93.net/ticko/"
+        },
+        {
+          "bytes": 234385,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://github.com/lissy93/bug-bounties/issues/301",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": false,
+          "ok": true,
+          "raw_sha256": "71f3cd50ab35a8b33b22e8ab7e8e93e9eb6aca47a403e93e1ef53c3c0fe09b13",
+          "retrieved_at": "2026-11-21T10:04:01.579461+00:00",
+          "status": 200,
+          "text_sha256": "88d3fef42a69234fa0f3b249a6bfdc511c38cd0b64e805235a6645c83371d90f",
+          "title": "[Program]: Ticko \u00b7 Issue #301 \u00b7 lissy93/bug-bounties",
+          "url": "https://github.com/lissy93/bug-bounties/issues/301"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Prior authorization was Testnet-only.",
+            "Do not test Mainnet, Beta or production unless current official rules clearly authorize it and conflicting language is resolved."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "testnet",
+          "authorization"
+        ],
+        "group": "A",
+        "known_issues": [],
+        "name": "Ticko",
+        "notes": "No official program page and no repository were confirmed; monitoring is limited to the community record.",
+        "platforms": [],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "community-maintained listing",
+            "official": false,
+            "url": "https://bug-bounties.as93.net/ticko/"
+          },
+          {
+            "kind": "program",
+            "note": "community program record",
+            "official": false,
+            "url": "https://github.com/lissy93/bug-bounties/issues/301"
+          }
+        ],
+        "program_status": "TESTNET_ONLY",
+        "repos": [],
+        "restrictions": [
+          "Testnet only unless current official rules clearly authorize Mainnet/Beta/production.",
+          "Conflicting authorization language must be resolved before any testing."
+        ],
+        "slug": "ticko",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://wiki.cygnus.finance/whitepaper/cygnus-network/bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:02.282995+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://wiki.cygnus.finance/whitepaper/cygnus-network/bug-bounty"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official wiki program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "collateral",
+          "liquidation",
+          "accounting",
+          "oracle"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "Cygnus Finance",
+        "notes": "Policy monitoring only until an official code or deployment source is verified.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://wiki.cygnus.finance/whitepaper/cygnus-network/bug-bounty"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "No verified public repository or contract address recorded; revalidate scope before any action."
+        ],
+        "slug": "cygnus",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [
+        {
+          "address": "0xc186fA914353c44b2E33eBE05f21846F1048bEda",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462760,
+          "chain_id": 1,
+          "code_keccak256": "0x94885b3047c2c3d6eec8dcccf3379a111669958073f5caacb17a0eef5538ece6",
+          "code_size": 19572,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x94885b3047c2c3d6eec8dcccf3379a111669958073f5caacb17a0eef5538ece6",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "across-hub-pool",
+          "limitations": [],
+          "name": "HubPool",
+          "ok": true,
+          "owner": "0xb524735356985d2f267fa010d681f061dff03715",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:03.924900+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462760,
+          "chain_id": 1,
+          "code_keccak256": "0x932cddc50793da935ccf915651ad67f6b746e9936fcc5614f0ff492563782c75",
+          "code_size": 680,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x94cc890a705ae8f4b973b6531b201fcd53c6bcbefba7caa12d1812f6fcede5bf",
+          "implementation": "0x456ac26e5ec083ee9889eba0d1a0a582502b8e84",
+          "implementation_code_keccak256": "0x94cc890a705ae8f4b973b6531b201fcd53c6bcbefba7caa12d1812f6fcede5bf",
+          "key": "across-spoke-mainnet",
+          "limitations": [],
+          "name": "SpokePool (Ethereum)",
+          "ok": true,
+          "owner": "0xc186fa914353c44b2e33ebe05f21846f1048beda",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:04:04.457158+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x4e9ef0a5fe749079dd11e68aad5d75fccfaaf9af",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462760,
+          "chain_id": 1,
+          "code_keccak256": "0xe5d24bf701945bf66fe0f55714403d608d871c0af8346e25a6314faa322d93e6",
+          "code_size": 17588,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xe5d24bf701945bf66fe0f55714403d608d871c0af8346e25a6314faa322d93e6",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "across-periphery",
+          "limitations": [],
+          "name": "SpokePoolPeriphery",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:05.080687+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        }
+      ],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.across.to/introduction/bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:02.491902+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.across.to/introduction/bug-bounty"
+        },
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.across.to/resources/bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:02.616664+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.across.to/resources/bug-bounty"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "08df779bcedc4a7b867494cb3e6e50ba5c57995c",
+          "head_date": "2026-11-17T18:43:14Z",
+          "head_message": "chore: deploy updated SpokePoolPeriphery contracts (#1614)",
+          "observed_at": "2026-11-21T10:04:03.924849+00:00",
+          "pushed_at": "2026-11-17T18:43:17Z",
+          "release": "v5.1.0",
+          "repo": "across-protocol/contracts",
+          "role": "SpokePool, HubPool and periphery contracts",
+          "tags": [
+            "v6.0.0-beta.5",
+            "v6.0.0-beta.4",
+            "v6.0.0-beta.3",
+            "v6.0.0-beta.2",
+            "v6.0.0-beta.1"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [
+          {
+            "address": "0xc186fA914353c44b2E33eBE05f21846F1048bEda",
+            "chain_id": 1,
+            "key": "across-hub-pool",
+            "name": "HubPool",
+            "provenance": "https://github.com/across-protocol/contracts",
+            "proxy": false
+          },
+          {
+            "address": "0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5",
+            "chain_id": 1,
+            "key": "across-spoke-mainnet",
+            "name": "SpokePool (Ethereum)",
+            "provenance": "https://github.com/across-protocol/contracts",
+            "proxy": true
+          },
+          {
+            "address": "0x4e9ef0a5fe749079dd11e68aad5d75fccfaaf9af",
+            "chain_id": 1,
+            "key": "across-periphery",
+            "name": "SpokePoolPeriphery",
+            "provenance": "https://github.com/across-protocol/contracts",
+            "proxy": false
+          }
+        ],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official docs program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "SpokePool",
+          "HubPool",
+          "relayer",
+          "cross-chain accounting",
+          "signature"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "Across Protocol",
+        "notes": "The three deployed contracts are the same addresses the existing UMA/Across drift monitor uses.",
+        "platforms": [
+          "direct",
+          "immunefi"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.across.to/introduction/bug-bounty"
+          },
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.across.to/resources/bug-bounty"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/across-protocol/contracts",
+            "repo": "across-protocol/contracts",
+            "role": "SpokePool, HubPool and periphery contracts"
+          }
+        ],
+        "restrictions": [
+          "Revalidate scope and deployed-release requirements before testing."
+        ],
+        "slug": "across",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://bugbounty.bnbchain.org/",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:05.591116+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://bugbounty.bnbchain.org/"
+        },
+        {
+          "bytes": 109781,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://bugbounty.bnbchain.org/scope-policy",
+          "kind": "scope",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "96ec5c7e4ab233c3e6df4407c5098faaf7e97f2bf3ad1066b27f322bb03cd471",
+          "retrieved_at": "2026-11-21T10:04:06.108985+00:00",
+          "status": 200,
+          "text_sha256": "5384bcaddee0a6ba91546197447c6521b41dbbba8b1b2c36a9bf46a3a515046d",
+          "title": "Scope & Policy | BNB Chain Bug Bounty",
+          "url": "https://bugbounty.bnbchain.org/scope-policy"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "4bd1c73016e31038a0ce9fdadce24d19d7128e25",
+          "head_date": "2026-11-17T00:50:04Z",
+          "head_message": "eth: randomize history sync master selection (#3842)",
+          "observed_at": "2026-11-21T10:04:07.885973+00:00",
+          "pushed_at": "2026-11-20T09:14:44Z",
+          "release": "v1.8.2",
+          "repo": "bnb-chain/bsc",
+          "role": "BSC chain client",
+          "tags": [
+            "v1.8.2",
+            "v1.8.1",
+            "v1.8.0-alpha",
+            "v1.7.8",
+            "v1.7.7"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "consensus",
+          "bridge",
+          "cross-chain",
+          "validator"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "BNB Chain",
+        "notes": "Program scope is chain-level; no single contract address is recorded.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://bugbounty.bnbchain.org/"
+          },
+          {
+            "kind": "scope",
+            "note": "",
+            "official": true,
+            "url": "https://bugbounty.bnbchain.org/scope-policy"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/bnb-chain/bsc",
+            "repo": "bnb-chain/bsc",
+            "role": "BSC chain client"
+          }
+        ],
+        "restrictions": [
+          "No verified contract inventory recorded; chain-level and repository monitoring only."
+        ],
+        "slug": "bnb",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://gitbook.mor.org/security-audits/morpheus-bug-bounty-program",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:07.886040+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://gitbook.mor.org/security-audits/morpheus-bug-bounty-program"
+        },
+        {
+          "bytes": 291641,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"cec29b270961d924d34736ddb68af2bd\"",
+          "final_url": "https://github.com/MorpheusAIs/Docs/blob/main/Security%20Audit%20Reports/Bug%20Bounty%20Program.md",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "609f1349dd1fabc1f240e00ac098284087533ee2467c318101a971a706ee3565",
+          "retrieved_at": "2026-11-21T10:04:08.073006+00:00",
+          "status": 200,
+          "text_sha256": "54ca4073471b25bad1d3efcc3d531b1bb0037b77bca2d1d62c4d5ca7cecebf87",
+          "title": "Docs/Security Audit Reports/Bug Bounty Program.md at main \u00b7 MorpheusAIs/Docs",
+          "url": "https://github.com/MorpheusAIs/Docs/blob/main/Security%20Audit%20Reports/Bug%20Bounty%20Program.md"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "07f6032fde968ba95948e53681762105d6440b27",
+          "head_date": "2025-09-29T12:31:23Z",
+          "head_message": "Merge branch 'fix/distributor'",
+          "observed_at": "2026-11-21T10:04:09.818794+00:00",
+          "pushed_at": "2026-10-24T07:32:06Z",
+          "release": "",
+          "repo": "MorpheusAIs/SmartContracts",
+          "role": "Builder and capital protocol contracts",
+          "tags": []
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "5dde72a2867973f5685e75a54ff6293c1e7bc3b4",
+          "head_date": "2026-11-19T21:17:32Z",
+          "head_message": "Merge pull request #416 from longagent/bounty-v3",
+          "observed_at": "2026-11-21T10:04:11.041618+00:00",
+          "pushed_at": "2026-11-19T21:17:32Z",
+          "release": "",
+          "repo": "MorpheusAIs/Docs",
+          "role": "security and audit documentation",
+          "tags": []
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official GitBook program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "BuildersV4",
+          "BuildersTreasuryV2",
+          "RewardPool",
+          "FeeConfig",
+          "Distribution"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "Morpheus",
+        "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://gitbook.mor.org/security-audits/morpheus-bug-bounty-program"
+          },
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://github.com/MorpheusAIs/Docs/blob/main/Security%20Audit%20Reports/Bug%20Bounty%20Program.md"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/MorpheusAIs/SmartContracts",
+            "repo": "MorpheusAIs/SmartContracts",
+            "role": "Builder and capital protocol contracts"
+          },
+          {
+            "provenance": "https://github.com/MorpheusAIs/Docs",
+            "repo": "MorpheusAIs/Docs",
+            "role": "security and audit documentation"
+          }
+        ],
+        "restrictions": [
+          "Previously identified Base target families: BuildersV4, BuildersTreasuryV2, RewardPool, FeeConfig and the Distribution library.",
+          "Revalidate the current official scope and deployed addresses before any action."
+        ],
+        "slug": "morpheus",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 7247,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"109412c5d52bb9372e53381e233f7abd\"",
+          "final_url": "https://hackerone.com/opensea",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "109412c5d52bb9372e53381e233f7abda259c6243a02dad4d1fed5b0601dbaf3",
+          "retrieved_at": "2026-11-21T10:04:11.041669+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "OpenSea - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/opensea"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "117019831a71efb46108e379d1a873a631731dc4",
+          "head_date": "2026-11-10T22:51:22Z",
+          "head_message": "Merge pull request #1435 from ProjectOpenSea/ryan/version-badge",
+          "observed_at": "2026-11-21T10:04:12.479383+00:00",
+          "pushed_at": "2026-11-10T22:54:37Z",
+          "release": "1.6",
+          "repo": "ProjectOpenSea/seaport",
+          "role": "Seaport marketplace contracts",
+          "tags": [
+            "sw0nt-2022-10",
+            "spearbit-audit-2022-12",
+            "spearbit-2022-12-pre",
+            "rc.0.3",
+            "rc.0.2"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "Seaport",
+          "fulfillment",
+          "signature",
+          "order",
+          "marketplace"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "OpenSea",
+        "notes": "HackerOne pages are monitored for policy changes only.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/opensea"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/ProjectOpenSea/seaport",
+            "repo": "ProjectOpenSea/seaport",
+            "role": "Seaport marketplace contracts"
+          }
+        ],
+        "restrictions": [
+          "Verify current program scope, AI-agent restrictions and Seaport testing requirements before any action."
+        ],
+        "slug": "opensea",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [
+        {
+          "address": "0x000000000004444c5dc75cB358380D2e3dE08A90",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0x785f1014552b7ce7d5fb7d0c970ca60edee94fd00425d7ca21609acac7ce1293",
+          "code_size": 24009,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x785f1014552b7ce7d5fb7d0c970ca60edee94fd00425d7ca21609acac7ce1293",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "uniswap-v4-poolmanager",
+          "limitations": [],
+          "name": "v4 PoolManager",
+          "ok": true,
+          "owner": "0x1a9c8182c09f50c8318d769245bea52c32be35bc",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:16.740579+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xbd216513d74c8cf14cf4747e6aaa6420ff64ee9e",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0x77e36c08b19959a30dde46dec9abe6208e371ff2f56884a56fe1e1a53615528b",
+          "code_size": 23877,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x77e36c08b19959a30dde46dec9abe6208e371ff2f56884a56fe1e1a53615528b",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "uniswap-v4-position-manager",
+          "limitations": [],
+          "name": "v4 PositionManager",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:17.343607+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0xd1428ba554f4c8450b763a0b2040a4935c63f06c",
+          "admin": "0xbd123d5b1e148266154f5722c1d059d70059cf93",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0xd82af5f39049f7075a51ef3f7ed08aa77bb5c7820d80c4486c2ca9cf75e32169",
+          "code_size": 1074,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x62b2808a85c10f57da570019330d8a690db352b203886c97600820f32f1cbda1",
+          "implementation": "0xb5b6d1ba9d3c85d3e94331341c1c880b22e3f144",
+          "implementation_code_keccak256": "0x62b2808a85c10f57da570019330d8a690db352b203886c97600820f32f1cbda1",
+          "key": "uniswap-v4-position-descriptor",
+          "limitations": [],
+          "name": "v4 PositionDescriptor",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:04:17.843054+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x99bd42B2B22e531f283b7F8a86dFf631EB16A9D1",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0x6ea0b89e6ad804a982d971baa5dfbeaad9ecc5ecd5f45371bb88180111eccc5b",
+          "code_size": 6118,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x6ea0b89e6ad804a982d971baa5dfbeaad9ecc5ecd5f45371bb88180111eccc5b",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "uniswap-v4-quoter",
+          "limitations": [],
+          "name": "v4 Quoter",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:18.474052+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x7ffe42c4a5deea5b0fec41c94c136cf115597227",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0xd7947778589cf4aac9a092a4451292a2056380941635ab7006d3c691d8dfd878",
+          "code_size": 3531,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xd7947778589cf4aac9a092a4451292a2056380941635ab7006d3c691d8dfd878",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "uniswap-v4-state-view",
+          "limitations": [],
+          "name": "v4 StateView",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:18.978692+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x66a9893cc07d91d95644aedd05d03f95e1dba8af",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0x6a5f46971b50c6e1b7eef97902311444e479d734e4f80ad88367783cf373fe7f",
+          "code_size": 19499,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0x6a5f46971b50c6e1b7eef97902311444e479d734e4f80ad88367783cf373fe7f",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "uniswap-universal-router",
+          "limitations": [],
+          "name": "Universal Router",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:19.454733+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        },
+        {
+          "address": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+          "admin": "",
+          "beacon": "",
+          "block_number": 26462761,
+          "chain_id": 1,
+          "code_keccak256": "0xc67d1657868aa5146eaf24fb879fb1fdec3d2d493b3683a61c9c2f4fb2851131",
+          "code_size": 9152,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 1,
+          "fingerprint": "0xc67d1657868aa5146eaf24fb879fb1fdec3d2d493b3683a61c9c2f4fb2851131",
+          "implementation": "",
+          "implementation_code_keccak256": "",
+          "key": "permit2",
+          "limitations": [],
+          "name": "Permit2",
+          "ok": true,
+          "owner": "",
+          "proxy": false,
+          "proxy_kind": "",
+          "retrieved_at": "2026-11-21T10:04:19.975309+00:00",
+          "rpc_url": "https://gateway.tenderly.co/public/mainnet",
+          "verified": true
+        }
+      ],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://blog.uniswap.org/v4-bug-bounty",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:12.479447+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://blog.uniswap.org/v4-bug-bounty"
+        },
+        {
+          "bytes": 201170,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"f56fe6251905cf1aef250901b11b24cb\"",
+          "final_url": "https://github.com/Uniswap/v3-core/blob/main/bug-bounty.md",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "bef6402920083569ee3f0970a5d2ff8abee02032ed0bdaa7c8b7d8ccadb7f8d7",
+          "retrieved_at": "2026-11-21T10:04:12.610160+00:00",
+          "status": 200,
+          "text_sha256": "5bd40d21148b643b0876daab924e23eaf8cd073c0349942390a3d56260c58b00",
+          "title": "v3-core/bug-bounty.md at main \u00b7 Uniswap/v3-core",
+          "url": "https://github.com/Uniswap/v3-core/blob/main/bug-bounty.md"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "bea7f6d1c11cd5dc4f0d5151ffa37a1c239feee6",
+          "head_date": "2026-10-23T16:23:26Z",
+          "head_message": "chore(ci): move Node/Bun CI pins to patched releases (CVE-2026-111497) (#1079)",
+          "observed_at": "2026-11-21T10:04:14.265915+00:00",
+          "pushed_at": "2026-10-23T16:23:30Z",
+          "release": "v4.0.0",
+          "repo": "Uniswap/v4-core",
+          "role": "v4 core",
+          "tags": [
+            "v4.0.0"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "5ea68a77cb541c6b3812df783be71ba8c081e25f",
+          "head_date": "2026-10-23T09:00:16Z",
+          "head_message": "chore(ci): move Node/Bun CI pins to patched releases (CVE-2026-111497) (#1127)",
+          "observed_at": "2026-11-21T10:04:15.483301+00:00",
+          "pushed_at": "2026-10-23T09:00:20Z",
+          "release": "",
+          "repo": "Uniswap/v3-core",
+          "role": "v3 core",
+          "tags": [
+            "v1.0.0",
+            "v1.0.0-rc.2",
+            "v1.0.0-rc.1",
+            "v1.0.0-rc.0",
+            "v1.0.0-beta.10"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "6a9e7c97860676e0992f22a49665760444c1cdf5",
+          "head_date": "2026-04-02T19:50:41Z",
+          "head_message": "Merge pull request #276 from Uniswap/fix/ci-sha-pin-github-actions",
+          "observed_at": "2026-11-21T10:04:16.740527+00:00",
+          "pushed_at": "2026-10-17T11:07:12Z",
+          "release": "",
+          "repo": "Uniswap/v2-core",
+          "role": "v2 core",
+          "tags": [
+            "v1.0.1",
+            "v1.0.0",
+            "v1.0.0-beta.4",
+            "v1.0.0-beta.3",
+            "v1.0.0-beta.1"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [
+          {
+            "address": "0x000000000004444c5dc75cB358380D2e3dE08A90",
+            "chain_id": 1,
+            "key": "uniswap-v4-poolmanager",
+            "name": "v4 PoolManager",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          },
+          {
+            "address": "0xbd216513d74c8cf14cf4747e6aaa6420ff64ee9e",
+            "chain_id": 1,
+            "key": "uniswap-v4-position-manager",
+            "name": "v4 PositionManager",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          },
+          {
+            "address": "0xd1428ba554f4c8450b763a0b2040a4935c63f06c",
+            "chain_id": 1,
+            "key": "uniswap-v4-position-descriptor",
+            "name": "v4 PositionDescriptor",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          },
+          {
+            "address": "0x99bd42B2B22e531f283b7F8a86dFf631EB16A9D1",
+            "chain_id": 1,
+            "key": "uniswap-v4-quoter",
+            "name": "v4 Quoter",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          },
+          {
+            "address": "0x7ffe42c4a5deea5b0fec41c94c136cf115597227",
+            "chain_id": 1,
+            "key": "uniswap-v4-state-view",
+            "name": "v4 StateView",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          },
+          {
+            "address": "0x66a9893cc07d91d95644aedd05d03f95e1dba8af",
+            "chain_id": 1,
+            "key": "uniswap-universal-router",
+            "name": "Universal Router",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          },
+          {
+            "address": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+            "chain_id": 1,
+            "key": "permit2",
+            "name": "Permit2",
+            "provenance": "https://docs.uniswap.org/contracts/v4/deployments",
+            "proxy": false
+          }
+        ],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "v4-core",
+          "PoolManager",
+          "hooks",
+          "flash accounting",
+          "Permit2"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "Uniswap",
+        "notes": "v4 Ethereum addresses are read from the official deployments page and fingerprinted on-chain.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://blog.uniswap.org/v4-bug-bounty"
+          },
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://github.com/Uniswap/v3-core/blob/main/bug-bounty.md"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/Uniswap/v4-core",
+            "repo": "Uniswap/v4-core",
+            "role": "v4 core"
+          },
+          {
+            "provenance": "https://github.com/Uniswap/v3-core",
+            "repo": "Uniswap/v3-core",
+            "role": "v3 core"
+          },
+          {
+            "provenance": "https://github.com/Uniswap/v2-core",
+            "repo": "Uniswap/v2-core",
+            "role": "v2 core"
+          }
+        ],
+        "restrictions": [
+          "A bug bounty is not a licence to test mainnet; local-fork validation only."
+        ],
+        "slug": "uniswap",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 200518,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/bug-bounty/folksfinance/information/",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "74e298ac9cd7555fda17279945f9be96e7e735b9e20e512b9dd5116bc9637ddc",
+          "retrieved_at": "2026-11-21T10:04:20.563061+00:00",
+          "status": 200,
+          "text_sha256": "df73a62f42ce6905c31bd9d7b89074463d43650806b9d60a70a8cbe198d66d06",
+          "title": "Folks Finance Bug Bounty",
+          "url": "https://immunefi.com/bug-bounty/folksfinance/information/"
+        },
+        {
+          "bytes": 234160,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/bug-bounty/folksfinance/scope/",
+          "kind": "scope",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "9964a957353d6ccab63d4f94bb370d3961d3ab0c4732182e97907a9d67218a3b",
+          "retrieved_at": "2026-11-21T10:04:20.830501+00:00",
+          "status": 200,
+          "text_sha256": "8b643d0a96a3c3b20fcd7f8aeca96462af54d2f89cc5bfe258a036382c1b2d7d",
+          "title": "Folks Finance Bug Bounty Scope",
+          "url": "https://immunefi.com/bug-bounty/folksfinance/scope/"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "7f631feb4da653d2d26559876a011fbff849fade",
+          "head_date": "2026-03-06T15:12:44Z",
+          "head_message": "Merge pull request #88 from Folks-Finance/feat/wormhole-executor",
+          "observed_at": "2026-11-21T10:04:22.128597+00:00",
+          "pushed_at": "2026-03-06T15:13:26Z",
+          "release": "v0.0.3",
+          "repo": "Folks-Finance/xchain-contracts",
+          "role": "cross-chain contracts",
+          "tags": [
+            "v0.0.3",
+            "v0.0.2",
+            "v0.0.1"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "e8f2dd961a125147470e80d6c3a92cdd7d94a844",
+          "head_date": "2026-08-25T15:55:57Z",
+          "head_message": "chore: update node version (#51)",
+          "observed_at": "2026-11-21T10:04:23.222543+00:00",
+          "pushed_at": "2026-08-25T15:55:59Z",
+          "release": "@folks-router/js-sdk@0.5.1",
+          "repo": "Folks-Finance/folks-router",
+          "role": "router",
+          "tags": [
+            "@folks-router/js-sdk@0.5.1",
+            "@folks-router/js-sdk@0.4.0",
+            "@folks-router/js-sdk@0.3.1",
+            "@folks-router/js-sdk@0.3.0",
+            "@folks-router/js-sdk@0.2.0"
+          ]
+        },
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "ce233e63b85547fcafc84d0f361305644c5b24e1",
+          "head_date": "2026-03-19T11:27:00Z",
+          "head_message": "Merge pull request #1 from Folks-Finance/prod",
+          "observed_at": "2026-11-21T10:04:24.356498+00:00",
+          "pushed_at": "2026-03-19T11:27:57Z",
+          "release": "v0.0.1",
+          "repo": "Folks-Finance/folks-staking-contracts",
+          "role": "staking contracts",
+          "tags": [
+            "v0.0.1"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Immunefi program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "lending",
+          "liquidation",
+          "cross-chain",
+          "staking"
+        ],
+        "group": "B",
+        "known_issues": [],
+        "name": "Folks Finance",
+        "notes": "Repositories are official Folks-Finance repositories; contract addresses are not yet recorded.",
+        "platforms": [
+          "immunefi"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/bug-bounty/folksfinance/information/"
+          },
+          {
+            "kind": "scope",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/bug-bounty/folksfinance/scope/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/Folks-Finance/xchain-contracts",
+            "repo": "Folks-Finance/xchain-contracts",
+            "role": "cross-chain contracts"
+          },
+          {
+            "provenance": "https://github.com/Folks-Finance/folks-router",
+            "repo": "Folks-Finance/folks-router",
+            "role": "router"
+          },
+          {
+            "provenance": "https://github.com/Folks-Finance/folks-staking-contracts",
+            "repo": "Folks-Finance/folks-staking-contracts",
+            "role": "staking contracts"
+          }
+        ],
+        "restrictions": [
+          "No verified deployed address inventory recorded; repository and policy monitoring only."
+        ],
+        "slug": "folks",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no official policy URL recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "No official bounty program or official repository was confirmed."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "B",
+        "known_issues": [],
+        "name": "FairScale",
+        "notes": "No official bounty program or official repository was confirmed.",
+        "platforms": [],
+        "policy_urls": [],
+        "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+        "repos": [],
+        "restrictions": [
+          "No official bounty program or official repository was confirmed."
+        ],
+        "slug": "fairscale",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no official policy URL recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "B",
+        "known_issues": [],
+        "name": "Panta",
+        "notes": "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found.",
+        "platforms": [],
+        "policy_urls": [],
+        "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+        "repos": [],
+        "restrictions": [
+          "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found."
+        ],
+        "slug": "panta",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no official policy URL recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "B",
+        "known_issues": [],
+        "name": "NectarFi",
+        "notes": "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found.",
+        "platforms": [],
+        "policy_urls": [],
+        "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+        "repos": [],
+        "restrictions": [
+          "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found."
+        ],
+        "slug": "nectarfi",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 288143,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/audit-competition/plether/information/",
+          "kind": "program",
+          "last_modified": "",
+          "metric_only": true,
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "f9196413680ec2758d6e0457c299e36d2827c2068357175d40d500c48df598ed",
+          "retrieved_at": "2026-11-21T10:04:24.356576+00:00",
+          "status": 200,
+          "text_sha256": "bcb6ce39cf82c4d62e592818539f37edabd90029a5165e41087f4b40131c6842",
+          "title": "Plether Audit Competition",
+          "url": "https://immunefi.com/audit-competition/plether/information/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Immunefi audit competition, not a standing bug bounty.",
+            "Platform participation is excluded by the operator."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "perpetuals",
+          "oracle",
+          "liquidation"
+        ],
+        "group": "C",
+        "known_issues": [],
+        "name": "Plether",
+        "notes": "Policy monitoring only; no official repository or contract inventory confirmed.",
+        "platforms": [
+          "immunefi"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/audit-competition/plether/information/"
+          }
+        ],
+        "program_status": "AUDIT_COMPETITION",
+        "repos": [],
+        "restrictions": [
+          "An audit competition has its own rules and deadline; do not treat it as a standing program."
+        ],
+        "slug": "plether",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 32225,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://support.coingecko.com/articles/3581912000-how-can-i-participate-in-the-coingecko-bug-bounty-program",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "c6a0ace858282f4799bba316d74e7981afcd105d5ebc6fb7ac724eaa1ec4a566",
+          "retrieved_at": "2026-11-21T10:04:24.597200+00:00",
+          "status": 200,
+          "text_sha256": "ef0833b0cca6f6025a4d08c4f6241e03cab7ace03ba80117b53149b644fe245e",
+          "title": "How Can I Participate in the CoinGecko Bug Bounty Program?",
+          "url": "https://support.coingecko.com/hc/en-us/articles/4539176152089-How-Can-I-Participate-in-the-CoinGecko-Bug-Bounty-Program"
+        },
+        {
+          "bytes": 243472,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://hackenproof.com/programs/coingecko",
+          "kind": "program",
+          "last_modified": "Sat, 21 Nov 2026 10:00:09 GMT",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "b81127ccb914cece1f091a667653ba7c432338f2f782bb7519d21716f7276870",
+          "retrieved_at": "2026-11-21T10:04:25.550527+00:00",
+          "status": 200,
+          "text_sha256": "9d3aa3cd6ade315c6a4fb14857b03c6950a7618995ed24d57a30ff843a9412c0",
+          "title": "CoinGecko: Program Info | HackenProof",
+          "url": "https://hackenproof.com/programs/coingecko"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackenProof program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "api",
+          "web",
+          "authentication"
+        ],
+        "group": "C",
+        "known_issues": [],
+        "name": "CoinGecko",
+        "notes": "No verified code repository recorded; policy monitoring only.",
+        "platforms": [
+          "hackenproof"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://support.coingecko.com/hc/en-us/articles/4539176152089-How-Can-I-Participate-in-the-CoinGecko-Bug-Bounty-Program"
+          },
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackenproof.com/programs/coingecko"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Passive monitoring; no official repository confirmed."
+        ],
+        "slug": "coingecko",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no official policy URL recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "No official bounty program was confirmed by search."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "Anambra",
+        "notes": "No official program page or repository confirmed.",
+        "platforms": [],
+        "policy_urls": [],
+        "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+        "repos": [],
+        "restrictions": [
+          "No official program confirmed."
+        ],
+        "slug": "anambra",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no official policy URL recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "No official bounty program was confirmed by search."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "DAO Contributor",
+        "notes": "No official program page or repository confirmed.",
+        "platforms": [],
+        "policy_urls": [],
+        "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+        "repos": [],
+        "restrictions": [
+          "No official program confirmed."
+        ],
+        "slug": "dao-contributor",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no official policy URL recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "No official bounty program was confirmed by search."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "LaborX",
+        "notes": "No official program page or repository confirmed.",
+        "platforms": [],
+        "policy_urls": [],
+        "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+        "repos": [],
+        "restrictions": [
+          "No official program confirmed."
+        ],
+        "slug": "laborx",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 18551,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://bountiesalert.com/program/galxe-com",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": false,
+          "ok": true,
+          "raw_sha256": "01bc0ead9d76d7da8f0789ef09cc848bd00d3a08ad0158194b7fee4f8d000ed2",
+          "retrieved_at": "2026-11-21T10:04:25.829573+00:00",
+          "status": 200,
+          "text_sha256": "93cb932e6ac4fbfe1df8f3d28acb4c28f114a26f0bb010657c564b30431e70a9",
+          "title": "Galxe Bug Bounty \u2014 BountiesAlert",
+          "url": "https://bountiesalert.com/program/galxe-com"
+        },
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://forum.gravity.xyz/t/galxe-bug-bounty/29509",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": false,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:26.038078+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://forum.gravity.xyz/t/galxe-bug-bounty/29509"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Only third-party listings and a community forum were found; no official program page confirmed."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "contracts",
+          "quest",
+          "api"
+        ],
+        "group": "C",
+        "known_issues": [],
+        "name": "Galxe",
+        "notes": "Program status UNVERIFIED; monitor the listing for a link to an official policy.",
+        "platforms": [
+          "third-party-listing"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "third-party listing",
+            "official": false,
+            "url": "https://bountiesalert.com/program/galxe-com"
+          },
+          {
+            "kind": "program",
+            "note": "community forum",
+            "official": false,
+            "url": "https://forum.gravity.xyz/t/galxe-bug-bounty/29509"
+          }
+        ],
+        "program_status": "UNVERIFIED",
+        "repos": [],
+        "restrictions": [
+          "Do not treat a third-party listing as authorization."
+        ],
+        "slug": "galxe",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [
+        {
+          "address": "0x1195cf65f83b3a5768f3c496d3a05ad6412c64b7",
+          "admin": "",
+          "beacon": "",
+          "block_number": 60325465,
+          "chain_id": 8453,
+          "code_keccak256": "0x8d79f1bfea67d1fae4ac21e5faecdc46649fa8ee99d0a12e17372ca52e6de194",
+          "code_size": 183,
+          "error": "",
+          "error_kind": "ok",
+          "expected_chain_id": 8453,
+          "fingerprint": "0x8521b1d148572ff54a2ffed3c43b907cd7890acc9e1a861205efbe742eceef93",
+          "implementation": "0x22311757b9f99fc85b7959e1ba2859847f699954",
+          "implementation_code_keccak256": "0x8521b1d148572ff54a2ffed3c43b907cd7890acc9e1a861205efbe742eceef93",
+          "key": "layer3-cube-base",
+          "limitations": [],
+          "name": "CUBE (Base)",
+          "ok": true,
+          "owner": "",
+          "proxy": true,
+          "proxy_kind": "eip1967",
+          "retrieved_at": "2026-11-21T10:04:28.516741+00:00",
+          "rpc_url": "https://mainnet.base.org",
+          "verified": true
+        }
+      ],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 170461,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://hackenproof.com/companies/layer3",
+          "kind": "program",
+          "last_modified": "Sat, 21 Nov 2026 10:04:27 GMT",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "acc638bb46aafdfc243372a51c6129bcea1996acf46d87abf37977e1f4c09a13",
+          "retrieved_at": "2026-11-21T10:04:26.627567+00:00",
+          "status": 200,
+          "text_sha256": "1d90829c2b9aa9b2f0b944d149a571edc8d91ccf45a3af351ea25c304eca7748",
+          "title": "Layer3 | HackenProof",
+          "url": "https://hackenproof.com/companies/layer3"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "5d983ed42ab082c977850882bd8557167f2069cb",
+          "head_date": "2025-11-05T17:37:25Z",
+          "head_message": "Cube V4.1 (#36)",
+          "observed_at": "2026-11-21T10:04:28.516691+00:00",
+          "pushed_at": "2025-11-05T17:37:27Z",
+          "release": "",
+          "repo": "layer3xyz/cubes",
+          "role": "CUBE contracts",
+          "tags": []
+        }
+      ],
+      "target": {
+        "contracts": [
+          {
+            "address": "0x1195cf65f83b3a5768f3c496d3a05ad6412c64b7",
+            "chain_id": 8453,
+            "key": "layer3-cube-base",
+            "name": "CUBE (Base)",
+            "provenance": "https://github.com/layer3xyz/cubes",
+            "proxy": false
+          }
+        ],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackenProof program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "CUBE",
+          "mint",
+          "signature",
+          "escrow"
+        ],
+        "group": "C",
+        "known_issues": [],
+        "name": "Layer3",
+        "notes": "One Base deployment is fingerprinted; other chains are a named gap.",
+        "platforms": [
+          "hackenproof"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackenproof.com/companies/layer3"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/layer3xyz/cubes",
+            "repo": "layer3xyz/cubes",
+            "role": "CUBE contracts"
+          }
+        ],
+        "restrictions": [
+          "CUBE contract is deployed at the same address on many chains; only Base is recorded."
+        ],
+        "slug": "layer3",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 3559,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"a88ef16986b944b06786cd1094bd405d\"",
+          "final_url": "https://hackerone.com/elastic",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "a88ef16986b944b06786cd1094bd405ddbeafa6d8bc9e67eee5a7a18113b28a3",
+          "retrieved_at": "2026-11-21T10:04:29.286197+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "Elastic - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/elastic"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "a16e127d2b61270965ee2b492c9e0950d8667b50",
+          "head_date": "2026-11-21T06:36:13Z",
+          "head_message": "Size the default ESCF writer policy by the node (#166919)",
+          "observed_at": "2026-11-21T10:04:30.587424+00:00",
+          "pushed_at": "2026-11-21T09:49:54Z",
+          "release": "v9.5.6",
+          "repo": "elastic/elasticsearch",
+          "role": "search engine",
+          "tags": [
+            "v9.5.6",
+            "v9.5.5",
+            "v9.5.4",
+            "v9.5.3",
+            "v9.5.2"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "Elastic",
+        "notes": "HackerOne page monitored for policy changes only.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/elastic"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/elastic/elasticsearch",
+            "repo": "elastic/elasticsearch",
+            "role": "search engine"
+          }
+        ],
+        "restrictions": [
+          "HackerOne program; platform participation is excluded by the operator.",
+          "Passive monitoring only."
+        ],
+        "slug": "elastic",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 3604,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"a09a8cbbf45defc97e2010eb0bf9f9fe\"",
+          "final_url": "https://hackerone.com/mercadolibre",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "a09a8cbbf45defc97e2010eb0bf9f9feb0810fc1396a617fb17a39012c134457",
+          "retrieved_at": "2026-11-21T10:04:30.587487+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "MercadoLibre - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/mercadolibre"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [
+          {
+            "do_not_report": true,
+            "evidence": "",
+            "id": "MELI-INSCRIPCION-FALSE-POSITIVE",
+            "keywords": [
+              "inscripcion.mercadolibre.com"
+            ],
+            "monitor": false,
+            "status": "FALSE_POSITIVE",
+            "summary": "inscripcion.mercadolibre.com false positive"
+          }
+        ],
+        "name": "MercadoLibre",
+        "notes": "HackerOne page monitored for policy changes only.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/mercadolibre"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "HackerOne program; platform participation is excluded by the operator.",
+          "Passive monitoring only.",
+          "Do not revive the known inscripcion.mercadolibre.com false positive without materially new evidence."
+        ],
+        "slug": "mercadolibre",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 3538,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"ce2d2a5a1eb788b64ff8481b92b7447f\"",
+          "final_url": "https://hackerone.com/grab",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "ce2d2a5a1eb788b64ff8481b92b7447f5c37edee454cc4a1859093802a0a58e0",
+          "retrieved_at": "2026-11-21T10:04:30.739479+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "Grab - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/grab"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [
+          {
+            "do_not_report": true,
+            "evidence": "",
+            "id": "GRAB-CDN-FALSE-POSITIVE",
+            "keywords": [
+              "cdn.grab.com"
+            ],
+            "monitor": false,
+            "status": "FALSE_POSITIVE",
+            "summary": "cdn.grab.com false positive"
+          }
+        ],
+        "name": "Grab",
+        "notes": "HackerOne page monitored for policy changes only.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/grab"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "HackerOne program; platform participation is excluded by the operator.",
+          "Passive monitoring only.",
+          "Do not revive the known cdn.grab.com false positive without materially new evidence."
+        ],
+        "slug": "grab",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 3565,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"ef51514450692f0f878a01564b014752\"",
+          "final_url": "https://hackerone.com/spotify",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "ef51514450692f0f878a01564b01475246c5f4bb361243082e393bb4deaa1691",
+          "retrieved_at": "2026-11-21T10:04:30.903694+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "Spotify - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/spotify"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "5878a529e56ea418eb9a2fc1be7815dd94a265ca",
+          "head_date": "2026-11-21T07:36:25Z",
+          "head_message": "Merge pull request #37070 from backstage/renovate/swagger-ui-react-5.x-lockfile",
+          "observed_at": "2026-11-21T10:04:32.231666+00:00",
+          "pushed_at": "2026-11-21T07:46:35Z",
+          "release": "v1.57.1",
+          "repo": "backstage/backstage",
+          "role": "developer portal",
+          "tags": [
+            "v1.57.1",
+            "v1.57.0",
+            "v1.57.0-next.2",
+            "v1.57.0-next.1",
+            "v1.57.0-next.0"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "Spotify",
+        "notes": "HackerOne page monitored for policy changes only.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/spotify"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/spotify/backstage",
+            "repo": "backstage/backstage",
+            "role": "developer portal"
+          }
+        ],
+        "restrictions": [
+          "HackerOne program; platform participation is excluded by the operator.",
+          "Passive monitoring only."
+        ],
+        "slug": "spotify",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 3482,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"b1031bd3b674f5eb6fdc4c338e899559\"",
+          "final_url": "https://hackerone.com/reddit",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "b1031bd3b674f5eb6fdc4c338e8995598f3691db5a520e1e29207a215460586c",
+          "retrieved_at": "2026-11-21T10:04:32.231728+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "Reddit - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/reddit"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "Reddit",
+        "notes": "Passive policy monitoring only; the previously tracked repository is archived.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/reddit"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "HackerOne program; platform participation is excluded by the operator.",
+          "Passive monitoring only.",
+          "reddit/baseplate is archived (last push 2025-03-24); no active code repository is monitored."
+        ],
+        "slug": "reddit",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 3482,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"d37635b7fe0e57d150b34674ce379f1e\"",
+          "final_url": "https://hackerone.com/vercel",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "d37635b7fe0e57d150b34674ce379f1e35b0e2cda5f6c24a73071f62a8a78495",
+          "retrieved_at": "2026-11-21T10:04:32.377550+00:00",
+          "status": 200,
+          "text_sha256": "0a18a125b5384d7e6db45ef8a685041be0481cee41e1c9fe817008199e07e920",
+          "title": "Vercel - Bug Bounty Program | HackerOne",
+          "url": "https://hackerone.com/vercel"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "canary",
+          "empty": false,
+          "head": "794836c3cbb750d1e34f99e210b39b7bdfbc4c58",
+          "head_date": "2026-11-21T00:00:12Z",
+          "head_message": "switchyard: tell Switchyard the app's route.go paths and workers (#102101)",
+          "observed_at": "2026-11-21T10:04:33.859448+00:00",
+          "pushed_at": "2026-11-21T08:29:40Z",
+          "release": "v16.4.6",
+          "repo": "vercel/next.js",
+          "role": "Next.js",
+          "tags": [
+            "@vercel/devlow-bench@0.3.4",
+            "@vercel/devlow-bench@0.3.3",
+            "v16.5.0-canary.59",
+            "v16.5.0-canary.58",
+            "v16.5.0-canary.57"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "HackerOne program; AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "C",
+        "known_issues": [],
+        "name": "Vercel",
+        "notes": "HackerOne page monitored for policy changes only.",
+        "platforms": [
+          "hackerone"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/vercel"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/vercel/next.js",
+            "repo": "vercel/next.js",
+            "role": "Next.js"
+          }
+        ],
+        "restrictions": [
+          "HackerOne program; platform participation is excluded by the operator.",
+          "Passive monitoring only."
+        ],
+        "slug": "vercel",
+        "submission_permitted": false,
+        "value_class": "medium"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "repository alchemix-finance/twap-oracle is empty (no commits)",
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 229830,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/bug-bounty/alchemix-1/information/",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "08968d0001fbdcf31b96875082eb8082a04f18b2f1e839ae83874029cc05164d",
+          "retrieved_at": "2026-11-21T10:04:33.859510+00:00",
+          "status": 200,
+          "text_sha256": "9806b9bd2ea8a8188a91d3a2031528f95bea14b807b858fd8414c49bbaa1775f",
+          "title": "Alchemix Bug Bounty",
+          "url": "https://immunefi.com/bug-bounty/alchemix-1/information/"
+        },
+        {
+          "bytes": 223183,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/bug-bounty/alchemix-1/scope/",
+          "kind": "scope",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "be99ab9d7e4dd057ae57877bd08ae8235687ce70b5edb7eb0322874cc7c2aef0",
+          "retrieved_at": "2026-11-21T10:04:34.110877+00:00",
+          "status": 200,
+          "text_sha256": "eca0a5df0dcec475b9964648d5862fdae3f31274447a18d0f38267879743d306",
+          "title": "Alchemix Bug Bounty Scope",
+          "url": "https://immunefi.com/bug-bounty/alchemix-1/scope/"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "b771250901c87fe85d07142fc808cc110dd5fbd6",
+          "head_date": "2026-11-09T20:07:43Z",
+          "head_message": "Merge pull request #66 from alchemix-finance/async-lst-strategies",
+          "observed_at": "2026-11-21T10:04:35.520907+00:00",
+          "pushed_at": "2026-11-09T20:07:43Z",
+          "release": "",
+          "repo": "alchemix-finance/v3",
+          "role": "v3 contracts",
+          "tags": []
+        },
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": false,
+          "head": "8915ef7b1714c16f9e260a4ef41c5f254d5b7f58",
+          "head_date": "2024-11-25T17:23:35Z",
+          "head_message": "Rebase from yearn optimism and master",
+          "observed_at": "2026-11-21T10:04:36.672150+00:00",
+          "pushed_at": "2025-12-15T09:52:51Z",
+          "release": "",
+          "repo": "alchemix-finance/v2-foundry",
+          "role": "v2 contracts",
+          "tags": []
+        },
+        {
+          "archived": false,
+          "branch": "master",
+          "empty": true,
+          "head": "",
+          "head_date": "",
+          "head_message": "",
+          "observed_at": "2026-11-21T10:04:37.705154+00:00",
+          "pushed_at": "2026-11-16T05:12:36Z",
+          "release": "",
+          "repo": "alchemix-finance/twap-oracle",
+          "role": "TWAP oracle",
+          "tags": []
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Immunefi program; platform participation is excluded by the operator.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "alUSD",
+          "alETH",
+          "transmuter",
+          "accounting",
+          "oracle"
+        ],
+        "group": "C",
+        "known_issues": [],
+        "name": "Alchemix",
+        "notes": "Official repositories are monitored; contract addresses are a named gap.",
+        "platforms": [
+          "immunefi"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/bug-bounty/alchemix-1/information/"
+          },
+          {
+            "kind": "scope",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/bug-bounty/alchemix-1/scope/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/alchemix-finance/v3",
+            "repo": "alchemix-finance/v3",
+            "role": "v3 contracts"
+          },
+          {
+            "provenance": "https://github.com/alchemix-finance/v2-foundry",
+            "repo": "alchemix-finance/v2-foundry",
+            "role": "v2 contracts"
+          },
+          {
+            "provenance": "https://github.com/alchemix-finance/twap-oracle",
+            "repo": "alchemix-finance/twap-oracle",
+            "role": "TWAP oracle"
+          }
+        ],
+        "restrictions": [
+          "No verified deployed address inventory recorded; repository and policy monitoring only."
+        ],
+        "slug": "alchemix",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://docs.babylonlabs.io/guides/security/bug_bounties/",
+          "kind": "program",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:37.705226+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://docs.babylonlabs.io/guides/security/bug_bounties/"
+        },
+        {
+          "bytes": 161861,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "W/\"cc11358044f6108f5da0346dee90b345\"",
+          "final_url": "https://github.com/babylonlabs-io/babylon/security",
+          "kind": "security-policy",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "e9d3c2948f5973a513b73feb08ce62f956745061a84fa39fea98690a73996f46",
+          "retrieved_at": "2026-11-21T10:04:38.360026+00:00",
+          "status": 200,
+          "text_sha256": "6cb7c245668e646b5a1c8b04b8fdc6dbdb5729058e7a6ed6d2094398f375d657",
+          "title": "Build software better, together",
+          "url": "https://github.com/babylonlabs-io/babylon/security"
+        }
+      ],
+      "repos": [
+        {
+          "archived": false,
+          "branch": "main",
+          "empty": false,
+          "head": "8b9673c3ba5cff55b30865e876bfa4bf96bcd4b4",
+          "head_date": "2026-11-02T13:37:25Z",
+          "head_message": "docs: backport v4.7.0 changelog to main (#2047)",
+          "observed_at": "2026-11-21T10:04:39.901168+00:00",
+          "pushed_at": "2026-11-20T14:09:34Z",
+          "release": "v4.7.0",
+          "repo": "babylonlabs-io/babylon",
+          "role": "Babylon chain",
+          "tags": [
+            "v4.7.0",
+            "v4.6.0",
+            "v4.5.0",
+            "v4.4.0",
+            "v4.3.1"
+          ]
+        }
+      ],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Official docs program; the Immunefi slug returned 404 during verification.",
+            "AI-agent permission not stated."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [
+          "Bitcoin staking",
+          "finality",
+          "slashing",
+          "accounting"
+        ],
+        "group": "C",
+        "known_issues": [],
+        "name": "Babylon",
+        "notes": "Repository and policy monitoring only; no EVM contract inventory.",
+        "platforms": [
+          "direct"
+        ],
+        "policy_urls": [
+          {
+            "kind": "program",
+            "note": "",
+            "official": true,
+            "url": "https://docs.babylonlabs.io/guides/security/bug_bounties/"
+          },
+          {
+            "kind": "security-policy",
+            "note": "",
+            "official": true,
+            "url": "https://github.com/babylonlabs-io/babylon/security"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [
+          {
+            "provenance": "https://github.com/babylonlabs-io/babylon",
+            "repo": "babylonlabs-io/babylon",
+            "role": "Babylon chain"
+          }
+        ],
+        "restrictions": [
+          "Babylon is a Cosmos chain; EVM contract monitoring does not apply."
+        ],
+        "slug": "babylon",
+        "submission_permitted": false,
+        "value_class": "high"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://bounty.github.com/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:39.901283+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://bounty.github.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "GitHub Security Bug Bounty",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://bounty.github.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "github-security",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://patchstack.com/bug-bounty/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:40.023081+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://patchstack.com/bug-bounty/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "Patchstack",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://patchstack.com/bug-bounty/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "patchstack",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://hackerone.com/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:40.136372+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://hackerone.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "HackerOne",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://hackerone.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "hackerone",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 320997,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://www.bugcrowd.com/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "f40d647fc17b1280eb262d256b20be56662555e1d217ee45b9e5da2ee9fa68d4",
+          "retrieved_at": "2026-11-21T10:04:40.350958+00:00",
+          "status": 200,
+          "text_sha256": "47a777f06b461afd8e67e08954cf947137805a213fe996f39c61e18e8cb4e5d8",
+          "title": "#1 Crowdsourced Cybersecurity Platform | Bugcrowd",
+          "url": "https://www.bugcrowd.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "Bugcrowd",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://www.bugcrowd.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "bugcrowd",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://www.intigriti.com/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:40.467160+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://www.intigriti.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "Intigriti",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://www.intigriti.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "intigriti",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://www.yeswehack.com/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:40.648616+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://www.yeswehack.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "YesWeHack",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://www.yeswehack.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "yeswehack",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 446871,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://immunefi.com/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "1797358eb934c2c712220bebfc0490be13c984b76c31d81865f243b7bb2806ec",
+          "retrieved_at": "2026-11-21T10:04:40.876576+00:00",
+          "status": 200,
+          "text_sha256": "d5abb05e0bf07bda785cde2e976ec45d7fc38a92c74064e5d7ae39298794124b",
+          "title": "Crypto & Smart Contract Bug Bounty Platform | Immunefi",
+          "url": "https://immunefi.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "Immunefi",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://immunefi.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "immunefi",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 349863,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://hackenproof.com/",
+          "kind": "platform",
+          "last_modified": "Fri, 20 Nov 2026 17:59:51 GMT",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "a61bd25cbfbf84080a178248a069babd38666d8ebb87111b1fb0538ac6d97eb2",
+          "retrieved_at": "2026-11-21T10:04:41.145831+00:00",
+          "status": 200,
+          "text_sha256": "45a6a801171061b2b9b5d0063cc97b738cf887a00edd4d12dc2ef2f48ece729a",
+          "title": "Bug Bounty & Cybersecurity Audit Services | HackenProof",
+          "url": "https://hackenproof.com/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "HackenProof",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://hackenproof.com/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "hackenproof",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 1,
+      "events": [
+        {
+          "component": "https://www.openbugbounty.org/",
+          "detail": {
+            "error_kind": "blocked",
+            "status": 403
+          },
+          "detected_at": "2026-11-21T10:04:41.716953+00:00",
+          "evidence_urls": [
+            "https://www.openbugbounty.org/"
+          ],
+          "id": "c547138b72581c70f9c3",
+          "kind": "source_failed",
+          "new": "",
+          "old": "",
+          "security_relevant": false,
+          "summary": "policy source unreadable: HTTP 403",
+          "target": "openbugbounty"
+        }
+      ],
+      "failures": [
+        "policy https://www.openbugbounty.org/: HTTP 403"
+      ],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "HTTP 403",
+          "error_kind": "blocked",
+          "etag": "",
+          "final_url": "https://www.openbugbounty.org/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": false,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:41.620648+00:00",
+          "status": 403,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://www.openbugbounty.org/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "Open Bug Bounty",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://www.openbugbounty.org/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "openbugbounty",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 130436,
+          "error": "",
+          "error_kind": "ok",
+          "etag": "",
+          "final_url": "https://bugbase.ai/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": false,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "5f07bd68bfdc9935e53b886bf9ac7ea9e41e10d6e68307384c06eb2105f8173b",
+          "retrieved_at": "2026-11-21T10:04:41.716981+00:00",
+          "status": 200,
+          "text_sha256": "45fa9d19bb6a8bdf65f47a11e724a6c6eb29bdc41f75a418796eaea6358e61b5",
+          "title": "Pentest Copilot | Autonomous Pentesting with AI Agents",
+          "url": "https://bugbase.ai/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "Bugbase",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://bugbase.ai/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "bugbase",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    },
+    {
+      "contracts": [],
+      "deduped": 0,
+      "events": [],
+      "failures": [],
+      "gaps": [
+        "no verified contract address recorded",
+        "no verified repository recorded"
+      ],
+      "leads": [],
+      "policy": [
+        {
+          "bytes": 0,
+          "error": "",
+          "error_kind": "not_modified",
+          "etag": "",
+          "final_url": "https://bugrap.io/",
+          "kind": "platform",
+          "last_modified": "",
+          "not_modified": true,
+          "official": true,
+          "ok": true,
+          "raw_sha256": "",
+          "retrieved_at": "2026-11-21T10:04:42.858762+00:00",
+          "status": 304,
+          "text_sha256": "",
+          "title": "",
+          "url": "https://bugrap.io/"
+        }
+      ],
+      "repos": [],
+      "target": {
+        "contracts": [],
+        "eligibility": {
+          "ai_agent_allowed": "unknown",
+          "kyc_required": "unknown",
+          "nigeria_eligible": "unknown",
+          "notes": [
+            "Discovery platform: a source for official program information, never automatic authorization."
+          ],
+          "participation_authorized": false,
+          "platform_participation_allowed": false
+        },
+        "focus": [],
+        "group": "D",
+        "known_issues": [],
+        "name": "BugRap",
+        "notes": "Platform page monitored for policy/scope changes.",
+        "platforms": [
+          "platform"
+        ],
+        "policy_urls": [
+          {
+            "kind": "platform",
+            "note": "",
+            "official": true,
+            "url": "https://bugrap.io/"
+          }
+        ],
+        "program_status": "ACTIVE",
+        "repos": [],
+        "restrictions": [
+          "Treat platform listings as discovery only; confirm the official program policy independently."
+        ],
+        "slug": "bugrap",
+        "submission_permitted": false,
+        "value_class": "low"
+      }
+    }
+  ],
+  "warnings": []
+}

@@ -266,6 +266,7 @@ def render_investigation(lead: Lead) -> str:
     deployed = bool(ev.detail.get("deployment_evidence"))
     files = ev.detail.get("files") or []
     messages = ev.detail.get("messages") or []
+    delta = ev.detail.get("source_diff") or {}
     lines = [
         f"# Investigation lead: {t.name} / {ev.component}",
         "",
@@ -284,6 +285,9 @@ def render_investigation(lead: Lead) -> str:
         "## 3. Official source links",
     ]
     sources = list(ev.evidence_urls) + [p.url for p in t.policy_urls]
+    for key in ("url_old", "url_new"):
+        if delta.get(key):
+            sources.append(delta[key])
     if sources:
         lines += [f"- {u}" for u in dict.fromkeys(sources)]
     else:
@@ -307,7 +311,37 @@ def render_investigation(lead: Lead) -> str:
         "",
         "## 6. Exact code or deployment delta",
     ]
-    if files:
+    if delta:
+        lines.append(
+            f"- **Verified source delta** (Sourcify): `{delta.get('address_old') or 'previous'}` "
+            f"-> `{delta.get('address_new')}`"
+        )
+        for label, key in (
+            ("modified", "files_modified"),
+            ("added", "files_added"),
+            ("removed", "files_removed"),
+        ):
+            paths = delta.get(key) or []
+            if paths:
+                lines.append(f"- {len(paths)} {label} file(s):")
+                lines += [f"  - `{p}`" for p in paths[:40]]
+        if delta.get("sensitive_functions"):
+            lines.append(
+                "- Security-sensitive changed functions: "
+                + ", ".join(f"`{n}`" for n in delta["sensitive_functions"][:20])
+            )
+        elif delta.get("functions"):
+            lines.append(
+                "- Changed functions: "
+                + ", ".join(f"`{n}`" for n in delta["functions"][:20])
+            )
+        if delta.get("external_calls"):
+            lines.append("- Added external-call lines (review, not a finding):")
+            lines += [f"  - `{s}`" for s in delta["external_calls"][:8]]
+        if delta.get("diff_path"):
+            lines.append(f"- Full diff archived at `{delta['diff_path']}`"
+                         + (" (truncated)" if delta.get("truncated") else ""))
+    elif files:
         lines.append(f"- {len(files)} changed file(s) in the compare API:")
         lines += [f"  - `{f}`" for f in files[:40]]
     elif messages:
@@ -318,8 +352,8 @@ def render_investigation(lead: Lead) -> str:
         lines += [f"  - {line}" for line in (ev.detail.get("changed_lines") or [])[:20]]
     elif ev.kind in CONTRACT_KINDS:
         lines.append(
-            "- On-chain runtime fingerprint moved; the deployed source diff has not been "
-            "fetched yet. Do not describe the delta until it is."
+            "- On-chain runtime fingerprint moved; verified source for the old or new "
+            "implementation is not published (Sourcify), so no source diff is claimed."
         )
     else:
         lines.append("- Not established from the observed record.")

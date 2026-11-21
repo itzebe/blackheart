@@ -112,6 +112,7 @@ jobs:
           path: |
             research/bounty-monitor/reports/
             research/bounty-monitor/investigation-leads/
+            research/bounty-monitor/source-diffs/
             research/bounty-monitor/state/
           if-no-files-found: warn
           retention-days: 90
