@@ -70,7 +70,7 @@ is documented design, not a defect.
 | 2 Eligibility | **pass** | the oracle is UMA's production contract |
 | 3 Reachability | **pass** | an unprivileged address disputed 301 s after a 300 s liveness (fork test) |
 | 4 Security violation | **fail** | the behaviour is documented and deliberate ("extending the disputes till settlement") |
-| 5 Impact | **fail** | no UMA asset is at risk; a wrong disputer forfeits their own bond (~395 USDC) |
+| 5 Impact | **fail** | no UMA asset is at risk; a wrong disputer forfeits 375.00 USDC of their own bond |
 | 6 Novelty | pass | no published audit names the override |
 | 7 Reportability | pass | 5/5 fork tests, exact numbers |
 

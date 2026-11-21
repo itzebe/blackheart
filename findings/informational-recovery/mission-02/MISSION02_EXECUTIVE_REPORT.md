@@ -92,8 +92,8 @@ production contracts and supporting off-chain code, not a README. **Not payable.
 elapsed** — the window closes when the resolver settles, not when the timer runs out. Proven on a
 fork: 301 seconds after a 300-second liveness, `getState()` returns `Proposed`, `settle()` reverts
 for an unprivileged caller, and `disputePrice()` succeeds — 500 USDC pulled, 375 USDC burned to the
-Store, a real DVM request accepted. Cost to delay a market by one DVM round: ~395 USDC, forfeited
-only if the dispute is wrong. Deliberate and documented; no UMA asset at risk. Details and the 5/5
+Store, a real DVM request accepted. Cost to delay a market by one DVM round: **375.00 USDC** (the
+final fee plus the burned bond), forfeited only if the dispute is wrong. Deliberate and documented; no UMA asset at risk. Details and the 5/5
 fork test: `MISSION02_POSTAUDIT_DELTA.md` §3.
 
 **C-2 — Failed `report` callback: REJECTED as a vulnerability (class D).**

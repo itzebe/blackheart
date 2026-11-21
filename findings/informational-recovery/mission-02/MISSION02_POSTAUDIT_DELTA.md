@@ -70,9 +70,11 @@ guard. So:
 
 In the audited version step 6 reverts with `RequestStateNotProposed()`.
 
-**Impact, honestly stated.** A wrong disputer forfeits the burned bond and final fee — 395.00 USDC
-at the measured bond — and the market's resolution is delayed by a full DVM round. So the cost of
-delaying any market by one round is ~395 USDC, paid only if the dispute fails. Where a delay is
+**Impact, honestly stated.** A wrong disputer forfeits exactly what went to the Store — 375.00 USDC,
+which is the final fee plus the burned bond (the remaining 125.00 USDC of the 500.00 USDC pulled
+goes to the winner as the unburned bond) — and the market's resolution is delayed by a full DVM
+round. So the cost of delaying any market by one round is **375.00 USDC**, paid only if the dispute
+fails. (An earlier revision of this file said 395.00; that double-counted the final fee.) Where a delay is
 worth more than that to someone holding a losing position in the underlying market, the delay is
 purchasable.
 
