@@ -13,21 +13,45 @@ _getOracle().requestPrice(identifier, _getTimestampForDvmRequest(request, timest
 ```
 
 If that call reverts, the whole dispute reverts, the proposal stands, and the proposer wins the bond
-and reward **without the DVM ever seeing the question**. The tuple is fully predictable: the
-identifier is fixed, the timestamp for an event-based request is `request.proposalTime`, and the
-ancillary data is the request's own string plus `ooRequester:<address>`. So the attack would be:
-propose a wrong price, pre-request the DVM price for the same tuple, and watch every honest
-dispute revert. That would be an integrity break, not a latency note.
+and reward **without the DVM ever seeing the question**. The tuple is predictable: fixed identifier,
+`proposalTime` for event-based requests, and the request's ancillary string plus
+`ooRequester:<address>`. So: propose a wrong price, occupy that DVM tuple first, and every honest
+dispute reverts. That would be an integrity break, worth real money.
 
-**It fails twice.**
+**It is dead, but my first explanation of why was wrong.** I killed it by citing
+`VotingV2.sol:264` (`onlyRegisteredContract`). The contract the oracle actually calls on Polygon is
+**not** VotingV2: `0xac60353a…` has 7,600 bytes of runtime (a `cast code | wc -c` character count reads 15,203; that is hex characters, not bytes), is not a proxy, and does not implement
+`getVotePhase`, `getCurrentRoundId`, `voteTiming` or `owner`. It is an **`OracleSpoke`**
+(`finder()` returns `0x09aea4b2…`, the same Finder the oracle uses). The kill was re-established
+against the real contract, three ways:
 
-1. **`VotingV2.requestPrice` is not permissionless.** `VotingV2.sol:264` carries
-   `onlyRegisteredContract`, so an EOA cannot call it at all, and registration is owner-gated.
-2. **A duplicate request does not revert.** `_requestPrice` is idempotent (`VotingV2.sol:309`):
-   if `_getRequestStatus(...) != RequestStatus.NotRequested` it simply does nothing. Even with
-   permission, a second request for the same tuple is a no-op, and the dispute would proceed.
+1. **Fork probe.** An EOA calling `requestPrice(bytes32,uint256,bytes)` on `0xac60353a…` reverts with
+   `"Caller must be registered"` — `OracleSpoke.sol:58-60` and `:76-81` carry
+   `onlyRegisteredContract`, backed by the Finder's `ContractRegistry`. Registration is owner-gated.
+2. **The spoke dedupes locally.** `_requestPriceSpoke` returns early when
+   `lookup.state != RequestState.NeverRequested` (`OracleSpoke.sol:96-99`), so even a registered
+   caller cannot create a second entry for the tuple.
+3. **The hub is idempotent.** `VotingV2._requestPrice` no-ops on an existing request
+   (`VotingV2.sol:309`), so a duplicate never reverts on the far side either.
 
-Both facts had to hold for the attack; neither does. Killed.
+Three independent facts, each sufficient. Killed.
+
+### What the wrong contract taught me about C-3
+
+`OracleSpoke` is the **cross-chain** leg. A dispute therefore leaves Polygon, is voted on by the
+DVM on Ethereum, and the answer is bridged back before `hasPrice` can return true
+(`OracleSpoke.sol:186-240` require `lookup.state == RequestState.Resolved`). So the delay C-3 buys
+is not one local round: it is **a full DVM voting round plus two bridge hops**. That is days, not
+hours, and it makes the 375.00 USDC lever materially stronger than the first pass recorded.
+
+### A retracted observation (kept here so nobody re-derives it)
+
+I briefly concluded that the oracle had emitted **zero logs in 100,000 blocks** while the reporter
+registered 6,527 requests, and was about to record a dormant pipeline. It was an artefact: the
+public RPC had tightened `eth_getLogs` from a 10,000-block range to **10 blocks**, and my scan
+swallowed the error. The reporter's own `RequestInitialized` event fired 6,527 times, which means
+`oracle.requestPrice` ran 6,527 times. **The pipeline is live.** Any future log scan must print RPC
+errors instead of discarding them.
 
 ## The reporter float (147,480 USDC on chain)
 
@@ -48,7 +72,7 @@ which is the cost of the dispute the attacker paid a bond to raise. Killed.
 
 | id | hypothesis | disposition |
 |---|---|---|
-| H31 | pre-request the DVM tuple to block disputes | **killed** — `onlyRegisteredContract`; duplicates are no-ops |
+| H31 | pre-request the DVM tuple to block disputes | **killed** — `OracleSpoke` is `onlyRegisteredContract` (fork-proven), dedupes locally, and the hub is idempotent |
 | H32 | drain the reporter float via auto re-request | **killed** — `CallerNotSelf`, per-request budgets, owner-only sweep |
 | H33 | spoof the settlement callback key | **killed** — `priceSettled` is `onlyOptimisticOracle` |
 | H34 | make a resolved DVM price re-resolvable | **killed** — `_getRequestStatus` returns `Resolved`, so `_requestPrice` no-ops |

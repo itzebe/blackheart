@@ -22,6 +22,7 @@ asymmetry (F-2).
 | requesting module | `0x12e0009c84078c4924fba808a41b9f67527f` | same topics |
 | request rate | 87 `RequestRegistered` in 10,000 blocks (~5.5 h) | `eth_getLogs` |
 | proposal cost | 500.00 USDC (`bond + finalFee`) | measured in the fork test |
+| DVM leg | `OracleSpoke` `0xac60353a…`, 7,600 B, cross-chain | `finder()` matches; EOA call reverts `Caller must be registered` |
 
 The rate matters: this is not a dormant deployment. Roughly sixteen oracle requests an hour run
 through it.
@@ -77,6 +78,12 @@ round. So the cost of delaying any market by one round is **375.00 USDC**, paid 
 fails. (An earlier revision of this file said 395.00; that double-counted the final fee.) Where a delay is
 worth more than that to someone holding a losing position in the underlying market, the delay is
 purchasable.
+
+The DVM leg is **cross-chain**: the oracle calls the Polygon `OracleSpoke` at `0xac60353a…`, which
+bridges the request to the `OracleHub` on Ethereum where VotingV2 votes, and the answer is bridged
+back before `hasPrice` can return true. So "one round" is a full DVM voting round plus two bridge
+hops — days, not hours. That makes the lever materially stronger than the first pass recorded, and
+it is still latency, not loss.
 
 I did **not** verify the Polymarket-side precondition (that a market stays tradeable during a
 dispute). Without it the observation is a settlement-latency property, not a demonstrated profit.

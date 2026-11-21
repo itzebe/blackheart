@@ -84,7 +84,9 @@ Evidence files: `evidence/PostExpiryState.t.sol.txt`, `evidence/postexpiry_fork_
 
 - **Latency.** Any request — and therefore any Polymarket market that consumes its outcome — can be
   delayed by one full DVM round, by anyone, for 375.00 USDC. If the dispute is correct the disputer
-  recovers the bond and the reward; the delay is the only effect.
+  recovers the bond and the reward; the delay is the only effect. The DVM leg is cross-chain (the
+  Polygon `OracleSpoke` at `0xac60353a…` bridges to the `OracleHub`/VotingV2 on Ethereum and the
+  answer is bridged back), so a round is days, not hours.
 - **Integrator hazard.** A component that waits for `Expired`, or that uses `hasPrice()` to detect a
   lapsed proposal, will never see that state. It must wait for the resolver's `settle()` instead.
 - **No UMA funds** are stolen, stranded or mis-accounted: the bond is burned, the reward is
