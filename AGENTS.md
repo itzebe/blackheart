@@ -212,7 +212,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `objectives._OBJECTIVE_CATALOG` and the mapping is validated at import, so the
   taxonomy and the rules cannot drift. Test/snapshot/script trees are excluded by
   default. **A flag is a lead, never a finding** — the guarded twin must not fire,
-  and `tests/test_ingest.py` pins that. See `docs/INGEST.md`.
+  and `tests/test_ingest.py` pins that. `ingest --synthesize` builds a `Target`
+  from a contract's own functions (a fixed statement subset: assignment,
+  `+=`/`-=`, mapping writes, `require`/`if-revert`; anything else is marked
+  unmodelled and not simulated) and runs the certifier on it — scoped to
+  unprivileged actors only, so a guarded function is unreachable until an
+  unguarded one takes the owner slot. `blackheart/ingest/runner.py` runs
+  `forge test` behind the compatibility gate, fail-closed (a blocked run never
+  invokes the tool). See `docs/INGEST.md`.
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive

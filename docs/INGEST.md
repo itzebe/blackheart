@@ -63,3 +63,44 @@ triage sheet full of false positives is not read.
 executable model is still authored by a human, and a bug in a closed component
 (an unverified contract, a closed order book) is invisible to it. That is stated
 in the engine itself: `python3 -m blackheart capability`.
+
+## Executable model (`--synthesize`)
+
+```bash
+python3 -m blackheart ingest path/to/repo --synthesize --depth 3
+```
+
+For each contract it builds a `Target` whose operations are the contract's own
+externally callable functions, derives conservation invariants, and runs the
+bounded-exhaustive certifier on it.
+
+Two rules keep it honest:
+
+- **Only what it can read.** A tiny interpreter handles assignment, `+=`/`-=`,
+  mapping writes, and `require` / `if ... revert` guards. An operation with
+  anything else is marked *unmodelled* and its effects are **not** simulated.
+- **Only the unprivileged attacker.** Actors are `attacker` and `victim`; the
+  owner slot is a sentinel. A guarded function is unreachable until an
+  *unguarded* function lets an actor take the slot — the bug the search exists
+  to find.
+
+`tests/test_synthesize.py` pins the discrimination: a contract with an unguarded
+`setOwner` is broken within depth 3, and the same contract with `onlyOwner` is
+certified clean to the same depth.
+
+A violation is a **lead about the source** under the modelled subset. A clean
+result over an unmodelled contract is meaningless, and the report says so.
+
+## Gated execution (`blackheart.ingest.runner`)
+
+`run_foundry(project_dir, compatibility=..., target_component=..., repository=...)`
+runs `forge test --json` **only** when the compatibility gate admits a record
+bound to that exact component/repository/commit. A blocked run returns `BLOCKED`
+and never invokes the tool (`tests/test_runner.py` proves the invocation count is
+zero). Statuses are the doctrine's: `PASS` / `NO_FINDINGS` / `INCOMPLETE` /
+`BLOCKED`.
+
+`write_harness(...)` emits a Foundry invariant-test **skeleton** with the derived
+invariants as TODO assertions. It is deliberately incomplete: it will not compile
+until a human binds it to the real constructor and getters, and the runner reports
+`INCOMPLETE` until then rather than a false `NO_FINDINGS`.
