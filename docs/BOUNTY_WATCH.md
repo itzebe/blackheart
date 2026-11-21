@@ -288,6 +288,12 @@ first observations, not changes.
   stable server-rendered text; a client-side-only policy change may be missed.
   The `selftest` proves the page is reachable, not that every dynamic field is
   captured.
+- **Public RPC endpoints rate-limit.** A keyless endpoint answers a burst of
+  `eth_getCode` calls with HTTP 429, so every chain carries an ordered fallback
+  list (`RPC_FALLBACKS`); a contract observation is a `SOURCE INACCESSIBLE` gap
+  only after every endpoint for that chain has failed, and the observation names
+  the endpoint that answered. `test_rpc_falls_back_when_the_primary_endpoint_fails`
+  and `test_rpc_reports_a_gap_only_when_every_endpoint_fails` are the bar.
 - **Open Bug Bounty returns HTTP 403 to automated clients.** It is recorded as
   `SOURCE INACCESSIBLE` every cycle; the gap is visible, not hidden.
 - **Source diffing is EVM-only and depends on Sourcify coverage.** 31 of the 32

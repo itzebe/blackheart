@@ -927,6 +927,69 @@ def test_unknown_chain_is_a_gap_not_an_observation_on_mainnet(monkeypatch):
     assert obs.fingerprint == ""
 
 
+def test_rpc_falls_back_when_the_primary_endpoint_fails(monkeypatch):
+    """A rate-limited public endpoint must not become a recorded gap."""
+    import blackheart.watch.fetch as fetchmod
+    from blackheart.deployed import DeployedContract, RpcUnavailable
+
+    tried = []
+
+    class FakeClient:
+        def __init__(self, url, timeout=20):
+            tried.append(url)
+
+        def call(self, *args, **kwargs):
+            return "0x"
+
+    def fake_verify(address, url, **kwargs):
+        if "busy" in url:
+            raise RpcUnavailable("HTTP Error 429: Too Many Requests")
+        return DeployedContract(
+            address=address, chain_id=1, block_number=7, code="0x60006000",
+            code_size=4, is_contract=True, verified=True, rpc_url=url,
+        )
+
+    monkeypatch.setattr(fetchmod, "ChainClient", FakeClient)
+    monkeypatch.setattr(fetchmod, "verify_contract", fake_verify)
+    monkeypatch.setattr(fetchmod, "rpc_for_chain", lambda *a, **k: "https://busy.test/rpc")
+    monkeypatch.setattr(fetchmod, "RPC_FALLBACKS", {1: ("https://calm.test/rpc",)})
+
+    ref = ContractRef(key="x", chain_id=1, address="0x" + "11" * 20, name="X")
+    obs = fetchmod.RpcClient().observe(ref)
+
+    assert tried == ["https://busy.test/rpc", "https://calm.test/rpc"]
+    assert obs.ok is True
+    assert obs.rpc_url == "https://calm.test/rpc"
+    assert obs.chain_id == 1
+
+
+def test_rpc_reports_a_gap_only_when_every_endpoint_fails(monkeypatch):
+    import blackheart.watch.fetch as fetchmod
+    from blackheart.deployed import RpcUnavailable
+
+    class FakeClient:
+        def __init__(self, url, timeout=20):
+            pass
+
+        def call(self, *args, **kwargs):
+            return "0x"
+
+    def fake_verify(address, url, **kwargs):
+        raise RpcUnavailable("connection refused")
+
+    monkeypatch.setattr(fetchmod, "ChainClient", FakeClient)
+    monkeypatch.setattr(fetchmod, "verify_contract", fake_verify)
+    monkeypatch.setattr(fetchmod, "rpc_for_chain", lambda *a, **k: "https://busy.test/rpc")
+    monkeypatch.setattr(fetchmod, "RPC_FALLBACKS", {1: ("https://also-busy.test/rpc",)})
+
+    ref = ContractRef(key="x", chain_id=1, address="0x" + "11" * 20, name="X")
+    obs = fetchmod.RpcClient().observe(ref)
+
+    assert obs.ok is False
+    assert "RPC unavailable" in obs.error
+    assert obs.rpc_url == "https://also-busy.test/rpc"
+
+
 def test_due_gate_prevents_back_to_back_cycles(tmp_path):
     """Several cron slots an hour must still yield about one real cycle."""
     from blackheart.cli import main as cli_main

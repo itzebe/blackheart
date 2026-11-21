@@ -6,16 +6,16 @@
   "platforms": [],
   "policy_urls": [
     {
+      "url": "https://docs.ticko.xyz/resources/ticko-bug-bounty.md",
+      "kind": "program",
+      "official": true,
+      "note": "official program page (Markdown, stable); verified 2026-11-21"
+    },
+    {
       "url": "https://bug-bounties.as93.net/ticko/",
       "kind": "program",
       "official": false,
-      "note": "community-maintained listing"
-    },
-    {
-      "url": "https://github.com/lissy93/bug-bounties/issues/301",
-      "kind": "program",
-      "official": false,
-      "note": "community program record"
+      "note": "community-maintained listing (discovery only)"
     }
   ],
   "repos": [],
@@ -25,15 +25,18 @@
     "participation_authorized": false,
     "platform_participation_allowed": false,
     "nigeria_eligible": "unknown",
-    "kyc_required": "unknown",
+    "kyc_required": "yes",
     "notes": [
-      "Prior authorization was Testnet-only.",
-      "Do not test Mainnet, Beta or production unless current official rules clearly authorize it and conflicting language is resolved."
+      "Official policy is silent on AI-agent participation; unknown is not permission.",
+      "KYC/KYB, sanctions screening and USDT payout are required.",
+      "Submission is by direct email to security@ticko.market, not a third-party platform."
     ]
   },
   "restrictions": [
-    "Testnet only unless current official rules clearly authorize Mainnet/Beta/production.",
-    "Conflicting authorization language must be resolved before any testing."
+    "Testnet only. The official page: \"Do not test on Ticko Mainnet or any production system.\" Reports based on production testing are disqualified.",
+    "Ticko Mainnet (Beta) is in scope as impact, not as a testing target: real-funds vulnerabilities are assessed by Mainnet standards, but testing there is prohibited activity.",
+    "Beta limits published before a report (e.g. the deposit cap) are not vulnerabilities; bypassing them is.",
+    "No AI-agent participation is stated; do not treat silence as authorization."
   ],
   "known_issues": [],
   "focus": [
@@ -41,6 +44,6 @@
     "authorization"
   ],
   "value_class": "medium",
-  "notes": "No official program page and no repository were confirmed; monitoring is limited to the community record.",
+  "notes": "Official policy verified 2026-11-21 at docs.ticko.xyz (Markdown page, 11,640 bytes). Resolves the earlier conflicting language: mainnet-beta impacts are in scope, mainnet testing is prohibited. Community record was github.com/lissy93/bug-bounties/issues/301.",
   "submission_permitted": false
 }

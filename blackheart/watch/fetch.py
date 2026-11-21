@@ -53,6 +53,7 @@ __all__ = [
     "normalize_html",
     "page_title",
     "RPC_BY_CHAIN",
+    "RPC_FALLBACKS",
     "rpc_for_chain",
 ]
 
@@ -70,6 +71,20 @@ RPC_BY_CHAIN: dict[int, str] = {
     42161: "https://arb1.arbitrum.io/rpc",
     48900: "https://mainnet.zircuit.com",
     59144: "https://rpc.linea.build",
+}
+
+#: Ordered alternatives, tried only when the primary endpoint fails at the
+#: transport level. Public endpoints rate-limit under a cycle's burst; a gap must
+#: mean "every endpoint failed", not "the first one was busy".
+RPC_FALLBACKS: dict[int, tuple[str, ...]] = {
+    1: ("https://ethereum-rpc.publicnode.com", "https://eth.llamarpc.com"),
+    10: ("https://optimism-rpc.publicnode.com",),
+    56: ("https://bsc-rpc.publicnode.com",),
+    137: ("https://polygon-bor-rpc.publicnode.com",),
+    252: ("https://fraxtal-rpc.publicnode.com",),
+    8453: ("https://base-rpc.publicnode.com",),
+    42161: ("https://arbitrum-one-rpc.publicnode.com",),
+    59144: ("https://linea-rpc.publicnode.com",),
 }
 
 
@@ -515,6 +530,18 @@ def rpc_for_chain(chain_id: int, override: Optional[str] = None) -> str:
     return res.url if res.ok else ""
 
 
+def _candidate_urls(chain_id: int, override: Optional[str] = None) -> list[str]:
+    """Every endpoint worth trying for ``chain_id``, primary first."""
+    urls: list[str] = []
+    primary = rpc_for_chain(chain_id, override)
+    if primary:
+        urls.append(primary)
+    for url in RPC_FALLBACKS.get(chain_id, ()):
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
 def _hex_code_keccak(code: str) -> str:
     raw = code[2:] if isinstance(code, str) and code.startswith("0x") else (code or "")
     try:
@@ -531,31 +558,49 @@ class RpcClient:
         self.overrides = dict(overrides or {})
 
     def observe(self, contract: ContractRef, *, rpc_url: Optional[str] = None) -> ContractObservation:
-        url = rpc_url or rpc_for_chain(contract.chain_id, self.overrides.get(contract.chain_id))
+        urls = [rpc_url] if rpc_url else _candidate_urls(
+            contract.chain_id, self.overrides.get(contract.chain_id)
+        )
         obs = ContractObservation(
             key=contract.key,
             name=contract.name,
             chain_id=contract.chain_id,
             expected_chain_id=contract.chain_id,
             address=contract.address,
-            rpc_url=url,
+            rpc_url=urls[0] if urls else "",
         )
-        if not url:
+        if not urls:
             obs.error = f"no RPC endpoint resolved for chain {contract.chain_id}"
             obs.error_kind = ErrorKind.NETWORK
             return obs
-        try:
-            client = ChainClient(url, timeout=self.timeout)
-            facts = verify_contract(
-                contract.address, url, detect_proxy=True, client=client
-            )
-        except RpcUnavailable as exc:
-            obs.error = f"RPC unavailable: {exc}"
-            obs.error_kind = ErrorKind.NETWORK
-            return obs
-        except Exception as exc:  # noqa: BLE001 -- a gap, not a crash
-            obs.error = f"{type(exc).__name__}: {exc}"
-            obs.error_kind = ErrorKind.NETWORK
+
+        last_error = ""
+        last_kind = ErrorKind.NETWORK
+        facts = None
+        client = None
+        for url in urls:
+            obs.rpc_url = url
+            try:
+                client = ChainClient(url, timeout=self.timeout)
+                facts = verify_contract(
+                    contract.address, url, detect_proxy=True, client=client
+                )
+            except RpcUnavailable as exc:
+                last_error, last_kind = f"RPC unavailable: {exc}", ErrorKind.NETWORK
+                continue
+            except Exception as exc:  # noqa: BLE001 -- a gap, not a crash
+                last_error, last_kind = f"{type(exc).__name__}: {exc}", ErrorKind.NETWORK
+                continue
+            if facts.chain_id is not None and facts.chain_id != contract.chain_id:
+                last_error = (
+                    f"RPC returned chain_id {facts.chain_id}, expected {contract.chain_id}"
+                )
+                last_kind = ErrorKind.CHAIN_MISMATCH
+                continue
+            break
+        else:
+            obs.error = last_error
+            obs.error_kind = last_kind
             return obs
 
         obs.verified = facts.verified
@@ -567,12 +612,6 @@ class RpcClient:
         obs.beacon = facts.beacon
         obs.code_size = facts.code_size
         obs.limitations = list(facts.limitations)
-        if facts.chain_id is not None and facts.chain_id != contract.chain_id:
-            obs.error = (
-                f"RPC returned chain_id {facts.chain_id}, expected {contract.chain_id}"
-            )
-            obs.error_kind = ErrorKind.CHAIN_MISMATCH
-            return obs
         obs.chain_id = facts.chain_id if facts.chain_id is not None else contract.chain_id
         if not facts.verified:
             obs.error = "; ".join(facts.limitations) or "address holds no runtime code"
