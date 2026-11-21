@@ -64,9 +64,10 @@ requires a paid key.
 | echidna | property-based contract fuzzer | prebuilt release |
 | medusa | stateful contract fuzzer | prebuilt release |
 | halmos | symbolic EVM execution | pip |
-| aderyn | Rust Solidity analyzer | prebuilt release |
+| ~~aderyn~~ | retired upstream — all downloads withdrawn; removed from the registry | — |
 | wake | Python Solidity framework (detectors + LSP) | pip (`eth-wake==4.22.2`) |
 | mythril | symbolic EVM (isolated venv — pins old `eth-*`) | pip in venv |
+| heimdall | EVM bytecode decompiler, CFG + ABI recovery (pinned in `bytecode_tools`, not `engines`) | prebuilt release, SHA-256 verified |
 | semgrep | multi-language SAST | pip |
 | nmap | network/service discovery | apt |
 | nuclei | template-based scanner | go install |

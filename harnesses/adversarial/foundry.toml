@@ -11,6 +11,13 @@ via_ir = false
 # Reproducibility: no bytecode metadata hash (deterministic artefacts), and a
 # fixed fuzz seed is passed on the command line by the runner, never left random.
 bytecode_hash = "none"
+# forge 1.x generates DeployHelper contracts for dynamic test linking in a
+# virtual `foundry-pp/` tree that is recorded in build-info but never written
+# to disk. crytic-compile (Echidna, Medusa, Slither) reads that build-info and
+# fails with "Unknown file: foundry-pp/DeployHelper<sha>.sol", so the engine
+# never compiles the harness. Turning the feature off keeps build-info
+# self-contained, which is what a compiler-independent consumer needs.
+dynamic_test_linking = false
 fs_permissions = [{ access = "read", path = "./out" }]
 
 # Stateful invariant testing: deterministic seeds are pinned by the caller so a

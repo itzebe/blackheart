@@ -74,9 +74,15 @@ _VENV_ROOT = _home_root() / "venvs"
 _BIN_ROOT = _home_root() / "bin"
 
 
+#: Tools whose venv name differs from the binary name. Mythril installs the
+#: `myth` binary into `venvs/mythril` (the name `install.sh` and the tool
+#: registry both use), so resolving `myth` must look there.
+_VENV_ALIASES = {"myth": "mythril"}
+
+
 def _candidate_dirs(tool: str) -> list[tuple[Path, str]]:
     return [
-        (_VENV_ROOT / tool / "bin", "venv"),
+        (_VENV_ROOT / _VENV_ALIASES.get(tool, tool) / "bin", "venv"),
         (_BIN_ROOT, "venv"),
     ]
 
@@ -423,7 +429,12 @@ def _first_version(text: str) -> str:
 
 def solidity_files(root: Path, *, limit: int = 2000) -> list[Path]:
     """Every Solidity source under ``root``, excluding vendored dependencies."""
-    skip = {"lib", "node_modules", "out", "cache", ".git", "vendor", "artifacts"}
+    # `corpus` and `crytic-export` are fuzzer output, not project sources:
+    # Echidna writes its saved test cases there as Foundry-format `.sol` files,
+    # and one of those declares a `property_` function, so a harness search that
+    # walked them would pick a corpus artefact as the harness and compile it.
+    skip = {"lib", "node_modules", "out", "cache", ".git", "vendor", "artifacts",
+            "corpus", "crytic-export"}
     found: list[Path] = []
     for path in sorted(root.rglob("*.sol")):
         if any(part in skip for part in path.relative_to(root).parts[:-1]):
