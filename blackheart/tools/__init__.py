@@ -35,6 +35,9 @@ class ToolSpec:
     version_regex: str = r"\d+\.\d+"  # must match in version output
     pinned: str = ""
     notes: str = ""
+    #: Venv directory under ``~/.blackheart/venvs`` when it differs from the tool
+    #: name (mythril ships the ``myth`` binary from ``venvs/mythril``).
+    venv: str = ""
 
 
 # The default toolchain. Commands are written so they work once PATH is set by
@@ -80,7 +83,7 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
 LIVE_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("ffuf", "web", ["ffuf", "-V"], ["ffuf", "-V"], "ffuf version",
              pinned="2.1.0", notes="content discovery / fuzzing"),
-    ToolSpec("gobuster", "web", ["gobuster", "version"], ["gobuster", "version"], "3.",
+    ToolSpec("gobuster", "web", ["gobuster", "--version"], ["gobuster", "--version"], "gobuster version",
              pinned="3.6.0", notes="directory/DNS/vhost brute forcing"),
     ToolSpec("dalfox", "web", ["dalfox", "version"], ["dalfox", "version"], "Dalfox",
              pinned="2.9.2", notes="XSS scanning (reflected/stored/DOM)"),
@@ -89,7 +92,8 @@ LIVE_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("wafw00f", "web", ["wafw00f", "--version"], ["wafw00f", "--version"], "WAFW00F",
              pinned="2.4.2", notes="WAF fingerprinting"),
     ToolSpec("arjun", "api",
-             ["python3", "-m", "pip", "show", "arjun"], ["arjun", "-h"], "usage",
+             ["{venv}/bin/python", "-m", "pip", "show", "arjun"],
+             ["{venv}/bin/arjun", "-h"], "usage",
              pinned="2.2.7", notes="HTTP parameter discovery (API surface)"),
     ToolSpec("dnsx", "recon", ["dnsx", "-version"], ["dnsx", "-version"], "Current Version",
              pinned="1.2.1", notes="DNS resolution / subdomain enumeration"),
@@ -103,11 +107,34 @@ LIVE_TOOLCHAIN: list[ToolSpec] = [
              pinned="0.76.2", notes="dependency/config/container vulnerability scanning"),
 ]
 
+# Rust/Substrate toolchain: what a Polkadot-SDK or runtime audit needs before a
+# single line can be executed. The EVM engines cannot read Rust, and the verified
+# Rust registry entry (`blackheart compat registry --language Rust`) names these
+# tools, so they are verified here like every other tool rather than assumed.
+RUST_TOOLCHAIN: list[ToolSpec] = [
+    ToolSpec("rustc", "rust", ["rustc", "--version"], ["rustc", "--version"],
+             "rustc", pinned="1.100.0", notes="Rust compiler (stable)"),
+    ToolSpec("cargo", "rust", ["cargo", "--version"], ["cargo", "--version"],
+             "cargo", pinned="1.100.0", notes="Rust build/test driver"),
+    ToolSpec("cargo-fuzz", "rust", ["cargo-fuzz", "--version"],
+             ["cargo-fuzz", "--version"], "cargo-fuzz", pinned="0.13.2",
+             notes="libFuzzer harnesses; needs nightly"),
+    ToolSpec("cargo-audit", "rust", ["cargo-audit", "--version"],
+             ["cargo-audit", "--version"], "cargo-audit", pinned="0.23.0",
+             notes="RustSec advisory scan of Cargo.lock"),
+    ToolSpec("cargo-deny", "rust", ["cargo-deny", "--version"],
+             ["cargo-deny", "--version"], "cargo-deny", pinned="0.22.0",
+             notes="licence, ban, advisory and source policy for a crate graph"),
+    ToolSpec("clippy", "rust", ["cargo", "clippy", "--version"],
+             ["cargo", "clippy", "--version"], "clippy", pinned="0.1.100",
+             notes="Rust lints; not a security tool, but the first compile gate"),
+]
+
 # Tools that require isolation (their own venv) and are invoked by absolute path.
 ISOLATED_TOOLS: list[ToolSpec] = [
     ToolSpec("myth", "solidity",
              ["{venv}/bin/myth", "version"], ["{venv}/bin/myth", "version"],
-             "Mythril", pinned="0.24.x",
+             "Mythril", pinned="0.24.x", venv="mythril",
              notes="isolated venv (dependency conflicts with global site-packages)"),
 ]
 
@@ -116,6 +143,21 @@ class ToolRegistry:
     def __init__(self, path: str | os.PathLike) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _venv_for(spec: ToolSpec) -> str:
+        """The isolated venv this tool lives in.
+
+        ``{venv}`` used to expand to mythril's directory for every tool, so any
+        second isolated tool would silently have been pointed at mythril's venv.
+        The venv is now per-tool, and ``$BLACKHEART_<TOOL>_VENV`` still overrides
+        it (``BLACKHEART_MYTHRIL_VENV`` keeps working).
+        """
+        name = spec.venv or spec.name
+        override = os.environ.get(f"BLACKHEART_{name.upper()}_VENV", "").strip()
+        if override:
+            return override
+        return str(Path.home() / ".blackheart" / "venvs" / name)
 
     @staticmethod
     def _resolve(exe: str) -> str:
@@ -207,15 +249,16 @@ class ToolRegistry:
         return (
             list(DEFAULT_TOOLCHAIN)
             + list(LIVE_TOOLCHAIN)
+            + list(RUST_TOOLCHAIN)
             + list(ISOLATED_TOOLS)
             + list(extra or [])
         )
 
     def verify_all(self, extra: list[ToolSpec] | None = None) -> list[ToolRecord]:
         specs = self.specs(extra)
-        venv = os.environ.get("BLACKHEART_MYTHRIL_VENV", str(Path.home() / ".blackheart/venvs/mythril"))
         records: list[ToolRecord] = []
         for spec in specs:
+            venv = self._venv_for(spec)
             resolved = ToolSpec(
                 name=spec.name,
                 category=spec.category,
@@ -225,6 +268,7 @@ class ToolRegistry:
                 version_regex=spec.version_regex,
                 pinned=spec.pinned,
                 notes=spec.notes,
+                venv=spec.venv,
             )
             records.append(self.verify_one(resolved))
         self.save(records)

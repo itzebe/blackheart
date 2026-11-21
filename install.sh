@@ -8,6 +8,7 @@
 # Usage:
 #   ./install.sh              # install + verify everything
 #   ./install.sh --core       # Python package + Foundry only (fast path)
+#   ./install.sh --no-rust    # skip the Rust toolchain (large, ~1.5 GB)
 #   ./install.sh --verify     # verify the toolchain only (no installs)
 #   ./install.sh --project    # also write local config under ./.openhands
 #
@@ -28,11 +29,13 @@ LOG_PREFIX="[blackheart-install]"
 CORE_ONLY=0
 VERIFY_ONLY=0
 WRITE_PROJECT=0
+NO_RUST=0
 for arg in "$@"; do
   case "$arg" in
     --core) CORE_ONLY=1 ;;
     --verify) VERIFY_ONLY=1 ;;
     --project) WRITE_PROJECT=1 ;;
+    --no-rust) NO_RUST=1 ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
   esac
 done
@@ -44,13 +47,13 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # --------------------------------------------------------------------------- #
 # PATH: make the installed toolchain visible for this run and future shells.
 # --------------------------------------------------------------------------- #
-export PATH="$PATH:$BIN_DIR:$HOME/.foundry/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin"
+export PATH="$PATH:$BIN_DIR:$HOME/.foundry/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin"
 add_path_line() {
   local line="$1" rc="$2"
   [ -f "$rc" ] || touch "$rc"
   grep -qF "$line" "$rc" 2>/dev/null || echo "$line" >> "$rc"
 }
-add_path_line 'export PATH="$PATH:$HOME/.blackheart/bin:$HOME/.foundry/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin"' "$HOME/.bashrc"
+add_path_line 'export PATH="$PATH:$HOME/.blackheart/bin:$HOME/.foundry/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin"' "$HOME/.bashrc"
 
 # --------------------------------------------------------------------------- #
 # OS / arch detection
@@ -84,10 +87,19 @@ install_solidity_engines() {
 
 install_python_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
-  say "installing python security tools (semgrep, sqlmap, wafw00f, arjun)"
-  python3 -m pip install --quiet --disable-pip-version-check \
-    semgrep sqlmap wafw00f arjun 2>&1 | tail -3 || \
-    say "WARN: some python tools failed to install"
+  # Each Python tool gets its own venv under ~/.blackheart/venvs/<tool>. They pin
+  # incompatible dependency sets (semgrep and sqlmap disagree on several), and a
+  # system-wide install of semgrep also shadows this repository's `tests`
+  # package. The tool registry resolves these venvs directly, so they never need
+  # to be on PATH.
+  local tool
+  for tool in semgrep sqlmap wafw00f arjun; do
+    if [ -x "$VENV_DIR/$tool/bin/$tool" ]; then say "$tool already present"; continue; fi
+    say "installing $tool in its own venv"
+    python3 -m venv "$VENV_DIR/$tool" 2>/dev/null && \
+      "$VENV_DIR/$tool/bin/pip" install --quiet --disable-pip-version-check "$tool" 2>&1 | tail -1 || \
+      say "WARN: $tool install failed"
+  done
 
   install_solidity_engines
 
@@ -142,11 +154,55 @@ install_binaries() {
   # pinned manifest, so they are not downloaded again here. aderyn was removed:
   # upstream retired it and withdrew every download, so the old URL 404s.
   download_release gitleaks \
-    "https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz" \
+    "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
     "tar xzf" gitleaks
   download_release trivy \
     "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz" \
     "tar xzf" trivy
+}
+
+# --------------------------------------------------------------------------- #
+# Rust toolchain (Polkadot SDK / Substrate / Solana targets)
+# --------------------------------------------------------------------------- #
+install_rust() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  [ "$NO_RUST" = 1 ] && { say "skipping rust (--no-rust)"; return 0; }
+  export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+  export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+  if have rustc; then
+    say "rust already present: $(rustc --version)"
+  else
+    say "installing rust (rustup, stable + nightly)"
+    # Downloaded and inspected rather than piped into a shell: the same trust
+    # decision the rest of this script makes for release tarballs.
+    local tmp; tmp="$(mktemp -d)"
+    curl -sSfL -o "$tmp/rustup.sh" https://sh.rustup.rs || { say "WARN: rustup download failed"; rm -rf "$tmp"; return 0; }
+    sh "$tmp/rustup.sh" -y --profile minimal --default-toolchain stable --no-modify-path >/dev/null 2>&1 || \
+      say "WARN: rustup install failed"
+    rm -rf "$tmp"
+  fi
+  export PATH="$PATH:$CARGO_HOME/bin"
+  have rustc || { say "rust unavailable -> rust targets BLOCKED"; return 0; }
+
+  # Nightly is what cargo-fuzz and the sanitizer runtimes need; the runtime's own
+  # pinned nightly may differ, which the compatibility record must state.
+  rustup toolchain list 2>/dev/null | grep -q nightly || \
+    rustup toolchain install nightly --profile minimal >/dev/null 2>&1 || \
+    say "WARN: nightly toolchain install failed (cargo-fuzz will not run)"
+  rustup component add clippy rustfmt --toolchain stable >/dev/null 2>&1 || \
+    say "WARN: clippy/rustfmt component install failed"
+}
+
+install_cargo_tools() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  [ "$NO_RUST" = 1 ] && return 0
+  have cargo || { say "cargo unavailable; skipping cargo-* tools"; return 0; }
+  local tool
+  for tool in cargo-fuzz cargo-audit cargo-deny; do
+    if [ -x "$HOME/.cargo/bin/$tool" ]; then say "$tool already present"; continue; fi
+    say "installing $tool (compiles from source; this takes a few minutes)"
+    cargo install "$tool" --locked >/dev/null 2>&1 || say "WARN: $tool install failed"
+  done
 }
 
 # --------------------------------------------------------------------------- #
@@ -156,7 +212,7 @@ install_go() {
   [ "$CORE_ONLY" = 1 ] && return 0
   have go && { say "go already present: $(go version | awk '{print $3}')"; return 0; }
   [ "$ARCH" = "x86_64" ] || { say "go: no prebuilt for $ARCH -> go tools MISSING"; return 0; }
-  local ver="1.23.4"
+  local ver="1.27.4"
   say "installing go $ver"
   local tmp; tmp="$(mktemp -d)"
   curl -sL -o "$tmp/go.tgz" "https://go.dev/dl/go${ver}.linux-amd64.tar.gz" || { say "WARN: go download failed"; rm -rf "$tmp"; return 0; }
@@ -252,6 +308,8 @@ if [ "$VERIFY_ONLY" = 0 ]; then
   install_foundry
   install_harness_deps
   install_go
+  install_rust
+  install_cargo_tools
   install_binaries
   install_python_tools
   install_go_tools
@@ -292,4 +350,4 @@ python3 -m blackheart intel providers 2>/dev/null | sed 's/^/'"$LOG_PREFIX"'   /
   say "WARN: could not read provider status; run 'python3 -m blackheart intel providers'"
 
 say "done. Add to PATH for future shells:"
-say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin:/usr/local/go/bin\""
+say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.cargo/bin:\$HOME/.local/bin:\$HOME/go/bin:/usr/local/go/bin\""
