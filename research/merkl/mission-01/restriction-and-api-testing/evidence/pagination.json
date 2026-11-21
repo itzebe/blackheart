@@ -1,0 +1,23 @@
+{
+ "campaigns": {
+  "total": 99,
+  "unique": 99,
+  "dups": 0,
+  "repeated_pages": 0,
+  "empty_pages": 0
+ },
+ "tokens": {
+  "total": 0,
+  "unique": 0,
+  "dups": 0,
+  "repeated_pages": 0,
+  "empty_pages": 0
+ },
+ "opportunities": {
+  "total": 0,
+  "unique": 0,
+  "dups": 0,
+  "repeated_pages": 0,
+  "empty_pages": 0
+ }
+}

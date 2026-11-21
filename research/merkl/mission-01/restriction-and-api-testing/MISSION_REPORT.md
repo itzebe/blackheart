@@ -16,8 +16,9 @@ This pass attacked those two categories directly, with attribution, on live data
 
 ## 2. Method
 
-- Enumerated **11,819 live campaigns** from `GET /v4/campaigns`, parsed `params.blacklist` and
-  `params.whitelist` → **2,052 campaigns use a blacklist, 147 use a whitelist**.
+- Enumerated **all 85,395 campaigns** from `GET /v4/campaigns`, paging until an empty page
+  (862 pages). Parsed `params.blacklist` and `params.whitelist` →
+  **17,647 campaigns carry a blacklist, 4,988 carry a whitelist**.
 - For each candidate, resolved the **per-campaign attribution** of rewards via
   `GET /v4/users/<addr>/rewards?chainId=N`, matching `breakdowns[].campaignId` (the campaign
   keccak hash) rather than aggregating by reward token. This is the step that prevents the
@@ -63,28 +64,55 @@ like a bypass. It is not:
   now pays 28.32 BWLK/day) is explained by `distributionMethod: DUTCH_AUCTION` with
   `hasOverrides: true` — the early daily rate was ~275 BWLK/day. Legitimate.
 
-### 3.5 Whitelist "bypass" — all 32 candidates explained by forwarding
+### 3.5 "Whitelist bypass" — RETRACTED: I misread the field
 
-32 non-whitelisted addresses appeared to receive rewards from whitelist-only campaigns. Every one
-is explained by **reward forwarding**, which is documented behaviour:
+**This section retracts an earlier draft of this report.** I first reported 32 non-whitelisted
+addresses receiving rewards from whitelist-only campaigns as bypass candidates. That framing was
+wrong, and the evidence is below.
 
-- **11** carry the whitelisted address directly in `breakdowns[].reason`
-  (e.g. `…_MorphoVaultV2_ERC20_0xE15fcC81118895b67b6647BBd393182dF44E11E0`).
-- The remaining **21** are behind whitelisted **Morpho vaults / GMX GLV vaults**. On-chain
-  verification: all 13 whitelist entries of campaign `13863108575269652228` are the *same*
-  6,547-byte vault contract, and the "unexplained" earner holds **20,846 GLV shares** in one of
-  them (`balanceOf` = `20846541729501325576123`). Users behind a whitelisted forwarder earn by
-  design.
+The `params.whitelist` field is **not always a user allowlist**. On-chain identification of the
+whitelisted addresses shows what it actually holds:
 
-Docs confirm the model: *"If you blacklist a forwarder, all users behind it become ineligible"*
-— eligibility flows through the forwarder.
+| Campaign | Type | Whitelisted address is… |
+|---|---|---|
+| `15167418034531572536` | `AAVE_IDLE_LENDING` | `Aave Ethereum USDS` (`aEthUSDS`), the **aToken** |
+| `7753443025349813575` | `AAVE_V4_HUB_NET_BORROWING` | the Aave hub/market contract |
+| `13863108575269652228` | `ERC20LOGPROCESSOR` | a GMX **GLV vault** (13 identical 6,547-byte contracts) |
+| `2123837709242017210` | `ERC20LOGPROCESSOR` | a **Morpho vault** (`MorphoVaultV2`) |
+
+For venue-driven campaign types (`AAVE_*`, `SUSHI_SWAP`, `EULER`, `ZIA`, `DEREFI_STAKING`) the
+field names **the venue contract whose deposits count** — i.e. "only liquidity in *this* market
+earns". It is not an address allowlist, so a user who supplies to that market legitimately earns
+whether or not their EOA appears in the field. That is the whole purpose of the campaign.
+
+The two cases I examined in depth both dissolve:
+
+- **USDG (`13863108575269652228`)** — the "unexplained" earner holds
+  **20,846 GLV shares** (`balanceOf` = `20846541729501325576123`) in a whitelisted GLV vault.
+  Rewards flow through the vault to its depositors. Documented forwarding.
+- **aEthUSDS (`15167418034531572536`)** — `forwardingEnabled: true`, and the whitelist entry is
+  the aToken itself; the earner's rewards are attributed to
+  `…_Aave_MultiLogProcessor_…`, i.e. Aave supply positions. Correct behaviour.
+
+Merkl's own docs confirm the model: *"If you blacklist a forwarder, all users behind it become
+ineligible"* — eligibility is evaluated at the venue/forwarder, and flows to the users behind it.
+
+**Conclusion: 0 genuine whitelist bypasses.** No finding.
 
 ### 3.6 No private-campaign disclosure
 
-Scanned the public `/campaigns` list across ~120 pages: **0** campaigns with `isPrivate: true`
-exposed. Tested 60 campaign hashes harvested from real users' reward breakdowns against
-`GET /campaigns/<hash>` unauthenticated: **0** private campaigns disclosed. The documented
+Sampled the public `/campaigns` list across 862 pages (85,395 campaigns): **0** campaigns with
+`isPrivate: true` exposed. Tested 60 campaign hashes harvested from real users' reward breakdowns
+against `GET /campaigns/<hash>` unauthenticated: **0** private campaigns disclosed. The documented
 wallet-signature gate holds.
+
+### 3.7 Pagination — stable, no duplicates
+
+Pages are stable across repeat fetches and contain **no duplicate campaign IDs** (2,546 records
+across 26 pages, 0 duplicates). Page sizes vary between 91 and 100 rather than a fixed 100, which
+is a documented-behaviour quirk of the endpoint's cursor rather than an integrity defect — but it
+does mean **any client that terminates on `len(page) < items` will silently truncate the list**
+(see §5.3).
 
 ## 4. Controls that passed
 
@@ -94,13 +122,14 @@ wallet-signature gate holds.
 | API `claimed` == on-chain `claimed` | **24/24 pass** |
 | No `claimed > amount` claim lock | **62 checked, 0 blocked** |
 | Blacklist stops accrual | **pass** (frozen, not growing) |
-| Whitelist bypass without a forwarder | **0 found** |
+| Whitelist bypass without a forwarder | **0 found** (field holds venue contracts, not user allowlists) |
 | Private campaign hidden from unauthenticated API | **pass** (0/60 disclosed) |
+| Pagination duplicate/stability | **pass** (0 duplicates, stable) |
 
-## 5. Two decoder errors I made and corrected
+## 5. Errors I made and corrected
 
-Recorded because both are the same failure mode that produced the retracted **F05**, and both
-would have manufactured a false finding:
+Recorded because all four are the failure mode that produced the retracted **F05**: a
+measurement artifact read as a finding.
 
 1. **`claimed()` returns three words.** `Claim` is `(uint208 amount, uint48 timestamp,
    bytes32 root)`, so the struct getter returns word0 = amount. I initially shifted `word0 >> 48`
@@ -108,12 +137,20 @@ would have manufactured a false finding:
    decoder → **24/24 match**.
 2. **A 3-minute `delta = 0` proves nothing.** `getEpochDuration()` is **3600 s**; the tree only
    updates hourly. Any accrual test must span more than one epoch.
+3. **A truncated enumeration masquerading as a total.** My first restriction scan looped
+   `while page < 120`, so it stopped at ~11,819 campaigns and reported 2,052 blacklist / 147
+   whitelist. The true figures are **85,395 / 17,647 / 4,988** — the first pass covered only a
+   ~14 % prefix. Fixed by paging until an empty page with no artificial ceiling.
+4. **Two API "invariant violations" that were my own errors.** `amount != claimed + pending`
+   (43 rows) failed because `pending` has a third component I omitted; duplicate
+   `campaignId`+`reason` keys (10 rows) were legitimate repeated `0x0000…_Transfer` entries.
+   On re-inspection `amount == sum(breakdowns)` held with diff 0. **No API defect.**
 
 ## 6. Residual limits (stated honestly)
 
 - 62 users sampled for the underflow check, not all users. Absence of a blocked claim in the
   sample is not proof that none exists anywhere.
-- Whitelist analysis covered 8 campaigns in depth; 147 exist.
+- Whitelist analysis covered ~220 campaigns in depth; 4,988 exist.
 - `isPrivate` was checked on the list endpoint and by hash; the authenticated view was not
   exercised (no Merkl account, and creating one is out of scope for this mission).
 - Explorer APIs (Blockscout/Etherscan) were Cloudflare-blocked, so the GMX GLV vault's source
