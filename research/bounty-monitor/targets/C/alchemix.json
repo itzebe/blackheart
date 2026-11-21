@@ -1,0 +1,66 @@
+{
+  "slug": "alchemix",
+  "name": "Alchemix",
+  "group": "C",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "immunefi"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://immunefi.com/bug-bounty/alchemix-1/information/",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://immunefi.com/bug-bounty/alchemix-1/scope/",
+      "kind": "scope",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "alchemix-finance/v3",
+      "role": "v3 contracts",
+      "provenance": "https://github.com/alchemix-finance/v3"
+    },
+    {
+      "repo": "alchemix-finance/v2-foundry",
+      "role": "v2 contracts",
+      "provenance": "https://github.com/alchemix-finance/v2-foundry"
+    },
+    {
+      "repo": "alchemix-finance/twap-oracle",
+      "role": "TWAP oracle",
+      "provenance": "https://github.com/alchemix-finance/twap-oracle"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Immunefi program; platform participation is excluded by the operator.",
+      "AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "No verified deployed address inventory recorded; repository and policy monitoring only."
+  ],
+  "known_issues": [],
+  "focus": [
+    "alUSD",
+    "alETH",
+    "transmuter",
+    "accounting",
+    "oracle"
+  ],
+  "value_class": "high",
+  "notes": "Official repositories are monitored; contract addresses are a named gap.",
+  "submission_permitted": false
+}

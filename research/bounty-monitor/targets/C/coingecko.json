@@ -1,0 +1,48 @@
+{
+  "slug": "coingecko",
+  "name": "CoinGecko",
+  "group": "C",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "hackenproof"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://support.coingecko.com/hc/en-us/articles/4539176152089-How-Can-I-Participate-in-the-CoinGecko-Bug-Bounty-Program",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://hackenproof.com/programs/coingecko",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "HackenProof program; platform participation is excluded by the operator.",
+      "AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "Passive monitoring; no official repository confirmed."
+  ],
+  "known_issues": [],
+  "focus": [
+    "api",
+    "web",
+    "authentication"
+  ],
+  "value_class": "medium",
+  "notes": "No verified code repository recorded; policy monitoring only.",
+  "submission_permitted": false
+}

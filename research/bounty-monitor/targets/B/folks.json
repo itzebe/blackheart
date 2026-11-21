@@ -1,0 +1,65 @@
+{
+  "slug": "folks",
+  "name": "Folks Finance",
+  "group": "B",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "immunefi"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://immunefi.com/bug-bounty/folksfinance/information/",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://immunefi.com/bug-bounty/folksfinance/scope/",
+      "kind": "scope",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "Folks-Finance/xchain-contracts",
+      "role": "cross-chain contracts",
+      "provenance": "https://github.com/Folks-Finance/xchain-contracts"
+    },
+    {
+      "repo": "Folks-Finance/folks-router",
+      "role": "router",
+      "provenance": "https://github.com/Folks-Finance/folks-router"
+    },
+    {
+      "repo": "Folks-Finance/folks-staking-contracts",
+      "role": "staking contracts",
+      "provenance": "https://github.com/Folks-Finance/folks-staking-contracts"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Immunefi program; platform participation is excluded by the operator.",
+      "AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "No verified deployed address inventory recorded; repository and policy monitoring only."
+  ],
+  "known_issues": [],
+  "focus": [
+    "lending",
+    "liquidation",
+    "cross-chain",
+    "staking"
+  ],
+  "value_class": "high",
+  "notes": "Repositories are official Folks-Finance repositories; contract addresses are not yet recorded.",
+  "submission_permitted": false
+}

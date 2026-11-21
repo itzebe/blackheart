@@ -1,0 +1,81 @@
+{
+  "slug": "across",
+  "name": "Across Protocol",
+  "group": "B",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct",
+    "immunefi"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://docs.across.to/introduction/bug-bounty",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://docs.across.to/resources/bug-bounty",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "across-protocol/contracts",
+      "role": "SpokePool, HubPool and periphery contracts",
+      "provenance": "https://github.com/across-protocol/contracts"
+    }
+  ],
+  "contracts": [
+    {
+      "key": "across-hub-pool",
+      "chain_id": 1,
+      "address": "0xc186fA914353c44b2E33eBE05f21846F1048bEda",
+      "name": "HubPool",
+      "proxy": false,
+      "provenance": "https://github.com/across-protocol/contracts"
+    },
+    {
+      "key": "across-spoke-mainnet",
+      "chain_id": 1,
+      "address": "0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5",
+      "name": "SpokePool (Ethereum)",
+      "proxy": true,
+      "provenance": "https://github.com/across-protocol/contracts"
+    },
+    {
+      "key": "across-periphery",
+      "chain_id": 1,
+      "address": "0x4e9ef0a5fe749079dd11e68aad5d75fccfaaf9af",
+      "name": "SpokePoolPeriphery",
+      "proxy": false,
+      "provenance": "https://github.com/across-protocol/contracts"
+    }
+  ],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official docs program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "Revalidate scope and deployed-release requirements before testing."
+  ],
+  "known_issues": [],
+  "focus": [
+    "SpokePool",
+    "HubPool",
+    "relayer",
+    "cross-chain accounting",
+    "signature"
+  ],
+  "value_class": "high",
+  "notes": "The three deployed contracts are the same addresses the existing UMA/Across drift monitor uses.",
+  "submission_permitted": false
+}

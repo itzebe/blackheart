@@ -1,0 +1,83 @@
+{
+  "slug": "phala",
+  "name": "Phala Network / Phala Cloud",
+  "group": "A",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://github.com/Phala-Network/phala-cloud/security/policy",
+      "kind": "security-policy",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://github.com/Phala-Network/phala-blockchain/blob/master/docs/responsible-disclosure.md",
+      "kind": "security-policy",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://github.com/Phala-Network/bounty-program",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "Phala-Network/phala-blockchain",
+      "role": "TEE blockchain",
+      "provenance": "https://github.com/Phala-Network/phala-blockchain"
+    },
+    {
+      "repo": "Phala-Network/phala-cloud",
+      "role": "Cloud, KMS, CLI and SDK",
+      "provenance": "https://github.com/Phala-Network/phala-cloud"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Responsible-disclosure policy and bounty-program repository; no third-party platform confirmed.",
+      "AI-agent permission not stated; review before action."
+    ]
+  },
+  "restrictions": [
+    "Monitor Phala Cloud KMS, secret sealing, CLI, SDK and key-substitution security.",
+    "Include PHALA-001 remediation changes but never re-report PHALA-001 as new."
+  ],
+  "known_issues": [
+    {
+      "id": "PHALA-001-KMS-KEY-SUBSTITUTION",
+      "summary": "PHALA-001: KMS key-substitution research (previously reported)",
+      "status": "PREVIOUSLY_REPORTED",
+      "keywords": [
+        "phala-001",
+        "key substitution",
+        "kms key",
+        "sealing key"
+      ],
+      "do_not_report": true,
+      "monitor": true,
+      "evidence": "prior research record"
+    }
+  ],
+  "focus": [
+    "KMS",
+    "secret sealing",
+    "CLI",
+    "SDK",
+    "key substitution"
+  ],
+  "value_class": "medium",
+  "notes": "No on-chain contract inventory recorded; monitoring is repository and advisory based.",
+  "submission_permitted": false
+}

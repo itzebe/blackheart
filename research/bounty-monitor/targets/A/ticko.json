@@ -1,0 +1,46 @@
+{
+  "slug": "ticko",
+  "name": "Ticko",
+  "group": "A",
+  "program_status": "TESTNET_ONLY",
+  "platforms": [],
+  "policy_urls": [
+    {
+      "url": "https://bug-bounties.as93.net/ticko/",
+      "kind": "program",
+      "official": false,
+      "note": "community-maintained listing"
+    },
+    {
+      "url": "https://github.com/lissy93/bug-bounties/issues/301",
+      "kind": "program",
+      "official": false,
+      "note": "community program record"
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Prior authorization was Testnet-only.",
+      "Do not test Mainnet, Beta or production unless current official rules clearly authorize it and conflicting language is resolved."
+    ]
+  },
+  "restrictions": [
+    "Testnet only unless current official rules clearly authorize Mainnet/Beta/production.",
+    "Conflicting authorization language must be resolved before any testing."
+  ],
+  "known_issues": [],
+  "focus": [
+    "testnet",
+    "authorization"
+  ],
+  "value_class": "medium",
+  "notes": "No official program page and no repository were confirmed; monitoring is limited to the community record.",
+  "submission_permitted": false
+}

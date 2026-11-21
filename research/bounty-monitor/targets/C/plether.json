@@ -1,0 +1,42 @@
+{
+  "slug": "plether",
+  "name": "Plether",
+  "group": "C",
+  "program_status": "AUDIT_COMPETITION",
+  "platforms": [
+    "immunefi"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://immunefi.com/audit-competition/plether/information/",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Immunefi audit competition, not a standing bug bounty.",
+      "Platform participation is excluded by the operator."
+    ]
+  },
+  "restrictions": [
+    "An audit competition has its own rules and deadline; do not treat it as a standing program."
+  ],
+  "known_issues": [],
+  "focus": [
+    "perpetuals",
+    "oracle",
+    "liquidation"
+  ],
+  "value_class": "medium",
+  "notes": "Policy monitoring only; no official repository or contract inventory confirmed.",
+  "submission_permitted": false
+}

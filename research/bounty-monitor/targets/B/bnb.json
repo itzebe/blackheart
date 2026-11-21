@@ -1,0 +1,54 @@
+{
+  "slug": "bnb",
+  "name": "BNB Chain",
+  "group": "B",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://bugbounty.bnbchain.org/",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://bugbounty.bnbchain.org/scope-policy",
+      "kind": "scope",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "bnb-chain/bsc",
+      "role": "BSC chain client",
+      "provenance": "https://github.com/bnb-chain/bsc"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "No verified contract inventory recorded; chain-level and repository monitoring only."
+  ],
+  "known_issues": [],
+  "focus": [
+    "consensus",
+    "bridge",
+    "cross-chain",
+    "validator"
+  ],
+  "value_class": "high",
+  "notes": "Program scope is chain-level; no single contract address is recorded.",
+  "submission_permitted": false
+}
