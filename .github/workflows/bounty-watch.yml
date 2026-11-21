@@ -13,8 +13,11 @@ name: bounty-watch
 
 on:
   schedule:
-    # Hourly at minute 7 (off the hour to avoid the cron stampede). UTC.
-    - cron: "7 * * * *"
+    # Three slots an hour. GitHub's scheduler is best-effort and can delay a
+    # slot by many minutes, so a single hourly slot silently becomes a 2-hourly
+    # (or worse) monitor. The "Check whether a cycle is due" step makes extra
+    # slots a cheap no-op, so the cadence stays about one cycle an hour. UTC.
+    - cron: "7,27,47 * * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -25,7 +28,7 @@ on:
         description: "Send email when SMTP secrets are configured"
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -61,8 +64,32 @@ jobs:
           restore-keys: |
             bounty-watch-state-
 
+      - name: Check whether a cycle is due
+        id: due
+        if: github.event_name == 'schedule'
+        run: |
+          # A cycle is due when the last one is at least 50 minutes old. This
+          # collapses several scheduler slots into one cycle and keeps a delayed
+          # slot from firing a duplicate. A missing state file is due.
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import datetime, json, pathlib, sys
+          p = pathlib.Path("research/bounty-monitor/state/state.json")
+          age = 10**9
+          if p.is_file():
+              try:
+                  last = json.loads(p.read_text()).get("last_cycle_at")
+                  dt = datetime.datetime.fromisoformat(last)
+                  if dt.tzinfo is None:
+                      dt = dt.replace(tzinfo=datetime.timezone.utc)
+                  age = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()
+              except Exception as exc:  # unreadable state is due, not a silent skip
+                  print(f"state unreadable ({exc}); treating as due", file=sys.stderr)
+          print("due=true" if age >= 3000 else "due=false")
+          PY
+
       - name: Run monitoring cycle
         id: cycle
+        if: github.event_name != 'schedule' || steps.due.outputs.due == 'true'
         run: |
           set +e
           args="--state research/bounty-monitor/state --out research/bounty-monitor --json"
@@ -73,7 +100,10 @@ jobs:
             esac
             args="$args --target $target"
           fi
-          if [ "${{ github.event.inputs.email }}" = "true" ] && [ -n "$SMTP_HOST" ]; then
+          # Scheduled runs have no inputs.email; only an explicit "false"
+          # suppresses delivery. Without SMTP_HOST the flag is harmless and the
+          # cycle reports why it did not email.
+          if [ "${{ github.event.inputs.email }}" != "false" ] && [ -n "$SMTP_HOST" ]; then
             args="$args --email"
           fi
           python3 -m blackheart watch cycle $args > cycle.json
@@ -105,7 +135,7 @@ jobs:
           fi
 
       - name: Upload the cycle report and evidence
-        if: always()
+        if: always() && (github.event_name != 'schedule' || steps.due.outputs.due == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: bounty-watch-${{ github.run_id }}
@@ -118,14 +148,14 @@ jobs:
           retention-days: 90
 
       - name: Save durable monitoring state
-        if: always()
+        if: always() && (github.event_name != 'schedule' || steps.due.outputs.due == 'true')
         uses: actions/cache/save@v4
         with:
           path: research/bounty-monitor/state
           key: bounty-watch-state-${{ github.run_id }}
 
       - name: Publish deduplicated issues
-        if: always()
+        if: always() && (github.event_name != 'schedule' || steps.due.outputs.due == 'true')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
