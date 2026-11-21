@@ -1,0 +1,28 @@
+{
+  "slug": "nectarfi",
+  "name": "NectarFi",
+  "group": "B",
+  "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+  "platforms": [],
+  "policy_urls": [],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found."
+    ]
+  },
+  "restrictions": [
+    "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found."
+  ],
+  "known_issues": [],
+  "focus": [],
+  "value_class": "low",
+  "notes": "No official bounty program was confirmed; only a Panta x NectarFi trading competition was found.",
+  "submission_permitted": false
+}

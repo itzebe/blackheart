@@ -1,0 +1,61 @@
+{
+  "slug": "morpheus",
+  "name": "Morpheus",
+  "group": "B",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://gitbook.mor.org/security-audits/morpheus-bug-bounty-program",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://github.com/MorpheusAIs/Docs/blob/main/Security%20Audit%20Reports/Bug%20Bounty%20Program.md",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "MorpheusAIs/SmartContracts",
+      "role": "Builder and capital protocol contracts",
+      "provenance": "https://github.com/MorpheusAIs/SmartContracts"
+    },
+    {
+      "repo": "MorpheusAIs/Docs",
+      "role": "security and audit documentation",
+      "provenance": "https://github.com/MorpheusAIs/Docs"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official GitBook program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "Previously identified Base target families: BuildersV4, BuildersTreasuryV2, RewardPool, FeeConfig and the Distribution library.",
+    "Revalidate the current official scope and deployed addresses before any action."
+  ],
+  "known_issues": [],
+  "focus": [
+    "BuildersV4",
+    "BuildersTreasuryV2",
+    "RewardPool",
+    "FeeConfig",
+    "Distribution"
+  ],
+  "value_class": "high",
+  "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded.",
+  "submission_permitted": false
+}

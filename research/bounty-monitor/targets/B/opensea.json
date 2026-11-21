@@ -1,0 +1,50 @@
+{
+  "slug": "opensea",
+  "name": "OpenSea",
+  "group": "B",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "hackerone"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://hackerone.com/opensea",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "ProjectOpenSea/seaport",
+      "role": "Seaport marketplace contracts",
+      "provenance": "https://github.com/ProjectOpenSea/seaport"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "HackerOne program; platform participation is excluded by the operator.",
+      "AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "Verify current program scope, AI-agent restrictions and Seaport testing requirements before any action."
+  ],
+  "known_issues": [],
+  "focus": [
+    "Seaport",
+    "fulfillment",
+    "signature",
+    "order",
+    "marketplace"
+  ],
+  "value_class": "high",
+  "notes": "HackerOne pages are monitored for policy changes only.",
+  "submission_permitted": false
+}

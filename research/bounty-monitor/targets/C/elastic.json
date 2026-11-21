@@ -1,0 +1,44 @@
+{
+  "slug": "elastic",
+  "name": "Elastic",
+  "group": "C",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "hackerone"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://hackerone.com/elastic",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "elastic/elasticsearch",
+      "role": "search engine",
+      "provenance": "https://github.com/elastic/elasticsearch"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "HackerOne program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "HackerOne program; platform participation is excluded by the operator.",
+    "Passive monitoring only."
+  ],
+  "known_issues": [],
+  "focus": [],
+  "value_class": "medium",
+  "notes": "HackerOne page monitored for policy changes only.",
+  "submission_permitted": false
+}

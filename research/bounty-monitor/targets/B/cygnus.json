@@ -1,0 +1,42 @@
+{
+  "slug": "cygnus",
+  "name": "Cygnus Finance",
+  "group": "B",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://wiki.cygnus.finance/whitepaper/cygnus-network/bug-bounty",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official wiki program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "No verified public repository or contract address recorded; revalidate scope before any action."
+  ],
+  "known_issues": [],
+  "focus": [
+    "collateral",
+    "liquidation",
+    "accounting",
+    "oracle"
+  ],
+  "value_class": "medium",
+  "notes": "Policy monitoring only until an official code or deployment source is verified.",
+  "submission_permitted": false
+}

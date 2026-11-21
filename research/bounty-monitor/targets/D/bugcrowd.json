@@ -1,0 +1,37 @@
+{
+  "slug": "bugcrowd",
+  "name": "Bugcrowd",
+  "group": "D",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "platform"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://www.bugcrowd.com/",
+      "kind": "platform",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Discovery platform: a source for official program information, never automatic authorization."
+    ]
+  },
+  "restrictions": [
+    "Treat platform listings as discovery only; confirm the official program policy independently."
+  ],
+  "known_issues": [],
+  "focus": [],
+  "value_class": "low",
+  "notes": "Platform page monitored for policy/scope changes.",
+  "submission_permitted": false
+}

@@ -1,0 +1,51 @@
+{
+  "slug": "grab",
+  "name": "Grab",
+  "group": "C",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "hackerone"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://hackerone.com/grab",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "HackerOne program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "HackerOne program; platform participation is excluded by the operator.",
+    "Passive monitoring only.",
+    "Do not revive the known cdn.grab.com false positive without materially new evidence."
+  ],
+  "known_issues": [
+    {
+      "id": "GRAB-CDN-FALSE-POSITIVE",
+      "summary": "cdn.grab.com false positive",
+      "status": "FALSE_POSITIVE",
+      "keywords": [
+        "cdn.grab.com"
+      ],
+      "do_not_report": true,
+      "monitor": false,
+      "evidence": ""
+    }
+  ],
+  "focus": [],
+  "value_class": "medium",
+  "notes": "HackerOne page monitored for policy changes only.",
+  "submission_permitted": false
+}

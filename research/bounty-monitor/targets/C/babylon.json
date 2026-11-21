@@ -1,0 +1,55 @@
+{
+  "slug": "babylon",
+  "name": "Babylon",
+  "group": "C",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://docs.babylonlabs.io/guides/security/bug_bounties/",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://github.com/babylonlabs-io/babylon/security",
+      "kind": "security-policy",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "babylonlabs-io/babylon",
+      "role": "Babylon chain",
+      "provenance": "https://github.com/babylonlabs-io/babylon"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official docs program; the Immunefi slug returned 404 during verification.",
+      "AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "Babylon is a Cosmos chain; EVM contract monitoring does not apply."
+  ],
+  "known_issues": [],
+  "focus": [
+    "Bitcoin staking",
+    "finality",
+    "slashing",
+    "accounting"
+  ],
+  "value_class": "high",
+  "notes": "Repository and policy monitoring only; no EVM contract inventory.",
+  "submission_permitted": false
+}

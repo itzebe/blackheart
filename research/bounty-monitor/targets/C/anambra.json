@@ -1,0 +1,28 @@
+{
+  "slug": "anambra",
+  "name": "Anambra",
+  "group": "C",
+  "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+  "platforms": [],
+  "policy_urls": [],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "No official bounty program was confirmed by search."
+    ]
+  },
+  "restrictions": [
+    "No official program confirmed."
+  ],
+  "known_issues": [],
+  "focus": [],
+  "value_class": "low",
+  "notes": "No official program page or repository confirmed.",
+  "submission_permitted": false
+}

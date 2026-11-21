@@ -1,0 +1,75 @@
+{
+  "slug": "zircuit",
+  "name": "Zircuit",
+  "group": "A",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://docs.zircuit.com/info/security/bug-bounty",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    },
+    {
+      "url": "https://docs.zircuit.com/info/security/bug-bounty-zircuit-core",
+      "kind": "scope",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "zircuit-labs/zkr-monorepo-public",
+      "role": "L2/bridge monorepo",
+      "provenance": "https://github.com/zircuit-labs/zkr-monorepo-public"
+    },
+    {
+      "repo": "zircuit-labs/consensus-proxy",
+      "role": "consensus proxy",
+      "provenance": "https://github.com/zircuit-labs/consensus-proxy"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official docs program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "The previous delayed NAV / stale PPS issue is explicitly excluded and must never be recycled."
+  ],
+  "known_issues": [
+    {
+      "id": "ZIRCUIT-DELAYED-NAV-STALE-PPS",
+      "summary": "Delayed NAV / stale price-per-share issue (excluded)",
+      "status": "EXCLUDED",
+      "keywords": [
+        "delayed nav",
+        "stale nav",
+        "stale pps",
+        "price per share"
+      ],
+      "do_not_report": true,
+      "monitor": false,
+      "evidence": ""
+    }
+  ],
+  "focus": [
+    "bridge",
+    "withdrawal",
+    "NAV",
+    "price per share",
+    "accounting"
+  ],
+  "value_class": "high",
+  "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only.",
+  "submission_permitted": false
+}

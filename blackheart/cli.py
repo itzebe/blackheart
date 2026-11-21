@@ -1318,6 +1318,169 @@ def cmd_monitor_baseline(args: argparse.Namespace) -> int:
     return 2 if unverified else 0
 
 
+def cmd_watch_targets(args: argparse.Namespace) -> int:
+    """List the independent bounty watchlist (no network access)."""
+    from .watch.registry import load_registry, write_target_records
+
+    targets = load_registry(args.registry)
+    if args.write:
+        written = write_target_records(targets, args.write)
+        if args.json:
+            print(json.dumps({"written": written, "count": len(targets)}, indent=2))
+        else:
+            print(f"wrote {len(written) - 1} target record(s) + index -> {args.write}")
+        return 0
+    if args.json:
+        print(json.dumps([t.to_dict() for t in targets], indent=2))
+        return 0
+    print(f"{len(targets)} independent target record(s)\n")
+    for t in targets:
+        perm = "PERMITTED" if t.submission_permitted else "monitor-only"
+        print(f"{t.group} {t.slug:18} {t.program_status:24} {perm:12} "
+              f"policy={len(t.policy_urls):2} repos={len(t.repos):2} contracts={len(t.contracts):2}")
+        print(f"{'':20}{t.name}")
+        if t.restrictions:
+            print(f"{'':20}restriction: {t.restrictions[0]}")
+    return 0
+
+
+def cmd_watch_cycle(args: argparse.Namespace) -> int:
+    """Run one hourly monitoring cycle (read-only) and write a durable report."""
+    from .watch.cycle import CycleConfig, run_cycle
+    from .watch.report import render_issue, render_status
+
+    cfg = CycleConfig(
+        state_dir=args.state,
+        out_dir=args.out,
+        registry_path=args.registry,
+        targets=tuple(args.targets or ()),
+        skip_policy=bool(getattr(args, "skip_policy", False)),
+        skip_repos=bool(getattr(args, "skip_repos", False)),
+        skip_contracts=bool(getattr(args, "skip_contracts", False)),
+        max_repos=args.max_repos,
+        max_policy=args.max_policy,
+        max_contracts=args.max_contracts,
+        timeout=args.timeout,
+        dry_run=args.dry_run,
+        email=bool(getattr(args, "email", False)),
+        email_to=getattr(args, "email_to", ""),
+    )
+    report = run_cycle(cfg)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(render_status(report))
+        print()
+        for tr in report.targets:
+            if not tr.events and not tr.failures:
+                continue
+            statuses = ", ".join(sorted({l.status for l in tr.leads})) or "NO CHANGE"
+            print(f"{tr.target.slug:18} {statuses}")
+            for ev in tr.events:
+                print(f"  - [{ev.kind}] {ev.component}: {ev.summary}")
+            for failure in tr.failures:
+                print(f"  ! {failure}")
+        if report.warnings:
+            print()
+            for warning in report.warnings:
+                print(f"warning: {warning}")
+        print()
+        print(f"report -> {args.out}/reports/{report.cycle_id}.md")
+    if getattr(args, "issue", False):
+        print("\n--- issue body ---\n")
+        print(render_issue(report))
+    return report.exit_code
+
+
+def cmd_watch_status(args: argparse.Namespace) -> int:
+    """Show the durable state summary without touching the network."""
+    from .watch.state import WatchState
+
+    state = WatchState.load(args.state)
+    summary = state.summary()
+    if args.json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+        return 0
+    print(f"state       {state.path}")
+    for key in (
+        "version", "cycles", "last_cycle_at", "targets_tracked",
+        "policy_observations", "repo_observations", "contract_observations",
+        "seen_events", "failing_sources",
+    ):
+        print(f"{key:20} {summary.get(key)}")
+    if summary.get("warning"):
+        print(f"warning             {summary['warning']}")
+    return 0
+
+
+def cmd_watch_selftest(args: argparse.Namespace) -> int:
+    """Real-network smoke test: one official policy, one repo, one contract.
+
+    This is the honest demonstration that the clients work against public
+    sources. It reports PASS / INCOMPLETE and never fabricates a success.
+    """
+    from .watch.fetch import GitHubClient, HttpFetcher, RpcClient
+    from .watch.registry import load_registry
+
+    targets = load_registry(args.registry)
+    checks: list[dict] = []
+
+    policy_target = next((t for t in targets if t.policy_urls), None)
+    if policy_target:
+        ref = policy_target.policy_urls[0]
+        res = HttpFetcher(timeout=args.timeout, retries=1).fetch(ref.url)
+        checks.append({
+            "check": "policy",
+            "target": policy_target.slug,
+            "source": ref.url,
+            "ok": res.ok,
+            "detail": f"HTTP {res.status}, {res.bytes} bytes, sha256 {res.text_sha256[:16]}"
+            if res.ok else res.error,
+        })
+    repo_target = next((t for t in targets if t.repos), None)
+    if repo_target:
+        ref = repo_target.repos[0]
+        res = GitHubClient(timeout=args.timeout, retries=1).repo(ref.repo)
+        checks.append({
+            "check": "github",
+            "target": repo_target.slug,
+            "source": f"https://github.com/{ref.repo}",
+            "ok": res.ok,
+            "detail": (
+                f"default_branch={res.data.get('default_branch')} "
+                f"pushed_at={res.data.get('pushed_at')}"
+                if res.ok and isinstance(res.data, dict) else res.error
+            ),
+        })
+    contract_target = next((t for t in targets if t.contracts), None)
+    if contract_target:
+        ref = contract_target.contracts[0]
+        obs = RpcClient(timeout=args.timeout).observe(ref)
+        checks.append({
+            "check": "contract",
+            "target": contract_target.slug,
+            "source": ref.provenance or ref.address,
+            "ok": obs.ok,
+            "detail": (
+                f"chain {obs.chain_id} block {obs.block_number} "
+                f"fingerprint {obs.fingerprint[:18]} proxy={obs.proxy}"
+                if obs.ok else obs.error
+            ),
+        })
+    passed = sum(1 for c in checks if c["ok"])
+    state = "PASS" if checks and passed == len(checks) else "INCOMPLETE"
+    payload = {"state": state, "passed": passed, "total": len(checks), "checks": checks}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"selftest {state} ({passed}/{len(checks)})")
+        for c in checks:
+            print(f"  [{'ok' if c['ok'] else 'GAP'}] {c['check']:9} {c['target']:12} {c['detail']}")
+        if state != "PASS":
+            print("A gap is not a clean result; retry or fix the source.")
+    return 0 if state == "PASS" else 2
+
+
 @_fixture_command
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Portability and health check: python, package, agents/skills, forge, registry."""
@@ -4774,6 +4937,65 @@ def build_parser() -> argparse.ArgumentParser:
                     help="path to write the baseline JSON")
     mb.add_argument("--json", action="store_true")
     mb.set_defaults(func=cmd_monitor_baseline)
+
+    w = sub.add_parser(
+        "watch",
+        help="hourly bounty watchtower: official policy, repositories and deployed code",
+    )
+    wsub = w.add_subparsers(dest="sub", required=True)
+
+    wt = wsub.add_parser("targets", help="list the independent bounty watchlist")
+    wt.add_argument("--registry", help="path to targets.json (default: package registry)")
+    wt.add_argument("--write", help="write one JSON record per target into this directory")
+    wt.add_argument("--json", action="store_true")
+    wt.set_defaults(func=cmd_watch_targets)
+
+    wc = wsub.add_parser("cycle", help="run one monitoring cycle (read-only)")
+    wc.add_argument("--state", default="research/bounty-monitor/state",
+                    help="durable state directory (default: research/bounty-monitor/state)")
+    wc.add_argument("--out", default="research/bounty-monitor",
+                    help="report/evidence root (default: research/bounty-monitor)")
+    wc.add_argument("--registry", help="path to targets.json (default: package registry)")
+    wc.add_argument("--target", action="append", dest="targets",
+                    help="limit to a target slug (repeatable)")
+    wc.add_argument("--skip-policy", action="store_true")
+    wc.add_argument("--skip-repos", action="store_true")
+    wc.add_argument("--skip-contracts", action="store_true")
+    wc.add_argument("--max-policy", type=int, help="cap policy pages fetched this cycle")
+    wc.add_argument("--max-repos", type=int, help="cap repositories checked this cycle")
+    wc.add_argument("--max-contracts", type=int, help="cap contracts checked this cycle")
+    wc.add_argument("--timeout", type=int, default=25, help="per-request timeout in seconds")
+    wc.add_argument("--dry-run", action="store_true",
+                    help="observe and report but do not write state or reports")
+    wc.add_argument("--email", action="store_true",
+                    help="send the cycle report if SMTP_* secrets are configured")
+    wc.add_argument("--email-to", default="", help="override MAIL_TO")
+    wc.add_argument("--issue", action="store_true", help="also print a concise GitHub-issue body")
+    wc.add_argument("--json", action="store_true")
+    wc.set_defaults(func=cmd_watch_cycle)
+
+    wp = wsub.add_parser("policy", help="check only the official policy pages")
+    wp.add_argument("--state", default="research/bounty-monitor/state")
+    wp.add_argument("--out", default="research/bounty-monitor")
+    wp.add_argument("--registry")
+    wp.add_argument("--target", action="append", dest="targets")
+    wp.add_argument("--timeout", type=int, default=25)
+    wp.add_argument("--dry-run", action="store_true")
+    wp.add_argument("--json", action="store_true")
+    wp.set_defaults(func=cmd_watch_cycle, skip_policy=False, skip_repos=True,
+                    skip_contracts=True, max_policy=None, max_repos=None,
+                    max_contracts=None, email=False, email_to="", issue=False)
+
+    ws = wsub.add_parser("status", help="show durable state without network access")
+    ws.add_argument("--state", default="research/bounty-monitor/state")
+    ws.add_argument("--json", action="store_true")
+    ws.set_defaults(func=cmd_watch_status)
+
+    wst = wsub.add_parser("selftest", help="real-network smoke test (policy + GitHub + RPC)")
+    wst.add_argument("--registry")
+    wst.add_argument("--timeout", type=int, default=25)
+    wst.add_argument("--json", action="store_true")
+    wst.set_defaults(func=cmd_watch_selftest)
 
     o = sub.add_parser("objectives", help="generate attacker objectives")
     o.add_argument("--profile", required=True)

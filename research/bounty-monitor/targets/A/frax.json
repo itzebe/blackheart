@@ -1,0 +1,69 @@
+{
+  "slug": "frax",
+  "name": "Frax Finance",
+  "group": "A",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "direct"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://docs.frax.finance/smart-contracts/bug-bounty",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "FraxFinance/frax-solidity",
+      "role": "Solidity contracts (Fraxlend, Fraxswap, frxETH, Flox)",
+      "provenance": "https://github.com/FraxFinance/frax-solidity"
+    },
+    {
+      "repo": "FraxFinance/fraxtal",
+      "role": "Fraxtal chain",
+      "provenance": "https://github.com/FraxFinance/fraxtal"
+    }
+  ],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Official docs program; AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "FraxNet, Hop v2 and FXB were previously reviewed without an attacker-profitable live-deployment path.",
+    "Require concrete new code, deployment or state changes before reopening those paths.",
+    "Also monitor Fraxlend, Fraxswap, frxETH and Flox."
+  ],
+  "known_issues": [
+    {
+      "id": "FRAX-FRAXNET-HOPV2-FXB",
+      "summary": "FraxNet / Hop v2 / FXB paths previously investigated without a live fund-loss path",
+      "status": "PREVIOUSLY_INVESTIGATED",
+      "keywords": [
+        "fraxnet",
+        "hop v2",
+        "fxb"
+      ],
+      "do_not_report": true,
+      "monitor": false,
+      "evidence": ""
+    }
+  ],
+  "focus": [
+    "Fraxlend",
+    "Fraxswap",
+    "frxETH",
+    "Flox"
+  ],
+  "value_class": "high",
+  "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only.",
+  "submission_permitted": false
+}

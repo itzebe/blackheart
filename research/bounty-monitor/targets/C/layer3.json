@@ -1,0 +1,58 @@
+{
+  "slug": "layer3",
+  "name": "Layer3",
+  "group": "C",
+  "program_status": "ACTIVE",
+  "platforms": [
+    "hackenproof"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://hackenproof.com/companies/layer3",
+      "kind": "program",
+      "official": true,
+      "note": ""
+    }
+  ],
+  "repos": [
+    {
+      "repo": "layer3xyz/cubes",
+      "role": "CUBE contracts",
+      "provenance": "https://github.com/layer3xyz/cubes"
+    }
+  ],
+  "contracts": [
+    {
+      "key": "layer3-cube-base",
+      "chain_id": 8453,
+      "address": "0x1195cf65f83b3a5768f3c496d3a05ad6412c64b7",
+      "name": "CUBE (Base)",
+      "proxy": false,
+      "provenance": "https://github.com/layer3xyz/cubes"
+    }
+  ],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "HackenProof program; platform participation is excluded by the operator.",
+      "AI-agent permission not stated."
+    ]
+  },
+  "restrictions": [
+    "CUBE contract is deployed at the same address on many chains; only Base is recorded."
+  ],
+  "known_issues": [],
+  "focus": [
+    "CUBE",
+    "mint",
+    "signature",
+    "escrow"
+  ],
+  "value_class": "medium",
+  "notes": "One Base deployment is fingerprinted; other chains are a named gap.",
+  "submission_permitted": false
+}

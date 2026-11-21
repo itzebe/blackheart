@@ -1,0 +1,47 @@
+{
+  "slug": "galxe",
+  "name": "Galxe",
+  "group": "C",
+  "program_status": "UNVERIFIED",
+  "platforms": [
+    "third-party-listing"
+  ],
+  "policy_urls": [
+    {
+      "url": "https://bountiesalert.com/program/galxe-com",
+      "kind": "program",
+      "official": false,
+      "note": "third-party listing"
+    },
+    {
+      "url": "https://forum.gravity.xyz/t/galxe-bug-bounty/29509",
+      "kind": "program",
+      "official": false,
+      "note": "community forum"
+    }
+  ],
+  "repos": [],
+  "contracts": [],
+  "eligibility": {
+    "ai_agent_allowed": "unknown",
+    "participation_authorized": false,
+    "platform_participation_allowed": false,
+    "nigeria_eligible": "unknown",
+    "kyc_required": "unknown",
+    "notes": [
+      "Only third-party listings and a community forum were found; no official program page confirmed."
+    ]
+  },
+  "restrictions": [
+    "Do not treat a third-party listing as authorization."
+  ],
+  "known_issues": [],
+  "focus": [
+    "contracts",
+    "quest",
+    "api"
+  ],
+  "value_class": "medium",
+  "notes": "Program status UNVERIFIED; monitor the listing for a link to an official policy.",
+  "submission_permitted": false
+}
