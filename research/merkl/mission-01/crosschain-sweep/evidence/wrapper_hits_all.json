@@ -1,0 +1,290 @@
+{
+ "80094": {
+  "name": "Berachain",
+  "wrappers": []
+ },
+ "43111": {
+  "name": "Hemi",
+  "wrappers": []
+ },
+ "42220": {
+  "name": "Celo",
+  "wrappers": []
+ },
+ "57073": {
+  "name": "Ink",
+  "wrappers": []
+ },
+ "1135": {
+  "name": "Lisk",
+  "wrappers": []
+ },
+ "43114": {
+  "name": "Avalanche",
+  "wrappers": []
+ },
+ "99901": {
+  "name": "Elysium",
+  "wrappers": []
+ },
+ "146": {
+  "name": "Sonic",
+  "wrappers": [
+   {
+    "address": "0x25ea45D2d6D76A49132caD4c7D23d3dc087C39a5",
+    "symbol": "wSWPx",
+    "name": "Wrapped SwapX"
+   }
+  ]
+ },
+ "534352": {
+  "name": "Scroll",
+  "wrappers": []
+ },
+ "2818": {
+  "name": "Morph",
+  "wrappers": []
+ },
+ "10": {
+  "name": "Optimism",
+  "wrappers": []
+ },
+ "1284": {
+  "name": "Moonbeam",
+  "wrappers": []
+ },
+ "4326": {
+  "name": "MegaETH",
+  "wrappers": []
+ },
+ "169": {
+  "name": "Manta",
+  "wrappers": []
+ },
+ "5464": {
+  "name": "Saga EVM",
+  "wrappers": []
+ },
+ "34443": {
+  "name": "Mode",
+  "wrappers": []
+ },
+ "252": {
+  "name": "Fraxtal",
+  "wrappers": []
+ },
+ "31612": {
+  "name": "Mezo",
+  "wrappers": []
+ },
+ "14": {
+  "name": "Flare",
+  "wrappers": []
+ },
+ "999": {
+  "name": "HyperEVM",
+  "wrappers": []
+ },
+ "747474": {
+  "name": "Katana",
+  "wrappers": []
+ },
+ "5042": {
+  "name": "Arc",
+  "wrappers": []
+ },
+ "4217": {
+  "name": "Tempo",
+  "wrappers": []
+ },
+ "988": {
+  "name": "Stable",
+  "wrappers": []
+ },
+ "239": {
+  "name": "TAC",
+  "wrappers": []
+ },
+ "42161": {
+  "name": "Arbitrum",
+  "wrappers": [
+   {
+    "address": "0xAa25D25447102B523ceC16D19B2640d262ed1277",
+    "symbol": "mtwRDNT",
+    "name": "Radiant MTW"
+   },
+   {
+    "address": "0x0f11c6143d4Ab0d9860e984ab2dCA516E1BeCd03",
+    "symbol": "mtwaglaMerkl",
+    "name": "Merkl Token Wrapper - Angle Merkl"
+   },
+   {
+    "address": "0xAa25D25447102B523ceC16D19B2640d262ed1277",
+    "symbol": "mtwRDNT",
+    "name": "Radiant MTW"
+   }
+  ]
+ },
+ "1329": {
+  "name": "Sei",
+  "wrappers": []
+ },
+ "480": {
+  "name": "World Chain",
+  "wrappers": []
+ },
+ "747": {
+  "name": "Flow",
+  "wrappers": []
+ },
+ "13371": {
+  "name": "Immutable",
+  "wrappers": []
+ },
+ "196": {
+  "name": "XLayer",
+  "wrappers": []
+ },
+ "100": {
+  "name": "Gnosis",
+  "wrappers": []
+ },
+ "8453": {
+  "name": "Base",
+  "wrappers": [
+   {
+    "address": "0xaBc44F1711C94CB72b96bf7dC24b567886359d71",
+    "symbol": "mtwRDNT",
+    "name": "Radiant MTW"
+   }
+  ]
+ },
+ "592": {
+  "name": "Astar",
+  "wrappers": []
+ },
+ "5000": {
+  "name": "Mantle",
+  "wrappers": []
+ },
+ "137": {
+  "name": "Polygon",
+  "wrappers": []
+ },
+ "16661": {
+  "name": "0g ai",
+  "wrappers": []
+ },
+ "98866": {
+  "name": "Plume",
+  "wrappers": []
+ },
+ "1868": {
+  "name": "Soneium",
+  "wrappers": []
+ },
+ "122": {
+  "name": "Fuse",
+  "wrappers": []
+ },
+ "250": {
+  "name": "Fantom",
+  "wrappers": []
+ },
+ "30": {
+  "name": "Rootstock",
+  "wrappers": []
+ },
+ "324": {
+  "name": "ZKsync Era",
+  "wrappers": []
+ },
+ "167000": {
+  "name": "Taiko",
+  "wrappers": []
+ },
+ "2020": {
+  "name": "Ronin",
+  "wrappers": []
+ },
+ "59144": {
+  "name": "Linea",
+  "wrappers": []
+ },
+ "9745": {
+  "name": "Plasma",
+  "wrappers": []
+ },
+ "4663": {
+  "name": "Robinhood Chain",
+  "wrappers": [
+   {
+    "address": "0x721f512fE6Fbf2C4a814E8D25055eA3071abEcb1",
+    "symbol": "mdwUSDe",
+    "name": "Meridian Deposit Wrapper - USDe"
+   }
+  ]
+ },
+ "1440000": {
+  "name": "XRPL EVM",
+  "wrappers": []
+ },
+ "1923": {
+  "name": "Swell",
+  "wrappers": []
+ },
+ "48900": {
+  "name": "Zircuit",
+  "wrappers": []
+ },
+ "42793": {
+  "name": "Etherlink",
+  "wrappers": []
+ },
+ "60808": {
+  "name": "BOB",
+  "wrappers": []
+ },
+ "1672": {
+  "name": "Pharos",
+  "wrappers": []
+ },
+ "130": {
+  "name": "Unichain",
+  "wrappers": []
+ },
+ "143": {
+  "name": "Monad",
+  "wrappers": [
+   {
+    "address": "0x33E366be6656aE784Da8056513944c1358A8ea98",
+    "symbol": "Locked APR",
+    "name": "aPriori"
+   },
+   {
+    "address": "0x9B16e658f44D0Cf55c579532b74dF24Cb8868b86",
+    "symbol": "APR",
+    "name": "aPriori (wrapped)"
+   }
+  ]
+ },
+ "56": {
+  "name": "BNB Chain",
+  "wrappers": [
+   {
+    "address": "0x1C6F6e2b226D99af2C34d875a03E055492914442",
+    "symbol": "mtwRDNT",
+    "name": "Radiant MTW"
+   },
+   {
+    "address": "0x147f4163756DB2EEE9092bb848603A9e7054c52D",
+    "symbol": "ATWO",
+    "name": "ATWO (wrapped)"
+   }
+  ]
+ },
+ "151": {
+  "name": "Redbelly",
+  "wrappers": []
+ }
+}

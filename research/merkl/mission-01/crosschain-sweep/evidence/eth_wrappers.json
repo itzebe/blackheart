@@ -1,0 +1,32 @@
+[
+ {
+  "address": "0x8A5A5DE9db5770123Ff2145F59e9F20047f0A8EC",
+  "symbol": "mtwCARROT",
+  "name": "Merkl Token Wrapper - Carrot"
+ },
+ {
+  "address": "0xBB9bc244D798123fDe783fCc1C72d3Bb8C189413",
+  "symbol": "UNKNOWN",
+  "name": "unknown"
+ },
+ {
+  "address": "0xf58C9E2eCA285bD84690126BB7cEe5bee4f45820",
+  "symbol": "mtwSOON",
+  "name": "Merkl Token Wrapper - Puffer Points"
+ },
+ {
+  "address": "0x6a9F585e990e72Fc1eD1C938d2674F02b5937385",
+  "symbol": "mtwaglaMerkl",
+  "name": "Merkl Token Wrapper - Angle Merkl"
+ },
+ {
+  "address": "0xf16373CC9C00F7332e225eceD2569C286A95B0Db",
+  "symbol": "Vested EDEN (unlocking from 27th)",
+  "name": "Eden Token (wrapped)"
+ },
+ {
+  "address": "0xd34f3e52c429d0358F28a66Ac01889172B493eB5",
+  "symbol": "mtwRDNT",
+  "name": "Radiant MTW"
+ }
+]

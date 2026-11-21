@@ -1,0 +1,74 @@
+[
+ {
+  "chain": 42161,
+  "sym": "mtwaglaMerkl-arb",
+  "recipients": 2687,
+  "unclaimed": 1,
+  "owed": "4382030014442297776269",
+  "distBalance": "4382030014442297776269",
+  "surplus": "0"
+ },
+ {
+  "chain": 42161,
+  "sym": "mtwRDNT-arb",
+  "recipients": 8000,
+  "unclaimed": 1,
+  "owed": "231792252659999197149",
+  "distBalance": "232019250005524605987",
+  "surplus": "226997345525408838"
+ },
+ {
+  "chain": 8453,
+  "sym": "mtwRDNT-base",
+  "recipients": 724,
+  "unclaimed": 0,
+  "owed": "0",
+  "distBalance": "17648628",
+  "surplus": "17648628"
+ },
+ {
+  "chain": 143,
+  "sym": "LockedAPR",
+  "recipients": 228,
+  "unclaimed": 99,
+  "owed": "5005690946286018146771",
+  "distBalance": "5005690946286018146771",
+  "surplus": "0"
+ },
+ {
+  "chain": 143,
+  "sym": "APR",
+  "recipients": 268,
+  "unclaimed": 267,
+  "owed": "1939998327740806052",
+  "distBalance": "1939998327740806052",
+  "surplus": "0"
+ },
+ {
+  "chain": 56,
+  "sym": "mtwRDNT-bsc",
+  "recipients": 11,
+  "unclaimed": 0,
+  "owed": "0",
+  "distBalance": "11",
+  "surplus": "11"
+ },
+ {
+  "chain": 56,
+  "sym": "ATWO",
+  "recipients": 0,
+  "unclaimed": 0,
+  "owed": "0",
+  "distBalance": "0",
+  "surplus": "0"
+ },
+ {
+  "chain": 4663,
+  "sym": "mdwUSDe",
+  "recipients": 1,
+  "unclaimed": 0,
+  "owed": "0",
+  "distBalance": "0",
+  "surplus": "0"
+ }
+]

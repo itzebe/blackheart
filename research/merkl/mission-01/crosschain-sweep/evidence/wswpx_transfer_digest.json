@@ -1,0 +1,9 @@
+{
+ "deployBlock": 20341140,
+ "totalTransferEvents": 38928,
+ "distributorOutflowEvents": 18644,
+ "firstOutflowBlock": 20950449,
+ "lastOutflowBlock": 74032547,
+ "mintEvents": 656,
+ "note": "Last Distributor->user wSWPx transfer succeeded at a block where the wrapper held 0 SWPx; holding zero underlying is not a claim blocker for this variant."
+}

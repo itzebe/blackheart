@@ -1,0 +1,51 @@
+[
+ {
+  "chain": 1,
+  "wrapper": "0x8A5A5DE9db5770123Ff2145F59e9F20047f0A8EC",
+  "symbol": "mtwCARROT",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ },
+ {
+  "chain": 1,
+  "wrapper": "0xf16373CC9C00F7332e225eceD2569C286A95B0Db",
+  "symbol": "VestedEDEN",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ },
+ {
+  "chain": 42161,
+  "wrapper": "0x0f11c6143d4Ab0d9860e984ab2dCA516E1BeCd03",
+  "symbol": "mtwaglaMerkl",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ },
+ {
+  "chain": 146,
+  "wrapper": "0x25ea45D2d6D76A49132caD4c7D23d3dc087C39a5",
+  "symbol": "wSWPx",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ },
+ {
+  "chain": 143,
+  "wrapper": "0x33E366be6656aE784Da8056513944c1358A8ea98",
+  "symbol": "LockedAPR",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ },
+ {
+  "chain": 143,
+  "wrapper": "0x9B16e658f44D0Cf55c579532b74dF24Cb8868b86",
+  "symbol": "APR",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ },
+ {
+  "chain": 4663,
+  "wrapper": "0x721f512fE6Fbf2C4a814E8D25055eA3071abEcb1",
+  "symbol": "mdwUSDe",
+  "fn": "setFeeRecipient()",
+  "result": "0x"
+ }
+]

@@ -1,0 +1,5 @@
+mtwCARROT          ch1     recipients=8000   unclaimed=3582  owed=2059787060207540108342535 distBal=6781274299222537889312248 ok
+mtwSOON            ch1     recipients=0      unclaimed=0     owed=0                      distBal=0                        ok
+mtwaglaMerkl       ch1     recipients=10     unclaimed=1     owed=958099109527926556     distBal=958099109527926556       ok
+VestedEDEN         ch1     recipients=131    unclaimed=36    owed=360816726094874326922001 distBal=360816726094874326922001 ok
+mtwRDNT            ch1     recipients=0      unclaimed=0     owed=0                      distBal=0                        ok

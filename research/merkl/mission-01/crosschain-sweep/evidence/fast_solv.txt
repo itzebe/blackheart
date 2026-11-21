@@ -1,0 +1,9 @@
+mtwaglaMerkl-arb   ch42161 rec=2687   unclaimed=1     owed=4382030014442297776269 distBal=4382030014442297776269   ok
+mtwRDNT-arb        ch42161 rec=8000   unclaimed=1     owed=231792252659999197149  distBal=232019250005524605987    ok
+mtwRDNT-base       ch8453  rec=724    unclaimed=0     owed=0                      distBal=17648628                 ok
+LockedAPR          ch143   rec=228    unclaimed=99    owed=5005690946286018146771 distBal=5005690946286018146771   ok
+APR                ch143   rec=268    unclaimed=267   owed=1939998327740806052    distBal=1939998327740806052      ok
+mtwRDNT-bsc        ch56    rec=11     unclaimed=0     owed=0                      distBal=11                       ok
+ATWO               ch56    rec=0      unclaimed=0     owed=0                      distBal=0                        ok
+mdwUSDe            ch4663  rec=1      unclaimed=0     owed=0                      distBal=0                        ok
+DONE

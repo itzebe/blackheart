@@ -1,0 +1,58 @@
+{
+ "8217": {
+  "name": "Kaia",
+  "reason": "error: multicall chunk failed at 0 (12 targets)"
+ },
+ "4": {
+  "name": "Stellar",
+  "reason": "non-evm"
+ },
+ "2046399126": {
+  "name": "Skale",
+  "reason": "no-rpc"
+ },
+ "685689": {
+  "name": "Gensyn",
+  "reason": "no-rpc"
+ },
+ "4114": {
+  "name": "Citrea",
+  "reason": "no-rpc"
+ },
+ "50": {
+  "name": "XDC",
+  "reason": "error: multicall chunk failed at 0 (31 targets)"
+ },
+ "6900": {
+  "name": "Nibiru",
+  "reason": "no-rpc"
+ },
+ "1101": {
+  "name": "Polygon zkEVM",
+  "reason": "no-rpc"
+ },
+ "81457": {
+  "name": "Blast",
+  "reason": "no-rpc"
+ },
+ "21000000": {
+  "name": "Corn",
+  "reason": "no-rpc"
+ },
+ "5064014": {
+  "name": "Ethereal",
+  "reason": "no-rpc"
+ },
+ "1": {
+  "name": "Ethereum",
+  "reason": "error: multicall chunk failed at 2500 (250 targets)"
+ },
+ "25363": {
+  "name": "Fluent",
+  "reason": "no-rpc"
+ },
+ "5": {
+  "name": "Sui",
+  "reason": "non-evm"
+ }
+}
