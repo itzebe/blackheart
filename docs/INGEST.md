@@ -104,3 +104,55 @@ zero). Statuses are the doctrine's: `PASS` / `NO_FINDINGS` / `INCOMPLETE` /
 invariants as TODO assertions. It is deliberately incomplete: it will not compile
 until a human binds it to the real constructor and getters, and the runner reports
 `INCOMPLETE` until then rather than a false `NO_FINDINGS`.
+
+## Rust / Substrate: the second environment
+
+The EVM engines cannot read a runtime, and a Polkadot-SDK target is a different
+environment with the same attacker question. `blackheart ingest <crate>` detects
+the stack from the tree (`Cargo.toml`, `.rs` vs `.sol`) and dispatches to
+`blackheart/ingest/rust.py`; `--language rust` forces it.
+
+```bash
+python3 -m blackheart ingest substrate/frame/assets --language rust
+python3 -m blackheart ingest substrate/frame/assets --language rust --json
+```
+
+What the scanner recovers, per module:
+
+| Field | Meaning |
+|---|---|
+| dispatchable | a function inside `#[pallet::call]`, i.e. the attacker-reachable surface |
+| weight | the `#[pallet::weight(...)]` annotation, including an impl-level default |
+| body | the function body, with comments, strings, raw strings and char literals blanked |
+| storage items | `#[pallet::storage] pub type ...` |
+
+It handles both the bare `#[pallet::call]` form and the modern
+`#[pallet::call(weight(<T as Config>::WeightInfo))]`. That second form matters:
+matching only the bare attribute reported `pallet-assets` — 34 dispatchables — as
+having **none**, and every rule then stayed silent. `tests/test_ingest_rust.py`
+pins both forms.
+
+The rules (`blackheart/ingest/rust_flags.py`) judge only dispatchables, because a
+`pub fn` on `Pallet<T>` that no dispatchable calls is not reachable by an
+unprivileged account:
+
+| Rule | Category | Question |
+|---|---|---|
+| `panic-in-dispatchable` | denial-of-service | can I make it panic with an input any signed account can supply? |
+| `unbounded-storage-iteration` | denial-of-service | can I grow state until it exceeds the block weight? |
+| `saturating-arithmetic-in-value-path` | accounting-manipulation | if this clamps, who gets the difference? |
+| `unchecked-cast` | accounting-manipulation | can I pick an amount whose cast wraps? |
+| `multiplication-without-checked` | accounting-manipulation | can I overflow before it is bounded? |
+| `no-origin-check` | access-control | what stops any signed account from calling this? |
+| `missing-weight-annotation` | denial-of-service | can it cost more than it declares? |
+| `event-before-state-change` | state-inconsistency | what does an indexer believe that is not true? |
+| `time-window-comparison` | ordering-timing | can I choose the block the window opens on? |
+| `unchecked-transfer-result` | silent-transfer-failure | does state record success for a failed transfer? |
+
+A flag is a lead. The scan on `pallet-assets` (34 dispatchables) produces **zero**
+flags, which is the correct answer for a hardened pallet and the reason the rule
+set is judged on precision first: `tests/test_ingest_rust.py` fires every rule on
+its vulnerable shape and requires the guarded twin to be silent.
+
+Anything the scanner could not read is returned in `errors`, never dropped. A
+dispatchable it failed to recognise is a blind spot the caller must know about.

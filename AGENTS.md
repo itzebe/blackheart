@@ -197,11 +197,11 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
-  `differential`, `hunt`, `intel`, `tools`, `schedule`, `compat`.
+  `differential`, `hunt`, `interrogate`, `intel`, `tools`, `schedule`, `compat`.
 - **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
-  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
+  `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`.
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
   `blackheart ingest <path>`. It removes the hand-transcription step that opened
@@ -220,6 +220,25 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   unguarded one takes the owner slot. `blackheart/ingest/runner.py` runs
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
+- **Two environments are ingested, not one.** `blackheart ingest` detects the
+  stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
+  `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it).
+  The Rust scanner recovers pallets, dispatchables, weights, storage items and
+  bodies, and `ingest/rust_flags.py` turns them into category-linked leads. It
+  must handle **both** `#[pallet::call]` and
+  `#[pallet::call(weight(<T as Config>::WeightInfo))]`: matching only the bare
+  form reported `pallet-assets` (34 dispatchables) as having none. Rules judge
+  only dispatchables, because a `pub fn` no dispatchable calls is not reachable by
+  an unprivileged account. Acceptance bar: `tests/test_ingest_rust.py`.
+- **`blackheart interrogate` questions the code instead of suspecting it.** It
+  derives the claims the source makes (authorization, loop termination, write
+  ordering, supply conservation, one-shot initialization, no-panic, bounded work,
+  declared weight) and tries to falsify each. Every claim ends `FALSIFIED`,
+  `SURVIVED` or `UNTESTABLE`; a `SURVIVED` verdict always carries the blind spot
+  it could not see, and `UNTESTABLE` is never rendered as clean. Two precision
+  rules are load-bearing and must not be loosened: a bare `ensure!` is not an
+  origin check, and a bare `msg.sender` is not a guard. Acceptance bar:
+  `tests/test_interrogate.py`. See `docs/INTERROGATE.md`.
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive

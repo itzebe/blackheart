@@ -36,13 +36,31 @@ def test_ingestion_and_flags_are_claimed_as_yes():
     assert by_name["candidate-weakness-flags"].status == "yes"
 
 
-def test_the_hard_gaps_stay_named_and_only_deployment_truth_is_fully_open():
-    by_name = {c.name: c.status for c in capability.CAPABILITIES}
+def test_the_hard_gaps_stay_named_and_no_gap_is_dressed_up():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
     # The two gaps the ingest work narrowed are honestly "partial", not "yes".
-    assert by_name["solidity-execution"] == "partial"
-    assert by_name["model-synthesis-from-source"] == "partial"
-    # This one is still entirely absent and must not be dressed up.
-    assert by_name["deployment-truth"] == "no"
+    assert by_name["solidity-execution"].status == "partial"
+    assert by_name["model-synthesis-from-source"].status == "partial"
+    # `blackheart deployed` reads real deployment facts, so "no" was itself a
+    # stale claim. It is "partial", and the limitation must still name what it
+    # cannot do: a status upgrade may not quietly drop the remaining gap.
+    assert by_name["deployment-truth"].status == "partial"
+    assert "verified source" in by_name["deployment-truth"].limitation
+    # The two gaps that are still entirely absent must not be dressed up.
+    assert by_name["closed-source-components"].status == "no"
+    assert by_name["economic-simulation-of-external-venues"].status == "no"
+
+
+def test_new_environments_are_claimed_with_their_limits():
+    """A new capability may be "yes" only with a limitation that names its blind spot."""
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    for name in ("rust-substrate-ingestion", "assumption-interrogation"):
+        cap = by_name[name]
+        assert cap.status == "yes", name
+        assert cap.evidence, name
+        assert cap.limitation, name
+    assert "does not expand macros" in by_name["rust-substrate-ingestion"].limitation
+    assert "never a proof" in by_name["assumption-interrogation"].limitation
 
 
 def test_diagnosis_keeps_both_fixed_and_open_items():
