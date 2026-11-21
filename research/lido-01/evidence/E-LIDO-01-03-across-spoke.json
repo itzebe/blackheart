@@ -1,0 +1,228 @@
+{
+  "root": "/tmp/across/contracts/spoke-pools",
+  "files_scanned": 14,
+  "contracts": 23,
+  "functions": 126,
+  "flags": 19,
+  "flags_by_rule": {
+    "unguarded-state-changer": 9,
+    "delegatecall-present": 3,
+    "self-balance-pricing": 3,
+    "unbounded-loop-over-param": 2,
+    "timestamp-comparison": 1,
+    "tx-origin-used": 1
+  },
+  "errors": [],
+  "disclaimer": "These are leads, not findings. Each entry is a source line that matches a known weakness shape. None is a vulnerability until an attacker sequence reproduces a real impact under the mission's scope.",
+  "candidates": [
+    {
+      "rule": "delegatecall-present",
+      "category": "storage-collision",
+      "severity_hint": "medium",
+      "contract": "Polygon_SpokePool",
+      "function": "processMessageFromRoot",
+      "location": "/tmp/across/contracts/spoke-pools/Polygon_SpokePool.sol:155",
+      "evidence": "s, ) = address(this).delegatecall(data);",
+      "rationale": "delegatecall executes foreign code against this contract's storage.",
+      "question": "Can I influence the delegatecall target or calldata so the code writes my slot?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "Polygon_SpokePool",
+      "function": "wrap",
+      "location": "/tmp/across/contracts/spoke-pools/Polygon_SpokePool.sol:182",
+      "evidence": "public nonpayable wrap() with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "tx-origin-used",
+      "category": "auth-bypass",
+      "severity_hint": "medium",
+      "contract": "Polygon_SpokePool",
+      "function": "executeRelayerRefundLeaf",
+      "location": "/tmp/across/contracts/spoke-pools/Polygon_SpokePool.sol:222",
+      "evidence": "0 && (msg.sender != tx.origin || msg.sender.code.length > 0)) revert NotEOA();",
+      "rationale": "tx.origin is the whole call chain's origin, not the immediate caller.",
+      "question": "Can I route a call through a contract I control so tx.origin passes the check?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "depositDeprecated_5947912356",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:440",
+      "evidence": "public payable depositDeprecated_5947912356(address,address,uint256,uint256,int64,uint32,bytes,uint256) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "depositFor",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:458",
+      "evidence": "public payable depositFor(address,address,address,uint256,uint256,int64,uint32,bytes,uint256) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "depositV3",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:611",
+      "evidence": "public payable depositV3(address,address,address,address,uint256,uint256,uint256,address,uint32,uint32,uint32,bytes) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "depositNow",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:744",
+      "evidence": "external payable depositNow(bytes32,bytes32,bytes32,bytes32,uint256,uint256,uint256,bytes32,uint32,uint32,bytes) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "depositV3Now",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:804",
+      "evidence": "external payable depositV3Now(address,address,address,address,uint256,uint256,uint256,address,uint32,uint32,bytes) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "speedUpDeposit",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:853",
+      "evidence": "public nonpayable speedUpDeposit(bytes32,uint256,uint256,bytes32,bytes,bytes) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "speedUpV3Deposit",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:907",
+      "evidence": "public nonpayable speedUpV3Deposit(address,uint256,uint256,address,bytes,bytes) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "unguarded-state-changer",
+      "category": "access-control",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "requestSlowFill",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:1157",
+      "evidence": "public nonpayable requestSlowFill(V3RelayData) with no only* modifier and no msg.sender check",
+      "rationale": "An externally callable state changer in a contract that has guards, without a guard.",
+      "question": "Can I call this directly and change state the protocol assumes only an operator changes?"
+    },
+    {
+      "rule": "delegatecall-present",
+      "category": "storage-collision",
+      "severity_hint": "medium",
+      "contract": "SpokePool",
+      "function": "fill",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:1197",
+      "evidence": "ata) = address(this).delegatecall( abi.encodeCall( V3SpokePool",
+      "rationale": "delegatecall executes foreign code against this contract's storage.",
+      "question": "Can I influence the delegatecall target or calldata so the code writes my slot?"
+    },
+    {
+      "rule": "delegatecall-present",
+      "category": "storage-collision",
+      "severity_hint": "medium",
+      "contract": "Universal_SpokePool",
+      "function": "_executeCalldata",
+      "location": "/tmp/across/contracts/spoke-pools/Universal_SpokePool.sol:185",
+      "evidence": "s, ) = address(this).delegatecall(_calldata); if (!success) { revert D",
+      "rationale": "delegatecall executes foreign code against this contract's storage.",
+      "question": "Can I influence the delegatecall target or calldata so the code writes my slot?"
+    },
+    {
+      "rule": "self-balance-pricing",
+      "category": "accounting-manipulation",
+      "severity_hint": "low",
+      "contract": "PolygonTokenBridger",
+      "function": "send",
+      "location": "/tmp/across/contracts/spoke-pools/PolygonTokenBridger.sol:110",
+      "evidence": "oken.withdraw(token.balanceOf(address(this)));",
+      "rationale": "Pricing off the contract's own token balance invites donation/inflation attacks.",
+      "question": "Can I donate tokens to skew this balance and change the price?"
+    },
+    {
+      "rule": "self-balance-pricing",
+      "category": "accounting-manipulation",
+      "severity_hint": "low",
+      "contract": "PolygonTokenBridger",
+      "function": "retrieve",
+      "location": "/tmp/across/contracts/spoke-pools/PolygonTokenBridger.sol:124",
+      "evidence": "(destination, token.balanceOf(address(this)));",
+      "rationale": "Pricing off the contract's own token balance invites donation/inflation attacks.",
+      "question": "Can I donate tokens to skew this balance and change the price?"
+    },
+    {
+      "rule": "unbounded-loop-over-param",
+      "category": "denial-of-service",
+      "severity_hint": "low",
+      "contract": "Polygon_SpokePool",
+      "function": "_validateMulticallData",
+      "location": "/tmp/across/contracts/spoke-pools/Polygon_SpokePool.sol:196",
+      "evidence": "ll = false; for (uint256 i = 0; i < data.length; i++) { bytes4 selecto",
+      "rationale": "A loop over a caller-supplied array can exceed the block gas limit.",
+      "question": "Can I pass a large enough array to make this function unexecutable?"
+    },
+    {
+      "rule": "self-balance-pricing",
+      "category": "accounting-manipulation",
+      "severity_hint": "low",
+      "contract": "SpokePool",
+      "function": "_distributeRelayerRefunds",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:1465",
+      "evidence": "ble(l2TokenAddress).balanceOf(address(this)); uint256 totalRefundedAmount = 0;",
+      "rationale": "Pricing off the contract's own token balance invites donation/inflation attacks.",
+      "question": "Can I donate tokens to skew this balance and change the price?"
+    },
+    {
+      "rule": "unbounded-loop-over-param",
+      "category": "denial-of-service",
+      "severity_hint": "low",
+      "contract": "SpokePool",
+      "function": "_distributeRelayerRefunds",
+      "location": "/tmp/across/contracts/spoke-pools/SpokePool.sol:1465",
+      "evidence": "for (uint256 i = 0; i < numRefunds; ++i) { if (refundA",
+      "rationale": "A loop over a caller-supplied array can exceed the block gas limit.",
+      "question": "Can I pass a large enough array to make this function unexecutable?"
+    },
+    {
+      "rule": "timestamp-comparison",
+      "category": "ordering-timing",
+      "severity_hint": "info",
+      "contract": "Universal_SpokePool",
+      "function": "adminExecuteMessage",
+      "location": "/tmp/across/contracts/spoke-pools/Universal_SpokePool.sol:166",
+      "evidence": "liosHeadTimestamp > block.timestamp || block.timestamp - heliosHeadTimestamp < ADMIN_UPDAT",
+      "rationale": "A block.timestamp comparison is miner-influenceable within a small window.",
+      "question": "Can I shift the outcome by a few seconds of timestamp control?"
+    }
+  ]
+}

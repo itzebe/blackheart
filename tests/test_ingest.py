@@ -314,3 +314,76 @@ def test_initializer_modifier_is_recognised_as_a_guard():
     flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
     assert "initialize" not in flagged
     assert "setX" in flagged
+
+
+# --------------------------------------------------------------------------- #
+# Guards one call away (found on a live target: Lido V3 vaults)
+# --------------------------------------------------------------------------- #
+
+def _flags_for(src: str) -> set:
+    from blackheart.ingest.solidity import SurfaceReport
+
+    contracts = scan_source(src, "Tree.sol")
+    report = SurfaceReport(root="<mem>", files=("Tree.sol",), contracts=contracts)
+    return {(f.rule, f.function) for f in evaluate(report)}
+
+
+def test_a_guard_in_a_base_contract_helper_silences_the_wrapper():
+    # Solidity splits a public wrapper from the internal helper that checks the
+    # caller, and inheritance puts the helper in another contract of the tree.
+    src = """
+    contract Base {
+        modifier onlyRole(bytes32 r) { require(msg.sender == address(1)); _; }
+        function _withdraw(address to, uint256 amt) internal onlyRole(0) { to; amt; }
+    }
+    contract Wrapper {
+        address public owner;
+        modifier onlyOwner() { require(msg.sender == owner); _; }
+        function withdraw(address to, uint256 amt) external { _withdraw(to, amt); }
+        function take(address to, uint256 amt) external { _take(to, amt); }
+        function _take(address to, uint256 amt) internal { to; amt; }
+    }
+    """
+    flagged = _flags_for(src)
+    assert ("unguarded-state-changer", "withdraw") not in flagged
+    assert ("unguarded-state-changer", "take") in flagged
+
+
+def test_a_guard_two_hops_away_still_counts():
+    src = """
+    contract Vault {
+        address public owner;
+        modifier onlyRole(bytes32 r) { require(msg.sender == owner); _; }
+        function mint(uint256 amt) external { _mintWithin(amt); }
+        function _mintWithin(uint256 amt) internal { _mintShares(amt); }
+        function _mintShares(uint256 amt) internal onlyRole(0) { amt; }
+    }
+    """
+    assert ("unguarded-state-changer", "mint") not in _flags_for(src)
+
+
+def test_public_initialize_delegating_to_a_guarded_parent_is_silent():
+    src = """
+    contract Base {
+        uint256 public x;
+        function _initialize(uint256 v) internal initializer { x = v; }
+    }
+    contract Child is Base {
+        function initialize(uint256 v) external { super._initialize(v); }
+    }
+    """
+    assert ("unguarded-initializer", "initialize") not in _flags_for(src)
+
+
+def test_public_initialize_delegating_to_an_unguarded_helper_still_fires():
+    # The guarded control: delegation alone is not a guard.
+    src = """
+    contract Base {
+        uint256 public x;
+        function _initialize(uint256 v) internal { x = v; }
+    }
+    contract Child is Base {
+        function initialize(uint256 v) external { _initialize(v); }
+    }
+    """
+    assert ("unguarded-initializer", "initialize") in _flags_for(src)

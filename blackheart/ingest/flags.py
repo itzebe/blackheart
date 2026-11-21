@@ -72,13 +72,60 @@ def _snippet(func: FunctionSurface, pattern: str, width: int = 90) -> Optional[s
 _ONE_SHOT_GUARDS = frozenset({"initializer", "reinitializer"})
 
 
-def _guarded(func: FunctionSurface) -> bool:
+def _guarded_direct(func: FunctionSurface) -> bool:
     if any(mod.startswith("only") for mod in func.modifiers):
         return True
     # OZ's one-shot initializer modifiers are access control: the function runs once.
     if any(mod in _ONE_SHOT_GUARDS for mod in func.modifiers):
         return True
     return bool(re.search(r"\bmsg\.sender\b|\b_msgSender\(\)", func.body))
+
+
+# A guard can live one call away: Solidity splits a public wrapper from the
+# internal helper that checks the caller (``withdraw`` -> ``_withdraw`` in a base
+# contract). The set is built across the whole scan because inheritance puts the
+# helper in another file, and it is restricted to underscore-prefixed names so a
+# same-named external function elsewhere cannot silence a real lead.
+_GUARD_MODIFIER = re.compile(r"^(?:only[A-Z_]|initializer$|reinitializer)")
+_BASE_GUARD_VERBS = frozenset({"grantRole", "revokeRole"})
+_GUARD_HELPERS: frozenset[str] = frozenset()
+
+
+def _guard_helper_names(report: SurfaceReport) -> frozenset[str]:
+    helpers = [
+        func
+        for contract in report.contracts
+        for func in contract.functions
+        if not func.externally_callable and func.name.startswith("_")
+    ]
+    guarded = {
+        func.name
+        for func in helpers
+        if any(_GUARD_MODIFIER.match(mod) for mod in func.modifiers) or _guarded_direct(func)
+    }
+    # OZ AccessControl entry points check ``getRoleAdmin(role)`` inside the base
+    # contract, so a wrapper that calls them is guarded one library hop away.
+    guarded |= _BASE_GUARD_VERBS
+    # Closure: a wrapper can sit two hops from the guard
+    # (``mintStETH`` -> ``_mintSharesWithinMintingCapacity`` -> ``_mintShares``).
+    changed = True
+    while changed:
+        changed = False
+        for func in helpers:
+            if func.name in guarded:
+                continue
+            if any(re.search(rf"\b{re.escape(name)}\s*\(", func.body) for name in guarded):
+                guarded.add(func.name)
+                changed = True
+    return frozenset(guarded)
+
+
+def _calls_guard_helper(body: str) -> bool:
+    return any(re.search(rf"\b{re.escape(name)}\s*\(", body) for name in _GUARD_HELPERS)
+
+
+def _guarded(func: FunctionSurface) -> bool:
+    return _guarded_direct(func) or _calls_guard_helper(func.body)
 
 
 def _unchecked_low_level_call(c: ContractSurface, f: FunctionSurface) -> Optional[str]:
@@ -123,6 +170,8 @@ def _unguarded_initializer(c: ContractSurface, f: FunctionSurface) -> Optional[s
         return None
     if "initialized" in f.body or "_initialized" in f.body:
         return None
+    if _calls_guard_helper(f.body):
+        return None  # the one-shot guard is on the parent initializer this calls
     return f"public {f.signature} has no initializer modifier and no initialized guard"
 
 
@@ -265,7 +314,9 @@ if _UNKNOWN:  # pragma: no cover - import-time contract violation
 
 def evaluate(report: SurfaceReport) -> tuple[CandidateFlag, ...]:
     """Run every rule over every function and return the flags, most severe first."""
+    global _GUARD_HELPERS
     flags: list[CandidateFlag] = []
+    _GUARD_HELPERS = _guard_helper_names(report)
     for contract in report.contracts:
         for func in contract.functions:
             for rule in RULES:
@@ -286,6 +337,7 @@ def evaluate(report: SurfaceReport) -> tuple[CandidateFlag, ...]:
                         question=rule.question,
                     )
                 )
+    _GUARD_HELPERS = frozenset()
     order = {s: i for i, s in enumerate(("medium", "low", "info"))}
     flags.sort(key=lambda f: (order[f.severity_hint], f.path, f.line, f.rule))
     return tuple(flags)

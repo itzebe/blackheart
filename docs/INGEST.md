@@ -37,6 +37,15 @@ leads.
 | `tx-origin-used` | `auth-bypass` | `tx.origin` |
 | `unguarded-state-changer` | `access-control` | external state changer in a contract that has guards, without one |
 | `unguarded-initializer` | `privilege-escalation` | public `initialize*` with no `initializer` modifier |
+
+Both access-control rules follow the guard into the helper the function calls,
+because Solidity splits a wrapper from the check: `withdraw` calls `_withdraw`,
+which carries `onlyRole(...)` in a base contract in another file. The rule builds
+a tree-wide set of internal helpers (`_`-prefixed) that are guarded directly or
+transitively, plus OZ's `grantRole`/`revokeRole`, and treats a call to one of them
+as a guard. Without that, a real codebase produces nothing but noise: on Lido V3's
+vault stack the first pass raised 34 such leads and 27 were the rule's own
+blindness.
 | `selfdestruct-present` | `denial-of-service` | `selfdestruct` / `suicide` |
 | `unbounded-loop-over-param` | `denial-of-service` | loop over a caller-supplied array |
 | `ecrecover-unchecked` | `signature-bypass` | `ecrecover` with no `address(0)` check |
