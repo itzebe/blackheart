@@ -136,6 +136,16 @@ def test_registry_failure_with_search_failure_is_honest(monkeypatch):
     assert res.ok is False and res.error == "down" and res.candidates == []
 
 
+def test_registry_match_accepts_a_numeric_chain_id(monkeypatch):
+    entries = [{"name": "Lisk", "shortName": "lisk", "chain": ["lisk"],
+                "chainId": 1135, "rpc": ["https://rpc.lisk.example"]}]
+    monkeypatch.setattr(disc, "_registry_entries", lambda timeout=15: entries)
+    assert disc._registry_match(1135) == entries
+    assert disc._registry_match("1135") == entries
+    assert disc._registry_rpc_urls(1135) == ["https://rpc.lisk.example"]
+    assert disc._registry_match(999999) == []
+
+
 # --------------------------------------------------------------------------- #
 # Contract + chain discovery
 # --------------------------------------------------------------------------- #
