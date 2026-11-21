@@ -339,6 +339,122 @@ The verdict set (kept distinct):
 
 Deliberately not factors: advertised bounty size, program popularity, ease of report submission.
 
+## Bounty eligibility gate (the official policy is the sole authority)
+
+> The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision.
+
+The priority score above orders research. It never decides eligibility, and no candidate needs a minimum score to be submitted.
+
+> No invented numeric threshold decides whether a candidate is submitted, critical, or eligible. A generic score (80/100, 90/100, or any other composite) is not a program requirement, not a severity definition and not a measure of exploitability, so it may not be used as one. If a program publishes its own scoring system, use that system exactly and cite its source; otherwise do not invent one. A mandatory gate failure cannot be compensated by strength in another gate, and a technically valid but ineligible finding is archived honestly rather than promoted.
+
+Every candidate passes these seven mandatory gates. They are independent and non-compensating: a failure in one fixes the classification, whatever the others say.
+
+### Gate 1 -- Deployment
+
+*Is this exact code live, at a known address, on the chain the program covers?*
+
+- exact deployed address
+- verified implementation (proxy -> implementation slot)
+- correct chain / chain id
+- evidence of active deployment (state, balances, traffic)
+- source identity: deployed bytecode against the repository at a pinned commit
+
+*If it fails:* no address, no implementation, no chain -> not a candidate
+
+### Gate 2 -- Eligibility
+
+*Do the program's published rules include this asset and this class?*
+
+- official program scope
+- eligible asset
+- no applicable exclusion (known issue, audit, duplicate, admin key, third party)
+- the exact policy sections relied on, with retrieval date and text hash
+
+*If it fails:* out of scope or excluded -> C, valid but not payable
+
+### Gate 3 -- Reachability
+
+*Can the stated attacker actually get there, without a privilege nobody granted them?*
+
+- realistic attacker capabilities
+- no undisclosed privileged assumption
+- reproducible attack path
+- preconditions, capital and cost
+
+*If it fails:* needs a role, key or whitelist -> not this attacker's path
+
+### Gate 4 -- Security violation
+
+*What invariant is broken, and can an independent researcher reproduce it?*
+
+- explicit security invariant
+- demonstrated violation
+- independent reproduction
+- exact transaction sequence and observed state
+
+*If it fails:* no invariant and no reproduction -> D or F
+
+### Gate 5 -- Impact
+
+*Who loses what, and does the attacker come out ahead?*
+
+- actual affected asset or user
+- quantified economic consequences
+- realistic attacker economics (cost against gain, repeatability, liquidity)
+
+*If it fails:* no measurable loss and no attacker profit -> C
+
+### Gate 6 -- Novelty
+
+*Is this already known, audited, fixed or acknowledged?*
+
+- audit comparison
+- existing issue and PR comparison
+- known-fix comparison
+- previously acknowledged behaviour excluded
+- closest prior disclosure and the material difference
+
+*If it fails:* known or already fixed -> D
+
+### Gate 7 -- Reportability
+
+*Can a triager act on this without asking us anything?*
+
+- clear technical explanation
+- reproducible PoC
+- evidence sufficient for independent triage
+- exact commands, addresses and block numbers
+
+*If it fails:* cannot be reproduced from the report -> F
+
+### Classifications (what the candidate is)
+
+- **A** -- PAYABLE CANDIDATE — all seven mandatory gates pass, with evidence supporting eligibility and the applicable impact category
+- **B** -- POTENTIALLY PAYABLE — a technically convincing finding exists, but an explicitly identified external eligibility or deployment question remains unresolved
+- **C** -- VALID, NOT PAYABLE — the technical defect exists, but a mandatory bounty requirement fails
+- **D** -- REJECTED — the hypothesis is incorrect, non-reproducible or not exploitable
+- **F** -- INCOMPLETE RESEARCH LEAD — a plausible technical hypothesis exists, but there is insufficient evidence to establish a vulnerability
+
+### Gate dispositions (the process state, not the classification)
+
+- **A** -- submission-ready: meets verified technical and program eligibility requirements
+- **B** -- potentially payable: plausible qualifying vulnerability with outstanding validation
+- **C** -- valid but not payable: technically valid, but excluded or otherwise ineligible
+- **D** -- invalid or disproven
+- **E** -- informational: demonstrable observation without an established qualifying impact (reports as classification C)
+- **F** -- not assessed: insufficient evidence to reach a conclusion
+
+A reassessment reports one of four payment determinations, derived from the disposition so the two can never disagree:
+
+- **PAYABLE** -- from A: satisfies the program's documented requirements
+- **POTENTIALLY PAYABLE** -- from B: credible eligibility argument, needs evidence
+- **NOT PAYABLE** -- from C, D or E: excluded, disproven, or no qualifying impact
+- **UNRESOLVED** -- from F: the official rules are ambiguous or the evidence is absent
+
+If the official policy cannot be retrieved or verified the disposition is `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the technical finding may stay documented while its bounty eligibility is blocked or unassessed.
+
+Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <candidate.json>`), and `blackheart.bounty.prepare_submission` carries the disposition in every package.
+
 ## Research responsibilities
 
 - **Intelligence Analyst** -- gathers target intelligence (phase 1) (protocol-intelligence-agent)
@@ -364,20 +480,7 @@ Deliberately not factors: advertised bounty size, program popularity, ease of re
 - sensitive findings are never disclosed publicly without authorization
 - secrets are never written to logs or documentation
 - security gates are never weakened to improve apparent autonomy
-- human approval boundaries are explicit
-
-
----
-
-## The findings repository
-
-Every meaningful investigation leaves a persistent, traceable record in the
-findings repository (`blackheart/findings/`). A `FindingRecord` documents the ten
-sections above (A-J); `blackheart findings sections` lists them.
-
-The repository is an **append-only, hash-chained JSONL log**, replayed into the
-current state of each finding, so a verdict change is a recorded event and the
-status history is never lost. It reuses the same tamper-evidence primitives as the
+- human approval boundaries are explicitreuses the same tamper-evidence primitives as the
 investigation store (`blackheart.integrity`), and evidence references point at the
 content-addressed `blackheart.evidence` store.
 
