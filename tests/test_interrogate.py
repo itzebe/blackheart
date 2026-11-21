@@ -230,3 +230,12 @@ def test_cli_interrogate_emits_json(tmp_path):
     assert payload["language"] == "rust"
     assert payload["summary"]["FALSIFIED"] >= 1
     assert payload["verdicts"][0]["question"]
+
+
+def test_ambiguous_tree_says_ambiguous_not_empty(tmp_path):
+    _write(tmp_path, "lib.rs", VULNERABLE_RS)
+    _write(tmp_path, "Vault.sol", VULNERABLE_SOL)
+    verdicts, language, errors = interrogate(str(tmp_path))
+    assert verdicts == [] and language == "unknown"
+    assert "ambiguous" in errors[0]
+    assert "pass --language" in errors[0]

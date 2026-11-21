@@ -426,6 +426,15 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
 
         report = ingest(path)
         return _solidity_claims(report), "solidity", report.errors
+    from .ingest import language_census
+
+    census = language_census(path)
+    if census:
+        found = ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
+        return [], resolved, (
+            f"ambiguous tree ({found}); pass --language solidity or --language rust "
+            "to interrogate one, then the other",
+        )
     return [], resolved, (f"no Solidity or Rust source found under {path!r}",)
 
 

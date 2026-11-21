@@ -79,6 +79,63 @@ def detect_language(path: str) -> str:
     return "unknown"
 
 
+_SCANNABLE = {".sol": "solidity", ".rs": "rust"}
+_UNREAD_SKIP = {
+    "target", "vendor", "node_modules", ".git", "lib", "out", "cache",
+    "benches", "tests", "test", "examples", "mocks", "mock",
+}
+
+
+def language_census(path: str) -> dict[str, int]:
+    """Count the scannable source files per language under ``path``.
+
+    Used to explain an ``unknown`` verdict honestly: "no source found" and "both
+    found, pick one" are different facts and must not share a message.
+    """
+    from pathlib import Path
+
+    root = Path(path).expanduser()
+    if root.is_file():
+        language = _SCANNABLE.get(root.suffix)
+        return {language: 1} if language else {}
+    if not root.is_dir():
+        return {}
+    counts: dict[str, int] = {}
+    for candidate in root.rglob("*"):
+        if any(part in _UNREAD_SKIP for part in candidate.parts):
+            continue
+        language = _SCANNABLE.get(candidate.suffix)
+        if language:
+            counts[language] = counts.get(language, 0) + 1
+    return counts
+
+
+def unread_sources(path: str, language: str) -> tuple[str, ...]:
+    """Sources of another scannable language present but not read.
+
+    A mixed tree is the easiest way to believe a scan covered more than it did:
+    one scanner runs, the other language is never mentioned, and the report looks
+    complete. This names the omission so it cannot be mistaken for coverage.
+    """
+    from pathlib import Path
+
+    root = Path(path).expanduser()
+    if not root.is_dir():
+        return ()
+    counts: dict[str, int] = {}
+    for candidate in root.rglob("*"):
+        if any(part in _UNREAD_SKIP for part in candidate.parts):
+            continue
+        other = _SCANNABLE.get(candidate.suffix)
+        if other and other != language:
+            counts[other] = counts.get(other, 0) + 1
+    return tuple(
+        f"{count} {other} source file(s) present but not read "
+        f"(scanner used: {language}); pass --language {other} to include them"
+        for other, count in sorted(counts.items())
+    )
+
+
 __all__ = [
     "RULES",
     "RUST_RULES",
@@ -99,6 +156,7 @@ __all__ = [
     "as_dict",
     "detect",
     "detect_language",
+    "language_census",
     "evaluate",
     "evaluate_rust",
     "ingest",
@@ -112,5 +170,6 @@ __all__ = [
     "strip_rust_noise",
     "synthesis_as_dict",
     "synthesize",
+    "unread_sources",
     "write_harness",
 ]

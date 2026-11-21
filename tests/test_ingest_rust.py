@@ -245,3 +245,27 @@ def test_cli_ingest_accepts_a_rust_tree(tmp_path):
     assert payload["language"] == "rust"
     assert payload["dispatchables"] > 0
     assert payload["leads"]
+
+
+def test_mixed_tree_names_the_language_it_did_not_read(tmp_path):
+    """A mixed tree is the easiest way to believe a scan covered more than it did."""
+    (tmp_path / "lib.rs").write_text(VULNERABLE, encoding="utf-8")
+    (tmp_path / "Vault.sol").write_text("contract A { function f() external {} }", encoding="utf-8")
+    report = ingest_rust(tmp_path)
+    assert report.dispatchables
+
+    from blackheart.ingest import unread_sources
+
+    notes = unread_sources(str(tmp_path), "rust")
+    assert notes and "solidity" in notes[0]
+    assert unread_sources(str(tmp_path), "solidity")[0].startswith("1 rust")
+
+
+def test_ambiguous_tree_is_reported_as_ambiguous_not_empty(tmp_path):
+    (tmp_path / "lib.rs").write_text(VULNERABLE, encoding="utf-8")
+    (tmp_path / "Vault.sol").write_text("contract A { function f() external {} }", encoding="utf-8")
+    from blackheart.ingest import detect_language, language_census
+
+    assert detect_language(str(tmp_path)) == "unknown"
+    census = language_census(str(tmp_path))
+    assert census == {"rust": 1, "solidity": 1}

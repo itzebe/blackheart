@@ -2234,7 +2234,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     local pure-state simulation, never an execution against the target, so it runs
     under the self-test authority rather than a target-bound compatibility record.
     """
-    from .ingest import as_dict, detect_language, evaluate, ingest, render_markdown
+    from .ingest import (
+        as_dict, detect_language, evaluate, ingest, render_markdown, unread_sources,
+    )
 
     language = getattr(args, "language", "auto")
     if language == "auto":
@@ -2248,6 +2250,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         rust_flags = evaluate_rust(rust_report)
         payload = rust_as_dict(rust_report, rust_flags)
         text = render_rust_markdown(rust_report, rust_flags)
+        not_read = unread_sources(args.path, "rust")
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
         if args.json:
             text = json.dumps(payload, indent=2)
         if args.out:
@@ -2260,9 +2266,15 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         return 1 if rust_report.errors else 0
 
     if language == "unknown":
+        from .ingest import language_census
+
+        census = language_census(args.path)
+        detail = (
+            "both found: " + ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
+            if census else "no Solidity or Rust source found"
+        )
         print(
-            f"no Solidity or Rust source found under {args.path!r}; "
-            "pass --language to choose a scanner explicitly",
+            f"{detail} under {args.path!r}; pass --language to choose a scanner explicitly",
             file=sys.stderr,
         )
         return 2
@@ -2271,6 +2283,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     flags = evaluate(report)
     payload = as_dict(report, flags)
     text = render_markdown(report, flags)
+    not_read = unread_sources(args.path, "solidity")
+    if not_read:
+        payload["not_read"] = list(not_read)
+        text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
 
     if getattr(args, "synthesize", False):
         from .assurance.certify import CertifyConfig, certify
@@ -2311,9 +2327,14 @@ def cmd_interrogate(args: argparse.Namespace) -> int:
     never silently dropped: it is falsified, survived-within-this-check, or
     explicitly untestable, and every verdict names what it could not see.
     """
+    from .ingest import unread_sources
     from .interrogate import as_dict, interrogate, render_markdown
 
     verdicts, language, errors = interrogate(args.path, args.language)
+    if language in ("solidity", "rust"):
+        # A mixed tree is the easiest way to believe the ledger covered more than
+        # it did; name the part that was not interrogated.
+        errors = errors + unread_sources(args.path, language)
     payload = as_dict(verdicts, language, errors)
     text = render_markdown(verdicts, language, errors)
 
