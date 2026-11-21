@@ -269,3 +269,57 @@ def test_ambiguous_tree_is_reported_as_ambiguous_not_empty(tmp_path):
     assert detect_language(str(tmp_path)) == "unknown"
     census = language_census(str(tmp_path))
     assert census == {"rust": 1, "solidity": 1}
+
+
+def test_multi_line_weight_attribute_is_recognised(tmp_path):
+    """A weight written across several lines is still a weight."""
+    source = """
+#[frame_support::pallet]
+pub mod pallet {
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(0)]
+        #[pallet::weight(<T as Config>::WeightInfo::report(
+            proof.validator_count(),
+            T::MaxNominators::get(),
+        ))]
+        pub fn report(origin: OriginFor<T>, proof: Proof) -> DispatchResult {
+            ensure_signed(origin)?;
+            Ok(())
+        }
+    }
+}
+"""
+    flags = evaluate_rust(_scan(tmp_path, source))
+    assert not [f for f in flags if f.rule == "missing-weight-annotation"], flags
+
+
+def test_test_and_benchmark_files_are_not_the_pallet(tmp_path):
+    """src/tests.rs helpers are not attacker-reachable dispatchables."""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "lib.rs").write_text(GUARDED, encoding="utf-8")
+    (src_dir / "tests.rs").write_text(VULNERABLE, encoding="utf-8")
+    report = ingest_rust(tmp_path)
+    names = {f.name for f in report.dispatchables}
+    assert "transfer" in names
+    assert "panics" not in names, "a dispatchable defined in tests.rs leaked into the surface"
+
+
+def test_impl_level_weight_with_equals_is_recognised(tmp_path):
+    """`#[pallet::call(weight = T::WeightInfo)]` is the third spelling."""
+    source = """
+#[frame_support::pallet]
+pub mod pallet {
+    #[pallet::call(weight = T::WeightInfo)]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(1)]
+        pub fn unnote(origin: OriginFor<T>, hash: T::Hash) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Ok(())
+        }
+    }
+}
+"""
+    flags = evaluate_rust(_scan(tmp_path, source))
+    assert not [f for f in flags if f.rule == "missing-weight-annotation"], flags

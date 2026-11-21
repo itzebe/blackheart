@@ -1,0 +1,17 @@
+{
+  "_policy": "docs/SECURITY_TOOL_COMPATIBILITY.md",
+  "target_component": "substrate/frame/assets",
+  "language": "Rust",
+  "language_version": "1.100.0 stable (host tests); target pins its own nightly for wasm",
+  "framework": "Substrate FRAME",
+  "runtime": "native host test runtime (mock.rs Test externality)",
+  "tool": "Cargo",
+  "compatibility_evidence": "https://doc.rust-lang.org/cargo/commands/cargo-test.html",
+  "selection_reason": "cargo test is the tool the crate itself uses and the only verified Rust/Substrate runner in the registry; it executes the pallet's real dispatchables against the real storage layer, which is the only way to observe the accounting identity an attacker would break. Smoke test: the crate's own 115 upstream tests pass on this host before any harness is added. No EVM tool applies.",
+  "expected_coverage": "dispatchable sequences over mint/burn/transfer/touch/refund/set_min_balance, checked after every step against supply == sum(balance + held) and the account/sufficient counters",
+  "known_limitations": "FRAME unit tests do not exercise the compiled WASM runtime (registry note); the Holder/Freezer hooks are the mock's, not the runtime's; weight is not charged in tests so a DoS finding cannot be proven this way; the harness models a single pallet, not cross-pallet interactions",
+  "smoke_test": "passed",
+  "repository": "paritytech/polkadot-sdk",
+  "commit": "9c2cd60e68c300a31990c66e6a04fc1a8c13ddb9",
+  "control_component": "pallet-assets upstream test suite (115 tests) + Assets::do_try_state()"
+}

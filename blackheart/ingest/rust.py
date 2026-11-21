@@ -167,17 +167,53 @@ _ATTR = re.compile(r"#\[([^\]]*)\]")
 
 
 def _attributes_before(src: str, index: int) -> list[str]:
-    """Attribute lines immediately preceding ``index`` (blank lines break the run)."""
-    head = src[:index]
+    """Attribute blocks immediately preceding ``index``.
+
+    Two things make a line-based scan wrong here. ``src[:index]`` ends mid-line,
+    with the indentation and ``pub `` that precede ``fn``, so that partial line
+    must be dropped before the run starts. And a weight is routinely written
+    across several lines::
+
+        #[pallet::weight(<T as Config>::WeightInfo::report_equivocation(
+            key_owner_proof.validator_count(),
+            T::MaxNominators::get(),
+        ))]
+
+    so attributes are matched as balanced ``#[...]`` blocks, not as lines. Doc
+    comments between the attributes and ``fn`` are skipped.
+    """
+    head, _, partial = src[:index].rpartition("\n")
     attrs: list[str] = []
-    for line in reversed(head.splitlines()):
-        stripped = line.strip()
-        if not stripped:
+    same_line = re.search(r"#\[[^\]]*\]", partial)
+    if same_line:
+        attrs.append(" ".join(same_line.group(0).split()))
+
+    text = head
+    while True:
+        text = text.rstrip()
+        if not text.endswith("]"):
+            last_line = text.rsplit("\n", 1)[-1].strip()
+            if last_line.startswith("///") or last_line.startswith("//!"):
+                text = text[: len(text) - len(last_line)]
+                continue
             break
-        if stripped.startswith("#["):
-            attrs.append(stripped)
-            continue
-        break
+        depth = 0
+        start = None
+        i = len(text) - 1
+        while i >= 0:
+            ch = text[i]
+            if ch in "])":
+                depth += 1
+            elif ch in "[(":
+                depth -= 1
+                if depth == 0 and ch == "[" and i > 0 and text[i - 1] == "#":
+                    start = i - 1
+                    break
+            i -= 1
+        if start is None:
+            break
+        attrs.append(" ".join(text[start:].split()))
+        text = text[:start]
     return list(reversed(attrs))
 
 
@@ -199,7 +235,9 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
     call_ranges: list[tuple[int, int]] = []
     impl_weight = ""
     for m in re.finditer(r"#\[pallet::call\b[^\]]*\]", src):
-        if "weight(" in m.group(0):
+        # Three spellings supply the weight for the whole impl: `weight(X)`,
+        # `weight = X`, and `weight(<T as Config>::WeightInfo)`.
+        if re.search(r"\bweight\b", m.group(0)):
             impl_weight = "impl-level weight"
         impl = _IMPL.search(src, m.end())
         if impl:
@@ -285,9 +323,18 @@ def _match_paren(src: str, open_index: int) -> int:
     return len(src) - 1
 
 
+#: File stems that hold tests, mocks or benchmarks rather than the pallet itself.
+#: A directory named ``tests`` was already skipped; ``src/tests.rs`` and
+#: ``src/benchmarking.rs`` were not, and their helper functions are not
+#: attacker-reachable.
+SKIP_STEMS = {"tests", "test", "mock", "mocks", "benchmarking", "testing_utils", "benchmarks"}
+
+
 def _walk(root: Path) -> Iterator[Path]:
     for path in sorted(root.rglob("*.rs")):
         if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        if path.stem in SKIP_STEMS:
             continue
         yield path
 
