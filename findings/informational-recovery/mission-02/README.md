@@ -1,0 +1,31 @@
+# Mission 02 — UMA adversarial exploit discovery
+
+Result: **no payable candidate**. Two class-C observations, one class-F lead, three
+deployment-verified contracts, eleven fork tests against live Polygon state.
+
+Start with `MISSION02_EXECUTIVE_REPORT.md`. The documents map to the mission brief as follows.
+
+| brief | file |
+|---|---|
+| 1 | `MISSION02_EXECUTIVE_REPORT.md` |
+| 2 | `MISSION02_METHODOLOGY_CORRECTION.md` |
+| 3 | `MISSION02_SCOPE_MATRIX.md` |
+| 4 | `MISSION02_DEPLOYMENT_VERIFICATION.md` |
+| 5 | `MISSION02_ATTACK_SURFACE_MAP.md` |
+| 6 | `MISSION02_HYPOTHESIS_LEDGER.md` |
+| 7 | `MISSION02_AUDIT_AND_NOVELTY_REVIEW.md` |
+| 8 | `MISSION02_EXPLOIT_EVIDENCE.md` |
+| 9 | `MISSION02_TEST_RESULTS.md` |
+| 10 | `MISSION02_FINAL_BOUNTY_GATE.md` |
+| 11 | `SHA256SUMS.txt` |
+
+Supporting material:
+
+- `evidence/` — policy capture, manifests, deployed sources, audit capture, source diffs,
+  `deployment_facts.json`, `forge_test_output.txt`, `pytest_output.txt`.
+- `poc/` — the fork test suite and `foundry.toml` (runnable copy; the live harness is
+  `harnesses/managed-oracle-m2/`).
+
+This directory is additive. The Mission 01 archive (`../CANDIDATE_REGISTER.md`,
+`../FINAL_REPORT.md`, `../candidates/UMA-SUPERBOND-01/`) is unchanged and its checksums still
+verify; this mission's dispositions are recorded here and in `MISSION02_FINAL_BOUNTY_GATE.md`.

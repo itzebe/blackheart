@@ -1,0 +1,19 @@
+forge Version: 1.10.0
+
+No files changed, compilation skipped
+
+Ran 11 tests for test/GateVerification.t.sol:GateVerification
+[PASS] test_attackerCannotForgeOracleCallback() (gas: 36885)
+[PASS] test_attackerCannotInitializeRequest() (gas: 35975)
+[PASS] test_attackerCannotPropose() (gas: 56671)
+[PASS] test_attackerCannotRegisterRequest() (gas: 37448)
+[PASS] test_attackerCannotSettle() (gas: 43418)
+[PASS] test_attackerCannotWithdrawOrSweep() (gas: 67383)
+[PASS] test_bothWhitelistsAreConfigured() (gas: 22204)
+[PASS] test_liveOracleExposesV2RequestRulesApi() (gas: 51301)
+[PASS] test_liveOracleIsTheV2Implementation() (gas: 36223)
+[PASS] test_reporterIsInitializedAndOwned() (gas: 35582)
+[PASS] test_valueAtStakeIsReal() (gas: 21864)
+Suite result: ok. 11 passed; 0 failed; 0 skipped; finished in 310.36ms (4.44ms CPU time)
+
+Ran 1 test suite in 310.93ms (310.36ms CPU time): 11 tests passed, 0 failed, 0 skipped (11 total tests)

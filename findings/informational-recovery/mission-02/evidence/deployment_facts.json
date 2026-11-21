@@ -1,0 +1,81 @@
+{
+  "retrieved": "2026-11-21",
+  "policy": {
+    "url": "https://docs.uma.xyz/resources/audit-and-bug-bounty-programs",
+    "html_sha256": "ade5e615cd943c9442afae9a7f01be6f5249d128f5f8101f39d0e8b8efea1b71",
+    "html_bytes": 561488,
+    "extracted_text_sha256": "7153492cab15d37f6fd07c7c77f2a4ae6871bdb7774054d71e89741c02a3b8aa"
+  },
+  "manifests": {
+    "source": "https://raw.githubusercontent.com/UMAprotocol/protocol/master/packages/core/networks/<chain>.json",
+    "chains_fetched": 28,
+    "entries": 497,
+    "distinct_contract_names": 62,
+    "votingv2": {
+      "1": "0x004395edb43EFca9885CEdad51EC9fAf93Bd34ac",
+      "5": "0xc48F2d8491AffFc8eB21c85dEa1B4c0259c749a0",
+      "11155111": "0xd6Fc66498aE366892BDa974Fd4eF903Ca7202F76"
+    },
+    "ooreporter_deployments": 0,
+    "signedproposer_deployments": 0,
+    "optimisticoraclev3_deployments": 22
+  },
+  "contracts": {
+    "VotingV2": {
+      "chain_id": 1,
+      "address": "0x004395edb43EFca9885CEdad51EC9fAf93Bd34ac",
+      "runtime_bytes": 22904,
+      "runtime_sha256": "d0c61ce0a8da85c3a94c3323f7662f4294bdcf37721f844685f5ed6471ad2cb8",
+      "proxy": false,
+      "eip1967_impl_slot": "0x0",
+      "verified_solc": "0.8.16+commit.07a7930e",
+      "optimizer_runs": 200,
+      "source_sha256": "154377b8e445301888b17b888112645daf9a7acd1d9e356b6940cdb5d642f337",
+      "repo_master_sha256": "154377b8e445301888b17b888112645daf9a7acd1d9e356b6940cdb5d642f337",
+      "identical_to_master": true
+    },
+    "PolymarketOOReporter": {
+      "chain_id": 137,
+      "proxy": "0x53703Dd6129d723066b6362510E5aE2fECd48218",
+      "proxy_runtime_bytes": 163,
+      "proxy_pattern": "ERC-1967 (impl slot 0x360894...bbbc)",
+      "implementation": "0x7064116a719f4e2dc7ef92d54a52cd3076c43ca4",
+      "implementation_bytes": 14370,
+      "implementation_sha256": "babf62540d998a44a9ca1cfaa2b92b365a819291d10b2d0d68d387cb8454702d",
+      "verified_solc": "0.8.30+commit.73712a01",
+      "via_ir": true,
+      "optimizer_runs": 1,
+      "source_identical_to_master": true,
+      "files_compared": 6,
+      "config": {
+        "owner": "0x6ee4d971142afadea1828445124d6137080b4146 (contract, 171 B)",
+        "optimisticOracle": "0x2C0367a9DB231dDeBd88a94b4f6461a6e47C58B1",
+        "rewardCurrency": "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174 (USDC.e)",
+        "defaultRerequestBudget": 5,
+        "automaticRerequestsEnabled": true
+      }
+    },
+    "ManagedOptimisticOracleV2": {
+      "chain_id": 137,
+      "proxy": "0x2C0367a9DB231dDeBd88a94b4f6461a6e47C58B1",
+      "implementation": "0x8c7556a42135f6a74d096d5992b33d5ebe0a5f76",
+      "implementation_bytes": 24524,
+      "implementation_sha256": "a494793c211db62e66e70924dede4f001f3fa6f18cb512e292065727d44c8b74",
+      "source_identical_to_master": true,
+      "published_but_superseded_impl": {
+        "address": "0x3555e39a1264f5f8febc129ebbb909f3ea299936",
+        "bytes": 23148,
+        "note": "named as the implementation in managed-oracle script/README.md; the proxy no longer delegates to it"
+      },
+      "config": {
+        "defaultLiveness": 7200,
+        "requesterWhitelist": "0x0f79d0039956d58a7d5d006a6dd64a35616aa2c6",
+        "defaultProposerWhitelist": "0x9f35885ce8f67a942d7b2f4fbf937987da08c463"
+      }
+    }
+  },
+  "repo_pin": {
+    "managed-oracle": "24a5930ba82bb9a91fb3251d8d7ff243b5d95a7a",
+    "uma_protocol": "00e962161d9c123de16e3c86c0500a530eaa319b"
+  }
+}
