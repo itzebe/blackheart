@@ -98,3 +98,73 @@ categories, all of which are public-by-design entry points (`deposit`, `mint`,
 `redeem`, `withdraw`, `addInterest`, `updateExchangeRate`) or admin-only loops. The
 lead list did not find this contract's real risk, which lives in the *unpublished*
 hardening layer — a useful negative for the ingest rules themselves.
+
+## LAV lead — closed by reachability, not by reading
+
+The external-asset-vault (LAV) branch was lead #1. Before auditing it, the
+reachability question: is the feature even configured in production?
+
+`externalAssetVault()` on every pair sampled (Blockscout-verified, solc 0.8.22 →
+0.8.29, including the newest pair I could find):
+
+| pair | compiler | `externalAssetVault()` |
+|---|---|---|
+| `0xe627A143…68bcd` | 0.8.29 | `0x0` |
+| `0x8d0cd727…de8a7` | 0.8.29 | `0x0` |
+| `0x3FB5FeB1…4D60A` | 0.8.24 | `0x0` |
+| `0x775FAe27…3da3f` | 0.8.23 | `0x0` |
+| `0x658Cf383…06b41` | 0.8.22 | `0x0` |
+
+Corroborating: no contract named `ExternalAssetVault` / `LiquidityAssetVault` is
+indexed on Ethereum, and the Frax documentation has no LAV page (the `llms.txt`
+index lists Fraxlend concepts, ABI, multisigs — no vault). `externalAssetVault` is
+set only by the owner via `setExternalAssetVault`, so with it at `address(0)` on
+every pair sampled, the entire branch — `_depositFromVault`, `_withdrawToVault`,
+the 80 % utilisation auto-withdraw in `_repayAsset`, `whitelistUpdate` — is dead
+code in production.
+
+**Limit of the claim:** five pairs is a sample, not an enumeration. I could not
+enumerate the registry (Blockscout's address endpoint timed out, and the
+`FraxlendPairDeployer` address is not in the public repo or the docs). So the
+honest statement is: *every pair I could reach has the vault unset, and nothing
+public suggests any pair sets it.* That is enough to stop spending time on it, not
+enough to call the branch dead everywhere.
+
+Also worth recording while reading the hook: `_withdrawToVault` caps the fTokens
+burned at the vault's balance —
+
+```solidity
+_shares = _totalAsset.toShares(_amountToReturn, true);
+uint256 _vaultBal = balanceOf(address(externalAssetVault));
+_shares = _vaultBal < _shares ? _vaultBal : _shares;
+```
+
+— then pays `_amountToReturn` assets regardless. If the vault ever held fewer
+fTokens than the assets it is returning, that difference is a gift from this
+pair's lenders to the vault. It is unreachable while the vault is unset, but it is
+the exact shape to re-check if Frax ever turns the LAV on.
+
+## Liquidation, attacked from the borrower's side
+
+The interesting question in a lending market is not "can a liquidator profit" but
+"can the *borrower* profit by liquidating himself". The branch that matters:
+
+```solidity
+_leftoverCollateral = userCollateralBalance - optimisticCollateral;
+_collateralForLiquidator = _leftoverCollateral <= 0
+    ? userCollateralBalance                                  // take everything
+    : _liquidationAmountInCollateralUnits * (LIQ_PRECISION + dirtyLiquidationFee) / LIQ_PRECISION;
+```
+
+and, when everything is taken, the *remaining* debt is written off against
+lenders (`totalAsset.amount -= _amountToAdjust`). If that branch were reachable
+with a small repayment, a borrower could take back 100 % of the collateral for a
+token repayment and leave the rest as bad debt — the clean "make another user's
+position absorb my loss" outcome.
+
+It is not reachable cheaply. `optimisticCollateral` scales linearly with
+`_sharesToLiquidate`, and it must exceed the borrower's entire collateral before
+the branch flips. With `cleanLiquidationFee` on the order of a couple of percent,
+that requires repaying ~98 % of the debt — more than simply repaying it. The
+branch is self-consistent: you may take everything only when you have already paid
+for nearly everything.
