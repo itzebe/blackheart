@@ -198,6 +198,25 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`.
+- **Repository ingestion** lives in `blackheart/ingest/` and is driven by
+  `blackheart ingest <path>`. It removes the hand-transcription step that opened
+  every earlier mission: a lexer-grade Solidity scanner recovers contracts,
+  functions (visibility, mutability, modifiers, params, line, body), state
+  variables and declared modifiers, then twelve rules emit `CandidateFlag`s with
+  the exact `file:line` as evidence. Every rule maps to a category in
+  `objectives._OBJECTIVE_CATALOG` and the mapping is validated at import, so the
+  taxonomy and the rules cannot drift. Test/snapshot/script trees are excluded by
+  default. **A flag is a lead, never a finding** — the guarded twin must not fire,
+  and `tests/test_ingest.py` pins that. See `docs/INGEST.md`.
+- **The capability statement** lives in `blackheart/capability.py` and is driven by
+  `blackheart capability [--json]`. It is the honest, machine-readable answer to
+  "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive
+  the doctrine, model 25 classes, search state machines and ingest real source,
+  but it cannot compile or execute third-party Solidity, synthesise the executable
+  model from source, fetch deployment truth, or see closed components. Every
+  capability carries its evidence and its limitation, and the diagnosis keeps both
+  fixed and open gaps. Read it before claiming coverage; `tests/test_capability.py`
+  keeps it from being quietly softened.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new

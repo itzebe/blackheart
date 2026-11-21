@@ -2094,6 +2094,35 @@ def cmd_agents(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_capability(args: argparse.Namespace) -> int:
+    """Print the honest capability matrix and self-diagnosis."""
+    from .capability import as_dict, render_markdown
+
+    if getattr(args, "json", False):
+        print(json.dumps(as_dict(), indent=2))
+    else:
+        print(render_markdown())
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    """Ingest a Solidity file or repo and emit the attack surface and candidate leads."""
+    from .ingest import as_dict, evaluate, ingest, render_markdown
+
+    report = ingest(args.path)
+    flags = evaluate(report)
+    text = json.dumps(as_dict(report, flags), indent=2) if args.json else render_markdown(report, flags)
+
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ("surface.json" if args.json else "surface.md")).write_text(text + "\n", encoding="utf-8")
+
+    print(text)
+    # A flag is a lead, so finding leads is success. Ingest errors are not.
+    return 1 if report.errors else 0
+
+
 def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
@@ -5022,6 +5051,22 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    cap = sub.add_parser(
+        "capability",
+        help="what the engine can and cannot do, and the gaps found in the last missions",
+    )
+    cap.add_argument("--json", action="store_true", help="emit the matrix as JSON")
+    cap.set_defaults(func=cmd_capability)
+
+    ing = sub.add_parser(
+        "ingest",
+        help="scan a Solidity file or repo into an attack surface and candidate leads",
+    )
+    ing.add_argument("path", help="a .sol file or a directory to scan")
+    ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
+    ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
+    ing.set_defaults(func=cmd_ingest)
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
     f.add_argument("--target", choices=_target_choices(), default="vulnerable")
