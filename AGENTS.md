@@ -410,6 +410,29 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   deduplicated rolling issues, total-outage-only failure); the OpenHands wrapper
   is in `automations/bounty-watch/`. Acceptance bar: `tests/test_watch.py`.
   See `docs/BOUNTY_WATCH.md`.
+- **Adversary emulation** lives in `blackheart/adversary/` and is driven by
+  `blackheart adversary {profiles,plan}`. It is the layer that turns "what is
+  reachable" into "what would this actor actually run": a campaign is planned
+  objective-first from a profile's **capability, capital, patience and objective**,
+  never from a name. Stages are `recon → position → accumulate → trigger →
+  extract → persist`; each names the engine that runs it and the evidence it must
+  produce, and the stages that are *absent* are reported with their reason (a
+  one-transaction actor has no `trigger` and no `persist`). Two rules hold: a
+  capability no local engine may exercise (validator control, supply chain,
+  insider access, social engineering) is `MODEL_ONLY` and never executable, and a
+  stage is `executable` only when the asset passes the same authorization gate
+  every engine uses — so thinking is free and execution is gated. Acceptance bar:
+  `tests/test_adversary.py`. See `docs/ADVERSARY.md`.
+- **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the
+  differential corpus at stated budgets (9/27 at 1×2, 23/27 at 12×8, 26/27 at
+  60×14, 27/27 at the default budget; 26/27 certifier-only at depth 4, 27/27 at
+  depth 6), the gap analysis against Slither / Echidna / Medusa / Halmos / CodeQL /
+  Semgrep, and the ranked gap list with an acceptance bar per gap. The
+  differential now **escalates to the bounded-exhaustive certifier** when random
+  search finds nothing (`--depth`, default 6) and accepts the escalation only when
+  the same exhaustive bound leaves the guarded twin clean —
+  `tests/test_differential_escalation.py`. Re-measure, do not re-assert: a
+  stochastic negative is "not found within budget", never "clean".
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 
