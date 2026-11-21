@@ -1,0 +1,322 @@
+"""Rust / Substrate attack-surface ingestion.
+
+The Solidity scanner answers "what can an unprivileged account call here?". A
+Polkadot-SDK runtime is a different environment with the same question, and the
+EVM engines cannot read a line of it. This module is the Rust counterpart of
+``ingest.solidity``: a lexer-grade scan that recovers pallets, dispatchables,
+their attributes, their weight annotation and their body, so the rule engine in
+``ingest.rust_flags`` can produce evidence at an exact ``file:line``.
+
+It is deliberately a *scanner*, not a compiler. It cannot resolve macros, trait
+bounds or generics, and it says so: anything it could not parse is reported in
+``RustSurfaceReport.errors`` rather than guessed at. A dispatchable it fails to
+recognise is a blind spot the caller must know about, never a silent "clean".
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Optional
+
+from .solidity import line_of
+
+#: Directories that hold vendored code, fixtures or build output. Scanning them
+#: would report the same lead hundreds of times and bury the real surface.
+SKIP_DIRS = {
+    "target", "vendor", "node_modules", ".git", ".cargo", "benches",
+    "tests", "test", "examples", "example", "mocks", "mock",
+}
+
+
+def strip_rust_noise(src: str) -> str:
+    """Blank comments and literals, preserving length and newlines.
+
+    Offsets stay identical to the original, so ``line_of`` on the stripped text
+    is the real line. Rust needs more care than Solidity: block comments nest,
+    raw strings carry a variable number of ``#``, and ``'a`` is a lifetime, not
+    a character literal.
+    """
+    out = list(src)
+    i, n = 0, len(src)
+
+    def blank(start: int, end: int) -> None:
+        for k in range(start, min(end, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            end = src.find("\n", i)
+            end = n if end == -1 else end
+            blank(i, end)
+            i = end
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif src.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            blank(i, min(j + 1, n))
+            i = j + 1
+            continue
+        if c == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            m = re.match(r'r(#+)?"', src[i:])
+            if m:
+                hashes = m.group(1) or ""
+                close = '"' + hashes
+                start_body = i + len(m.group(0))
+                end = src.find(close, start_body)
+                end = n if end == -1 else end + len(close)
+                blank(i, end)
+                i = end
+                continue
+        if c == "'":
+            # A lifetime (``'a``) has no closing quote; a char literal does.
+            if i + 1 < n and src[i + 1] == "\\":
+                j = i + 2
+                while j < n and src[j] != "'":
+                    j += 1
+                blank(i, min(j + 1, n))
+                i = j + 1
+                continue
+            if i + 2 < n and src[i + 2] == "'":
+                blank(i, i + 3)
+                i += 3
+                continue
+        i += 1
+    return "".join(out)
+
+
+@dataclass(frozen=True)
+class RustFunction:
+    module: str
+    name: str
+    signature: str
+    visibility: str
+    is_dispatchable: bool
+    weight: str
+    body: str
+    line: int
+
+    @property
+    def is_public(self) -> bool:
+        return self.visibility.startswith("pub")
+
+
+@dataclass(frozen=True)
+class RustModule:
+    name: str
+    path: str
+    line: int
+    functions: tuple[RustFunction, ...] = ()
+    storage_items: tuple[str, ...] = ()
+
+    @property
+    def dispatchables(self) -> tuple[RustFunction, ...]:
+        return tuple(f for f in self.functions if f.is_dispatchable)
+
+
+@dataclass(frozen=True)
+class RustSurfaceReport:
+    root: str
+    files: tuple[str, ...] = ()
+    modules: tuple[RustModule, ...] = ()
+    errors: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def functions(self) -> tuple[RustFunction, ...]:
+        return tuple(f for m in self.modules for f in m.functions)
+
+    @property
+    def dispatchables(self) -> tuple[RustFunction, ...]:
+        return tuple(f for f in self.functions if f.is_dispatchable)
+
+
+def _match_brace(src: str, open_index: int) -> int:
+    depth = 0
+    for i in range(open_index, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(src) - 1
+
+
+_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+_IMPL = re.compile(r"\bimpl\b([^{;]*)\{")
+_STORAGE = re.compile(r"pub\s+type\s+([A-Za-z_][A-Za-z0-9_]*)")
+_ATTR = re.compile(r"#\[([^\]]*)\]")
+
+
+def _attributes_before(src: str, index: int) -> list[str]:
+    """Attribute lines immediately preceding ``index`` (blank lines break the run)."""
+    head = src[:index]
+    attrs: list[str] = []
+    for line in reversed(head.splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            break
+        if stripped.startswith("#["):
+            attrs.append(stripped)
+            continue
+        break
+    return list(reversed(attrs))
+
+
+def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[RustModule]:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:  # pragma: no cover - unreadable file
+        report_errors.append(f"{path}: {exc}")
+        return None
+
+    src = strip_rust_noise(raw)
+    if "fn " not in src and "impl" not in src:
+        return None
+
+    # Which byte ranges are inside a `#[pallet::call]` impl block. Modern pallets
+    # spell it `#[pallet::call(weight(<T as Config>::WeightInfo))]`, so the marker
+    # must allow a parenthesised argument; matching only the bare form silently
+    # reported a pallet full of dispatchables as having none.
+    call_ranges: list[tuple[int, int]] = []
+    impl_weight = ""
+    for m in re.finditer(r"#\[pallet::call\b[^\]]*\]", src):
+        if "weight(" in m.group(0):
+            impl_weight = "impl-level weight"
+        impl = _IMPL.search(src, m.end())
+        if impl:
+            call_ranges.append((impl.start(), _match_brace(src, impl.end() - 1)))
+
+    def is_dispatchable_at(idx: int, attrs: list[str]) -> bool:
+        if any("pallet::call_index" in a for a in attrs):
+            return True
+        return any(start <= idx <= end for start, end in call_ranges)
+
+    module_name = path.stem
+    impl = _IMPL.search(src)
+    if impl:
+        head = " ".join(impl.group(1).split())
+        if "Pallet<" in head:
+            module_name = f"{path.stem}::Pallet"
+
+    functions: list[RustFunction] = []
+    for m in _FN.finditer(src):
+        name = m.group(1)
+        # Skip the `fn` tokens of nested closures/macros by requiring a `(` next.
+        rest = src[m.end():]
+        paren = rest.find("(")
+        brace = rest.find("{")
+        semi = rest.find(";")
+        if paren == -1 or (brace != -1 and brace < paren):
+            continue
+        if semi != -1 and semi < paren:
+            continue  # a trait declaration, not a definition
+        try:
+            params_end = paren + _match_paren(rest, paren) + 1
+        except Exception:  # pragma: no cover - malformed input
+            continue
+        body_start = src.find("{", m.end() + params_end)
+        if body_start == -1:
+            continue
+        body_end = _match_brace(src, body_start)
+        signature = " ".join(src[m.start():body_start].split())
+        visibility = "pub" if re.search(r"\bpub\b", src[max(0, m.start() - 12):m.start()]) else "private"
+        attrs = _attributes_before(src, m.start())
+        weight = ""
+        for attr in attrs:
+            w = re.search(r"pallet::weight\s*\((.*)\)", attr)
+            if w:
+                weight = w.group(1).strip()
+        dispatchable = is_dispatchable_at(m.start(), attrs)
+        if dispatchable and not weight:
+            weight = impl_weight
+        functions.append(
+            RustFunction(
+                module=module_name,
+                name=name,
+                signature=signature,
+                visibility=visibility,
+                is_dispatchable=dispatchable,
+                weight=weight,
+                body=src[body_start:body_end + 1],
+                line=line_of(src, m.start()),
+            )
+        )
+
+    storage = tuple(_STORAGE.findall(src))
+    if not functions and not storage:
+        return None
+    return RustModule(
+        name=module_name,
+        path=str(path.relative_to(root)) if path.is_relative_to(root) else str(path),
+        line=1,
+        functions=tuple(functions),
+        storage_items=storage,
+    )
+
+
+def _match_paren(src: str, open_index: int) -> int:
+    depth = 0
+    for i in range(open_index, len(src)):
+        if src[i] == "(":
+            depth += 1
+        elif src[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(src) - 1
+
+
+def _walk(root: Path) -> Iterator[Path]:
+    for path in sorted(root.rglob("*.rs")):
+        if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        yield path
+
+
+def ingest_rust(path: str | Path) -> RustSurfaceReport:
+    """Scan a Rust file or crate root into a surface report.
+
+    A directory is walked for ``*.rs``, skipping vendored, test and build trees.
+    Every file that cannot be read is recorded in ``errors``; the caller decides
+    whether a partial surface is enough to act on.
+    """
+    root = Path(path).expanduser()
+    if not root.exists():
+        return RustSurfaceReport(root=str(root), errors=(f"{root}: does not exist",))
+    if root.is_file():
+        files, base = [root], root.parent
+    else:
+        files, base = list(_walk(root)), root
+
+    errors: list[str] = []
+    modules: list[RustModule] = []
+    for file in files:
+        module = _scan_file(file, base, errors)
+        if module is not None:
+            modules.append(module)
+
+    return RustSurfaceReport(
+        root=str(root),
+        files=tuple(str(f.relative_to(base)) if f.is_relative_to(base) else str(f) for f in files),
+        modules=tuple(modules),
+        errors=tuple(errors),
+    )

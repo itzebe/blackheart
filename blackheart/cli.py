@@ -2234,7 +2234,38 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     local pure-state simulation, never an execution against the target, so it runs
     under the self-test authority rather than a target-bound compatibility record.
     """
-    from .ingest import as_dict, evaluate, ingest, render_markdown
+    from .ingest import as_dict, detect_language, evaluate, ingest, render_markdown
+
+    language = getattr(args, "language", "auto")
+    if language == "auto":
+        language = detect_language(args.path)
+
+    if language == "rust":
+        from .ingest import evaluate_rust, ingest_rust
+        from .ingest.report import render_rust_markdown, rust_as_dict
+
+        rust_report = ingest_rust(args.path)
+        rust_flags = evaluate_rust(rust_report)
+        payload = rust_as_dict(rust_report, rust_flags)
+        text = render_rust_markdown(rust_report, rust_flags)
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8"
+            )
+        print(text)
+        return 1 if rust_report.errors else 0
+
+    if language == "unknown":
+        print(
+            f"no Solidity or Rust source found under {args.path!r}; "
+            "pass --language to choose a scanner explicitly",
+            file=sys.stderr,
+        )
+        return 2
 
     report = ingest(args.path)
     flags = evaluate(report)
@@ -2269,6 +2300,35 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     print(text)
     # A flag is a lead, so finding leads is success. Ingest errors are not.
     return 1 if report.errors else 0
+
+
+def cmd_interrogate(args: argparse.Namespace) -> int:
+    """Derive the claims a codebase makes, then try to break each one.
+
+    Every other command starts from a suspicion and looks for a witness. This
+    one reads the code's own promises -- "only an authorized caller", "supply is
+    conserved", "this cannot panic" -- and attacks each promise. A claim is
+    never silently dropped: it is falsified, survived-within-this-check, or
+    explicitly untestable, and every verdict names what it could not see.
+    """
+    from .interrogate import as_dict, interrogate, render_markdown
+
+    verdicts, language, errors = interrogate(args.path, args.language)
+    payload = as_dict(verdicts, language, errors)
+    text = render_markdown(verdicts, language, errors)
+
+    if args.json:
+        text = json.dumps(payload, indent=2)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ("interrogation.json" if args.json else "interrogation.md")).write_text(
+            text + "\n", encoding="utf-8"
+        )
+    print(text)
+    # A falsified claim is a lead and the reason to keep going; a scan that could
+    # not read the source is not success.
+    return 1 if errors else 0
 
 
 def cmd_mindset(args: argparse.Namespace) -> int:
@@ -5264,16 +5324,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     ing = sub.add_parser(
         "ingest",
-        help="scan a Solidity file or repo into an attack surface and candidate leads",
+        help="scan a Solidity or Rust/Substrate tree into an attack surface and candidate leads",
     )
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
+    ing.add_argument("--language", choices=["auto", "solidity", "rust"], default="auto",
+                     help="which scanner to use; auto decides from the tree (default)")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
     ing.add_argument("--depth", type=int, default=3,
                      help="certifier depth for --synthesize (default 3)")
     ing.set_defaults(func=cmd_ingest)
+
+    itg = sub.add_parser(
+        "interrogate",
+        help="derive the claims the code makes and try to falsify each one",
+    )
+    itg.add_argument("path", help="a .sol/.rs file or a directory to interrogate")
+    itg.add_argument("--language", choices=["auto", "solidity", "rust"], default="auto",
+                     help="which scanner to use; auto decides from the tree (default)")
+    itg.add_argument("--json", action="store_true", help="emit the ledger as JSON")
+    itg.add_argument("--out", help="write interrogation.md (or .json) into this directory")
+    itg.set_defaults(func=cmd_interrogate)
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
     f.add_argument("--target", choices=_target_choices(), default="vulnerable")
