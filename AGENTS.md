@@ -95,7 +95,12 @@ explorer, `hunt()`, `Campaign.run_active`, `EngineOrchestrator.run`, every
 `EngineAdapter.execute_scan` (wrapped in `__init_subclass__`, so adapters written
 later are covered) and the EVM/live runtimes take `compatibility=` and refuse to
 touch a target without a validated record **bound to it** (`target_component`,
-`repository`, `commit`); nested runs inherit an authority and cannot widen it. On
+`repository`, `commit`, plus an optional `control_component` for the guarded twin
+a differential check compares against — a comparison, never a grant for a third
+component); nested runs inherit an authority and cannot widen it. A registry alias
+and the model's canonical name are one component, so the entry point declares
+both resolved names on the authority (`Authority.grants`) and the hunt boundary
+and the engine boundary bind the same record. On
 the CLI that is `--compatibility RECORD` for `hunt`, `campaign` and `engines run`;
 a blocked run exits 2 and names the failed field and the remedy. The repository's
 own fixtures execute under `self_test_record()` (wildcard component, bound to

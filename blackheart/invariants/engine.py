@@ -54,13 +54,62 @@ class InvariantSpec:
     predicate: Callable[[Any], bool]
     severity_if_broken: str = "high"
 
-    def holds(self, state: Any) -> bool:
+    def evaluate(self, state: Any) -> Optional[bool]:
+        """True / False / None (``None`` = could not evaluate on this state).
+
+        A predicate that raises is *unevaluable*, not satisfied. The engine and
+        every search strategy read this, so an evaluation failure can never be
+        reported as "the invariant holds".
+        """
         try:
             return bool(self.predicate(state))
         except Exception:
-            # A predicate that raises cannot be evaluated; treat as not-holding
-            # only if the target says so -- default to holding to avoid noise.
-            return True
+            return None
+
+    def holds(self, state: Any) -> bool:
+        """True unless the predicate *demonstrably* fails.
+
+        Kept for callers that cannot carry a third value. It is deliberately
+        permissive, so a strategy that must not miss an unevaluable predicate has
+        to use :meth:`evaluate` (the engine does).
+        """
+        return self.evaluate(state) is not False
+
+
+def evaluate_invariant(inv: Any, state: Any) -> Optional[bool]:
+    """Evaluate one invariant, honouring the tri-state contract when available.
+
+    ``None`` means "could not evaluate on this state" -- never a pass.
+    """
+    evaluate = getattr(inv, "evaluate", None)
+    if callable(evaluate):
+        return evaluate(state)
+    try:
+        return bool(inv.holds(state))
+    except Exception:  # noqa: BLE001 -- a raising predicate is unevaluable
+        return None
+
+
+def partition(state: Any, invariants: list[Any]) -> tuple[list[str], list[str]]:
+    """Split ``invariants`` into (violated, unevaluable) ids for ``state``.
+
+    The one definition every strategy uses, so "no violation" can never mean
+    "could not tell" anywhere in the pipeline.
+    """
+    violated: set[str] = set()
+    unevaluable: set[str] = set()
+    for inv in invariants:
+        outcome = evaluate_invariant(inv, state)
+        if outcome is False:
+            violated.add(inv.inv_id)
+        elif outcome is None:
+            unevaluable.add(inv.inv_id)
+    return sorted(violated), sorted(unevaluable)
+
+
+def unevaluable(state: Any, invariants: list[Any]) -> list[str]:
+    """Ids of the invariants whose predicate could not be evaluated on ``state``."""
+    return partition(state, invariants)[1]
 
 
 class Target(Protocol):
@@ -99,6 +148,14 @@ class RunResult:
     state: Any
     violated: list[str]                     # invariant ids that failed
     actor_roles: list[str]
+    #: Invariant ids whose predicate could not be evaluated on some state reached
+    #: by this sequence. Reported, never folded into "held" or "violated": a
+    #: negative result is only sound when this list is empty.
+    unevaluable: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"violated": list(self.violated), "actor_roles": list(self.actor_roles),
+                "unevaluable": list(self.unevaluable)}
 
 
 def run_sequence(
@@ -123,13 +180,18 @@ def _run_sequence(target: Target, sequence: Sequence[AttackStep]) -> RunResult:
     state = target.reset()
     actors: list[str] = []
     violated: list[str] = []
+    unevaluable: list[str] = []
     for step in sequence:
         actors.append(step.actor)
         target.step(state, step.action, step.actor, dict(step.params))
         for inv in target.invariants():
-            if not inv.holds(state):
+            outcome = inv.evaluate(state)
+            if outcome is False:
                 violated.append(inv.inv_id)
-    return RunResult(state=state, violated=sorted(set(violated)), actor_roles=actors)
+            elif outcome is None:
+                unevaluable.append(inv.inv_id)
+    return RunResult(state=state, violated=sorted(set(violated)), actor_roles=actors,
+                     unevaluable=sorted(set(unevaluable)))
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +217,10 @@ class FuzzReport:
     base_seed: int
     failures: list[InvariantFailure] = field(default_factory=list)
     seeds_tried: int = 0
+    #: Invariants that could not be evaluated on at least one reached state. A
+    #: fuzz run that reports no failure while this is non-empty has *not* shown
+    #: the invariants hold -- it has shown it could not tell.
+    unevaluable: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -163,6 +229,7 @@ class FuzzReport:
             "base_seed": self.base_seed,
             "seeds_tried": self.seeds_tried,
             "failures": [f.to_dict() for f in self.failures],
+            "unevaluable": list(self.unevaluable),
         }
 
 
@@ -288,6 +355,9 @@ class StatefulFuzzer:
             seq = _generate_sequence(self.target, rng, cfg.steps_per_run)
             result = run_sequence(self.target, seq)
             report.seeds_tried += 1
+            for inv_id in result.unevaluable:
+                if inv_id not in report.unevaluable:
+                    report.unevaluable.append(inv_id)
             for inv_id in result.violated:
                 if per_invariant.get(inv_id, 0) >= cfg.max_failures_per_invariant:
                     continue

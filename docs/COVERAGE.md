@@ -126,6 +126,14 @@ A budget that stops the enumeration early is reported as **INCONCLUSIVE**, never
 clean: `exhaustive` is `True` only when the whole space to the requested depth was
 actually covered.
 
+A fourth limit is the evaluability of the properties themselves. If a declared
+invariant's predicate raises on a reached state it is **unevaluable**, not
+satisfied: the certificate records it in `unevaluable`, says `INCOMPLETE`, and
+makes no completeness claim for it. The same rule holds in every other strategy
+(`FuzzReport`, `CorpusReport`, `ExploreReport`, `PortfolioResult`, `HuntResult`
+all carry the list), so a run that found nothing while an invariant could not be
+evaluated reports "could not tell" rather than "clean".
+
 ```bash
 # Prove absence (or find the shortest counterexample) to depth 5.
 python3 -m blackheart assure certify --target permit-replay --depth 5

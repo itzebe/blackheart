@@ -446,6 +446,13 @@ class CompatibilityRecord:
     #: repository and commit when the execution declares them.
     repository: str = ""
     commit: str = ""
+    #: The guarded twin this record also authorises for a differential check
+    #: (``hunt --control``, the verifier's discriminating control). A record
+    #: authorises one *comparison*, never an open set: ``target_component`` names
+    #: the target under test and this names the control it is compared against.
+    #: Empty means "no control authorised", so a differential check still fails
+    #: closed rather than inheriting the primary's authority.
+    control_component: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> "CompatibilityRecord":

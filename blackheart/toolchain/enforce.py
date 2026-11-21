@@ -64,9 +64,16 @@ class ExecutionTarget:
     name: str
     repository: str = ""
     commit: str = ""
+    #: Other names that denote the *same* component -- a registry alias for a
+    #: model's canonical name. Declared by the caller that resolved them, so this
+    #: module never has to know the registry. A record naming any of them binds.
+    aliases: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "repository": self.repository, "commit": self.commit}
+        return {
+            "name": self.name, "repository": self.repository,
+            "commit": self.commit, "aliases": list(self.aliases),
+        }
 
 
 @dataclass(frozen=True)
@@ -76,12 +83,18 @@ class Authority:
     record: CompatibilityRecord
     decision: GateDecision
     target: ExecutionTarget
+    #: Every name the record's components resolve to, declared by the entry point
+    #: that installed the authority (a registry alias and its canonical name are
+    #: one component). Derived strictly from ``target_component`` and
+    #: ``control_component``, so it can never name a third component.
+    grants: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
             "target": self.target.to_dict(),
             "decision": self.decision.to_dict(),
             "record": self.record.to_dict(),
+            "grants": list(self.grants),
         }
 
 
@@ -143,6 +156,19 @@ def _commit_matches(recorded: str, actual: str) -> bool:
     return len(recorded) >= MIN_COMMIT_PREFIX and actual.startswith(recorded)
 
 
+def _component_covered(granted: str, target: ExecutionTarget,
+                       aliases: tuple[str, ...] = ()) -> bool:
+    """True when ``granted`` names this component (canonical name or declared alias).
+
+    ``aliases`` is passed separately because it is only meaningful for the
+    component the caller resolved it for: an alias must never authorise a
+    *different* target that happens to share a basename.
+    """
+    if _names_match(granted, target.name):
+        return True
+    return any(_names_match(granted, alias) for alias in aliases)
+
+
 def bind(record: CompatibilityRecord, target: ExecutionTarget) -> GateDecision:
     """Admit the record *and* bind it to this exact target.
 
@@ -170,7 +196,7 @@ def bind(record: CompatibilityRecord, target: ExecutionTarget) -> GateDecision:
                 f"record is bound to repository '{record.repository}', "
                 f"not '{target.repository}'"
             )
-    elif not _names_match(component, target.name):
+    elif not _component_covered(component, target, target.aliases):
         blockers.append(
             f"record is for target component '{component}', not '{target.name}'; a "
             f"record does not authorise a different target"
@@ -278,21 +304,44 @@ def _no_record_decision(where: str, target: ExecutionTarget) -> GateDecision:
 
 
 def check_scope(authority: Authority, target: ExecutionTarget) -> None:
-    """Raise unless ``authority`` covers ``target``."""
-    component = authority.record.target_component.strip()
-    if component == "*" and authority.record.repository.strip():
+    """Raise unless ``authority`` covers ``target``.
+
+    A record covers exactly two components: the one it was verified against
+    (``target_component``) and, when it declares one, the guarded twin it is
+    compared against (``control_component``). That is a comparison, not an open
+    set -- a control cannot be promoted into a grant for a third component.
+
+    Aliases the entry caller resolved (``ExecutionTarget.aliases``) are honoured
+    for the *primary* component only, so a record naming ``vulnerable`` still
+    covers the canonical ``vulnerable-vault`` it was written for.
+    """
+    record = authority.record
+    component = record.target_component.strip()
+    if component == "*" and record.repository.strip():
         return
-    if not _names_match(component, target.name):
-        decision = GateDecision(
-            decision="BLOCK",
-            reasons=(
-                f"the active compatibility authority is for '{component}', not "
-                f"'{target.name}'; one record does not authorise another target",
-            ),
-            language=authority.record.language,
-            tool=authority.record.tool,
-        )
-        raise CompatibilityError(decision, target, "nested engine execution")
+    if any(g and _names_match(target.name, g) for g in authority.grants):
+        return
+    aliases = (
+        authority.target.aliases
+        if _names_match(authority.target.name, target.name) else ()
+    )
+    for granted in (component, record.control_component.strip()):
+        if granted and granted != "*" and _component_covered(granted, target, aliases):
+            return
+    granted_desc = ", ".join(
+        f"'{g}'" for g in (component, record.control_component.strip()) if g
+    ) or "(none)"
+    decision = GateDecision(
+        decision="BLOCK",
+        reasons=(
+            f"the active compatibility authority is for {granted_desc}, not "
+            f"'{target.name}'; one record authorises the target and its declared "
+            f"control, nothing else",
+        ),
+        language=record.language,
+        tool=record.tool,
+    )
+    raise CompatibilityError(decision, target, "nested engine execution")
 
 
 # --------------------------------------------------------------------------- #
@@ -304,15 +353,19 @@ def authorized_execution(
     source: RecordSource,
     target: ExecutionTarget,
     where: str = "",
+    grants: tuple[str, ...] = (),
 ) -> Iterator[Authority]:
     """Validate the record, then authorise execution of ``target`` for the block.
 
     Nested engine calls inherit the authority; they do not re-read the record and
     they cannot widen it -- :func:`require_execution_authorized` re-checks the
-    target name on every call.
+    target name on every call. ``grants`` lets the entry point declare the names
+    its two authorised components resolve to (see :class:`Authority`); it is
+    additive to the record, never a replacement for it.
     """
     record, decision = require_compatibility(source, target, where)
-    authority = Authority(record=record, decision=decision, target=target)
+    authority = Authority(record=record, decision=decision, target=target,
+                          grants=tuple(grants))
     token = _AUTHORITY.set(authority)
     try:
         yield authority
@@ -325,6 +378,7 @@ def guarded(
     source: RecordSource,
     target: ExecutionTarget,
     where: str = "",
+    grants: tuple[str, ...] = (),
 ) -> Iterator[Authority]:
     """An entry point's guard: inherit a matching authority, or validate a record.
 
@@ -339,7 +393,7 @@ def guarded(
         check_scope(authority, target)
         yield authority
         return
-    with authorized_execution(source, target, where) as authority:
+    with authorized_execution(source, target, where, grants=grants) as authority:
         yield authority
 
 

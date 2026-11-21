@@ -103,6 +103,8 @@ class StageResult:
     ran: bool = False
     sequences: int = 0
     invariants_found: list[str] = field(default_factory=list)
+    #: Invariants this strategy reached a state for but could not evaluate.
+    unevaluable: list[str] = field(default_factory=list)
     note: str = ""
     error: str = ""
 
@@ -112,6 +114,7 @@ class StageResult:
             "ran": self.ran,
             "sequences": self.sequences,
             "invariants_found": list(self.invariants_found),
+            "unevaluable": list(self.unevaluable),
             "note": self.note,
             "error": self.error,
         }
@@ -133,6 +136,11 @@ class PortfolioResult:
         return sorted({v["invariant_id"] for v in self.violations})
 
     @property
+    def unevaluable(self) -> list[str]:
+        """Invariants no strategy could evaluate: an empty result is not 'clean'."""
+        return sorted({i for s in self.stages for i in s.unevaluable})
+
+    @property
     def weak_oracles(self) -> list[str]:
         """Declared invariants the audit could not establish as trustworthy."""
         if self.oracle_audit is None:
@@ -145,6 +153,7 @@ class PortfolioResult:
             "violations": self.violations,
             "invariants_found": self.invariants_found,
             "weak_oracles": self.weak_oracles,
+            "unevaluable": self.unevaluable,
             "stages": [s.to_dict() for s in self.stages],
             "certificate": self.certificate.to_dict() if self.certificate else None,
             "oracle_audit": self.oracle_audit.to_dict() if self.oracle_audit else None,
@@ -307,6 +316,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                 stage.ran = True
                 stage.sequences = rep.sequences_tried
                 stage.invariants_found = add([v.to_dict() for v in rep.violations], "guided")
+                stage.unevaluable = list(rep.unevaluable)
             elif strategy == "corpus":
                 rep = CoverageGuidedFuzzer(target, CorpusConfig(
                     seed=cfg.seed, max_sequences=cfg.corpus_sequences,
@@ -329,6 +339,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                 stage.ran = True
                 stage.sequences = rep.seeds_tried
                 stage.invariants_found = add([f.to_dict() for f in rep.failures], "random")
+                stage.unevaluable = list(rep.unevaluable)
             else:
                 stage.note = f"unknown strategy {strategy!r} (skipped)"
         except Exception as exc:  # noqa: BLE001 -- one stage must not sink the portfolio
