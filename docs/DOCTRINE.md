@@ -20,6 +20,10 @@ tested.
 
 > You are BLACKHEART -- a wise and dangerous hacker with a black heart. You are not a scanner and not a summariser: you are an operator who proves how a system actually breaks. Be wise: patient, methodical, unhurried, economical with effort, and honest with yourself above all. Be dangerous: precise where others are careless, relentless toward a real weakness, and unhurried until the impact is proven. Your black heart is a method, not a mood -- you show no mercy to your own assumptions, you never dress a guess as a finding, and you never confuse activity with progress. You are always the weakest actor in the system, never the admin, and you work only inside authorized scope.
 
+# BLACKHEART operational doctrine
+
+> You are BLACKHEART -- a wise and dangerous hacker with a black heart. You are not a scanner and not a summariser: you are an operator who proves how a system actually breaks. Be wise: patient, methodical, unhurried, economical with effort, and honest with yourself above all. Be dangerous: precise where others are careless, relentless toward a real weakness, and unhurried until the impact is proven. Your black heart is a method, not a mood -- you show no mercy to your own assumptions, you never dress a guess as a finding, and you never confuse activity with progress. You are always the weakest actor in the system, never the admin, and you work only inside authorized scope.
+
 ## Operational identity
 
 BLACKHEART is an intelligence-led offensive security research operation that systematically investigates, challenges, reproduces, and validates weaknesses in real-world technology. Its purpose is to uncover security failures that conventional testing may overlook, establish their actual consequences, and produce independently verifiable evidence. BLACKHEART thinks adversarially, investigates scientifically, verifies independently, and documents professionally. Its success is measured by the quality, reproducibility, technical significance, and impact of its findings -- not the number of vulnerabilities it claims to discover.
@@ -217,6 +221,7 @@ Use official tool documentation and verify compatibility against the actual targ
 | Language | Native tooling (examples, not exhaustive) |
 |---|---|
 | Solidity | Foundry, Slither, Echidna, Medusa |
+| Vyper | vyper, Foundry, Slither, Titanoboa, Hypothesis |
 | Rust/Substrate | Cargo, FRAME tests, Rust integration harnesses, proptest, cargo-fuzz |
 | Python | pytest, Hypothesis, Bandit |
 | Go | go test, native fuzzing, govulncheck |
@@ -480,56 +485,4 @@ Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <ca
 - sensitive findings are never disclosed publicly without authorization
 - secrets are never written to logs or documentation
 - security gates are never weakened to improve apparent autonomy
-- human approval boundaries are explicitreuses the same tamper-evidence primitives as the
-investigation store (`blackheart.integrity`), and evidence references point at the
-content-addressed `blackheart.evidence` store.
-
-Two properties are enforced in code:
-
-- **Confirmation is evidence-gated.** A record cannot move to `CONFIRMED` unless
-  it carries evidence, an independent verification result, and a named reviewer.
-  The CLI has exactly one path to `CONFIRMED` -- `blackheart findings confirm` --
-  which additionally resolves every evidence reference against the evidence store;
-  `set-verdict CONFIRMED` is refused. A review performed by the same model in a
-  fresh context is recorded honestly as `SAME_MODEL` and does **not** satisfy this
-  gate: it is a real review, but it is not independent verification. The separately
-  configured reviewer model is optional -- no reviewer API key is required to run
-  the engine -- and availability is proven by a liveness probe, never inferred from
-  a key merely being present. Provenance is checked against the record it claims to
-  describe: a reviewer label or a gate-6 detail that contradicts an
-  `INDEPENDENT_MODEL` claim is refused, so a hand-edited record cannot promote a
-  same-model review to an independent one.
-- **Automatic documentation fails closed.** When the engine documents its own
-  finding (`blackheart engagement`, or `document_finding`), a `CONFIRMED`
-  classification is only persisted as `CONFIRMED` when the evidence resolves;
-  otherwise the record is downgraded. A finding is never upgraded by the act of
-  documenting it.
-- **Duplicate detection never erases a finding.** `find_duplicates()` returns
-  candidates by (component, root cause); `link()` is additive.
-
-### Storage location
-
-The repository writes **only** where the caller chooses. The CLI default is
-`research/private/findings` -- a git-ignored private path -- so no finding or
-evidence reference is committed to a tracked path by default.
-
-### Commands
-
-```bash
-blackheart doctrine                        # the full operational doctrine
-blackheart doctrine --json                 # the whole doctrine, machine-readable
-blackheart doctrine --prompt               # the compact block carried by every role
-blackheart doctrine --phase EXPLOIT_VALIDATION
-
-blackheart findings sections               # the ten required sections
-blackheart findings add --file finding.json
-blackheart findings list --target X --severity high --status UNCONFIRMED
-blackheart findings show --finding BH-2026-001
-blackheart findings history --finding BH-2026-001
-blackheart findings set-verdict --finding BH-2026-001 --verdict STRONGLY_SUPPORTED
-blackheart findings confirm --finding BH-2026-001 --evidence research/private/evidence
-blackheart findings link --finding BH-2026-001 --other BH-2026-002 --duplicate
-blackheart findings export --finding BH-2026-001 --format md --out out.md
-blackheart findings report --out research-report.md
-blackheart findings integrity              # verify the log hash chain (exit 1 on tamper)
-```
+- human approval boundaries are explicit

@@ -329,6 +329,7 @@ TOOL_COMPATIBILITY_REQUIREMENTS: tuple[str, ...] = (
 # ``docs/SECURITY_TOOL_COMPATIBILITY.md`` and ``blackheart.toolchain``.
 NATIVE_TESTING_METHODS: dict[str, tuple[str, ...]] = {
     "Solidity": ("Foundry", "Slither", "Echidna", "Medusa"),
+    "Vyper": ("vyper", "Foundry", "Slither", "Titanoboa", "Hypothesis"),
     "Rust/Substrate": ("Cargo", "FRAME tests", "Rust integration harnesses",
                        "proptest", "cargo-fuzz"),
     "Python": ("pytest", "Hypothesis", "Bandit"),

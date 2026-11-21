@@ -79,7 +79,7 @@ the same way everywhere.
 engine runs before the stack is identified from source, manifests and build
 configuration, the tool's documented compatibility is verified against it, and a
 compatibility smoke test passes. `blackheart/toolchain/` enforces it: a verified
-per-language registry (Solidity, Rust/Substrate, Python, Go, C/C++, Move, Cairo,
+per-language registry (Solidity, Vyper, Rust/Substrate, Python, Go, C/C++, Move, Cairo,
 JavaScript/TypeScript, each with official documentation, known incompatibilities
 and a verification date), a fail-closed gate (`blackheart compat check`, exit 2)
 and a stack detector (`blackheart compat detect`) that reports a language seen only
