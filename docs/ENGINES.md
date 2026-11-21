@@ -41,6 +41,31 @@ verified by `blackheart engines doctor`. See [`TOOLCHAIN.md`](TOOLCHAIN.md).
 | **Echidna** | crytic/echidna | AGPL-3.0 | property fuzzing | crytic-compile, solc |
 | **Medusa** | crytic/medusa | AGPL-3.0 | sequence fuzzing | crytic-compile, solc |
 
+### Bytecode tools
+
+These consume **EVM bytecode**, not a Solidity source tree, so they are pinned in
+their own manifest section (`bytecode_tools`) and are deliberately *not* members
+of `SOLIDITY_ENGINES`: handing one a project directory would be a configuration
+error, not a scan. `blackheart engines bootstrap` and `engines doctor` treat them
+exactly like the source engines.
+
+| Tool | Upstream | License | Method | Input |
+|---|---|---|---|---|
+| **Heimdall** | Jon-Becker/heimdall-rs | MIT | decompilation, CFG and ABI recovery | runtime bytecode, hex blob, or deployed address |
+
+Heimdall is the answer to a gap the capability statement names explicitly: it
+cannot see a *closed* component. Given the deployed runtime — which
+`blackheart/watch` already fetches from Sourcify, and which `eth_getCode` returns
+for anything else — Heimdall recovers the ABI, the function selectors and a
+decompiled CFG, so an unverified contract is no longer a blank wall. It is a
+**lead generator**: decompiled output is a reconstruction, never the source, and
+nothing it reports may be recorded as a finding without a reproduction.
+
+Its installation is verified by digest: the manifest pins the asset's SHA-256 and
+the installer refuses a mismatch, so a silently re-uploaded release cannot become
+the binary that runs. The pin is a reproducibility record computed from the
+official asset, not an upstream-signed attestation, and the manifest says so.
+
 All five are AGPL/ISC tools that BLACKHEART **invokes as separate processes**
 over a file/argv boundary — it never imports or vendors their code, so
 BLACKHEART's own license is unaffected, exactly as with Shannon.
@@ -185,9 +210,21 @@ defect.
   through every entry point, secret redaction, and the report writers — with
   positive and negative controls against BLACKHEART's real vulnerable/guarded
   targets.
-- **Not verified here**: a live end-to-end scan against a real target. That
-  requires the engines to be installed and configured (a model-provider key for
-  Shannon/Strix, a running PentAGI instance) and an authorized target. The
-  adapters are written against the engines' documented CLIs and output formats,
-  but a live run is an operational step, not a test-suite step. This limitation is
-  stated plainly rather than hidden.
+- **Verified live, on demand** (`tests/test_engines_live.py`, gated by
+  `BLACKHEART_LIVE_ENGINES=1`): every installed Solidity engine is executed
+  against a real target and its output asserted, so "installed" and "operational"
+  are separate claims with separate evidence. Run it after any toolchain change:
+
+  ```
+  blackheart engines bootstrap && BLACKHEART_LIVE_ENGINES=1 pytest tests/test_engines_live.py
+  ```
+
+  `tests/test_adversarial_harness.py` does the same for the multi-engine harness
+  and gates each engine on the **engine resolver**, not on `PATH` — a
+  `shutil.which` gate silently skipped every engine test on a host where all of
+  them were installed.
+- **Not verified here**: a live run of the *agentic* engines (Shannon, Strix,
+  PentAGI). They need a model-provider key or a separately running service, and
+  an authorized target, so they are an operational step rather than a test-suite
+  step. The adapters are written against the engines' documented CLIs and output
+  formats. This limitation is stated plainly rather than hidden.

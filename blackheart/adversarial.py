@@ -36,21 +36,67 @@ from .models import Classification, Finding, Severity
 HARNESS = Path("harnesses/adversarial")
 
 
+def _resolve_argv(cmd: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Resolve ``cmd[0]`` the way the engine layer does, and fix up the child PATH.
+
+    ``blackheart engines bootstrap`` installs the Python engines into isolated
+    venvs and the prebuilt ones into ``~/.blackheart/bin``; neither is on PATH by
+    design. A bare ``shutil.which`` therefore reported every engine as
+    ``not found on PATH`` (rc 127) while the engine layer ran them happily -- the
+    orchestrator never actually executed an engine on a host where all of them
+    were installed.
+
+    The child PATH also gains the Solidity toolchain directories, because
+    crytic-compile shells out to ``forge``/``solc`` from inside the engine.
+    """
+    from .engines.solidity.base import resolve_tool, toolchain_bin_dirs
+
+    argv = list(cmd)
+    paths = resolve_tool(argv[0])
+    if paths is not None:
+        argv[0] = paths.binary
+
+    env: dict[str, str] = {}
+    bin_dirs = toolchain_bin_dirs()
+    if bin_dirs:
+        env["PATH"] = os.pathsep.join([*bin_dirs, os.environ.get("PATH", "")])
+    return argv, env
+
+
 def _run(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> tuple[int, str]:
     """Run a command, returning (returncode, combined output).
 
     A missing binary is reported honestly as returncode 127, never as success.
     """
-    if shutil.which(cmd[0]) is None and not Path(cmd[0]).exists():
-        return 127, f"{cmd[0]}: not found on PATH"
+    argv, path_env = _resolve_argv(cmd)
+    if shutil.which(argv[0]) is None and not Path(argv[0]).exists():
+        return 127, (f"{argv[0]}: not found (checked the engine venvs, "
+                     f"~/.blackheart/bin and PATH)")
     try:
         proc = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
-            env={**os.environ, **(env or {})},
+            argv, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, **path_env, **(env or {})},
         )
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except subprocess.TimeoutExpired:
-        return 124, f"{cmd[0]}: timed out after {timeout}s"
+        return 124, f"{argv[0]}: timed out after {timeout}s"
+
+
+def _slither_detectors(output: str) -> list[dict]:
+    """Pull Slither's JSON report out of combined stdout+stderr.
+
+    Slither writes the report to stdout and its human log to stderr, and the
+    driver captures both in one string, so the document is the first JSON value
+    in the text rather than the whole of it.
+    """
+    start = output.find("{")
+    if start == -1:
+        return []
+    try:
+        report, _end = json.JSONDecoder().raw_decode(output[start:])
+    except json.JSONDecodeError:
+        return []
+    return list((report.get("results") or {}).get("detectors") or [])
 
 
 @dataclass
@@ -170,11 +216,35 @@ class AdversarialHarness:
 
     # ------------------------------------------------------------------ slither
     def slither(self, evidence: EvidenceStore | None = None) -> EngineResult:
-        args = ["slither", "src", "--filter-paths", "lib"]
+        """Run Slither and read its machine-readable report.
+
+        The text report is not parseable for this purpose: since Slither 0.11 the
+        human output names only the wiki anchor (`#reentrancy-vulnerabilities-1`),
+        not the detector id, so a text grep for `reentrancy-no-eth` finds nothing
+        even when the detector fired. The JSON report carries `check` and the
+        owning contract, which is what a differential needs.
+        """
+        args = ["slither", "src", "--filter-paths", "lib", "--json", "-"]
         rc, out = _run(args, self.harness, self.timeout)
+        detectors = _slither_detectors(out)
+        checks = sorted({str(d.get("check")) for d in detectors})
+
+        def _flagged(check: str, contract: str) -> bool:
+            for det in detectors:
+                if det.get("check") != check:
+                    continue
+                for element in det.get("elements") or []:
+                    parent = (element.get("type_specific_fields") or {}).get("parent") or {}
+                    if parent.get("name") == contract:
+                        return True
+            return False
+
         facts = {
-            "reentrancy": "reentrancy-no-eth" in out,
-            "detectors": sorted(set(re.findall(r"Detector:\s*([a-z0-9-]+)", out))),
+            # The exact detector on the exact contract: a reentrancy finding
+            # anywhere in the tree would not prove the vulnerable twin breaks.
+            "reentrancy": _flagged("reentrancy-no-eth", "VulnerableVault"),
+            "reentrancy_no_eth_anywhere": "reentrancy-no-eth" in checks,
+            "detectors": checks,
         }
         return self._record("slither", " ".join(args), rc, out, evidence, facts)
 

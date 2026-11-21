@@ -55,9 +55,13 @@ class WakeAdapter(SolidityEngineAdapter):
     license_id = "ISC"
     description = "Independent static analysis of Solidity (own compiler front end)"
     CLEAN_EXIT_CODES = frozenset({0})
-    #: Wake exits 3 when at least one detector fired (verified: 0 clean, 3 with
-    #: detections, higher codes for a compile/tool failure).
-    FINDING_EXIT_CODES = frozenset({3})
+    #: Wake exits non-zero when at least one detector fired. Both 2 and 3 are
+    #: observed across versions for that same outcome (4.22.2 exits 2 with 35
+    #: detections and 0 on a clean control contract), so the exit code alone
+    #: cannot separate "found something" from "failed". The detections artifact is
+    #: the real discriminator: a finding exit code with no parseable artifact is
+    #: reported FAILED, never COMPLETED.
+    FINDING_EXIT_CODES = frozenset({2, 3})
     DEFAULT_TIMEOUT_S = 900.0
 
     def analysis_methods(self) -> tuple[str, ...]:

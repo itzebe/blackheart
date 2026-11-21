@@ -54,8 +54,6 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
              ["medusa", "--version"], "medusa", pinned="1.5.1"),
     ToolSpec("halmos", "formal", ["halmos", "--version"],
              ["halmos", "--version"], "halmos", pinned="0.3.3"),
-    ToolSpec("aderyn", "solidity", ["aderyn", "--version"],
-             ["aderyn", "--version"], "aderyn", pinned="0.6.8"),
     ToolSpec("wake", "solidity", ["wake", "--version"],
              ["wake", "config"], "compiler", pinned="4.22.2",
              notes="Python Solidity framework; static detectors + LSP"),
@@ -119,6 +117,32 @@ class ToolRegistry:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _resolve(exe: str) -> str:
+        """Resolve a bare tool name the same way the engine layer does.
+
+        ``blackheart engines bootstrap`` installs Python engines (wake, halmos,
+        slither) into isolated venvs that are deliberately *not* on PATH, so a
+        ``shutil.which`` lookup reports an installed, operational engine as
+        missing -- two subsystems disagreeing about what "installed" means. The
+        engine resolver already searches the venvs, the bin directory, the
+        environment override and PATH, so it is the single source of truth.
+
+        A name that already contains a path separator is used verbatim: the
+        caller has resolved it (mythril's ``{venv}/bin/myth``).
+        """
+        if not exe or os.sep in exe:
+            return exe if exe and (Path(exe).exists() or shutil.which(exe)) else ""
+        try:
+            from ..engines.solidity.base import resolve_tool
+        except Exception:  # pragma: no cover - engines layer is always importable
+            resolve_tool = None
+        if resolve_tool is not None:
+            paths = resolve_tool(exe)
+            if paths is not None:
+                return paths.binary
+        return shutil.which(exe) or ""
+
     # ------------------------------------------------------------------ #
     @staticmethod
     def _run(cmd: list[str], timeout: int = 60) -> tuple[int, str]:
@@ -147,9 +171,17 @@ class ToolRegistry:
             notes=spec.notes,
         )
         exe = spec.version_cmd[0]
-        rec.path = shutil.which(exe) or (exe if Path(exe).exists() else "")
+        resolved = self._resolve(exe)
+        rec.path = resolved
+        if not resolved:
+            rec.status = ToolStatus.MISSING.value
+            return rec
 
-        code, out = self._run(spec.version_cmd)
+        version_cmd = [resolved, *spec.version_cmd[1:]]
+        functional_cmd = [self._resolve(spec.functional_cmd[0]) or resolved,
+                          *spec.functional_cmd[1:]]
+
+        code, out = self._run(version_cmd)
         if code == 127 or "not found" in out:
             rec.status = ToolStatus.MISSING.value
             return rec
@@ -161,7 +193,7 @@ class ToolRegistry:
         rec.version = m.group(0) if m else out.splitlines()[0] if out else ""
         rec.status = ToolStatus.VERSION_VERIFIED.value
 
-        fcode, fout = self._run(spec.functional_cmd)
+        fcode, fout = self._run(functional_cmd)
         if fcode == 0 and spec.functional_expect.lower() in fout.lower():
             rec.status = ToolStatus.FUNCTIONAL.value
             rec.functional_evidence = fout.splitlines()[0][:200] if fout else ""

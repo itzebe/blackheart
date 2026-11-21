@@ -24,6 +24,7 @@ Design rules that this module exists to enforce:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -256,24 +257,32 @@ def doctor(*, only: Optional[str] = None,
     execution, which is what the live tests prove.
     """
     data = manifest or load_manifest()
-    engines = data.get("engines", {})
+    engines = {**data.get("engines", {}), **(data.get("bytecode_tools") or {})}
     toolchain = data.get("toolchain", {})
 
-    selected = [only] if only else list(engines)
+    selected = [only] if only else list(data.get("engines", {}))
     unknown = [n for n in selected if n not in engines]
     if unknown:
         raise KeyError(f"unknown engine(s): {', '.join(unknown)}")
 
     engine_results = [_probe_engine(name, engines[name], data) for name in selected]
     tool_results = [_probe_toolchain(name, spec) for name, spec in toolchain.items()]
+    # Bytecode tools are probed with the same machinery as source engines: they
+    # differ only in the input they consume, not in how they are verified.
+    bytecode_results = [_probe_engine(name, spec, data)
+                        for name, spec in (data.get("bytecode_tools") or {}).items()
+                        if name not in selected]
 
     return {
         "host_arch": host_arch(),
         "python": platform.python_version(),
         "manifest": str(MANIFEST_PATH),
         "engines": [r.to_dict() for r in engine_results],
+        "bytecode_tools": [r.to_dict() for r in bytecode_results],
         "toolchain": [r.to_dict() for r in tool_results],
-        "ok": all(r.ok for r in engine_results) and all(r.ok for r in tool_results),
+        "ok": (all(r.ok for r in engine_results)
+               and all(r.ok for r in bytecode_results)
+               and all(r.ok for r in tool_results)),
     }
 
 
@@ -300,22 +309,63 @@ def _pip_install(venv: Path, packages: list[str]) -> None:
     subprocess.run([python, "-m", "pip", "install", "--quiet", *packages], check=True)
 
 
-def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
-    """Download and extract a GitHub release binary asset."""
+def release_url(spec: dict[str, Any]) -> str:
+    """The exact asset URL for this host.
+
+    ``tag_template`` exists because not every project tags releases ``v<version>``
+    and not every project's tag equals the version its binary prints. ``asset_os``
+    exists because some assets name the platform as ``linux``/``macos`` rather
+    than only the architecture.
+    """
     repo = str(spec["repo"])
     version = str(spec["version"])
-    arch_map = spec.get("asset_arch") or {}
-    arch = arch_map.get(host_arch(), host_arch())
-    asset = str(spec["asset_template"]).format(version=version, arch=arch)
-    url = f"https://github.com/{repo}/releases/download/v{version}/{asset}"
+    tag = str(spec.get("tag_template") or "v{version}").format(version=version)
+    arch = (spec.get("asset_arch") or {}).get(host_arch(), host_arch())
+    os_name = (spec.get("asset_os") or {}).get(host_arch(), "linux")
+    asset = str(spec["asset_template"]).format(version=version, arch=arch, os=os_name)
+    return f"https://github.com/{repo}/releases/download/{tag}/{asset}"
+
+
+def _verify_sha256(path: Path, expected: str, asset: str) -> None:
+    """Fail closed when a downloaded asset does not match its pinned digest."""
+    if not expected:
+        return
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != expected:
+        raise RuntimeError(
+            f"{asset} sha256 {actual} does not match the pinned {expected}; "
+            "refusing to install an unverified binary")
+
+
+def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
+    """Download a GitHub release asset and install it under ``dest_dir``.
+
+    Two asset shapes are supported. An archive (``.tar.gz``) is extracted and the
+    named binary copied out; a bare binary (``asset_is_binary``) is the
+    executable itself, which is how heimdall ships. In both cases a declared
+    ``sha256`` is verified before anything is made executable.
+    """
+    url = release_url(spec)
+    asset = url.rsplit("/", 1)[-1]
+    binary_name = str(spec.get("binary") or str(spec["repo"]).split("/")[-1])
+    expected_sha = str(spec.get("sha256") or "")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        archive = Path(tmp) / asset
+        download = Path(tmp) / asset
         with urllib.request.urlopen(url, timeout=120) as response, \
-                open(archive, "wb") as handle:
+                open(download, "wb") as handle:
             shutil.copyfileobj(response, handle)
-        with tarfile.open(archive) as tar:
+
+        if spec.get("asset_is_binary"):
+            _verify_sha256(download, expected_sha, asset)
+            target = dest_dir / binary_name
+            shutil.copy2(download, target)
+            target.chmod(0o755)
+            return target
+
+        _verify_sha256(download, expected_sha, asset)
+        with tarfile.open(download) as tar:
             # Only regular files are extracted: a release archive is untrusted
             # input, and a symlink or device node has no business here.
             for member in tar.getmembers():
@@ -323,7 +373,6 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
                     continue
                 member.name = os.path.basename(member.name)
                 tar.extract(member, path=tmp)
-        binary_name = str(spec.get("binary") or repo.split("/")[-1])
         extracted = Path(tmp) / binary_name
         if not extracted.is_file():
             raise RuntimeError(f"{asset} did not contain {binary_name}")
@@ -343,7 +392,7 @@ def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
     taken after installation, which is the only honest statement of the result.
     """
     data = manifest or load_manifest()
-    engines = data.get("engines", {})
+    engines = {**data.get("engines", {}), **(data.get("bytecode_tools") or {})}
     say = log or (lambda _msg: None)
     interpreter = python or sys.executable
 
@@ -387,6 +436,16 @@ def format_doctor(report: dict[str, Any]) -> str:
                      f"v{version} (pin {row['expected_version'] or '-'})")
         for problem in row["problems"]:
             lines.append(f"         - {problem}")
+    if report.get("bytecode_tools"):
+        lines.append("")
+        lines.append("bytecode tools:")
+        for row in report["bytecode_tools"]:
+            mark = "ok  " if row["ok"] else "FAIL"
+            version = row["actual_version"] or "-"
+            lines.append(f"  [{mark}] {row['name']:8} {row['state']:16} "
+                         f"v{version} (pin {row['expected_version'] or '-'})")
+            for problem in row["problems"]:
+                lines.append(f"         - {problem}")
     if report["toolchain"]:
         lines.append("")
         lines.append("toolchain:")

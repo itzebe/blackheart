@@ -119,8 +119,16 @@ class EchidnaAdapter(SolidityEngineAdapter):
             crytic_args = "--compile-force-framework solc"
         if crytic_args:
             argv += ["--crytic-args", str(crytic_args)]
-        if options.get("solc_args"):
-            argv += ["--solc-args", str(options["solc_args"])]
+        solc_args = options.get("solc_args")
+        if solc_args is None and crytic_args:
+            # Compiling the harness file directly means solc's base path is the
+            # file's own directory, and the harness imports `../src/...`. Without
+            # an explicit allow-path solc refuses the import, the target contract
+            # is undeclared, and the run fails on a cold build (a warm cache
+            # hides it, which is why this only showed up after `forge clean`).
+            solc_args = f"--allow-paths {root}"
+        if solc_args:
+            argv += ["--solc-args", str(solc_args)]
         return argv
 
     def execute_scan(self, target: str, **options: Any) -> ExecutionResult:
