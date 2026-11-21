@@ -499,7 +499,11 @@ class CompatibilityRecord:
     @classmethod
     def from_dict(cls, data: dict) -> "CompatibilityRecord":
         known = {f.name for f in fields(cls)}
-        unknown = sorted(set(data) - known)
+        # Keys beginning with `_` are commentary: `compat template` emits
+        # `_policy` and `_statuses` to explain the record, and a file written
+        # from that template must still load. Every other unknown key is a
+        # typo and fails closed.
+        unknown = sorted(k for k in set(data) - known if not str(k).startswith("_"))
         if unknown:
             raise ValueError(f"unknown compatibility field(s): {', '.join(unknown)}")
         return cls(**{k: str(v) for k, v in data.items() if k in known})
