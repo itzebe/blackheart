@@ -62,6 +62,20 @@ automatic callback is an optimisation, and `ReportCallbackFailed` is the documen
 permissionless retry is due. The residual fact — the reporter has no retry entry point of its own —
 is documented design, not a defect.
 
+### C-3 — the dispute window never closes, and `Expired` is unobservable
+
+| gate | result | evidence |
+|---|---|---|
+| 1 Deployment | **pass** | proxy `0x2C0367a9…` → `0x8c7556a4…`, live, ~16 requests/hour |
+| 2 Eligibility | **pass** | the oracle is UMA's production contract |
+| 3 Reachability | **pass** | an unprivileged address disputed 301 s after a 300 s liveness (fork test) |
+| 4 Security violation | **fail** | the behaviour is documented and deliberate ("extending the disputes till settlement") |
+| 5 Impact | **fail** | no UMA asset is at risk; a wrong disputer forfeits their own bond (~395 USDC) |
+| 6 Novelty | pass | no published audit names the override |
+| 7 Reportability | pass | 5/5 fork tests, exact numbers |
+
+**Class C — valid, not payable.** `MISSION02_POSTAUDIT_DELTA.md` §3.
+
 ### H12 — `SignedProposer` batch replay / double-spend
 
 | gate | result |

@@ -354,3 +354,10 @@ The historical per-axis scores in this register were written under the previous
 rule (an internal 80/100 acceptance bar). They are retained verbatim as research
 metadata and are **not** used by the gate. `CANDIDATE_REGISTER.rev1.md` preserves
 the previous revision verbatim and `SHA256SUMS.rev1.txt` preserves its checksums.
+
+### Mission 02 addendum (2026-11-21) — post-audit delta
+
+| id | target | class | decisive gate | note |
+|---|---|---|---|---|
+| C-3 | Managed OO, Polygon (`0x2C0367a9…`) | C | 4/5 | `Expired` is unobservable (`_getStateForDispute`), so disputes never lapse and only the resolver closes the window. Fork-proven; ~395 USDC to delay a market one DVM round. `MISSION02_POSTAUDIT_DELTA.md` §3 |
+| F-2 | Managed OO, `requestManagerSetReward` | F | n/a | manager pays a reward increase, the requester receives a decrease. Unreachable: no caller, and the reporter holds no `REQUEST_MANAGER_ROLE`. `MISSION02_POSTAUDIT_DELTA.md` §4 |

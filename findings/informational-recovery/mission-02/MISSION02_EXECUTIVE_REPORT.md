@@ -24,7 +24,8 @@ was submitted, published, deployed, merged or sent.
 - Eleven Foundry tests run against **live Polygon state at block 97,702,628** prove the gates
   hold for an unprivileged caller: `11 passed, 0 failed`.
 
-One class-C observation and one rejected hypothesis remain. Follow-up research (same day) closed
+Two class-C observations and one rejected hypothesis remain. The newest, C-3, was found by reading
+the post-audit delta and proved on a fork. Follow-up research (same day) closed
 the second: a failed `report` callback is retried through the module's permissionless pull, so it is
 an architectural observation, not a reporting failure (`MISSION02_FOLLOWUP_DIRECTIONS.md`).
 
@@ -85,6 +86,16 @@ verifies, monitors, or diffs against the documented address is looking at supers
 a documentation/operational defect, not a smart-contract vulnerability; the bounty covers
 production contracts and supporting off-chain code, not a README. **Not payable.**
 
+**C-3 — The dispute window never closes, and `Expired` is unobservable (class C).**
+`_getStateForDispute` maps `Expired` to `Proposed`, so `getState()` never returns `Expired`,
+`hasPrice()` is false for a lapsed request, and **anyone can dispute after the liveness has
+elapsed** — the window closes when the resolver settles, not when the timer runs out. Proven on a
+fork: 301 seconds after a 300-second liveness, `getState()` returns `Proposed`, `settle()` reverts
+for an unprivileged caller, and `disputePrice()` succeeds — 500 USDC pulled, 375 USDC burned to the
+Store, a real DVM request accepted. Cost to delay a market by one DVM round: ~395 USDC, forfeited
+only if the dispute is wrong. Deliberate and documented; no UMA asset at risk. Details and the 5/5
+fork test: `MISSION02_POSTAUDIT_DELTA.md` §3.
+
 **C-2 — Failed `report` callback: REJECTED as a vulnerability (class D).**
 `PolymarketOOReporter._onRequestResolved` calls the registering module's `report(requestId)` in a
 `try/catch` and, on failure, only emits `ReportCallbackFailed`. The reporter exposes no retry of its
@@ -105,6 +116,7 @@ reportability); a failure in one fixes the class. See `MISSION02_FINAL_BOUNTY_GA
 |---|---|---|---|
 | C-1 stale published implementation address | Gate 2 — a README is not an eligible asset | C | no |
 | C-2 non-retryable report callback | Gate 4 — the retry is the module's permissionless pull | D | no |
+| C-3 post-expiry dispute window | Gate 5 — no UMA asset at risk; the cost is a forfeited bond | C | no |
 | H13 `VotingV2` division by zero | Gate 4 — no reproducer | F | no |
 | H01–H12, H14–H16 | Gate 3 or Gate 4 — disproven, or role-gated | D | no |
 

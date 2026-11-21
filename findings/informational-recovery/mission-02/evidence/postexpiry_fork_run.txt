@@ -1,0 +1,11 @@
+No files changed, compilation skipped
+
+Ran 5 tests for test/PostExpiryState.t.sol:PostExpiryStateTest
+[PASS] test_expired_request_reports_proposed_and_has_no_price() (gas: 685733)
+[PASS] test_only_resolver_can_settle_an_expired_request() (gas: 628303)
+[PASS] test_pinned_config() (gas: 28096)
+[PASS] test_post_expiry_dispute_guard_passes() (gas: 610259)
+[PASS] test_post_expiry_dispute_is_not_rejected_by_the_state_guard() (gas: 974701)
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 3.74s (11.30s CPU time)
+
+Ran 1 test suite in 3.74s (3.74s CPU time): 5 tests passed, 0 failed, 0 skipped (5 total tests)

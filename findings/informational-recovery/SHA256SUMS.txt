@@ -1,6 +1,8 @@
+# revision 6 (2026-11-21): Mission 02 addendum — C-3 (post-expiry dispute window,
+# fork-proven) and F-2 (latent requestManagerSetReward asymmetry) appended.
 # revision 5 (2026-11-21): SEND_BRIEFING.md added (full technical detail + the exact
 # email to send). Nothing has been sent. rev1-4 history preserved.
-5f1858fd32c58cb0a5cd72166e30449b6893e12024dea3d7f5dbad67accae226  ./CANDIDATE_REGISTER.md
+000535ed97ca2357524fa085bbf5da62eb9d548a9b673463f4d793024276551e  ./CANDIDATE_REGISTER.md
 3e32d4df586bd486f5b8c194cd25684c75fe922dbd68c1ce92115b4723fbee31  ./CANDIDATE_REGISTER.rev1.md
 67bff94615e05facc5fdbf44f795d18753e9ef9c24a8eba4e9e6c7defa0fca6f  ./EXECUTIVE_SUMMARY.md
 345a8c14dd05f38976a2f633c58e2d53d16522a551a6b41afe7b294fc9d6d137  ./FINAL_REPORT.md
