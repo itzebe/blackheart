@@ -4070,9 +4070,12 @@ def cmd_bounty(args: argparse.Namespace) -> int:
     """Program-specific bounty intelligence: policy, evaluate, re-evaluate, submit-prep."""
     from .bounty import (
         BountyLedger,
+        CandidateRecord,
+        Disposition,
         PolicySnapshot,
         ProgramPolicy,
         evaluate,
+        gate_candidate,
         prepare_submission,
         reevaluate,
         sha256_text,
@@ -4128,6 +4131,19 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         finding = Finding.from_dict(json.loads(Path(args.finding).read_text()))
         ev = evaluate(finding, policy)
         print(json.dumps(prepare_submission(finding, ev), indent=2, default=str))
+        return 0
+
+    if sub == "gate":
+        # The mandatory official-policy gate. Exit 2 when the policy itself is not
+        # verified (fail closed, like `compat check`); exit 1 when the caller asked
+        # for submission-readiness and the candidate does not have it.
+        record = CandidateRecord.from_dict(json.loads(Path(args.record).read_text()))
+        out = gate_candidate(record)
+        print(json.dumps(out.to_dict(), indent=2, default=str))
+        if out.disposition == Disposition.NOT_ASSESSED and not out.policy_verified:
+            return 2
+        if getattr(args, "require_submission_ready", False) and not out.submission_ready:
+            return 1
         return 0
 
     if sub == "verify":
@@ -6088,6 +6104,16 @@ def build_parser() -> argparse.ArgumentParser:
     bps.add_argument("--policy", required=True)
     bps.add_argument("--finding", required=True)
     bps.set_defaults(func=cmd_bounty)
+
+    bg = bos.add_parser(
+        "gate",
+        help="run the mandatory official-policy gate (Gates A-D) on a candidate record",
+    )
+    bg.add_argument("--record", required=True,
+                    help="CandidateRecord JSON (see blackheart.bounty.CandidateRecord)")
+    bg.add_argument("--require-submission-ready", action="store_true",
+                    help="exit 1 unless the disposition is A (submission-ready)")
+    bg.set_defaults(func=cmd_bounty)
 
     bv = bos.add_parser("verify", help="verify the evaluation ledger's hash chain")
     bv.add_argument("--require-signatures", action="store_true")

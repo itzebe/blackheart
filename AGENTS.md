@@ -132,6 +132,29 @@ the findings repository apply it, so neither path is the weaker one;
 `blackheart.models.gate6_detail` is the single definition of the canonical detail.
 See `docs/MULTI_MODEL.md` §7.
 
+**The official bounty policy is the sole eligibility authority**
+(`blackheart/bounty/gate.py`, `blackheart bounty gate`). A candidate is
+submission-ready only when it passes four gates: **A** official policy
+verification (program, policy URL, retrieval date, revision, scope, exclusions,
+severity definitions, required impact, reward conditions), **B** technical
+validation (component + version, attack path, prerequisites, impact, affected
+deployment, independent reproduction, evidence, root cause), **C** eligibility
+assessment against the published rules (scope, class, severity definition,
+exclusions, known/fixed/duplicate, extra evidence, reward availability, cited
+policy sections) and **D** a disposition of `A_SUBMISSION_READY`,
+`B_POTENTIALLY_PAYABLE`, `C_VALID_NOT_PAYABLE`, `D_INVALID_OR_DISPROVEN`,
+`E_INFORMATIONAL` or `F_NOT_ASSESSED`. Dispositions are not severity classes: a
+valid Low or Medium stays eligible when the program's own rules say so. **No
+internal score, generic numeric threshold, or universal severity-to-payout
+assumption may decide eligibility** — `research_score` is prioritisation metadata
+the gate never reads, and `assert_submission_ready` is the single enforcement
+point. If the official policy cannot be retrieved or verified the answer is
+`BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the finding may stay documented
+while its bounty eligibility is blocked. The rule lives in
+`blackheart/doctrine.py` (`BOUNTY_GATE_RULE`, `BOUNTY_GATES`,
+`BOUNTY_DISPOSITIONS`, `BOUNTY_POLICY_UNVERIFIED`) and is rendered into every role
+prompt. Acceptance bar: `tests/test_bounty_gate.py`.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything
@@ -328,7 +351,12 @@ See `docs/MULTI_MODEL.md` §7.
   is never suppressed (`evaluate()` takes no confidence score). Policies are
   captured as immutable, provenance-carrying snapshots (source URL, date, text
   SHA-256); a policy change re-evaluates without rewriting prior decisions.
-  Submission is *prepared*, never sent. Acceptance bar: `tests/test_bounty.py`.
+  Submission is *prepared*, never sent. **Eligibility is decided by the program's
+  own published policy, never by a score** (`blackheart/bounty/gate.py`, Gates A–D,
+  six dispositions mapped to the four payment determinations `PAYABLE` /
+  `POTENTIALLY PAYABLE` / `NOT PAYABLE` / `UNRESOLVED`); the gate never reads
+  `research_score`, and no candidate needs a minimum score to be submitted.
+  Acceptance bars: `tests/test_bounty.py`, `tests/test_bounty_gate.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
   `blackheart watch`. It keeps 43 independent target records (policy URLs,
@@ -364,3 +392,8 @@ See `docs/MULTI_MODEL.md` §7.
   `tests/test_tool_compatibility.py` fails if the three drift.
 - Every meaningful investigation ends with a `blackheart findings` record; a
   confirmed vulnerability must carry evidence and an independent verification.
+- Every submission decision goes through `blackheart bounty gate`. Do not add a
+  numeric acceptance threshold anywhere — not to a report, a register, a script or
+  a prompt. Eligibility comes from the program's official policy, and a candidate
+  record without a verified policy snapshot is `F_NOT_ASSESSED`, never "probably
+  fine". `tests/test_bounty_gate.py` fails if the gate starts reading a score.

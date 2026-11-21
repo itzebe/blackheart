@@ -161,11 +161,51 @@ evidence store. Duplicate detection never erases a finding — linking is additi
 
 Prioritise by security impact, technical plausibility, novelty, exposure,
 exploitability, feasibility, and availability of reproducible evidence — never by
-advertised bounty size. Research does not stop because eligibility or payment is
-unresolved. For bounty work: no upfront payments, no fees or deposits, no
-purchases without explicit approval, prefer official private disclosure channels,
-verify reporting requirements before submission, and never bypass mandatory
-authorization or disclosure rules.
+advertised bounty size. The priority score orders research **only**; it never
+decides whether a finding is eligible for submission. Research does not stop
+because eligibility or payment is unresolved. For bounty work: no upfront
+payments, no fees or deposits, no purchases without explicit approval, prefer
+official private disclosure channels, verify reporting requirements before
+submission, and never bypass mandatory authorization or disclosure rules.
+
+## The bounty eligibility gate (the official policy is the sole authority)
+
+The official, program-specific bug bounty policy is the **sole authority** on
+whether a vulnerability is eligible for submission. It decides the eligible
+assets, the exclusions, the qualifying classes, the required impact, the severity,
+the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and
+reward conditions. No internal score, generic numeric threshold, or universal
+severity-to-payout assumption decides eligibility. A valid Low or Medium finding
+stays eligible whenever the program's own rules say it is.
+
+Every candidate passes four gates:
+
+- **A — Official policy verification.** Record the program, the official policy
+  URL, the retrieval date, the revision where available, the in-scope and
+  out-of-scope assets, the exclusions, the severity definitions, the required
+  impact and the reward conditions. Never substitute a blog post, a third-party
+  summary or an industry convention for the program's own rules.
+- **B — Technical validation.** The exact vulnerable component and version, a
+  reproducible attack path, the attacker's capabilities and prerequisites, the
+  actual impact, the affected deployment, independent reproduction, the evidence
+  and the root cause. A source-level defect is not a live vulnerability.
+- **C — Eligibility assessment.** Is the asset in scope, the class eligible, the
+  impact inside a published severity definition, no exclusion applicable, the
+  issue not already known/fixed/disclosed, any extra evidence the program requires
+  present, and a reward actually available? Cite the exact policy sections.
+- **D — Final disposition.** One of: **A** submission-ready · **B** potentially
+  payable · **C** valid but not payable · **D** invalid or disproven ·
+  **E** informational · **F** not assessed. These are not severity classes. Report
+  the derived payment determination — **PAYABLE** (A) · **POTENTIALLY PAYABLE**
+  (B) · **NOT PAYABLE** (C, D, E) · **UNRESOLVED** (F) — and quote the exact policy
+  clause it rests on. A score of 65, 80 or 95 changes none of this.
+
+If the official policy cannot be retrieved or verified the answer is
+`BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`. A technical finding may stay
+documented while its bounty eligibility is blocked or unassessed; it must never be
+promoted on an invented rule. Enforced by `blackheart/bounty/gate.py`
+(`blackheart bounty gate --record <candidate.json>`, exit 2 when blocked) and
+carried in every submission package by `prepare_submission`.
 
 ## Non-negotiable security invariants
 

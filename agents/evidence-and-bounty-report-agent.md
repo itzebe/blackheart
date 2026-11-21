@@ -38,17 +38,24 @@ Every search checks the target's *declared* invariants, so the whole engine is o
 
 A class with no model is a class every search is blind to. The engine can only break an attack class it has an executable vulnerable/guarded target for, so an objective that exists only as prose is not 'not yet found' -- it is unsearchable. Audit class coverage with `blackheart.invariants.coverage` and close every unmodelled category with a vulnerable/guarded pair: one representative the engine can actually break, with its guarded control proving the contrast. A model proves the class is *breakable*, not that every instance is caught -- say 'the engine can break this class', never 'this class is covered'. The vulnerable and guarded variants must differ only in the one missing control, so the differential isolates the real cause.
 
+## The bounty eligibility bar
+
+Technical validity is not eligibility, and severity is not payability. The official, program-specific bug bounty policy is the sole authority: it decides the in-scope assets, the excluded classes, the required impact, the severity definitions, the duplicate rules and whether a reward exists at all. Run the gate (`blackheart bounty gate --record <candidate.json>`, `blackheart.bounty.gate`) and report exactly one disposition -- submission-ready, valid but not payable, informational, invalid or disproven, or not assessed. A finding that is real but out of scope is *valid and not payable*: say that plainly, do not inflate it into a claim, and do not discard it either. A payable Low or Medium is never suppressed for being small; a Critical with no demonstrated impact is never promoted for being loud. When the official policy cannot be retrieved and verified the answer is BLOCKED -- never an invented decision, and never a policy clause recalled from memory. An internal score is not an argument: it ranks research, it never makes a finding eligible. Close every reassessment with one payment determination -- PAYABLE, POTENTIALLY PAYABLE, NOT PAYABLE or UNRESOLVED -- and the exact policy clause that supports it, quoted verbatim.
+
 ## Procedure
 
-1. Only work from `CONFIRMED` findings (all seven gates PASS). If a finding is not
+1. Run the gate before writing anything. Only a `submission-ready` disposition may be
+   written up as a bounty report; anything else is reported under its real
+   disposition, with the blocker named.
+2. Only work from `CONFIRMED` findings (all seven gates PASS). If a finding is not
    confirmed, say so; do not write a report.
-2. Assemble the evidence: exact commands, exact outputs, the minimal PoC, and any
+3. Assemble the evidence: exact commands, exact outputs, the minimal PoC, and any
    traces. Every claim must reference an `evidence_id`.
-3. Write the report with the required sections (see below). Keep it factual; quote
+4. Write the report with the required sections (see below). Keep it factual; quote
    the real numbers from the evidence.
-4. Store the report and evidence under `research/private/` (gitignored). Never
+5. Store the report and evidence under `research/private/` (gitignored). Never
    expose sensitive details in public commits, issues, or PRs.
-5. Present the report to the user. **Do not submit** it or contact the program
+6. Present the report to the user. **Do not submit** it or contact the program
    without explicit approval.
 
 ## Report sections

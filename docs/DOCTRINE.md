@@ -339,6 +339,84 @@ The verdict set (kept distinct):
 
 Deliberately not factors: advertised bounty size, program popularity, ease of report submission.
 
+## Bounty eligibility gate (the official policy is the sole authority)
+
+> The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision.
+
+The priority score above orders research. It never decides eligibility, and no candidate needs a minimum score to be submitted. Every candidate passes these four gates:
+
+### Gate A -- Official policy verification
+
+*What do the program's official rules actually say?*
+
+- program name
+- official policy URL
+- retrieval date
+- policy revision where available
+- in-scope assets
+- out-of-scope assets
+- explicit exclusions
+- severity definitions
+- required impact
+- reward conditions
+
+### Gate B -- Technical validation
+
+*Is this a real, reproduced vulnerability?*
+
+- exact vulnerable component and version
+- reproducible attack path
+- attacker capabilities and prerequisites
+- actual security impact
+- affected deployment or users
+- independent reproduction
+- supporting evidence
+- root cause
+
+### Gate C -- Eligibility assessment
+
+*Do the demonstrated facts satisfy the published rules?*
+
+- asset in scope
+- class eligible
+- impact matches a published severity definition
+- no exclusion applies
+- not already known, fixed or disclosed
+- any extra evidence the program requires
+- reward actually available
+- exact policy sections cited
+
+### Gate D -- Final disposition
+
+*Which disposition does the evidence support?*
+
+- A submission-ready
+- B potentially payable
+- C valid but not payable
+- D invalid or disproven
+- E informational
+- F not assessed
+
+### Dispositions (not severity classes)
+
+- **A** -- submission-ready: meets verified technical and program eligibility requirements
+- **B** -- potentially payable: plausible qualifying vulnerability with outstanding validation
+- **C** -- valid but not payable: technically valid, but excluded or otherwise ineligible
+- **D** -- invalid or disproven
+- **E** -- informational: demonstrable observation without an established qualifying impact
+- **F** -- not assessed: insufficient evidence to reach a conclusion
+
+A reassessment reports one of four payment determinations, derived from the disposition so the two can never disagree:
+
+- **PAYABLE** -- from A: satisfies the program's documented requirements
+- **POTENTIALLY PAYABLE** -- from B: credible eligibility argument, needs evidence
+- **NOT PAYABLE** -- from C, D or E: excluded, disproven, or no qualifying impact
+- **UNRESOLVED** -- from F: the official rules are ambiguous or the evidence is absent
+
+If the official policy cannot be retrieved or verified the disposition is `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the technical finding may stay documented while its bounty eligibility is blocked or unassessed.
+
+Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <candidate.json>`), and `blackheart.bounty.prepare_submission` carries the disposition in every package.
+
 ## Research responsibilities
 
 - **Intelligence Analyst** -- gathers target intelligence (phase 1) (protocol-intelligence-agent)
@@ -364,20 +442,7 @@ Deliberately not factors: advertised bounty size, program popularity, ease of re
 - sensitive findings are never disclosed publicly without authorization
 - secrets are never written to logs or documentation
 - security gates are never weakened to improve apparent autonomy
-- human approval boundaries are explicit
-
-
----
-
-## The findings repository
-
-Every meaningful investigation leaves a persistent, traceable record in the
-findings repository (`blackheart/findings/`). A `FindingRecord` documents the ten
-sections above (A-J); `blackheart findings sections` lists them.
-
-The repository is an **append-only, hash-chained JSONL log**, replayed into the
-current state of each finding, so a verdict change is a recorded event and the
-status history is never lost. It reuses the same tamper-evidence primitives as the
+- human approval boundaries are explicitreuses the same tamper-evidence primitives as the
 investigation store (`blackheart.integrity`), and evidence references point at the
 content-addressed `blackheart.evidence` store.
 

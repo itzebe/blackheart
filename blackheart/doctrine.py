@@ -626,6 +626,98 @@ def prioritize(candidates: list[dict], *, key: str = "factors") -> list[dict]:
 
 
 # --------------------------------------------------------------------------- #
+# Bounty eligibility gate (the official policy is the sole authority)
+# --------------------------------------------------------------------------- #
+
+# The rule that governs every submission decision. Kept here, beside the
+# prioritisation model it deliberately outranks, so the two can never be confused.
+BOUNTY_GATE_RULE = (
+    "The official, program-specific bug bounty policy is the sole authority on "
+    "whether a vulnerability is eligible for submission. It decides the eligible "
+    "assets, the exclusions, the qualifying classes, the required impact, the "
+    "severity, the attacker prerequisites, the evidence bar, duplicate treatment, "
+    "disclosure and reward conditions. No internal score, generic numeric "
+    "threshold, or universal severity-to-payout assumption decides eligibility; "
+    "internal scoring ranks research only. If the official policy cannot be "
+    "retrieved or verified the answer is BLOCKED, never an invented decision."
+)
+
+#: The exact disposition when the official policy is unavailable. Single source:
+#: ``blackheart.bounty.gate`` imports this rather than restating it.
+BOUNTY_POLICY_UNVERIFIED = "BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED"
+
+
+@dataclass(frozen=True)
+class BountyGate:
+    """One of the four gates every candidate must pass before it can be submitted."""
+
+    letter: str
+    name: str
+    question: str
+    records: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {"letter": self.letter, "name": self.name,
+                "question": self.question, "records": list(self.records)}
+
+
+BOUNTY_GATES: tuple[BountyGate, ...] = (
+    BountyGate(
+        "A", "Official policy verification",
+        "What do the program's official rules actually say?",
+        ("program name", "official policy URL", "retrieval date",
+         "policy revision where available", "in-scope assets",
+         "out-of-scope assets", "explicit exclusions", "severity definitions",
+         "required impact", "reward conditions"),
+    ),
+    BountyGate(
+        "B", "Technical validation",
+        "Is this a real, reproduced vulnerability?",
+        ("exact vulnerable component and version", "reproducible attack path",
+         "attacker capabilities and prerequisites", "actual security impact",
+         "affected deployment or users", "independent reproduction",
+         "supporting evidence", "root cause"),
+    ),
+    BountyGate(
+        "C", "Eligibility assessment",
+        "Do the demonstrated facts satisfy the published rules?",
+        ("asset in scope", "class eligible",
+         "impact matches a published severity definition",
+         "no exclusion applies", "not already known, fixed or disclosed",
+         "any extra evidence the program requires", "reward actually available",
+         "exact policy sections cited"),
+    ),
+    BountyGate(
+        "D", "Final disposition",
+        "Which disposition does the evidence support?",
+        ("A submission-ready", "B potentially payable", "C valid but not payable",
+         "D invalid or disproven", "E informational", "F not assessed"),
+    ),
+)
+
+#: The six dispositions (Gate D). Not severity classes: a valid Low stays a valid
+#: Low whatever its disposition.
+BOUNTY_DISPOSITIONS: tuple[tuple[str, str], ...] = (
+    ("A", "submission-ready: meets verified technical and program eligibility requirements"),
+    ("B", "potentially payable: plausible qualifying vulnerability with outstanding validation"),
+    ("C", "valid but not payable: technically valid, but excluded or otherwise ineligible"),
+    ("D", "invalid or disproven"),
+    ("E", "informational: demonstrable observation without an established qualifying impact"),
+    ("F", "not assessed: insufficient evidence to reach a conclusion"),
+)
+
+#: The four payment determinations a reassessment reports, and the disposition
+#: each one comes from. ``PAYABLE`` has exactly one source, so no candidate can be
+#: called payable without having passed every documented requirement.
+PAYMENT_DETERMINATIONS: tuple[tuple[str, str], ...] = (
+    ("PAYABLE", "from A: satisfies the program's documented requirements"),
+    ("POTENTIALLY PAYABLE", "from B: credible eligibility argument, needs evidence"),
+    ("NOT PAYABLE", "from C, D or E: excluded, disproven, or no qualifying impact"),
+    ("UNRESOLVED", "from F: the official rules are ambiguous or the evidence is absent"),
+)
+
+
+# --------------------------------------------------------------------------- #
 # Logical research responsibilities (mission section 6)
 # --------------------------------------------------------------------------- #
 
@@ -728,6 +820,15 @@ def doctrine_dict() -> dict:
         "confirmation_required_fields": list(CONFIRMATION_REQUIRED_FIELDS),
         "priority_factors": [f.to_dict() for f in PRIORITY_FACTORS],
         "prioritisation_non_factors": list(PRIORITISATION_NON_FACTORS),
+        "bounty_gate": {
+            "rule": BOUNTY_GATE_RULE,
+            "gates": [g.to_dict() for g in BOUNTY_GATES],
+            "dispositions": [{"key": k, "meaning": v} for k, v in BOUNTY_DISPOSITIONS],
+            "payment_determinations": [
+                {"determination": k, "source": v} for k, v in PAYMENT_DETERMINATIONS],
+            "policy_unverified": BOUNTY_POLICY_UNVERIFIED,
+            "implemented_by": ["blackheart/bounty/gate.py", "blackheart bounty gate"],
+        },
         "responsibilities": [r.to_dict() for r in RESPONSIBILITIES],
         "security_invariants": list(SECURITY_INVARIANTS),
     }
@@ -758,6 +859,9 @@ def doctrine_prompt_block() -> str:
         "documented compatibility with that language and version, and smoke-test "
         "it; a tool is never assumed appropriate because it worked on another "
         "protocol, and an incompatible tool is BLOCKED, never substituted. "
+        "Eligibility for submission is decided only by the target program's "
+        "official bug bounty policy -- never by an internal score or a generic "
+        "threshold; if that policy is not verified the answer is BLOCKED. "
         f"Non-negotiable: {rules}."
     )
 
@@ -933,6 +1037,43 @@ def doctrine_document() -> str:
     lines.append("")
     lines.append("Deliberately not factors: " + ", ".join(PRIORITISATION_NON_FACTORS) + ".")
     lines.append("")
+    lines.append("## Bounty eligibility gate (the official policy is the sole authority)")
+    lines.append("")
+    lines.append("> " + BOUNTY_GATE_RULE)
+    lines.append("")
+    lines.append("The priority score above orders research. It never decides "
+                 "eligibility, and no candidate needs a minimum score to be "
+                 "submitted. Every candidate passes these four gates:")
+    lines.append("")
+    for g in BOUNTY_GATES:
+        lines.append(f"### Gate {g.letter} -- {g.name}")
+        lines.append("")
+        lines.append(f"*{g.question}*")
+        lines.append("")
+        for r in g.records:
+            lines.append(f"- {r}")
+        lines.append("")
+    lines.append("### Dispositions (not severity classes)")
+    lines.append("")
+    for key, meaning in BOUNTY_DISPOSITIONS:
+        lines.append(f"- **{key}** -- {meaning}")
+    lines.append("")
+    lines.append("A reassessment reports one of four payment determinations, "
+                 "derived from the disposition so the two can never disagree:")
+    lines.append("")
+    for determination, source in PAYMENT_DETERMINATIONS:
+        lines.append(f"- **{determination}** -- {source}")
+    lines.append("")
+    lines.append("If the official policy cannot be retrieved or verified the "
+                 f"disposition is `{BOUNTY_POLICY_UNVERIFIED}`; the technical "
+                 "finding may stay documented while its bounty eligibility is "
+                 "blocked or unassessed.")
+    lines.append("")
+    lines.append("Implemented by `blackheart/bounty/gate.py` "
+                 "(`blackheart bounty gate --record <candidate.json>`), and "
+                 "`blackheart.bounty.prepare_submission` carries the disposition "
+                 "in every package.")
+    lines.append("")
     lines.append("## Research responsibilities")
     lines.append("")
     for r in RESPONSIBILITIES:
@@ -963,6 +1104,8 @@ __all__ = [
     "FindingSection", "FINDING_SECTIONS", "CONFIRMATION_REQUIRED_FIELDS",
     "PriorityFactor", "PRIORITY_FACTORS", "PRIORITISATION_NON_FACTORS",
     "priority_score", "prioritize",
+    "BOUNTY_GATE_RULE", "BOUNTY_POLICY_UNVERIFIED", "BountyGate",
+    "BOUNTY_GATES", "BOUNTY_DISPOSITIONS", "PAYMENT_DETERMINATIONS",
     "Responsibility", "RESPONSIBILITIES",
     "SECURITY_INVARIANTS",
     "doctrine_dict", "doctrine_prompt_block", "doctrine_document",

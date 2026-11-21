@@ -42,6 +42,56 @@ a threshold can never suppress a genuinely eligible Low/Medium finding.
 `VALID_BUT_NOT_PAYABLE` is deliberately distinct from `INVALID`: a real bug the
 program does not pay for is **never** reported as not-a-bug.
 
+## The mandatory official-policy gate (Gates A–D)
+
+No candidate becomes submission-ready without passing this gate. The official,
+program-specific policy is the sole authority; the internal research score is
+prioritisation metadata that the gate **never reads**.
+
+| Gate | Question | Recorded |
+|---|---|---|
+| **A** Official policy verification | What do the official rules actually say? | program, policy URL, retrieval date, revision, in/out-of-scope assets, exclusions, severity definitions, required impact, reward conditions |
+| **B** Technical validation | Is this a real, reproduced vulnerability? | component + version, attack path, attacker prerequisites, impact, affected deployment, independent reproduction, evidence, root cause |
+| **C** Eligibility assessment | Do the facts satisfy the published rules? | scope, class, severity definition, exclusions, known/fixed/duplicate, extra evidence, reward availability, cited policy sections |
+| **D** Final disposition | Which disposition does the evidence support? | A · B · C · D · E · F (below) |
+
+| Disposition | Meaning |
+|---|---|
+| `A_SUBMISSION_READY` | meets verified technical and program eligibility requirements |
+| `B_POTENTIALLY_PAYABLE` | plausible qualifying vulnerability with outstanding validation |
+| `C_VALID_NOT_PAYABLE` | technically valid, but excluded or otherwise ineligible |
+| `D_INVALID_OR_DISPROVEN` | invalid or disproven |
+| `E_INFORMATIONAL` | demonstrable observation without an established qualifying impact |
+| `F_NOT_ASSESSED` | insufficient evidence to reach a conclusion |
+
+Dispositions are **not** severity classes: a valid Low stays a valid Low whatever
+its disposition. If the official policy cannot be retrieved or verified the gate
+returns `F_NOT_ASSESSED` with `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; a
+technical finding may stay documented while its bounty eligibility is blocked.
+
+A reassessment reports one of four **payment determinations**, derived from the
+disposition so the two cannot disagree (`payment_determination`):
+
+| Determination | From | Meaning |
+|---|---|---|
+| `PAYABLE` | A | satisfies the program's documented requirements |
+| `POTENTIALLY PAYABLE` | B | credible eligibility argument, needs evidence |
+| `NOT PAYABLE` | C, D, E | excluded, disproven, or no qualifying impact |
+| `UNRESOLVED` | F | the official rules are ambiguous or the evidence is absent |
+
+`PAYABLE` has exactly one source, `A_SUBMISSION_READY`, so no candidate can be
+called payable without having passed every documented requirement. A reassessment
+that quotes a clause must quote it verbatim from the captured policy text; the
+determination is recorded with the clause, the retrieval date and the SHA-256.
+
+```bash
+blackheart bounty gate --record candidate.json            # exit 2 when policy unverified
+blackheart bounty gate --record candidate.json --require-submission-ready  # exit 1 unless A
+```
+
+Implementation: `blackheart/bounty/gate.py` (`CandidateRecord`, `gate`,
+`assert_submission_ready`). Regression tests: `tests/test_bounty_gate.py`.
+
 ## Provenance is first class
 
 A `PolicySnapshot` records the exact source URL, retrieval date, a SHA-256 of the
@@ -93,6 +143,7 @@ blackheart bounty evaluate --policy policy.json --finding finding.json --reevalu
 
 blackheart bounty show --finding F-1
 blackheart bounty prepare-submission --policy policy.json --finding finding.json
+blackheart bounty gate --record candidate.json
 blackheart bounty verify
 ```
 
