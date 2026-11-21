@@ -67,10 +67,18 @@ def resolve_rpc(
 ) -> RpcResolution:
     """Resolve one live RPC endpoint for ``chain``, or ``None`` with a reason.
 
+    ``chain`` may be a name or a numeric id; a numeric id is also enforced as the
+    expected chain id, so a fallback endpoint for another chain is never returned
+    as if it were the requested one.
+
     ``explicit`` (or ``$BLACKHEART_ETH_RPC``) is returned unprobed-by-default only
     when it answers; a caller that must not pay a probe can pass ``probe=False``
     through :func:`probe_rpc`.
     """
+    if expect_chain_id is None:
+        numeric = str(chain).strip()
+        if numeric.isdigit():
+            expect_chain_id = int(numeric)
     res = RpcResolution()
     chosen = explicit or os.environ.get(ENV_VAR)
 
