@@ -29,7 +29,13 @@ from blackheart.watch.classify import (
     score_lead,
 )
 from blackheart.watch.cycle import CycleConfig, run_cycle
-from blackheart.watch.fetch import FetchResult, GitHubClient, HttpFetcher, RpcClient
+from blackheart.watch.fetch import (
+    FetchResult,
+    GitHubClient,
+    HttpFetcher,
+    RpcClient,
+    rpc_for_chain,
+)
 from blackheart.watch.notify import EmailConfig, send_email
 from blackheart.watch.registry import (
     ContractRef,
@@ -881,3 +887,19 @@ def test_real_public_sources_smoke():
     obs = RpcClient(timeout=25).observe(lido.contracts[0])
     assert obs.ok and obs.fingerprint
     assert obs.chain_id == 1
+
+
+def test_unknown_chain_is_a_gap_not_an_observation_on_mainnet(monkeypatch):
+    """A chain with no endpoint must not be answered by another chain's node."""
+    import blackheart.rpc as rpcmod
+
+    monkeypatch.setattr(rpcmod, "resolve_rpc",
+                        lambda *a, **k: rpcmod.RpcResolution(error="none"))
+    assert rpc_for_chain(999999) == ""
+
+    ref = ContractRef(key="x", chain_id=999999, address="0x" + "11" * 20, name="X")
+    obs = RpcClient().observe(ref)
+    assert obs.ok is False
+    assert obs.error_kind != "ok"
+    assert "no RPC endpoint resolved for chain 999999" in obs.error
+    assert obs.fingerprint == ""
