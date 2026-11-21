@@ -69,8 +69,14 @@ def _snippet(func: FunctionSurface, pattern: str, width: int = 90) -> Optional[s
     return " ".join(text.split())
 
 
+_ONE_SHOT_GUARDS = frozenset({"initializer", "reinitializer"})
+
+
 def _guarded(func: FunctionSurface) -> bool:
     if any(mod.startswith("only") for mod in func.modifiers):
+        return True
+    # OZ's one-shot initializer modifiers are access control: the function runs once.
+    if any(mod in _ONE_SHOT_GUARDS for mod in func.modifiers):
         return True
     return bool(re.search(r"\bmsg\.sender\b|\b_msgSender\(\)", func.body))
 

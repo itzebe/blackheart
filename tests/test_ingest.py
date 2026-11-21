@@ -294,3 +294,23 @@ def test_cli_capability_is_honest():
     payload = json.loads(proc.stdout)
     assert payload["can_find_payable_bug_unaided"] is False
     assert "Partially capable" in payload["verdict"]
+
+
+def test_initializer_modifier_is_recognised_as_a_guard():
+    # Regression for a real miss found while re-checking past work: an OZ
+    # `initializer` modifier is access control, and must not read as unguarded.
+    src = """
+    contract Proxy {
+        address public owner;
+        uint256 public x;
+        modifier onlyOwner() { require(msg.sender == owner); _; }
+        function initialize(uint256 v) external initializer { x = v; }
+        function setX(uint256 v) external { x = v; }
+    }
+    """
+    from blackheart.ingest.solidity import SurfaceReport
+    contracts = scan_source(src, "Proxy.sol")
+    report = SurfaceReport(root="<mem>", files=("Proxy.sol",), contracts=contracts)
+    flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
+    assert "initialize" not in flagged
+    assert "setX" in flagged

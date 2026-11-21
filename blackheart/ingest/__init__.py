@@ -17,7 +17,16 @@ Public surface:
 from __future__ import annotations
 
 from .flags import RULES, CandidateFlag, Rule, evaluate
-from .report import DISCLAIMER, as_dict, render_markdown
+from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
+from .runner import (
+    RunOutcome,
+    ToolAvailability,
+    detect,
+    run_foundry,
+    solidity_record,
+    write_harness,
+)
+from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 from .solidity import (
     ContractSurface,
     FunctionSurface,
@@ -35,10 +44,21 @@ __all__ = [
     "FunctionSurface",
     "Rule",
     "SurfaceReport",
+    "RunOutcome",
+    "SynthesisReport",
+    "SynthesizedTarget",
+    "ToolAvailability",
     "as_dict",
+    "detect",
     "evaluate",
     "ingest",
     "render_markdown",
+    "render_synthesis",
+    "run_foundry",
     "scan_source",
+    "solidity_record",
     "strip_noise",
+    "synthesis_as_dict",
+    "synthesize",
+    "write_harness",
 ]

@@ -36,13 +36,13 @@ def test_ingestion_and_flags_are_claimed_as_yes():
     assert by_name["candidate-weakness-flags"].status == "yes"
 
 
-def test_the_three_hard_gaps_stay_named():
-    names = {c.name for c in capability.CAPABILITIES if c.status == "no"}
-    assert {
-        "solidity-execution",
-        "model-synthesis-from-source",
-        "deployment-truth",
-    } <= names
+def test_the_hard_gaps_stay_named_and_only_deployment_truth_is_fully_open():
+    by_name = {c.name: c.status for c in capability.CAPABILITIES}
+    # The two gaps the ingest work narrowed are honestly "partial", not "yes".
+    assert by_name["solidity-execution"] == "partial"
+    assert by_name["model-synthesis-from-source"] == "partial"
+    # This one is still entirely absent and must not be dressed up.
+    assert by_name["deployment-truth"] == "no"
 
 
 def test_diagnosis_keeps_both_fixed_and_open_items():

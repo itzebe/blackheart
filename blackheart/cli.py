@@ -2152,12 +2152,39 @@ def cmd_capability(args: argparse.Namespace) -> int:
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
-    """Ingest a Solidity file or repo and emit the attack surface and candidate leads."""
+    """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
+
+    With ``--synthesize`` it also builds an executable model from each contract's
+    own functions and runs the bounded-exhaustive certifier on it. The model is a
+    local pure-state simulation, never an execution against the target, so it runs
+    under the self-test authority rather than a target-bound compatibility record.
+    """
     from .ingest import as_dict, evaluate, ingest, render_markdown
 
     report = ingest(args.path)
     flags = evaluate(report)
-    text = json.dumps(as_dict(report, flags), indent=2) if args.json else render_markdown(report, flags)
+    payload = as_dict(report, flags)
+    text = render_markdown(report, flags)
+
+    if getattr(args, "synthesize", False):
+        from .assurance.certify import CertifyConfig, certify
+        from .ingest.report import render_synthesis, synthesis_as_dict
+        from .ingest.synthesize import synthesize
+        from .toolchain.enforce import self_test_authority
+
+        results = []
+        with self_test_authority("ingest-synth"):
+            for contract in report.contracts:
+                target, srep = synthesize(contract)
+                if not target.ops():
+                    continue
+                cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
+                results.append((srep, cert))
+        payload["synthesis"] = synthesis_as_dict(results)
+        text = text + "\n" + render_synthesis(results)
+
+    if args.json:
+        text = json.dumps(payload, indent=2)
 
     if args.out:
         out = Path(args.out)
@@ -5142,6 +5169,10 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
+    ing.add_argument("--synthesize", action="store_true",
+                     help="build an executable model from each contract and certify it")
+    ing.add_argument("--depth", type=int, default=3,
+                     help="certifier depth for --synthesize (default 3)")
     ing.set_defaults(func=cmd_ingest)
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
