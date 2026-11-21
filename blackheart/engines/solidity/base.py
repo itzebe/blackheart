@@ -79,11 +79,24 @@ _BIN_ROOT = _home_root() / "bin"
 #: registry both use), so resolving `myth` must look there.
 _VENV_ALIASES = {"myth": "mythril"}
 
+#: Install roots a bootstrap, a language installer or a package manager writes to
+#: and that are commonly *not* on the PATH of a non-login shell. Resolving through
+#: them keeps "installed" meaning the same thing everywhere; a tool found only by
+#: luck of the PATH is a tool that disappears when the next process starts.
+_EXTRA_BIN_DIRS: tuple[Path, ...] = (
+    Path.home() / ".foundry" / "bin",   # forge, cast, anvil, chisel
+    Path.home() / "go" / "bin",         # nuclei, httpx, subfinder, ffuf, ...
+    Path.home() / ".cargo" / "bin",     # rustc, cargo, cargo-fuzz, cargo-audit
+    Path.home() / ".local" / "bin",     # pipx / pip --user
+    Path("/usr/local/go/bin"),          # go toolchain
+)
+
 
 def _candidate_dirs(tool: str) -> list[tuple[Path, str]]:
     return [
         (_VENV_ROOT / _VENV_ALIASES.get(tool, tool) / "bin", "venv"),
         (_BIN_ROOT, "venv"),
+        *((d, "toolchain") for d in _EXTRA_BIN_DIRS),
     ]
 
 

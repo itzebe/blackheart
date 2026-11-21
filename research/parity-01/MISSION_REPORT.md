@@ -1,8 +1,16 @@
 # PARITY-01 — Parity Technologies Bug Bounty
 
 **Mission date:** 2026-11-21
-**Verdict:** `BLOCKED — NO VERIFIED TOOL FOR THE IN-SCOPE STACK`
+**Verdict:** `TOOLCHAIN BLOCKER CLEARED — ANALYSIS NOT STARTED`
 **Findings:** none. **No engine ran.** That is not the same as "nothing to find".
+
+> **Update (same day, later):** the blocker recorded below was a *missing
+> toolchain*, and it has been fixed. `rustc`, `cargo`, nightly, `clippy`,
+> `cargo-fuzz`, `cargo-audit` and `cargo-deny` are now installed and
+> `blackheart tools verify` reports all 34 tools functional with none missing
+> (`evidence/tools-verify.txt`). The gate can now be satisfied for this stack.
+> **No analysis has been performed yet** — the section 3 conclusion stands until
+> a target is actually built and run.
 
 ---
 
@@ -72,14 +80,15 @@ Evidence: `evidence/compat-detect.json`, `evidence/compat-check.txt`.
 
 ### What is installed, and what it can consume
 
-| Installed | Consumes |
+| Installed at the time of the gate | Consumes |
 |---|---|
 | forge, cast, anvil, slither, echidna, medusa, halmos, wake, myth, heimdall | **EVM / Solidity only** |
 
-There is no `rustc`, no `cargo`, no `cargo-fuzz`, no `clippy`, no `semgrep` on
-this host. The verified Rust/Substrate registry entry
-(`cargo test`, `proptest`, `cargo-fuzz`) describes tools that are **not
-installed**, so it authorises nothing.
+At the moment the gate ran there was no `rustc`, no `cargo`, no `cargo-fuzz` and
+no `clippy` on this host, so the verified Rust/Substrate registry entry
+(`cargo test`, `proptest`, `cargo-fuzz`) named tools that were not installed and
+therefore authorised nothing. That is now closed: the Rust toolchain is
+installed and verified (`evidence/tools-verify.txt`, 34 functional, 0 missing).
 
 ### The decisive point
 
@@ -104,7 +113,8 @@ So this mission stops at the gate, on purpose, and says so.
 
 To run this mission honestly:
 
-1. `rustup` + the runtime's pinned nightly (~1.5 GB).
+1. ~~`rustup` + the runtime's pinned nightly (~1.5 GB).~~ **Done** — stable
+   1.100.0, nightly 1.102.0, clippy, cargo-fuzz, cargo-audit, cargo-deny.
 2. Shallow clone of `paritytech/polkadot-sdk` (~1.5 GB) and a **build** — a
    full workspace build is hours of CPU and tens of GB of `target/`; this host
    has 25 GB free. A single-pallet build (`cargo test -p pallet-…`) is the only
@@ -135,10 +145,13 @@ which is the argument for doing the paperwork before the hunting.
 
 ## 6. Recommendation
 
+The setup half is done. What remains is step 2 (clone and build a single pallet)
+and step 3 (a hypothesis worth testing), which is real work and not a switch.
+
 Either:
 
-- **Invest in the Rust path** (step 4 above), and accept that the first session
-  is setup plus one narrow hypothesis; or
+- **Continue the Rust path** — clone `polkadot-sdk`, build one pallet, and test
+  one narrow hypothesis; or
 - **Point the working engines at a stack they cover** — an EVM target whose
   program does not exclude the EVM surface.
 

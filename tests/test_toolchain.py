@@ -7,17 +7,24 @@ missing tool must be reported `missing`, never `functional`.
 
 from __future__ import annotations
 
+from blackheart.engines.solidity.base import _candidate_dirs
 from blackheart.tools import (
     DEFAULT_TOOLCHAIN,
-    LIVE_TOOLCHAIN,
     ISOLATED_TOOLS,
+    LIVE_TOOLCHAIN,
+    RUST_TOOLCHAIN,
     ToolRegistry,
     ToolSpec,
 )
 
 
 def _all_specs() -> list[ToolSpec]:
-    return list(DEFAULT_TOOLCHAIN) + list(LIVE_TOOLCHAIN) + list(ISOLATED_TOOLS)
+    return (
+        list(DEFAULT_TOOLCHAIN)
+        + list(LIVE_TOOLCHAIN)
+        + list(RUST_TOOLCHAIN)
+        + list(ISOLATED_TOOLS)
+    )
 
 
 def test_registry_has_no_duplicate_names() -> None:
@@ -106,3 +113,48 @@ def test_resolution_of_an_absolute_tool_path_is_verbatim(tmp_path) -> None:
     tool.chmod(0o755)
     assert ToolRegistry._resolve(str(tool)) == str(tool)
     assert ToolRegistry._resolve(str(tmp_path / "absent")) == ""
+
+
+def test_rust_toolchain_is_registered() -> None:
+    """A Polkadot-SDK / runtime target is unreadable without these.
+
+    The EVM engines cannot consume Rust, so the registry has to name the tools
+    the Rust compatibility entry promises; otherwise `compat check` can be
+    satisfied on paper while nothing on the host can compile the target.
+    """
+    names = {s.name for s in RUST_TOOLCHAIN}
+    assert {"rustc", "cargo", "cargo-fuzz", "cargo-audit", "cargo-deny"} <= names
+    for spec in RUST_TOOLCHAIN:
+        assert spec.version_cmd and spec.functional_cmd
+        assert spec.functional_expect, f"{spec.name} has no functional expectation"
+
+
+def test_venv_expansion_is_per_tool_not_mythrils(monkeypatch) -> None:
+    """`{venv}` used to expand to mythril's directory for *every* tool.
+
+    A second isolated tool would then have been pointed at mythril's interpreter
+    and reported either missing or -- worse -- verified against the wrong venv.
+    """
+    monkeypatch.delenv("BLACKHEART_ARJUN_VENV", raising=False)
+    monkeypatch.delenv("BLACKHEART_MYTHRIL_VENV", raising=False)
+    arjun = ToolRegistry._venv_for(ToolSpec("arjun", "api", ["x"], ["x"], "x"))
+    myth = ToolRegistry._venv_for(
+        ToolSpec("myth", "solidity", ["x"], ["x"], "x", venv="mythril"))
+    assert arjun.endswith("/venvs/arjun")
+    assert myth.endswith("/venvs/mythril")
+
+    monkeypatch.setenv("BLACKHEART_MYTHRIL_VENV", "/opt/mythril")
+    assert ToolRegistry._venv_for(
+        ToolSpec("myth", "solidity", ["x"], ["x"], "x", venv="mythril")) == "/opt/mythril"
+
+
+def test_resolver_searches_the_language_install_roots() -> None:
+    """forge lives in ~/.foundry/bin and the go tools in ~/go/bin, neither on PATH.
+
+    Resolving only through PATH made `anvil` report missing on a host where it was
+    installed, which is the same defect class that hid every engine earlier.
+    """
+    dirs = [str(d) for d, _ in _candidate_dirs("rustc")]
+    assert any(d.endswith("/.cargo/bin") for d in dirs)
+    assert any(d.endswith("/go/bin") for d in dirs)
+    assert any(d.endswith("/.foundry/bin") for d in dirs)

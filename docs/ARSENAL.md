@@ -46,6 +46,43 @@ shell.
 | Echidna | property fuzzing | fast counterexample search over long call sequences | stochastic: a pass is "not found within budget", never "clean" |
 | Medusa | coverage-guided fuzzing | stronger exploration of gated paths than plain Echidna | same stochastic limit |
 
+## Beyond the EVM: Rust/Substrate and live-protocol layers
+
+The engines above read EVM bytecode and Solidity. A target in another stack is
+**not** analysable by them, and saying so is the point of the compatibility gate:
+`blackheart compat check` returns `BLOCKED` when no verified tool for the
+detected language is installed. Two additional layers exist so that gate can
+actually be satisfied rather than worked around.
+
+### Rust / Substrate (Polkadot SDK, runtimes, Solana programs)
+
+Installed by `install.sh` (skip with `--no-rust`): `rustc`/`cargo` stable,
+a **nightly** toolchain (cargo-fuzz and the sanitizer runtimes need it),
+`clippy`, `cargo-fuzz`, `cargo-audit`, `cargo-deny`.
+
+What each buys, and what it does not:
+
+| Tool | Buys | Cannot do |
+| --- | --- | --- |
+| `cargo test` | executes the target's own FRAME unit tests | FRAME unit tests do not exercise the compiled WASM runtime |
+| `cargo-fuzz` | libFuzzer coverage over a decoder or arithmetic entrypoint | needs a harness that calls the production path; a harness that restates the implementation proves nothing |
+| `cargo-audit` / `cargo-deny` | known-advisory and policy scan of the crate graph | a clean advisory scan is not a secure protocol |
+| `clippy` | the first compile gate | lints are not a vulnerability model |
+
+Verified on this host: `rustc 1.100.0`, `cargo 1.100.0`, `cargo-fuzz 0.13.2`,
+`cargo-audit 0.23.0`, `cargo-deny 0.22.0`, `clippy 0.1.100`, nightly
+`1.102.0-nightly`.
+
+### Live protocol: web, API, recon, secrets, infrastructure
+
+`ffuf`, `gobuster`, `dalfox`, `sqlmap`, `wafw00f`, `arjun`, `dnsx`, `gau`,
+`naabu`, `nmap`, `nuclei`, `httpx`, `subfinder`, `katana`, `gitleaks`, `trivy`.
+Authorized live assets only; every one is free and needs no API key.
+
+These are reachability and evidence tools, not oracles. A nuclei template that
+does not fire proves the template did not match; it does not prove the endpoint
+is safe.
+
 ## Verified on this host (2026-11-21)
 
 `blackheart engines doctor` → `result: all pinned tools present`:

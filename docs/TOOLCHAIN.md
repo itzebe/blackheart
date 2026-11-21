@@ -39,6 +39,7 @@ registered there; the tables below cover the tools this installer manages.
 
 ```bash
 ./install.sh --core    # python package + Foundry only
+./install.sh --no-rust # everything except the Rust toolchain (~1.5 GB)
 ./install.sh           # everything below
 ./install.sh --verify  # verify only, no installs
 ```
@@ -76,6 +77,21 @@ requires a paid key.
 | katana | web crawler | go install |
 | solc / solc-select | Solidity compiler + version manager | pip |
 
+### Rust / Substrate tools
+
+The EVM engines cannot read a Rust target, and a Polkadot-SDK or runtime audit
+needs these before a single line can be executed. `install.sh` installs the
+toolchain; `cargo-*` are compiled from source and take a few minutes.
+
+| Tool | Category | Install path |
+|---|---|---|
+| rustc | Rust compiler (stable) | rustup |
+| cargo | build / test driver | rustup |
+| cargo-fuzz | libFuzzer harnesses (needs **nightly**) | `cargo install` |
+| cargo-audit | RustSec advisory scan of `Cargo.lock` | `cargo install` |
+| cargo-deny | licence, ban, advisory and source policy for a crate graph | `cargo install` |
+| clippy | Rust lints; the first compile gate, not a security tool | rustup component |
+
 ### Live-protocol tools (web / API / recon / secrets / infra)
 
 Used against **authorized** live assets only. All free, open-source, no API key.
@@ -97,9 +113,17 @@ Used against **authorized** live assets only. All free, open-source, no API key.
 
 ## Notes
 
-- **Mythril** needs an isolated venv because it pins old `eth-*` versions that
-  conflict with the global site-packages. The registry resolves it via
-  `BLACKHEART_MYTHRIL_VENV` (default `~/.blackheart/venvs/mythril`).
+- **Every Python tool gets its own venv** under `~/.blackheart/venvs/<tool>`
+  (semgrep, sqlmap, wafw00f, arjun, mythril). They pin incompatible dependency
+  sets, and a system-wide `semgrep` install also shadows this repository's
+  `tests` package. The registry resolves the venvs directly, so none of them has
+  to be on `PATH`. `BLACKHEART_<TOOL>_VENV` overrides a venv path
+  (`BLACKHEART_MYTHRIL_VENV` keeps working for mythril).
+- **The resolver does not trust `PATH`.** `~/.foundry/bin`, `~/go/bin`,
+  `~/.cargo/bin`, `~/.local/bin` and `/usr/local/go/bin` are searched explicitly,
+  because a tool found only by luck of the shell environment disappears in the
+  next process — which is exactly how every engine once reported "not found" on
+  a host where all of them were installed.
 - **Go tools** require a Go toolchain; `install.sh` installs Go if missing and
   reports the tools `missing` rather than faking them when Go is unavailable.
 - **nmap** and **libpcap-dev** (for naabu) need `sudo apt`; without passwordless

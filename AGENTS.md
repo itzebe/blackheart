@@ -259,6 +259,18 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   a confirmation. The mandatory release gates (`doctor`, `coverage`, `differential`)
   run with every provider key stripped; `tests/test_reviewer_optional.py` is the
   acceptance bar that fails if a hard dependency is reintroduced. Do not add one.
+- **The toolchain covers more than the EVM, and the resolver does not trust
+  `PATH`.** `install.sh` installs a Rust/Substrate toolchain (rustc/cargo stable,
+  a **nightly** for cargo-fuzz, clippy, cargo-fuzz, cargo-audit, cargo-deny) and a
+  live-protocol layer (nuclei/httpx/subfinder/katana/dnsx/gau/naabu/ffuf/gobuster/
+  dalfox/nmap/sqlmap/wafw00f/arjun/gitleaks/trivy). Every Python tool lives in its
+  own venv under `~/.blackheart/venvs/<tool>`; `resolve_tool` searches
+  `~/.foundry/bin`, `~/go/bin`, `~/.cargo/bin`, `~/.local/bin` and
+  `/usr/local/go/bin` explicitly, because a tool found only by luck of the shell
+  environment vanishes in the next process. That defect once made every engine
+  report "not found" on a host where all of them were installed. Acceptance bar:
+  `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
+  A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
 - **Bytecode tools** are pinned in the `bytecode_tools` section of
   `blackheart/engines/toolchain.json` and installed/verified by the same
   `engines bootstrap` / `engines doctor` machinery as the source engines —
