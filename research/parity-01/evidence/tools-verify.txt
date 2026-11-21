@@ -1,0 +1,39 @@
+{
+  "registry": "research/private/tools/registry.json",
+  "summary": {
+    "functional": 33
+  }
+}
+  forge        functional         1.10           
+  cast         functional         1.10           
+  anvil        functional         1.10           
+  slither      functional         0.11           
+  echidna      functional         2.4            
+  medusa       functional         1.5            
+  halmos       functional         0.3            
+  wake         functional         4.22           Python Solidity framework; static detectors + LSP
+  semgrep      functional         1.186          
+  nmap         functional         7.95           
+  nuclei       functional         1.17           
+  httpx        functional         1.12           
+  subfinder    functional         2.17           
+  katana       functional         1.8            
+  solc         functional         0.8            
+  ffuf         functional         2.1            content discovery / fuzzing
+  gobuster     functional         3.8            directory/DNS/vhost brute forcing
+  dalfox       functional         2.13           XSS scanning (reflected/stored/DOM)
+  sqlmap       functional         1.10           SQL injection detection/exploitation
+  wafw00f      functional         2.4            WAF fingerprinting
+  arjun        functional         2.2            HTTP parameter discovery (API surface)
+  dnsx         functional         1.3            DNS resolution / subdomain enumeration
+  gau          functional         2.2            historical URLs (Wayback/CommonCrawl)
+  naabu        functional         2.7            port scanning (needs libpcap)
+  gitleaks     functional         8.30           secret scanning (source, history, artifacts)
+  trivy        functional         0.76           dependency/config/container vulnerability scanning
+  rustc        functional         1.100          Rust compiler (stable)
+  cargo        functional         1.100          Rust build/test driver
+  cargo-fuzz   functional         0.13           libFuzzer harnesses; needs nightly
+  cargo-audit  functional         0.23           RustSec advisory scan of Cargo.lock
+  cargo-deny   functional         0.22           licence, ban, advisory and source policy for a crate graph
+  clippy       functional         0.1            Rust lints; not a security tool, but the first compile gate
+  myth         functional         0.24           isolated venv (dependency conflicts with global site-packages)

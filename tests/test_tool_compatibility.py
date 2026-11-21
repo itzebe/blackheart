@@ -448,3 +448,31 @@ def test_cli_registry_detect_and_statuses_work():
 
     unknown = _run_cli("compat", "registry", "--language", "Brainfuck")
     assert unknown.returncode == 2
+
+
+def test_the_template_a_mission_writes_is_a_record_the_gate_can_read(tmp_path):
+    """`compat template > record.json` must produce a file `compat check` accepts.
+
+    The template carries `_policy` and `_statuses` as commentary, and the record
+    parser used to reject any key it did not know -- so the documented workflow
+    (emit a template, fill it in, run the gate) died with `unknown compatibility
+    field(s): _policy, _statuses` before the gate ever ran. Found by writing a
+    record for a real target, which is the only way this shows up.
+    """
+    template = _run_cli("compat", "template")
+    assert template.returncode == 0
+    record = tmp_path / "record.json"
+    record.write_text(template.stdout, encoding="utf-8")
+
+    # An unfilled record must BLOCK (exit 2), not crash.
+    check = _run_cli("compat", "check", "--file", str(record))
+    assert check.returncode == 2
+    assert "missing required compatibility fields" in check.stdout + check.stderr
+
+    # A typo in a real field name still fails closed.
+    from blackheart.toolchain import CompatibilityRecord
+
+    with pytest.raises(ValueError):
+        CompatibilityRecord.from_dict({"langauge": "Rust"})
+    # Commentary keys are ignored, not fatal.
+    assert CompatibilityRecord.from_dict({"_policy": "x"}).language == ""

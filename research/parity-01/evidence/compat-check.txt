@@ -1,0 +1,3 @@
+decision: BLOCK
+  - missing required compatibility fields: target component, identified language and version, framework and runtime, selected tool, official compatibility evidence, reason for tool selection, expected test coverage, known limitations
+  - compatibility smoke test has not run; run it before full analysis
