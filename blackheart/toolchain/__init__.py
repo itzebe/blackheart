@@ -141,6 +141,45 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
         ),
     ),
     LanguageToolchain(
+        language="Vyper",
+        versions="0.3.x-0.4.x via the compiler the project pins (Foundry builds .vy with it)",
+        frameworks=("Foundry (Vyper sources)", "Ape", "Titanoboa", "Brownie"),
+        runtime="EVM (local anvil or Titanoboa's in-process EVM; never a broadcast)",
+        tools=(
+            NativeTool("vyper", "https://docs.vyperlang.org/",
+                       ("compiler", "arithmetic", "access control", "reentrancy",
+                        "storage layout")),
+            NativeTool("Foundry", "https://book.getfoundry.sh/",
+                       ("build", "local test harness", "invariant violation",
+                        "reentrancy", "arithmetic")),
+            NativeTool("Slither", "https://github.com/crytic/slither",
+                       ("static analysis", "reentrancy", "access control",
+                        "dangerous constructs")),
+            NativeTool("Titanoboa", "https://github.com/vyperlang/titanoboa",
+                       ("in-process EVM harness", "unit tests", "trace debugging",
+                        "stateful sequences")),
+            NativeTool("Hypothesis", "https://hypothesis.readthedocs.io/",
+                       ("property-based fuzzing", "invariant violation",
+                        "stateful sequences")),
+        ),
+        native_approaches=(
+            "boa + pytest harness against the local EVM (never a broadcast)",
+            "Hypothesis property campaigns driven through Titanoboa",
+            "forge build with the project's pinned vyper, then forge test locally",
+            "static analysis before dynamic testing",
+        ),
+        known_incompatibilities=(
+            "Echidna, Medusa and Halmos do not analyse Vyper; use Titanoboa and "
+            "Hypothesis instead of substituting an EVM tool that ignores the source",
+            "Foundry compiles Vyper only when the pinned compiler is installed and "
+            "the build is configured for it; record the vyper version",
+            "Vyper `flag` members are 1-based (the first member is 1), unlike a "
+            "Solidity enum; an empty flag is 0 and is a distinct value",
+            "a fork test is only as faithful as the block it pins; record the block",
+        ),
+        verified_at="2026-11-21",
+    ),
+    LanguageToolchain(
         language="Rust/Substrate",
         versions="stable Rust for host tests; the runtime's pinned nightly for WASM builds",
         frameworks=("Substrate FRAME", "ink!", "Solana programs (cargo-build-sbf)"),
@@ -385,6 +424,9 @@ _REGISTRY_REF_RE = re.compile(r"^registry:[^/\s]+/[^\s]+$")
 #: a token that is also ordinary prose would cause false blocks.
 FOREIGN_TOKENS: dict[str, tuple[str, ...]] = {
     "Solidity": ("Foundry", "forge", "anvil", "Hardhat", "Truffle"),
+    # Foundry builds Vyper sources as well as Solidity ones, so the two languages
+    # share it; naming it in a Vyper record is not a mixed-stack claim.
+    "Vyper": ("Foundry", "vyper"),
     "Rust/Substrate": ("FRAME", "ink!", "Substrate", "cargo-build-sbf"),
     "Python": ("Django", "Flask", "FastAPI", "CPython"),
     "Go": ("Cosmos SDK", "go-ethereum", "golang"),

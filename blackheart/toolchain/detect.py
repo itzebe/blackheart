@@ -32,6 +32,7 @@ from pathlib import Path
 #: toolchain without an alias table.
 LANGUAGE_BY_EXT: dict[str, str] = {
     ".sol": "Solidity",
+    ".vy": "Vyper", ".vyi": "Vyper", ".vyper": "Vyper",
     ".rs": "Rust/Substrate",
     ".py": "Python",
     ".go": "Go",
@@ -59,6 +60,17 @@ MANIFESTS: dict[str, str] = {
     "Scarb.toml": "Cairo",
     "package.json": "JavaScript/TypeScript",
     "tsconfig.json": "JavaScript/TypeScript",
+    "vyproject.toml": "Vyper",
+    "ape-config.yaml": "Vyper",
+    "brownie-config.yaml": "Vyper",
+}
+
+#: Manifests that build more than one language. Foundry compiles the project's
+#: Vyper sources alongside its Solidity ones, so `foundry.toml` confirms Vyper
+#: *when the repository actually contains production `.vy` files* -- never on the
+#: manifest's presence alone.
+SHARED_MANIFESTS: dict[str, tuple[str, ...]] = {
+    "foundry.toml": ("Vyper",),
 }
 
 #: Directories that are never security-relevant source: dependencies, build
@@ -220,6 +232,7 @@ def detect_stack(root: str | Path, *, max_files: int = 50_000) -> StackReport:
         return report
 
     evidence: dict[str, LanguageEvidence] = {}
+    shared_seen: list[tuple[str, str]] = []
     seen = 0
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         here = Path(dirpath)
@@ -233,6 +246,11 @@ def detect_stack(root: str | Path, *, max_files: int = 50_000) -> StackReport:
                 language = MANIFESTS[name]
                 entry = evidence.setdefault(language, LanguageEvidence(language))
                 entry.manifests.append(str(rel))
+                if name in SHARED_MANIFESTS:
+                    shared_seen.append((name, str(rel)))
+                continue
+            if name in SHARED_MANIFESTS:
+                shared_seen.append((name, str(rel)))
                 continue
             language = LANGUAGE_BY_EXT.get(Path(name).suffix.casefold())
             if language is None:
@@ -248,6 +266,14 @@ def detect_stack(root: str | Path, *, max_files: int = 50_000) -> StackReport:
         if report.truncated:
             break
 
+    # A shared manifest confirms a second language only when that language has
+    # production source of its own; a bare `foundry.toml` never claims Vyper.
+    for name, rel in shared_seen:
+        for language in SHARED_MANIFESTS[name]:
+            entry = evidence.get(language)
+            if entry is not None and entry.production_files > 0:
+                entry.manifests.append(rel)
+
     order = {language: i for i, language in enumerate(_registry_order())}
     report.languages = sorted(
         evidence.values(), key=lambda e: (order.get(e.language, 999), e.language)
@@ -262,7 +288,7 @@ def _registry_order() -> tuple[str, ...]:
 
 
 __all__ = [
-    "LANGUAGE_BY_EXT", "MANIFESTS", "SKIP_DIRS", "REPORTED_SKIPS",
+    "LANGUAGE_BY_EXT", "MANIFESTS", "SHARED_MANIFESTS", "SKIP_DIRS", "REPORTED_SKIPS",
     "ROLE_BY_SEGMENT", "ROLES",
     "LanguageEvidence", "StackReport", "detect_stack",
 ]
