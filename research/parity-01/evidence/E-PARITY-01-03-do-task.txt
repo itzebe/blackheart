@@ -1,0 +1,33 @@
+PARITY-01 / E-PARITY-01-03
+substrate/frame/system/src/lib.rs do_task (origin ignored), commit 9c2cd60
+
+		}
+
+		#[cfg(feature = "experimental")]
+		#[pallet::call_index(8)]
+		#[pallet::weight(task.weight())]
+		pub fn do_task(_origin: OriginFor<T>, task: T::RuntimeTask) -> DispatchResultWithPostInfo {
+			if !task.is_valid() {
+				return Err(Error::<T>::InvalidTask.into());
+			}
+
+			Self::deposit_event(Event::TaskStarted { task: task.clone() });
+			if let Err(err) = task.run() {
+				Self::deposit_event(Event::TaskFailed { task, err });
+				return Err(Error::<T>::FailedTask.into());
+			}
+
+			// Emit a success event, if your design includes events for this pallet.
+			Self::deposit_event(Event::TaskCompleted { task });
+
+			// Return success.
+			Ok(().into())
+
+--- who enables frame-system/experimental ---
+/home/openhands/work/polkadot-sdk/substrate/frame/support/test/Cargo.toml:62:experimental = ["frame-support/experimental", "frame-system/experimental"]
+/home/openhands/work/polkadot-sdk/substrate/frame/examples/tasks/Cargo.toml:55:experimental = ["frame-support/experimental", "frame-system/experimental"]
+
+--- RuntimeTask default ---
+358:			type RuntimeTask = ();
+449:			type RuntimeTask = ();
+541:		type RuntimeTask: Task;

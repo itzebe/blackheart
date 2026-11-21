@@ -1,0 +1,5 @@
+PARITY-01 / E-PARITY-01-04
+compatibility gate for the tool this mission ran
+
+decision: ADMIT
+  the tool may run; report the result with exactly one of PASS, BLOCKED, INCOMPLETE, NO_FINDINGS

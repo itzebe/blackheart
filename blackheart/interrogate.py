@@ -62,8 +62,16 @@ def _solidity_guard(func) -> bool:
 _ORIGIN_TOKENS = (
     "ensure_signed", "ensure_root", "ensure_origin", "ensure_none",
     "ensure_signed_or_root", "forceorigin", "nopermission", "badorigin",
-    "has_role(", "signedby", "ensure_authorized",
+    "has_role(", "signedby", "ensure_authorized", "from_runtime_origin",
 )
+
+#: Any `ensure_<name>(...)` call is a guard in FRAME's own convention, and pallets
+#: use plenty of them: `ensure_sudo`, `ensure_psm_admin`, `ensure_eth_signed`,
+#: `ensure_non_contract_if_signed`. A fixed name list missed all of those and
+#: reported pallet-sudo's `sudo` as unguarded -- the single worst false positive
+#: this check can produce, because it is the one call that must never be open.
+#: `ensure!` is a macro and is deliberately not matched.
+_ORIGIN_GUARD_CALL = re.compile(r"\bensure_[a-z0-9_]+\s*\(", re.IGNORECASE)
 
 #: An `ensure!` that compares an identity, which *is* an authorization check.
 _IDENTITY_ENSURE = re.compile(
@@ -75,6 +83,8 @@ _IDENTITY_ENSURE = re.compile(
 def _rust_origin_guard(body: str) -> bool:
     lower = body.lower()
     if any(token in lower for token in _ORIGIN_TOKENS):
+        return True
+    if _ORIGIN_GUARD_CALL.search(body):
         return True
     return _IDENTITY_ENSURE.search(body) is not None
 
