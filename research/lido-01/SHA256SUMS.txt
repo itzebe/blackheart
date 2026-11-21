@@ -1,0 +1,4 @@
+c43a0e7cc86eae8cfc28feefea29ef8b43c0e8754c79db754b416111f7109c1b  research/lido-01/SCREEN.md
+3b0893721a28e42c9d2a7dfc3c14d3351f2b3d50e17b6fbd052fe1995a3e79a8  research/lido-01/evidence/E-LIDO-01-01-ingest-before.json
+f45c078bd3c76c494f6e6e0437926228e8516c4c167aeea012e0ac72ec131f6f  research/lido-01/evidence/E-LIDO-01-02-ingest-after.json
+c987a2347c28f83260e3e90341d44836436f0fe1dabb440cc3e3fb7266f5add4  research/lido-01/evidence/E-LIDO-01-03-across-spoke.json
