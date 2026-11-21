@@ -24,8 +24,9 @@ was submitted, published, deployed, merged or sent.
 - Eleven Foundry tests run against **live Polygon state at block 97,702,628** prove the gates
   hold for an unprivileged caller: `11 passed, 0 failed`.
 
-Two class-C observations remain. Both are real, both are reproducible, and neither is payable.
-They are recorded because they are true, not because the mission needed a number.
+One class-C observation and one rejected hypothesis remain. Follow-up research (same day) closed
+the second: a failed `report` callback is retried through the module's permissionless pull, so it is
+an architectural observation, not a reporting failure (`MISSION02_FOLLOWUP_DIRECTIONS.md`).
 
 ## 2. What the previous mission got wrong
 
@@ -84,14 +85,15 @@ verifies, monitors, or diffs against the documented address is looking at supers
 a documentation/operational defect, not a smart-contract vulnerability; the bounty covers
 production contracts and supporting off-chain code, not a README. **Not payable.**
 
-**C-2 — Failed `report` callback has no retry on the reporter (class C, not payable,
-impact unresolved).**
+**C-2 — Failed `report` callback: REJECTED as a vulnerability (class D).**
 `PolymarketOOReporter._onRequestResolved` calls the registering module's `report(requestId)` in a
-`try/catch` and, on failure, only emits `ReportCallbackFailed`. The comment says the report "must
-be retried permissionlessly", but the reporter exposes **no** function that calls `report` again;
-`priceSettled` will not fire twice for a settled request. Whether a market can still be reported
-depends on the Polymarket module exposing its own permissionless pull — a third-party contract,
-which the policy excludes. Class C, explicitly unresolved rather than dressed up.
+`try/catch` and, on failure, only emits `ReportCallbackFailed`. The reporter exposes no retry of its
+own — which looked like a terminal failure. It is not: the module's `report(requestId)` *pulls* the
+settled result and is permissionless, and UMA's own `src/reporters/README.md` names it as the retry
+path in four places ("Operators can use the per-ID `ReportCallbackFailed` events to identify
+reports to retry through the module's permissionless `report(requestId)` function"). The comment in
+the code is therefore accurate, and there is no freeze. Reclassified **D** on 2026-11-21; evidence
+in `MISSION02_FOLLOWUP_DIRECTIONS.md` §2.
 
 ## 6. Candidates, by gate
 
@@ -102,7 +104,7 @@ reportability); a failure in one fixes the class. See `MISSION02_FINAL_BOUNTY_GA
 | id | decisive gate | class | payable? |
 |---|---|---|---|
 | C-1 stale published implementation address | Gate 2 — a README is not an eligible asset | C | no |
-| C-2 non-retryable report callback | Gate 3 — no unprivileged trigger; Gates 4–5 unproven | C | no |
+| C-2 non-retryable report callback | Gate 4 — the retry is the module's permissionless pull | D | no |
 | H13 `VotingV2` division by zero | Gate 4 — no reproducer | F | no |
 | H01–H12, H14–H16 | Gate 3 or Gate 4 — disproven, or role-gated | D | no |
 
@@ -132,16 +134,17 @@ No candidate is presented as a priority submission, because none passes the gate
 11. **What evidence independently verifies this?** Bytecode hashes, EIP-1967 slot reads, verified
     source diffs, live-state reads and 11 fork tests at a pinned block; all checksummed in
     `SHA256SUMS.txt`.
-12. **What should the next mission investigate?** The Polymarket module side of C-2 (is there a
-    permissionless pull?), and `SignedProposer` **only after** a deployment is verified — it is the
-    newest, least-audited code and is currently un-deployable to investigate.
+12. **What should the next mission investigate?** `SignedProposer` **only after** a deployment is
+    verified — it is the newest, least-audited code and is currently un-deployable to investigate
+    (`MISSION02_FOLLOWUP_DIRECTIONS.md` §1 records the search and the blocker).
 
 
 ## 8. Honest limits
 
 - `SignedProposer` was reviewed from source only. It is not in any official manifest and no
   deployment was located, so no on-chain claim is made about it.
-- C-2's impact depends on a third-party contract that was not inspected.
+- C-2 was resolved from UMA's specification of the module interface; the module's own source was
+  not fetched (see `MISSION02_FOLLOWUP_DIRECTIONS.md` §2, "Limits of this answer").
 - `VotingV2`'s slashing arithmetic was read, not fuzzed. One division-by-zero path
   (`totalCorrectVotes == 0` in `_updateAccountSlashingTrackers`) is recorded as **F — incomplete**,
   not as a finding, because no reproducer was constructed.

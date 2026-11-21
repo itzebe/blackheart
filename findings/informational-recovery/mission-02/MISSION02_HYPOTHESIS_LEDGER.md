@@ -32,7 +32,7 @@ Classes: **A** payable · **B** potentially payable · **C** valid, not payable 
 | id | observation | class |
 |---|---|---|
 | O-1 | The published "latest" Managed OO implementation address (`0x3555e39a…`) is superseded by `0x8c7556a4…` | C (not payable) |
-| O-2 | A failed `report()` in `PolymarketOOReporter._onRequestResolved` has no retry path on the reporter, though the comment says it "must be retried permissionlessly" | C/F (impact depends on a third-party module) |
+| O-2 | A failed `report()` in `PolymarketOOReporter._onRequestResolved` has no retry path on the reporter, though the comment says it "must be retried permissionlessly" | **D** — the retry is the module's permissionless pull, documented in `src/reporters/README.md` and `IOOReporterModule` (follow-up, `MISSION02_FOLLOWUP_DIRECTIONS.md` §2) |
 
 ## What the ledger demonstrates
 

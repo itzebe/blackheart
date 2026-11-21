@@ -1,7 +1,8 @@
 # Mission 02 — UMA adversarial exploit discovery
 
-Result: **no payable candidate**. Two class-C observations, one class-F lead, three
-deployment-verified contracts, eleven fork tests against live Polygon state.
+Result: **no payable candidate**. One class-C observation, one hypothesis rejected by follow-up
+evidence, one class-F lead, three deployment-verified contracts, eleven fork tests against live
+Polygon state.
 
 **Classification is by seven mandatory gates, never by a score.** There is no 80/100 bar: that was
 an invented threshold, removed on 2026-11-21 (see the revision record).
@@ -22,6 +23,7 @@ Start with `MISSION02_EXECUTIVE_REPORT.md`. The documents map to the mission bri
 | 10 | `MISSION02_FINAL_BOUNTY_GATE.md` |
 | 11 | `SHA256SUMS.txt` |
 | rev 2 | `MISSION02_METHODOLOGY_REVISION.md` — removes the invented 80/100 bar; seven mandatory gates, five classifications |
+| follow-up | `MISSION02_FOLLOWUP_DIRECTIONS.md` — `SignedProposer` deployment search (blocked); the Polymarket retry (O-2 rejected) |
 
 Supporting material:
 

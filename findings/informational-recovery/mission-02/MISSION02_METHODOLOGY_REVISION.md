@@ -76,10 +76,18 @@ Revision 2 removes the bar from the reporting layer too.
 | candidate | revision 1 | revision 2 | why |
 |---|---|---|---|
 | O-1 stale published implementation address | C, score 62/100 | **C** | Gate 2 fails: a README is not an eligible asset |
-| O-2 non-retryable report callback | C/F, score 55/100 | **C** (Gates 4–5 recorded F) | Gate 3 fails; impact unproven |
+| O-2 non-retryable report callback | C/F, score 55/100 | **C** (Gates 4–5 recorded F), then **D** after follow-up research | Gate 3 fails; then the follow-up established that the retry is the module's permissionless pull (`MISSION02_FOLLOWUP_DIRECTIONS.md` §2) |
 | H13 `VotingV2` division by zero | F | **F** | Gate 4 unproven |
 | H12 `SignedProposer` | D | **D** | Gate 1 fails (undeployed) and Gate 3 fails (role-gated) |
 | H01–H11, H14–H16 | D | **D** | killed by the deployed code or by test |
+
+## 5a. Later change (same day)
+
+Follow-up research reclassified O-2 from **C** to **D** on evidence, not opinion: UMA's own
+`src/reporters/README.md` and `IOOReporterModule` state that the module's `report(requestId)` pulls
+the settled result and is permissionless, so a failed automatic callback is not terminal. Recorded
+in `MISSION02_FOLLOWUP_DIRECTIONS.md` §2. Nothing in sections 1–4 is superseded; only the O-2 row of
+section 5 is extended.
 
 ## 6. Verification of this revision
 

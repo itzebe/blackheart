@@ -49,15 +49,18 @@ their supporting off-chain code, not for a stale address in a script README.
 | 1 Deployment | **pass** | reporter proxy `0x53703Dd6…` → impl `0x7064116a…`, 14,370 B, live with a USDC.e float |
 | 2 Eligibility | **unresolved** | the reporter is UMA's; the contract that would fail is the registering Polymarket module, which the policy excludes as third-party |
 | 3 Reachability | **fail** | `priceSettled` is oracle-only and `settle` is resolver-only, so no unprivileged caller can choose the gas the callback receives or induce the failure |
-| 4 Security violation | **unproven** | no reproduction of a permanently unreported market; whether the module can pull its own resolution was not established |
-| 5 Impact | **unproven** | a permanently unreported market would freeze users, but that consequence is not demonstrated |
+| 4 Security violation | **fail** | the retry path exists and is permissionless: the module's `report(requestId)` *pulls* the settled result, and UMA's own specification says so in four places (`evidence/ooreporter_README.md`) |
+| 5 Impact | **fail** | no freeze: any party can call the module's permissionless `report(requestId)` after a failed callback |
 | 6 Novelty | pass | no published audit names the reporter |
 | 7 Reportability | **fail** | the claim cannot be stated without the third-party module's design |
 
-**Class C — valid, not payable**, with Gates 4 and 5 recorded as **F** (insufficient evidence). The
-mismatch between the comment ("must be retried permissionlessly") and the absence of any retry
-entry point on the reporter is a real, demonstrable defect in the code; it does not become a
-payable finding without the module's behaviour, which is out of scope.
+**Class D — rejected as a vulnerability** (follow-up research, 2026-11-21; see
+`MISSION02_FOLLOWUP_DIRECTIONS.md` §2). The reporter's comment that a failed report "must be retried
+permissionlessly" is *accurate*: the retry is the module's permissionless pull, documented in
+`src/reporters/README.md` and in `IOOReporterModule` ("Pulls and reports the settled result"). The
+automatic callback is an optimisation, and `ReportCallbackFailed` is the documented signal that a
+permissionless retry is due. The residual fact — the reporter has no retry entry point of its own —
+is documented design, not a defect.
 
 ### H12 — `SignedProposer` batch replay / double-spend
 
@@ -108,8 +111,8 @@ and no total is computed for any candidate.
 
 ## 4. Disposition
 
-- **Nothing submitted, published, deployed or merged.** The two observations are archived as class
-  C, the lead as class F, and the negatives stand.
+- **Nothing submitted, published, deployed or merged.** O-1 is archived as class C, O-2 as class D
+  (rejected by follow-up evidence), the lead as class F, and the negatives stand.
 - The next step is not another pass over these three contracts: it is to verify whether a
   `SignedProposer` deployment exists (Gate 1 before any code review) or to inspect the Polymarket
   module to resolve O-2's Gates 4–5.
