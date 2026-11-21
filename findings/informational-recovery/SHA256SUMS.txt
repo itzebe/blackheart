@@ -1,0 +1,55 @@
+# revision 6 (2026-11-21): Mission 02 addendum — C-3 (post-expiry dispute window,
+# fork-proven) and F-2 (latent requestManagerSetReward asymmetry) appended.
+# revision 5 (2026-11-21): SEND_BRIEFING.md added (full technical detail + the exact
+# email to send). Nothing has been sent. rev1-4 history preserved.
+a4b14a2765cc87c78af7ab1cd513d48ee19b6dc57210c723ea30691c0c5b9a38  ./CANDIDATE_REGISTER.md
+3e32d4df586bd486f5b8c194cd25684c75fe922dbd68c1ce92115b4723fbee31  ./CANDIDATE_REGISTER.rev1.md
+67bff94615e05facc5fdbf44f795d18753e9ef9c24a8eba4e9e6c7defa0fca6f  ./EXECUTIVE_SUMMARY.md
+345a8c14dd05f38976a2f633c58e2d53d16522a551a6b41afe7b294fc9d6d137  ./FINAL_REPORT.md
+0675a99fbecdafdfbdbc9043c6c22f1def5a023e72237e8cc48b95681c6b3252  ./README.md
+bd53782a6a67a9e5485275eb22071ad1b79e656f1f70914775abb45b996c3249  ./RECOVERED_HYPOTHESES.md
+aa2ed25b8a9d0bbf866cd3b158dea863fe0e951145e294708032e9efa5327827  ./REJECTION_REASONS.md
+5f2f9cf47e782b261d97a06dc1edb11c78458640f19b3e77342415e61d596e12  ./SCOPE_AND_ELIGIBILITY.md
+4827a886432728766391ced68f01ebda70be2b1b69145398a63bf3d5fbe1cd3e  ./TARGET_INVENTORY.md
+c4b95bf7822ff1b58cd19392e337abab35218edd4af78ded6f17efa26d5cf80d  ./build_records.py
+8ffd7a84eab404e7c3453f3fdce0f19c48a1aabe5748958c80be75787493c4d6  ./candidates/ATLASSIAN-MCP-L1/candidate.json
+b364d6adb6b0fa015e69b1ec87755c1a98e0209640dadc083efb2dd1fb4fb2c1  ./candidates/ATLASSIAN-MCP-L1/gate.json
+9be2c7331ade0b2678dc0aec1806cd20ee60e2b05f72454dfaeec0a12ee32b54  ./candidates/EULER-DONATE-01/candidate.json
+16b445ab930ab860e602cc664a7b4b77c2a940acd536c88a88533e8cf7e59eee  ./candidates/EULER-DONATE-01/gate.json
+d4bc002f67c628fa437f54dd3ce39718351e4d8bde8b38554399abdc3b9712de  ./candidates/FIREBLOCKS-UB-01/candidate.json
+ec7cd7eea78befea044314866ab072368ca4b980ca05a5ba7b213b6f82691dcb  ./candidates/FIREBLOCKS-UB-01/gate.json
+ea131ec921ea1a0c4e980b8bbd7b1e2b842cd386ee1668f8a7ec455afc3180e9  ./candidates/HYPERLIQUID-BRIDGE-01/candidate.json
+38c37899fddb6c373cb626053c94b37fe6157028b6af9fdd8919ffb4544992cd  ./candidates/HYPERLIQUID-BRIDGE-01/gate.json
+cdc55bba89bc75db0ab2e63b7f720e6e0dd91a470f7b72da5d7f4f0e0fc9889f  ./candidates/RESUPPLY-A/candidate.json
+ac567300103ad7e81c551ecb9121194f2ea07cf8d548509473eb7e4fff27c265  ./candidates/RESUPPLY-A/gate.json
+12f30847ce8e47e0f56b5b01400a3891f7c2988ab41d0f75dd9d0975cc80b7f4  ./candidates/RESUPPLY-APPROVALS-01/candidate.json
+199c57f04db4eb61abc741e2cf305c57ae5ad85d8d72f2e2fed9e5a5821ac7b8  ./candidates/RESUPPLY-APPROVALS-01/gate.json
+b1fbb83f2db3751dc8eec9710f62515f5cd073409ff36f1a4e5ee229e48896cb  ./candidates/RESUPPLY-B/candidate.json
+821f03c90e74be5f22006b822f5afe258cfa4c96a161b0adfb3a0e45a6265c8c  ./candidates/RESUPPLY-B/gate.json
+80ae72097bc14440a85b097e308ef1a43f4844d3bcaa7faf8c426c124b26d156  ./candidates/RESUPPLY-CONST-01/candidate.json
+b629923791f1f0d909f529e7909f36ad1b8c7475880bad9c5be6465809adb2e5  ./candidates/RESUPPLY-CONST-01/gate.json
+f8bbd5f58ca3a9e44b696d94dd66a7f2c52f0853cfe3d83c258c7e4756d246fe  ./candidates/TWYNE-CV-01/candidate.json
+2973a5f11c4b594c17c8c076f7bc5b3c697b28d100cc57ddd92dbd8afcd02b65  ./candidates/TWYNE-CV-01/gate.json
+1b7a61e9be32f92da6cf06d3adbd1c9ab1a75922193eae3c978b58aae0db6ed3  ./candidates/UMA-ANCILLARY-01/candidate.json
+94b9652041ffbed6df247ba9310aafd1bc50f9a3c0579616cbb198c87293f6d9  ./candidates/UMA-ANCILLARY-01/gate.json
+1695c1878ac6de81b0cc483976038a927f9889fbc47102fafa7062a148134891  ./candidates/UMA-SUPERBOND-01/ELIGIBILITY_REASSESSMENT.md
+94e7f94b5557d516ab2702c0827be2e3f50c959219d78cf9f929784e4217bde4  ./candidates/UMA-SUPERBOND-01/FINDING.md
+0cf9184418169d83f1934183430ec64baa3ed857992f15e0427309da1943ac9d  ./candidates/UMA-SUPERBOND-01/REPRODUCTION.md
+eb054d22104ce6e55a7e9b713fd25c76424c8b66b71dbdf42ca2daa73d54e77c  ./candidates/UMA-SUPERBOND-01/SEND_BRIEFING.md
+75b48695cc96309e919fecb8c5969b21bd9beada6a6d5848bfcbfb72bfd47b94  ./candidates/UMA-SUPERBOND-01/SUBMISSION_DRAFT.md
+f81fbe38cff53b6f8d4f75a51cc98411e4f0f4acbc731eb206563a17d0483eab  ./candidates/UMA-SUPERBOND-01/candidate.json
+65c32c90fbb92150234a11c6f0c6cad99b9e757542060d7f528ab7661444a709  ./candidates/UMA-SUPERBOND-01/evidence/SuperbondControl.t.sol
+f18954a3507e6d7a62efd91a203a422fca2ec13a92e7c3d737ab414aba6fed78  ./candidates/UMA-SUPERBOND-01/evidence/SuperbondEscalationAttacks.t.sol
+4debda9c843352b1e5adf401e93f717033dda65bf26e39d30c7472c124a6d55d  ./candidates/UMA-SUPERBOND-01/evidence/current_source_check.txt
+6627eedca97c08ad748d543a51772a79ad4c8b5288a8bba41c1fe80478bd6134  ./candidates/UMA-SUPERBOND-01/evidence/deployment_check.txt
+0db2d4c57792a125baa50ab857c3173c867ff4600ef5c8adc3369f7a0a388cb1  ./candidates/UMA-SUPERBOND-01/evidence/docs_applicability_check.txt
+01cc04460b65e478146923ac766077aa3a381d560d006ef6af692792828ffc22  ./candidates/UMA-SUPERBOND-01/evidence/network_manifest_check.txt
+b322283aefa5785ad1b64b348e20b01444cfaca700bfa4384672b3371eb16ad9  ./candidates/UMA-SUPERBOND-01/evidence/novelty_check.txt
+2a5d8eadbaa1abf7dbb5cdb96d498e66960d981c899f754402ef3f0718bb29b9  ./candidates/UMA-SUPERBOND-01/evidence/onchain_census_check.txt
+959768bda644862e38667e53a0812f182587d3258293c3e1b1f32b6238ce4251  ./candidates/UMA-SUPERBOND-01/evidence/policy_currency_check.txt
+5f57aaa4bddaa83008beb3c0ac5efac138e5e8417ebae8ca466d75f679633816  ./candidates/UMA-SUPERBOND-01/evidence/source_excerpts.txt
+f5f3737e9903027d5261c9061c66195284ae16f8a348f576259f21a0c59b3816  ./candidates/UMA-SUPERBOND-01/evidence/superbond_attack_run.txt
+572bb0d7cadde048f4d3dac526d4295f405f802d16bb3680dbfd2b4f107266b1  ./candidates/UMA-SUPERBOND-01/evidence/superbond_control_run.txt
+cac577db273ed0e50cf5499c1034249c884a8dfcc92e44cf965da005b15771be  ./candidates/UMA-SUPERBOND-01/evidence/upstream_test_excerpt.txt
+8cb7954f4aabcd081bd2e379ea760dee591c19bdcd060a107c9ea1c94945d695  ./candidates/UMA-SUPERBOND-01/gate.json
+1dd7e9c753516fd0a4ee642f9280924bd1a08a58f4bf94ae307dcf8520ec711f  ./candidates/UMA-SUPERBOND-01/submission_email.txt

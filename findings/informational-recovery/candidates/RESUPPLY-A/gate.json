@@ -1,0 +1,23 @@
+{
+  "candidate_id": "RESUPPLY-A",
+  "disposition": "C_VALID_NOT_PAYABLE",
+  "determination": "NOT PAYABLE",
+  "label": "C \u2014 valid but not payable: technically valid, but excluded or otherwise ineligible under the program rules",
+  "submission_ready": false,
+  "policy_verified": true,
+  "policy_evidence": {
+    "program": "Resupply Finance",
+    "url": "https://docs.resupply.finance/faq/bug-bounties",
+    "retrieved_at": "2026-11-17",
+    "revision": "",
+    "sha256": "fca98558f2dcfaaaed2db2781fb1e5fc26ae500cde9a699efd90d1485ce98136"
+  },
+  "blockers": [
+    "already known, fixed or disclosed: fix authored 2026-10-16, PR #163 merged 2026-11-17"
+  ],
+  "reasons": [
+    "official policy verified: Resupply Finance",
+    "reproduced with 2 evidence reference(s)",
+    "asset 'Resupply' verified in scope"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "candidate_id": "FIREBLOCKS-UB-01",
+  "disposition": "F_NOT_ASSESSED",
+  "determination": "UNRESOLVED",
+  "label": "F \u2014 not assessed: insufficient evidence to reach a conclusion",
+  "submission_ready": false,
+  "policy_verified": false,
+  "policy_evidence": {
+    "program": "Fireblocks (Bugcrowd)",
+    "url": "",
+    "retrieved_at": "",
+    "revision": "",
+    "sha256": ""
+  },
+  "blockers": [
+    "BLOCKED \u2014 OFFICIAL BOUNTY POLICY NOT VERIFIED",
+    "official policy needs a source URL, a retrieval date and a SHA-256 that matches the captured text"
+  ],
+  "reasons": []
+}

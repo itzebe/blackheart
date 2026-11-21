@@ -54,6 +54,19 @@ __all__ = [
     "prepare_submission",
     "reevaluate",
     "sha256_text",
+    "Disposition",
+    "CLASSIFICATIONS",
+    "MANDATORY_GATES",
+    "classification_for",
+    "CandidateRecord",
+    "GateOutcome",
+    "POLICY_UNVERIFIED_BLOCKER",
+    "SUBMISSION_READY_REQUIRES",
+    "gate_candidate",
+    "assert_submission_ready",
+    "disposition_for",
+    "PAYMENT_DETERMINATIONS",
+    "payment_determination",
 ]
 
 
@@ -507,7 +520,11 @@ def prepare_submission(finding: Finding, ev: Evaluation) -> dict:
     This **does not submit anything**. It returns a package and an explicit
     ``submission_allowed`` flag that is False unless the evaluation is
     VALID_AND_PAYABLE and the finding is submission-ready. The owner sends it.
+
+    The package always carries the Gate D ``disposition`` so no caller has to
+    re-derive whether the program's own rules permit a submission.
     """
+    from ..models import Classification
     from ..report import submission_blockers
 
     blockers: list[str] = [] if ev.outcome == Outcome.VALID_AND_PAYABLE else list(ev.blockers)
@@ -519,10 +536,16 @@ def prepare_submission(finding: Finding, ev: Evaluation) -> dict:
             blockers.append("no evidence artefacts attached to the finding")
         blockers.extend(submission_blockers(finding))
     ready = ev.outcome == Outcome.VALID_AND_PAYABLE and not blockers
+    disposition = disposition_for(
+        ev.outcome,
+        informational=finding.classification is Classification.INFORMATIONAL,
+    )
     return {
         "program": ev.program,
         "finding_id": finding.finding_id,
         "outcome": ev.outcome,
+        "disposition": disposition,
+        "disposition_label": Disposition.LABELS.get(disposition, disposition),
         "severity": ev.severity,
         "policy_source": ev.policy_source,
         "policy_sha256": ev.policy_sha256,
@@ -533,3 +556,26 @@ def prepare_submission(finding: Finding, ev: Evaluation) -> dict:
         "note": "Prepared only. BLACKHEART never submits a report automatically; "
                 "the owner reviews and sends it.",
     }
+
+
+# --------------------------------------------------------------------------- #
+# The mandatory official-policy gate (Gates A-D)
+# --------------------------------------------------------------------------- #
+# Imported last: :mod:`blackheart.bounty.gate` imports ``Severity`` and
+# ``sha256_text`` from this module, so the symbols must exist first. The function
+# is re-exported as ``gate_candidate`` because ``bounty.gate`` names the submodule.
+from .gate import (  # noqa: E402
+    CLASSIFICATIONS,
+    MANDATORY_GATES,
+    PAYMENT_DETERMINATIONS,
+    CandidateRecord,
+    Disposition,
+    GateOutcome,
+    classification_for,
+    POLICY_UNVERIFIED_BLOCKER,
+    SUBMISSION_READY_REQUIRES,
+    assert_submission_ready,
+    disposition_for,
+    payment_determination,
+)
+from .gate import gate as gate_candidate  # noqa: E402

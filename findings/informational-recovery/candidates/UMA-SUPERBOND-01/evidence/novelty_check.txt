@@ -1,0 +1,59 @@
+UMA-SUPERBOND-01 — public issue/PR search (GitHub API, 2026-11-21)
+
+# search: repo:UMAprotocol/protocol Superbond
+total 3
+4287 closed feat: superbond escalation manager
+4244 closed feat(core): implement escalating superbond checking ssm for oa
+4256 closed feat(core): add custom price identifier to oa (master)
+
+# search: repo:UMAprotocol/protocol escalation manager
+total 16
+4954 open fix(core): revalidate OOv3 whitelists and reject duplicate relayers
+4488 closed fix(og): L-03 - Add contract address check in setEscalationManager
+4287 closed feat: superbond escalation manager
+4293 closed feat: add full policy escalation manager
+4286 closed feat(core): implement dispute limiting escalation manager
+4319 closed fix[OA-audit-L01]: Limit ability for Full Policy Escalation Manager to setArbitrationResolution
+4343 closed fix[OA-audit-N03]: Always send oracle fee to the Store
+4412 closed feat: optimistic governor upgrade
+4305 closed test(core): oa integration tests
+4326 closed fix[OA-audit-N07]: Fix licencing issues accross the OA
+4292 closed feat: refine structure and commenting
+4334 closed fix[OA-audit-L02]: Lack of access control
+4294 closed feat(core): address oa todos
+4244 closed feat(core): implement escalating superbond checking ssm for oa
+4336 closed fix[OA-audit-N09]: Missing check for non-zero address
+2788 closed Add ynatm to DSProxy Manager
+
+# The OpenZeppelin 'Optimistic Asserter' audit (2023-01-30) covered the escalation managers:
+# every fix PR below is tagged with its audit finding id, and none of them concerns
+# SuperbondEscalationManager.getPrice:
+total 18
+4326 fix[OA-audit-N07]: Fix licencing issues accross the OA
+4339 fix[OA-audit-N12]: Typographical errors
+4335 fix[OA-audit-N10]: Fix redundant code
+4338 fix[OA-audit-N13]: Remove unused import
+4340 fix[OA-audit-N15]: Use of magic numbers
+4334 fix[OA-audit-L02]: Lack of access control
+4337 fix[OA-audit-N11]: Declare functions as external
+4327 fix[OA-audit-N08]: Fix address multicaller payability
+4325 fix[OA-audit-N06]: Address Missing event parameter
+4323 fix[OA-audit-N04]: Add additional index paramaters
+4342 fix[OA-audit-L04]: Add missing or incomplete docstrings
+4320 fix[OA-audit-L03]: Address erronous docstrings and comments
+4341 fix[OA-audit-N14]: Consistent use of named return variables
+4336 fix[OA-audit-N09]: Missing check for non-zero address
+4343 fix[OA-audit-N03]: Always send oracle fee to the Store
+4324 fix[OA-audit-N05]: Address argument name mismatches between interface and implementation
+4319 fix[OA-audit-L01]: Limit ability for Full Policy Escalation Manager to setArbitrationResolution
+4321 fix[OA-audit-L05]: Address lack of check for final fee when adding currency to whitelist cache
+
+################## git history (appended) ##################
+# Full history of the file:
+e5fd7556 feat: rename Optimistic asserter to Optimistic Oracle V3 (#4440)
+
+# Current upstream master (fetched 2026-11-21):
+f87253ab1c81a0627d5c5fac120633979167a384
+# occurrences of 'function getPrice' in the contract at upstream HEAD: 0
+# diff of the file between the harness pin and upstream HEAD (empty = unchanged):
+(end diff)

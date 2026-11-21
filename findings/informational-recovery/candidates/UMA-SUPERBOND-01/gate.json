@@ -1,0 +1,22 @@
+{
+  "candidate_id": "UMA-SUPERBOND-01",
+  "disposition": "C_VALID_NOT_PAYABLE",
+  "determination": "NOT PAYABLE",
+  "label": "C \u2014 valid but not payable: technically valid, but excluded or otherwise ineligible under the program rules",
+  "submission_ready": false,
+  "policy_verified": true,
+  "policy_evidence": {
+    "program": "UMA Protocol",
+    "url": "https://docs.uma.xyz/resources/audit-and-bug-bounty-programs",
+    "retrieved_at": "2026-11-18",
+    "revision": "",
+    "sha256": "726e52e408e221aabad710bd14fb49cb7a495384abd19b393daaf66b0d233880"
+  },
+  "blockers": [
+    "asset 'UMA' is out of scope for UMA Protocol"
+  ],
+  "reasons": [
+    "official policy verified: UMA Protocol",
+    "reproduced with 5 evidence reference(s)"
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "candidate_id": "EULER-DONATE-01",
+  "target": "Euler V1",
+  "component": "EToken.donateToReserves",
+  "program": "Euler (Cantina)",
+  "policy_url": "",
+  "policy_verified_at": "",
+  "policy_revision": "",
+  "policy_sha256": "",
+  "policy_text": "",
+  "in_scope_assets": [],
+  "out_of_scope_assets": [],
+  "exclusions": [],
+  "severity_criteria": {},
+  "required_impact": "",
+  "reward_conditions": "",
+  "demonstrated_impact": "donateToReserves skipped checkLiquidity, enabling the March-2023 self-liquidation drain",
+  "attacker_prerequisites": [
+    "a position with a donateToReserves call path"
+  ],
+  "reproduction_status": "CONFIRMED",
+  "evidence_refs": [
+    "harnesses/euler-v1/"
+  ],
+  "root_cause": "missing checkLiquidity on the donate path",
+  "affected_deployment": "Euler V1, Ethereum mainnet (2023)",
+  "deployment_verified": true,
+  "asset_scope": "in_scope",
+  "vulnerability_class": "missing-check",
+  "program_severity": "",
+  "impact_meets_policy": true,
+  "known_or_fixed": true,
+  "duplicate_check": "publicly disclosed exploit, March 2023",
+  "remediation_check": "patched on-chain",
+  "reward_available": null,
+  "expected_payout": "",
+  "policy_sections": [],
+  "disposition": "F_NOT_ASSESSED",
+  "blockers": [
+    "BLOCKED \u2014 OFFICIAL BOUNTY POLICY NOT VERIFIED",
+    "official policy needs a source URL, a retrieval date and a SHA-256 that matches the captured text"
+  ],
+  "reasons": [],
+  "submission_recommendation": "",
+  "research_score": null,
+  "score_note": "research prioritisation metadata only; this value is never read by the eligibility gate and cannot make a finding eligible or ineligible"
+}

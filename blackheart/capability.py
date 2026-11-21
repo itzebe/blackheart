@@ -1,0 +1,214 @@
+"""An honest, machine-readable statement of what BLACKHEART can and cannot do.
+
+This module exists because a research engine that overstates its reach is worse
+than one that does less and says so. The capability matrix below was written
+after three missions (UMA VotingV2, UMA dispute economics, Polymarket NegRisk)
+that each ended in a negative, and it names the exact gaps those missions hit.
+
+The rule it encodes: a capability is ``yes`` only when a command exists *and* a
+test exercises it. Everything a human had to do by hand is ``partial`` or
+``no``, with the reason recorded.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+STATUSES = ("yes", "partial", "no")
+
+
+@dataclass(frozen=True)
+class Capability:
+    name: str
+    status: str
+    what_it_does: str
+    evidence: str
+    limitation: str
+
+
+CAPABILITIES: tuple[Capability, ...] = (
+    Capability(
+        "research-doctrine",
+        "yes",
+        "Six-phase lifecycle, objectives, hypotheses, validation gates and verdicts.",
+        "`python3 -m blackheart doctrine`; tests/test_doctrine.py",
+        "The doctrine structures the work; it does not perform it.",
+    ),
+    Capability(
+        "invariant-modelling",
+        "yes",
+        "25 objective categories modelled by 22 vulnerable/guarded executable pairs.",
+        "`python3 -m blackheart coverage`; tests/test_logic_classes.py, tests/test_defi_classes.py",
+        "A model is a representative of a class, never proof the class is absent.",
+    ),
+    Capability(
+        "state-machine-search",
+        "yes",
+        "Enumerating explorer, bounded-exhaustive certifier, portfolio and corpus fuzzer.",
+        "`blackheart statespace`, `assure certify`, `fuzz --strategy corpus`",
+        "All of it runs on a hand-authored Target model, not on third-party Solidity.",
+    ),
+    Capability(
+        "source-ingestion",
+        "yes",
+        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites.",
+        "`python3 -m blackheart ingest <path>`; tests/test_ingest.py",
+        "Lexer-grade: it can miss constructs a compiler would resolve.",
+    ),
+    Capability(
+        "candidate-weakness-flags",
+        "yes",
+        "Twelve rules map source shapes to objective categories with the exact line as evidence.",
+        "`python3 -m blackheart ingest <path>`; tests/test_ingest.py",
+        "Flags are leads. Precision over recall; a miss is not a proof of safety.",
+    ),
+    Capability(
+        "value-accounting",
+        "yes",
+        "Prices a sequence as attacker profit, victim loss, protocol loss and repeatability.",
+        "`python3 -m blackheart value`; tests/test_value.py",
+        "Requires a sequence the engine can already execute.",
+    ),
+    Capability(
+        "findings-evidence-gate",
+        "yes",
+        "A finding cannot become CONFIRMED without evidence, verification and a named reviewer.",
+        "`python3 -m blackheart findings`; tests/test_findings.py",
+        "Gates honesty; does not create findings.",
+    ),
+    Capability(
+        "solidity-execution",
+        "no",
+        "Nothing in-engine compiles or runs Solidity. Foundry/Echidna are not integrated.",
+        "not implemented",
+        "Every reproduction in the UMA/NegRisk missions was a hand-written Foundry harness.",
+    ),
+    Capability(
+        "model-synthesis-from-source",
+        "no",
+        "No automatic Target/OpSpec synthesis from an ingested contract.",
+        "not implemented",
+        "`ingest` extracts the surface; a human still writes the executable model.",
+    ),
+    Capability(
+        "deployment-truth",
+        "no",
+        "No built-in verified-source / bytecode / storage-layout fetch and comparison.",
+        "not implemented",
+        "Source==deployed was checked by hand each mission.",
+    ),
+    Capability(
+        "closed-source-components",
+        "no",
+        "Cannot analyse a component whose source is unavailable (e.g. a closed CLOB).",
+        "not implemented",
+        "A bug living in a closed layer is invisible to every engine here.",
+    ),
+    Capability(
+        "economic-simulation-of-external-venues",
+        "no",
+        "No order-book or venue simulator; only local invariant models.",
+        "not implemented",
+        "Trading-strategy profitability against a live venue cannot be tested.",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    gap: str
+    impact: str
+    status: str
+    fix: str
+
+
+DIAGNOSIS: tuple[Diagnosis, ...] = (
+    Diagnosis(
+        "No repo-to-surface path",
+        "Every mission began with hand-transcription, which is slow and skips code.",
+        "fixed",
+        "`blackheart ingest` now extracts contracts, functions, guards and call sites.",
+    ),
+    Diagnosis(
+        "No rule engine over real source",
+        "Weakness shapes were noticed by eye, inconsistently.",
+        "fixed",
+        "Twelve category-linked rules with line-level evidence.",
+    ),
+    Diagnosis(
+        "No capability statement",
+        "The engine could imply coverage it did not have.",
+        "fixed",
+        "`blackheart capability` prints this matrix; the mission reads it first.",
+    ),
+    Diagnosis(
+        "No Solidity execution in-engine",
+        "Reproduction is manual Foundry work, so throughput is one hypothesis at a time.",
+        "open",
+        "Integrate a compile+invariant runner (Foundry/Echidna) behind the compatibility gate.",
+    ),
+    Diagnosis(
+        "No model synthesis",
+        "`ingest` stops at the surface; the executable model is still authored by hand.",
+        "open",
+        "Derive OpSpecs from function surfaces and state writes, then let the explorer run.",
+    ),
+    Diagnosis(
+        "No deployment-truth layer",
+        "Source==deployed is a manual check and a place to be wrong.",
+        "open",
+        "Fetch verified source, bytecode and storage layout, and diff them automatically.",
+    ),
+)
+
+
+def as_dict() -> dict:
+    return {
+        "can_find_payable_bug_unaided": False,
+        "verdict": (
+            "Partially capable. BLACKHEART drives the methodology, models 25 bug classes, "
+            "searches state machines and now ingests real source into an attack surface. It "
+            "cannot compile or execute third-party Solidity, cannot synthesise the executable "
+            "model from source, and cannot read closed components. A payable bug therefore "
+            "still requires a human hypothesis plus a hand-built reproduction."
+        ),
+        "capabilities": [
+            {
+                "name": c.name,
+                "status": c.status,
+                "what_it_does": c.what_it_does,
+                "evidence": c.evidence,
+                "limitation": c.limitation,
+            }
+            for c in CAPABILITIES
+        ],
+        "diagnosis": [
+            {"gap": d.gap, "impact": d.impact, "status": d.status, "fix": d.fix}
+            for d in DIAGNOSIS
+        ],
+    }
+
+
+def render_markdown() -> str:
+    lines = ["# What BLACKHEART can and cannot do", ""]
+    lines.append(
+        "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
+        "classes, search state machines and now read real source. It cannot compile or run "
+        "third-party Solidity, synthesise the executable model, or see closed components."
+    )
+    lines.append("")
+    lines.append("## Capabilities")
+    lines.append("")
+    lines.append("| status | capability | evidence | limitation |")
+    lines.append("|---|---|---|---|")
+    for c in CAPABILITIES:
+        lines.append(f"| {c.status} | {c.name} | {c.evidence} | {c.limitation} |")
+    lines.append("")
+    lines.append("## Self-diagnosis")
+    lines.append("")
+    lines.append("| gap | impact | status | fix |")
+    lines.append("|---|---|---|---|")
+    for d in DIAGNOSIS:
+        lines.append(f"| {d.gap} | {d.impact} | {d.status} | {d.fix} |")
+    lines.append("")
+    return "\n".join(lines)

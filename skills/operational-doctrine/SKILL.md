@@ -161,11 +161,67 @@ evidence store. Duplicate detection never erases a finding — linking is additi
 
 Prioritise by security impact, technical plausibility, novelty, exposure,
 exploitability, feasibility, and availability of reproducible evidence — never by
-advertised bounty size. Research does not stop because eligibility or payment is
-unresolved. For bounty work: no upfront payments, no fees or deposits, no
-purchases without explicit approval, prefer official private disclosure channels,
-verify reporting requirements before submission, and never bypass mandatory
-authorization or disclosure rules.
+advertised bounty size. The priority score orders research **only**; it never
+decides whether a finding is eligible for submission. Research does not stop
+because eligibility or payment is unresolved. For bounty work: no upfront
+payments, no fees or deposits, no purchases without explicit approval, prefer
+official private disclosure channels, verify reporting requirements before
+submission, and never bypass mandatory authorization or disclosure rules.
+
+## The bounty eligibility gate (the official policy is the sole authority)
+
+The official, program-specific bug bounty policy is the **sole authority** on
+whether a vulnerability is eligible for submission. It decides the eligible
+assets, the exclusions, the qualifying classes, the required impact, the severity,
+the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and
+reward conditions. No internal score, generic numeric threshold, or universal
+severity-to-payout assumption decides eligibility. A valid Low or Medium finding
+stays eligible whenever the program's own rules say it is.
+
+Every candidate passes seven mandatory gates. They are independent and
+non-compensating: a failure in one fixes the classification, whatever the others
+say. No invented numeric threshold stands in for them — a generic 80/100 bar is
+not a program requirement, not a severity definition and not a measure of
+exploitability. If a program publishes its own scoring system, use it exactly and
+cite its source; otherwise do not invent one.
+
+- **1 — Deployment.** Exact deployed address, verified implementation (read the
+  proxy's implementation slot, never a README), the correct chain, evidence of
+  active deployment, and source identity against the repository at a pinned
+  commit. Code in a repository is not a deployment.
+- **2 — Eligibility.** The official program scope, the eligible asset, no
+  applicable exclusion, and the exact policy sections with retrieval date and text
+  hash. Never substitute a blog post, a third-party summary or an industry
+  convention for the program's own rules.
+- **3 — Reachability.** Realistic attacker capabilities, no undisclosed privileged
+  assumption, a reproducible path, and its preconditions and cost. A path that
+  needs a role, a key or a whitelist is not this attacker's path.
+- **4 — Security violation.** An explicit invariant, a demonstrated violation, and
+  independent reproduction with the exact sequence and observed state. A
+  source-level defect is not a live vulnerability.
+- **5 — Impact.** The affected asset or user, a quantified loss, and the attacker's
+  cost against gain, repeatability and liquidity. No measurable loss and no
+  attacker profit is class C.
+- **6 — Novelty.** Compare against audits, issues and PRs, known fixes, and
+  previously acknowledged behaviour; name the closest prior disclosure and the
+  material difference.
+- **7 — Reportability.** A clear explanation, a reproducible PoC, evidence
+  sufficient for independent triage, and exact commands, addresses and block
+  numbers.
+
+Report one of five classifications — **A** payable candidate · **B** potentially
+payable · **C** valid, not payable · **D** rejected · **F** incomplete research
+lead. There is no sixth class: an "informational" observation is **C**, because it
+fails Gate 5. Separately report the derived payment determination — **PAYABLE**
+(A) · **POTENTIALLY PAYABLE** (B) · **NOT PAYABLE** (C, D) · **UNRESOLVED** (F) —
+and quote the exact policy clause it rests on. No score changes any of this.
+
+If the official policy cannot be retrieved or verified the answer is
+`BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`. A technical finding may stay
+documented while its bounty eligibility is blocked or unassessed; it must never be
+promoted on an invented rule. Enforced by `blackheart/bounty/gate.py`
+(`blackheart bounty gate --record <candidate.json>`, exit 2 when blocked) and
+carried in every submission package by `prepare_submission`.
 
 ## Non-negotiable security invariants
 

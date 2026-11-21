@@ -1,0 +1,16 @@
+UMA-SUPERBOND-01 — policy currency check (2026-11-21)
+
+Source: https://docs.uma.xyz/resources/audit-and-bug-bounty-programs.md
+Method: curl the Markdown mirror today and byte-compare with the capture.
+
+# hashes
+726e52e408e221aabad710bd14fb49cb7a495384abd19b393daaf66b0d233880  /tmp/uma_policy_now.md
+726e52e408e221aabad710bd14fb49cb7a495384abd19b393daaf66b0d233880  research/uma-protocol-03/evidence/bounty_policy_page.txt
+
+# byte count
+ 8549 /tmp/uma_policy_now.md
+ 8549 research/uma-protocol-03/evidence/bounty_policy_page.txt
+17098 total
+
+# diff (empty = identical)
+IDENTICAL

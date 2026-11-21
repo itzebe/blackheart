@@ -1,0 +1,86 @@
+UMA-SUPERBOND-01 — current upstream source check
+Retrieved 2026-11-21 from raw.githubusercontent.com/UMAprotocol/protocol/master.
+
+# SuperbondEscalationManager.sol (master, 1514 bytes) — no getPrice override
+    // SPDX-License-Identifier: AGPL-3.0-only
+    pragma solidity 0.8.16;
+    
+    import "./BaseEscalationManager.sol";
+    import "@openzeppelin/contracts/access/Ownable.sol";
+    
+    // This EscalationManager allows to arbitrate for each assertion based on its bond via the DVM or the EscalationManager.
+    // If the bond is greater than the superbond, it is arbitrated automatically through the EscalationManager; otherwise,
+    // it is arbitrated through the DVM.
+    contract SuperbondEscalationManager is BaseEscalationManager, Ownable {
+        uint256 public superbond;
+        address public superbondCurrency;
+    
+        constructor(address _optimisticOracleV3) BaseEscalationManager(_optimisticOracleV3) {}
+    
+        function setSuperbond(uint256 newSuperbond) public onlyOwner {
+            superbond = newSuperbond;
+        }
+    
+        function setSuperbondCurrency(address newSuperbondCurrency) public onlyOwner {
+            superbondCurrency = newSuperbondCurrency;
+        }
+    
+        function getAssertionPolicy(bytes32 assertionId) public view override returns (AssertionPolicy memory) {
+            OptimisticOracleV3Interface.Assertion memory assertion = optimisticOracleV3.getAssertion(assertionId);
+            bool isSuperbondCurrency = address(assertion.currency) == superbondCurrency;
+            return
+                AssertionPolicy({
+                    blockAssertion: false,
+                    arbitrateViaEscalationManager: isSuperbondCurrency ? assertion.bond > superbond : false,
+                    discardOracle: false,
+                    validateDisputers: false
+                });
+        }
+    }
+
+# BaseEscalationManager.sol — the inherited stub that returns 0
+        /**
+         * @notice Implements price getting logic. This method is called by Optimistic Oracle V3 settling an assertion that
+         * is configured to use the escalation manager as the oracle. The interface is constructed to mimic the UMA DVM.
+         * @param identifier price identifier being requested.
+         * @param time timestamp of the price being requested.
+         * @param ancillaryData ancillary data of the price being requested.
+         * @return price from the escalation manager to inform the resolution of the dispute.
+         */
+        function getPrice(
+            bytes32 identifier,
+            uint256 time,
+            bytes memory ancillaryData
+        ) public view virtual returns (int256) {}
+    
+        /**
+         * @notice Implements price requesting logic for the escalation manager. This function is called by the Optimistic
+
+# OptimisticOracleV3.sol — settlement path
+    46:    int256 public constant numericalTrue = 1e18; // Numerical representation of true.
+                int256 resolvedPrice = _oracleGetPrice(assertionId, assertion.identifier, assertion.assertionTime);
+    
+                // If set to discard settlement resolution then false. Else, use oracle value to find resolution.
+                if (assertion.escalationManagerSettings.discardOracle) assertion.settlementResolution = false;
+                else assertion.settlementResolution = resolvedPrice == numericalTrue;
+    
+                address bondRecipient = resolvedPrice == numericalTrue ? assertion.asserter : assertion.disputer;
+    
+                // Calculate oracle fee and the remaining amount of bonds to send to the correct party (asserter or disputer).
+        }
+    
+        // Returns the Oracle contract to use on dispute. This can be either UMA DVM or the escalation manager.
+        function _getOracle(bytes32 assertionId) internal view returns (OracleAncillaryInterface) {
+            if (assertions[assertionId].escalationManagerSettings.arbitrateViaEscalationManager)
+                return OracleAncillaryInterface(_getEscalationManager(assertionId));
+            return OracleAncillaryInterface(cachedOracle);
+            bytes32 identifier,
+            uint256 time
+        ) internal view returns (int256) {
+            return _getOracle(assertionId).getPrice(identifier, time, _stampAssertion(assertionId));
+        }
+
+# Conclusion: at master HEAD the superbond policy sets
+# arbitrateViaEscalationManager=true for bonds above superbond, the manager inherits
+# an empty getPrice() returning 0, and OOv3 compares 0 to numericalTrue (1e18),
+# so settlementResolution is false and the bond goes to the disputer. Unfixed.

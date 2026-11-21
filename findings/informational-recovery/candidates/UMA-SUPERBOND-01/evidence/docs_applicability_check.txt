@@ -1,0 +1,18 @@
+UMA-SUPERBOND-01 — does UMA note the superbond manager as applicable?
+Retrieved 2026-11-21.
+
+Source A: https://docs.uma.xyz/llms.txt (documentation index, 83 lines)
+# grep -in superbond:
+  (no match)
+# grep -in escalation:
+43:- [Escalation Managers](https://docs.uma.xyz/developers/optimistic-oracle-v3/escalation-managers.md): Using the full policy escalation manager as an example for modular functionality you could implement with custom escalation managers
+
+Source B: https://docs.uma.xyz/developers/optimistic-oracle-v3/escalation-managers.md
+# grep -in superbond:
+  (no match)
+
+# how the page frames escalation managers (verbatim):
+5:Using the full policy escalation manager as an example for modular functionality you could implement with custom escalation managers
+30:This smart contract is ideal for use cases where a high degree of control over the behaviour of the Escalation Manager is needed, and where the owner wants to have a say in how disputes are handled and acts as a good 
+140:* This function can only be called by the contract's owner.
+208:To get started with the Full Policy Escalation Manager, the first step is to deploy the contract on the EVM network. This can be done using hardhat and a library such as `ethers.js`. Here is an example of how to depl

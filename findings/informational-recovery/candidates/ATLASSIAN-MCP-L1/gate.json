@@ -1,0 +1,21 @@
+{
+  "candidate_id": "ATLASSIAN-MCP-L1",
+  "disposition": "F_NOT_ASSESSED",
+  "determination": "UNRESOLVED",
+  "label": "F \u2014 not assessed: insufficient evidence to reach a conclusion",
+  "submission_ready": false,
+  "policy_verified": true,
+  "policy_evidence": {
+    "program": "Atlassian (Bugcrowd)",
+    "url": "https://bugcrowd.com/engagements/atlassian",
+    "retrieved_at": "2026-11-19T06:04:04Z",
+    "revision": "",
+    "sha256": "a74a675fbbc16656aa9cf8513c8d2b01fab803f69c508812813101d5b2f9d27f"
+  },
+  "blockers": [
+    "reproduction status '' with no evidence attached: nothing can be assessed"
+  ],
+  "reasons": [
+    "official policy verified: Atlassian (Bugcrowd)"
+  ]
+}

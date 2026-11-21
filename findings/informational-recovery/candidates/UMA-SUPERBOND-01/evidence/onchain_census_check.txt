@@ -1,0 +1,41 @@
+UMA-SUPERBOND-01 — is the contract deployed anywhere? (on-chain + GitHub census)
+Retrieved 2026-11-21. Read-only public APIs; no wallet, no transaction.
+
+## A. Ethereum mainnet, Blockscout name search (verified contracts)
+# q=Superbond
+  items: 0
+# q=SuperbondEscalationManager
+  items: 0
+# q=FullPolicyEscalationManager
+  items: 0
+# q=EscalationManager
+  items: 2
+    contract EscalationManager 0x2c6e2082830f7202c451634531EF31D4CE3261d3
+    contract EscalationManager 0xDB99B62bd15e88Fe995dCE4d959aCc3B82Eb9d92
+
+## B. The two escalation managers that do exist on mainnet are third-party code
+# 0x2c6e2082830f7202c451634531EF31D4CE3261d3
+   name: EscalationManager | compiler: v0.8.23+commit.f704f362 | verified: 2026-01-11T03:11:35.426497Z
+   license MIT: True
+   imports UMA BaseEscalationManager: False
+   imports OZ AccessControl: True
+# 0xDB99B62bd15e88Fe995dCE4d959aCc3B82Eb9d92
+   name: EscalationManager | compiler: 0.8.23+commit.f704f362 | verified: 2024-03-22T11:55:25.797783Z
+   license MIT: True
+   imports UMA BaseEscalationManager: False
+   imports OZ AccessControl: True
+
+## C. GitHub-wide code search for the identifier (all repos)
+   total_count: 24
+   repos: Mosaic-Protocol/mosaic-contracts, TriggerWard/catacombs, UMAprotocol/protocol, imranpollob/forge-curated-personalized, maoshuo1988/UMA, shenyimings/FORGE-Curated, vaibhavgeek/uma-sdk-subjective, yoyoj1023/web3
+   note: every hit is a copy of UMA's own tree (fork, vendored dependency, or an
+         audit dataset). No repository contains a deploy script or address that
+         instantiates SuperbondEscalationManager.
+
+## D. UMA's own manifests (see network_manifest_check.txt)
+   12 manifests, 0 keys containing 'EscalationManager', 0 containing 'superbond'.
+
+Conclusion: no deployment of SuperbondEscalationManager is discoverable on Ethereum
+mainnet, and every public copy of the file is a fork, a vendored copy or an audit
+dataset. The only live escalation managers on mainnet are third-party contracts
+that do not use UMA's BaseEscalationManager at all.
