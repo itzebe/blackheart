@@ -78,6 +78,20 @@ def _seq_key(seq) -> tuple:
     return tuple((s.actor, s.action) for s in seq)
 
 
+def _scope_value(in_scope: Optional[bool], authorized: Optional[bool]) -> Optional[bool]:
+    """The scope gate, three-valued.
+
+    ``False`` when either fact is a known no; ``None`` when either is
+    unestablished; ``True`` only when both are established yes. ``None`` must
+    never be read as a pass: an unexamined scope is not an authorized one.
+    """
+    if in_scope is False or authorized is False:
+        return False
+    if in_scope is None or authorized is None:
+        return None
+    return True
+
+
 def _close_target(target) -> None:
     """Release a target the verifier constructed for a one-off re-run.
 
@@ -196,14 +210,27 @@ class IndependentSequenceVerifier:
             reasons.append("sequence matches a previously known/duplicate finding")
 
         # -- 7. Scope / authorization ------------------------------------ #
-        scope_ok = cfg.in_scope is not False and cfg.authorization_gate_passed is not False
+        # Three-valued on purpose. ``None`` means "not established", and an
+        # unestablished scope is not authorization: it must never read as a pass,
+        # because this check is the one that decides whether BLACKHEART may claim
+        # an asset was authorized for active testing.
+        scope_value = _scope_value(cfg.in_scope, cfg.authorization_gate_passed)
         checks["scope_and_authorization"] = (
-            scope_ok,
-            "asset authorized and in scope" if scope_ok
-            else "asset out of scope or not authorized",
+            scope_value,
+            {
+                True: "asset authorized and in scope",
+                False: "asset out of scope or not authorized",
+                None: "scope/authorization not established; declare it before this "
+                      "verdict can be treated as an authorized result",
+            }[scope_value],
         )
-        if not scope_ok:
+        if scope_value is False:
             reasons.append("asset is out of scope or not authorized")
+        elif scope_value is None:
+            reasons.append(
+                "scope and authorization were not established for this asset; the "
+                "sequence is reproduced but not an authorized, in-scope result"
+            )
 
         disposition = self._disposition(checks, reproduced, reachable)
         return VerifyResult(invariant_id=violation.invariant_id, disposition=disposition,
@@ -232,6 +259,10 @@ class IndependentSequenceVerifier:
             return "REPRODUCED"
         # Everything established.
         if checks["preconditions_satisfiable"][0] is None:
+            return "REPRODUCED"
+        # Scope/authorization unknown is not a rejection (the sequence *was*
+        # reproduced) but it cannot be an *authorized* independent verification.
+        if checks["scope_and_authorization"][0] is None:
             return "REPRODUCED"
         return "INDEPENDENTLY_VERIFIED"
 

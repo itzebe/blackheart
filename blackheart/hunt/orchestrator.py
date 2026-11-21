@@ -58,6 +58,12 @@ class HuntConfig:
     #: A control factory for the verifier's discriminating check (the guarded
     #: twin). ``None`` leaves control integrity UNKNOWN -- never assumed-pass.
     control_factory: Optional[Callable[[], Any]] = None
+    #: The control's *declared* name (``--control``). It lets the hunt resolve the
+    #: name the factory's target actually reports (a registry alias and its
+    #: canonical name are one component), so a record that authorises the control
+    #: covers the nested execution too. Empty means "unresolved": the differential
+    #: check then fails closed at the gate rather than borrowing the target's grant.
+    control_name: str = ""
     #: Scope/authorization facts passed straight to the verifier. ``None`` means
     #: not established (the verifier records UNKNOWN, it does not assume pass).
     in_scope: Optional[bool] = None
@@ -79,6 +85,7 @@ class HuntConfig:
             "max_orderings": self.max_orderings,
             "memory": self.memory,
             "memory_path": self.memory_path,
+            "control_name": self.control_name,
             "in_scope": self.in_scope,
             "scope_reference": self.scope_reference,
             "authorization_gate_passed": self.authorization_gate_passed,
@@ -128,6 +135,9 @@ class HuntResult:
     certificate: Optional[dict] = None
     #: The oracle audit, when the search produced one.
     oracle_audit: Optional[dict] = None
+    #: Declared invariants the search reached a state for but could not evaluate.
+    #: Non-empty means an empty result is "could not tell", not "clean".
+    unevaluable: list[str] = field(default_factory=list)
 
     # -- derived verdicts ------------------------------------------------ #
 
@@ -187,12 +197,21 @@ class HuntResult:
                 "budget', NOT a proof of absence." + self._weak_note())
 
     def _weak_note(self) -> str:
+        parts: list[str] = []
         weak = self.weak_oracles
-        if not weak:
-            return ""
-        return (f" NOTE: {len(weak)} declared invariant(s) could not be shown to "
+        if weak:
+            parts.append(
+                f" NOTE: {len(weak)} declared invariant(s) could not be shown to "
                 f"catch anything ({', '.join(weak)}); a clean result on a weak "
-                f"oracle proves nothing.")
+                f"oracle proves nothing."
+            )
+        if self.unevaluable:
+            parts.append(
+                f" NOTE: {len(self.unevaluable)} declared invariant(s) could not be "
+                f"evaluated at all ({', '.join(self.unevaluable)}); an empty result "
+                f"is 'could not tell', not 'clean'."
+            )
+        return "".join(parts)
 
     def to_dict(self) -> dict:
         return {
@@ -207,6 +226,7 @@ class HuntResult:
             "remembered": self.remembered,
             "certificate": self.certificate,
             "oracle_audit": self.oracle_audit,
+            "unevaluable": list(self.unevaluable),
             "verdict": self.verdict_line(),
         }
 
@@ -334,6 +354,12 @@ def _verify(target: Any, target_factory: Callable[[], Any], cfg: HuntConfig,
         by_disp[r["disposition"]] = by_disp.get(r["disposition"], 0) + 1
     summary = ("; ".join(f"{k}={v}" for k, v in sorted(by_disp.items()))
                or "no certified candidate to verify")
+    if by_disp.get("VERIFY_ERROR"):
+        # A count with no cause is not a status an operator can act on.
+        first = next((r["reasons"][0] for r in results
+                      if r["disposition"] == "VERIFY_ERROR" and r.get("reasons")), "")
+        if first:
+            summary += f" (first error: {_first_reason(first)})"
     return StageOutcome("verify", ran=True, summary=summary), results
 
 
@@ -398,6 +424,61 @@ def _remember(cfg: HuntConfig, target: Any, certified: list[dict],
 # The hunt
 # --------------------------------------------------------------------------- #
 
+def _identity_for(target: Any) -> ExecutionTarget:
+    """The identity the gate binds, with a registry alias resolved.
+
+    An alias (``vulnerable``) and the model's canonical name (``vulnerable-vault``)
+    denote the same component. The gate is told both, so a record naming either
+    binds *and* the nested executions -- which re-authorise the canonical
+    ``target.name`` -- stay covered. Without this the hunt boundary and the engine
+    boundary compare the record against two different strings and no record can
+    satisfy both.
+    """
+    repository = str(getattr(target, "repository", "") or "")
+    commit = str(getattr(target, "commit", "") or "")
+    if not isinstance(target, str):
+        return ExecutionTarget(name=str(getattr(target, "name", "target")),
+                               repository=repository, commit=commit)
+    try:
+        from ..invariants.registry import make_target
+
+        resolved = make_target(target)
+    except Exception:  # noqa: BLE001 -- an unregistered name is its own identity
+        return ExecutionTarget(name=target, repository=repository, commit=commit)
+    canonical = str(getattr(resolved, "name", target) or target)
+    aliases = (target,) if canonical != target else ()
+    return ExecutionTarget(name=canonical, repository=repository, commit=commit,
+                           aliases=aliases)
+
+
+def _grant_names(primary: ExecutionTarget, control_name: str) -> tuple[str, ...]:
+    """Every name the record's two components denote, after alias resolution.
+
+    Derived strictly from the primary (already resolved) and the *declared*
+    control name, so it names only the components the record authorises -- never a
+    third one. An unresolvable control contributes its literal name only, and the
+    gate then decides.
+    """
+    names = {primary.name, *primary.aliases}
+    if control_name:
+        names.add(control_name)
+        try:
+            from ..invariants.registry import make_target
+
+            resolved = make_target(control_name)
+        except Exception:  # noqa: BLE001 -- an unknown name is its own identity
+            pass
+        else:
+            names.add(str(getattr(resolved, "name", control_name)))
+    return tuple(sorted(n for n in names if n))
+
+
+def _first_reason(reason: str, limit: int = 200) -> str:
+    """One line of a multi-line gate reason, short enough for a stage summary."""
+    line = " ".join(reason.split())
+    return line if len(line) <= limit else line[: limit - 3] + "..."
+
+
 def hunt(target: Any, config: Optional[HuntConfig] = None,
          compatibility: object = None) -> HuntResult:
     """Run the whole pipeline on ``target`` and return the one honest verdict.
@@ -407,16 +488,15 @@ def hunt(target: Any, config: Optional[HuntConfig] = None,
     target *name*; a name is resolved through the invariant-engine registry.
 
     Compatibility-gated: the hunt runs only under a validated record bound to this
-    target, supplied here or inherited from an enclosing authorised execution.
+    target, supplied here or inherited from an enclosing authorised execution. A
+    differential control must be declared in that record (``control_component``);
+    the hunt cannot widen the authority it was given.
     """
-    declared = target if isinstance(target, str) else getattr(target, "name", "target")
-    identity = ExecutionTarget(
-        name=str(declared),
-        repository=str(getattr(target, "repository", "") or ""),
-        commit=str(getattr(target, "commit", "") or ""),
-    )
-    with guarded(compatibility, identity, "hunt"):
-        return _hunt(target, config)
+    identity = _identity_for(target)
+    cfg = config or HuntConfig()
+    with guarded(compatibility, identity, "hunt",
+                 grants=_grant_names(identity, cfg.control_name)):
+        return _hunt(target, cfg)
 
 
 def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
@@ -465,6 +545,7 @@ def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
         result.candidates = search_payload.get("violations", [])
         result.certificate = search_payload.get("certificate")
         result.oracle_audit = search_payload.get("oracle_audit")
+        result.unevaluable = list(search_payload.get("unevaluable") or [])
 
     certified = record("certify", lambda: _certify(target, cfg, result.candidates))
     if certified is None:

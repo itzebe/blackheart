@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
@@ -445,7 +445,22 @@ class Finding:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Finding":
+        # A finding file is external input: reject what cannot be understood
+        # instead of crashing on it or silently dropping a field.
+        if not isinstance(d, dict):
+            raise ValueError(f"a finding must be a JSON object, not {type(d).__name__}")
         d = dict(d)
+        known = {f.name for f in fields(cls)}
+        unknown = sorted(set(d) - known)
+        if unknown:
+            raise ValueError(f"unknown finding field(s): {', '.join(unknown)}")
+        missing = sorted(
+            f.name for f in fields(cls)
+            if f.name not in d and f.default is MISSING
+            and f.default_factory is MISSING
+        )
+        if missing:
+            raise ValueError(f"missing required finding field(s): {', '.join(missing)}")
         d["classification"] = Classification(d.get("classification", "NEEDS_MORE_EVIDENCE"))
         d["gates"] = [GateResult(**{**g, "status": GateStatus(g["status"])}) for g in d.get("gates", [])]
         if "review_independence" in d and d["review_independence"] is not None:

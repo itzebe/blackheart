@@ -111,6 +111,19 @@ Any failed check ⇒ `REJECTED`. A sequence that does not reproduce ⇒
 `INSUFFICIENT_EVIDENCE`. Only a sequence that passes every check ⇒
 `INDEPENDENTLY_VERIFIED`.
 
+Scope is **three-valued**, because "not established" is not "authorized".
+`VerifyConfig.in_scope` and `authorization_gate_passed` are `True` / `False` /
+`None`; `None` records the check as unestablished, the sequence is still reported
+as `REPRODUCED` (it really did reproduce), and it can never reach
+`INDEPENDENTLY_VERIFIED`. A known `False` still rejects.
+
+The same rule governs invariant evaluation. `InvariantSpec.evaluate()` returns
+`True` / `False` / `None`, and `None` means the predicate raised on that state --
+*unevaluable*, not satisfied. `run_sequence`, the fuzzer, the explorer, the
+portfolio, the hunt and the CLI all carry the resulting `unevaluable` list, so a
+run that found nothing while an invariant could not be evaluated says "could not
+tell" instead of "clean".
+
 ## The benchmark — an honest ablation
 
 `blackheart statespace benchmark` compares the guided engine against the existing

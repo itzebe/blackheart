@@ -35,7 +35,7 @@ from typing import Any, Callable, Optional, Sequence
 from ..models import AttackStep
 from ..toolchain.enforce import ExecutionTarget, guarded, require_execution_authorized
 from .hypotheses import Hypothesis, SequenceStep
-from .model import SequenceTarget, violated
+from .model import SequenceTarget, unevaluable, violated
 
 # --------------------------------------------------------------------------- #
 # Result records
@@ -99,6 +99,10 @@ class ExploreReport:
     steps_evaluated: int = 0
     hypotheses_explored: int = 0
     elapsed_seconds: float = 0.0
+    #: Invariants the search reached a state for but could not evaluate. Non-empty
+    #: means the run cannot be described as "no violation found": the search could
+    #: not tell, and that is a different fact.
+    unevaluable: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -107,6 +111,7 @@ class ExploreReport:
             "steps_evaluated": self.steps_evaluated,
             "hypotheses_explored": self.hypotheses_explored,
             "elapsed_seconds": self.elapsed_seconds,
+            "unevaluable": list(self.unevaluable),
             "violations": [v.to_dict() for v in self.violations],
         }
 
@@ -127,6 +132,18 @@ def run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep],
     chokepoint: it runs only inside an authorised execution -- one started by an
     engine entry point with a validated record -- or with a record supplied here.
     """
+    state, bad, _ = run_sequence_full(target, sequence, compatibility)
+    return state, bad
+
+
+def run_sequence_full(target: SequenceTarget, sequence: Sequence[AttackStep],
+                      compatibility: object = None) -> tuple[Any, list[str], list[str]]:
+    """Like :func:`run_sequence`, also returning the invariants it could not evaluate.
+
+    A search that reports "no violation" while this list is non-empty has not
+    shown the invariants hold -- it has shown it could not tell, and the caller
+    must say so rather than claim a clean result.
+    """
     if compatibility is not None:
         with guarded(compatibility, ExecutionTarget(name=_target_name(target)),
                      "statespace.run_sequence"):
@@ -135,14 +152,17 @@ def run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep],
     return _run_sequence(target, sequence)
 
 
-def _run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep]) -> tuple[Any, list[str]]:
+def _run_sequence(target: SequenceTarget, sequence: Sequence[AttackStep]
+                  ) -> tuple[Any, list[str], list[str]]:
     state = target.reset()
     invs = target.invariants()
     bad: set[str] = set()
+    unknown: set[str] = set()
     for step in sequence:
         target.step(state, step.action, step.actor, dict(step.params))
         bad.update(violated(state, invs))
-    return state, sorted(bad)
+        unknown.update(unevaluable(state, invs))
+    return state, sorted(bad), sorted(unknown)
 
 
 def _to_attack_steps(steps: list[SequenceStep], target_name: str, op_params: dict) -> list[AttackStep]:
@@ -466,9 +486,12 @@ class StateSpaceExplorer:
         for hi, (hyp, variant) in enumerate(work):
             report.hypotheses_explored += 1
             attack_steps = _to_attack_steps(variant, self.target.name, op_params)
-            _, bad = run_sequence(self.target, attack_steps)
+            _, bad, unknown = run_sequence_full(self.target, attack_steps)
             report.sequences_tried += 1
             report.steps_evaluated += len(attack_steps)
+            for inv_id in unknown:
+                if inv_id not in report.unevaluable:
+                    report.unevaluable.append(inv_id)
             for inv_id in bad:
                 if per_invariant.get(inv_id, 0) >= cfg.max_failures_per_invariant:
                     continue

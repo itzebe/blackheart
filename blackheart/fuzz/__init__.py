@@ -53,6 +53,7 @@ from typing import Any, Optional
 
 from ..invariants.engine import (
     InvariantFailure,
+    unevaluable,
     _Budget,
     _minimize_ops,
     _minimize_values,
@@ -356,12 +357,16 @@ class CorpusReport:
     #: The sequence number at which each failure's invariant was first hit -- the
     #: fair "sequences-to-detection" cost.
     detection_at: list[int] = field(default_factory=list)
+    #: Invariants that could not be evaluated on a reached state. A run with no
+    #: failure and a non-empty list here has not shown the invariants hold.
+    unevaluable: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "target": self.target,
             "sequences_executed": self.sequences_executed,
+            "unevaluable": list(self.unevaluable),
             "coverage_buckets": self.coverage_buckets,
             "initial_coverage": self.initial_coverage,
             "corpus_size": self.corpus_size,
@@ -445,6 +450,9 @@ class CoverageGuidedFuzzer:
         that keeps the beam on the richest-reaching prefixes.
         """
         buckets, state, violated = behaviour_features(self.target, seq)
+        for inv_id in unevaluable(state, self.target.invariants()):
+            if inv_id not in report.unevaluable:
+                report.unevaluable.append(inv_id)
         new = cover.merge(buckets)
         report.sequences_executed += 1
         if new:
