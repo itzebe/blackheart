@@ -168,3 +168,90 @@ the branch flips. With `cleanLiquidationFee` on the order of a couple of percent
 that requires repaying ~98 % of the debt — more than simply repaying it. The
 branch is self-consistent: you may take everything only when you have already paid
 for nearly everything.
+
+## Leads 1-3, worked in order
+
+### Lead 1 — interest-accrual timing on the fToken price: NEGATIVE
+
+The hypothesis: deposit just before a lumpy accrual, redeem just after, and collect
+interest earned by someone else. It fails on ordering, not on luck. Every money
+path accrues *before* it prices shares:
+
+| entry | order |
+|---|---|
+| `deposit` (665) | `_addInterest()` → `toShares(amount, false)` |
+| `mint` (734) | `_addInterest()` → `toAmount(shares, true)` |
+| `redeem` (835) | `_addInterest()` → `toAmount(shares, false)` |
+| `withdraw` (871) | `_addInterest()` → `toShares(amount, true)` |
+| `borrowAsset` (951) / `addCollateral` (999) / `removeCollateral` (1040) / `repayAsset` (1120) / `liquidate` (1173) | `_addInterest()` first |
+
+A depositor therefore always enters at the post-accrual price. The external
+`addInterest(bool)` has a `minURChangeForExternalAddInterest` gate that stops third
+parties forcing accrual, but that cannot open the gap: the attacker's own deposit
+would accrue first anyway. Only a holder who was already in the pair can collect an
+accrual, which is the correct outcome.
+
+### Lead 2 — borrow at `maxBorrowLTV` with the 1-block cooldown: NEGATIVE, by design
+
+`_addCollateral` always stamps `_lastAddCollateral[_borrower] = block.number`, and
+`hasBorrowCapacity` reverts while `block.number < stamp + overBorrowDelayAfterAddCollateral`
+when LTV > 50 %. So collateral cannot be posted and over-borrowed in the same
+block, and `_addCollateral` is the only way collateral is ever credited.
+
+The residual lever is griefing, not theft: anyone may call
+`addCollateral(1 wei, victim)` to reset the victim's stamp and block that victim's
+>50 % LTV borrow for one block, for the price of gas. A delay with no loss is out of
+scope on this program's own terms.
+
+### Lead 3 — `repayAssetWithCollateral` / `leveragedPosition`: NOT DEPLOYED
+
+The deployed ABI (105 functions, read from the verifier) contains neither function.
+They exist only in `FraxFinance/fraxlend` main. The deployed contract also has
+exactly one token approval — `assetContract.approve(address(externalAssetVault), …)`
+— and no swapper allowance at all, so the balance-delta swap path does not exist in
+production. Dead lead, killed by the ABI rather than by reading.
+
+## What the sweep found instead — and it changes the picture
+
+Three empty Peapods/test pairs were a bad sample. Fraxlend carries **$16.4M TVL**
+(DeFiLlama), and the real pairs are enumerable: Blockscout's token index returns 50
+`Fraxlend…` pairs with pagination. Sweeping all 50 for `totalAssets`,
+`totalBorrow`, `maxLTV`, `maxBorrowLTV`, oracle and vault:
+
+| pair | symbol | assets | borrowed | maxLTV |
+|---|---|---|---|---|
+| `0xaB3cb84c…B22D` | `ffrxUSD(sfrxETH)-58` | 4,557,491 frxUSD | 3,422,751 | 75 % |
+| `0x78bB3aEC…ef15` | `fFRAX(sfrxETH)-16` | 915,167 FRAX | 716,407 | 75 % |
+| `0xC045A539…161E` | `ffrxUSD(sfrxUSD)-69` | 625,662 | 114,851 | 95 % |
+| `0x470c677A…` | `ffrxUSD(WFRAX)-68` | 453,767 | 117,607 | 75 % |
+| `0x1c0C2229…` | `fFRAX(FXB_20261231)` | 362,002 | 357,249 | 75 % |
+
+**Two code generations are live.** All 50 pairs with TVL are the **0.8.19** build and
+return no `maxBorrowLTV`; the hardening generation (0.8.29, `maxBorrowLTV` + dual
+oracle + cooldowns) exists only on the empty Peapods pairs. So the newest code is
+the code with no money in it, and the money is on the older build.
+
+**The top pair's source is the public repo.** `0xaB3cb84c…` (solc 0.8.19):
+`FraxlendPair.sol`, `VaultAccount.sol` and `FraxlendPairAccessControl.sol` are
+byte-identical to `FraxFinance/fraxlend` main; `FraxlendPairCore.sol` differs in
+exactly three places, all benign —
+
+1. `version()` 3.1.0 deployed vs 3.0.0 in main (deployed is the later build);
+2. default `feeToProtocolRate` 10 000 (10 %) deployed vs 0 in main;
+3. `_isSolvent` computes `(borrow*rate*LTV_PREC)/(collateral*EXCHANGE_PREC)` in one
+   product, where main divides by `EXCHANGE_PRECISION` first. Algebraically the
+   same; the deployed form **rounds up** more, i.e. is the more conservative of the
+   two.
+
+So the audit target is now real: **repo main ≈ deployed code, with $4.5M behind it.**
+
+Live state of that pair, read on-chain: oracle `0x4355903f…`, low/high exchange rate
+0.0004055 / 0.0004061 sfrxETH per frxUSD (0.15 % spread, healthy), `pricePerShare`
+1.064, collateral 4,338.6 sfrxETH against 3.42M debt, nothing paused,
+`cleanLiquidationFee` 10 %, `dirtyLiquidationFee` 9 %, `protocolLiquidationFee` 2 %.
+
+Observation, not a claim: three FPI pairs (`fFRAX(FPI)-10/12` and one unnumbered)
+report an oracle at `0x000000000000000000000000000000006a5d83fb` — sixteen leading
+zero bytes. That is either a vanity address or a dead pointer; if it is dead, those
+pairs cannot price solvency at all. They hold no meaningful TVL, so this is a note
+for later, not a finding.
