@@ -304,13 +304,16 @@ first observations, not changes.
   reflects the operator's prior research; a policy change is surfaced for review,
   never auto-applied.
 - **The GitHub Actions `schedule` is configured but has not been observed to
-  fire on time.** `bounty-watch` (cron `7 * * * *`) produced **zero scheduled
-  runs** across the 09:07, 10:07 and 11:07 UTC slots on 2026-11-21, while the
-  sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and 15:50Z**
-  on the two previous days. GitHub does run schedules in this repository, but
-  with delays of hours. Manual dispatch is verified; hourly cadence is **not**
-  claimed. A reliable hourly trigger needs an external cron with a scoped token
-  or the OpenHands automation, both pending operator approval.
+  fire on time.** `bounty-watch` (then cron `7 * * * *`) produced **zero
+  scheduled runs** across the 09:07, 10:07 and 11:07 UTC slots on 2026-11-21,
+  while the sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and
+  15:50Z** on the two previous days. GitHub does run schedules in this
+  repository, but with delays of hours. The workflow now asks for three slots an
+  hour behind the `watch due` gate, so a late delivery still yields about one
+  cycle an hour instead of a burst; even so, manual dispatch is the only
+  verified trigger and hourly cadence is **not** claimed. A reliable hourly
+  trigger needs an external cron with a scoped token or the OpenHands
+  automation, both pending operator approval.
 
 ## Acceptance evidence
 
