@@ -493,13 +493,23 @@ def _int_or_none(value: Any) -> Optional[int]:
 # --------------------------------------------------------------------------- #
 
 def rpc_for_chain(chain_id: int, override: Optional[str] = None) -> str:
-    """An RPC endpoint for ``chain_id``: operator override, env, then public map."""
+    """An RPC endpoint for ``chain_id``: operator override, env, map, registry.
+
+    Returns ``""`` when no endpoint can be resolved. It never substitutes another
+    chain's endpoint: an observation attributed to the wrong chain is worse than a
+    recorded gap.
+    """
     if override:
         return override
     env = os.environ.get("BLACKHEART_ETH_RPC", "")
     if env and chain_id == 1:
         return env
-    return RPC_BY_CHAIN.get(chain_id, RPC_BY_CHAIN[1])
+    if chain_id in RPC_BY_CHAIN:
+        return RPC_BY_CHAIN[chain_id]
+    from ..rpc import resolve_rpc
+
+    res = resolve_rpc(chain_id, use_search=False, timeout=10)
+    return res.url if res.ok else ""
 
 
 def _hex_code_keccak(code: str) -> str:
@@ -527,6 +537,10 @@ class RpcClient:
             address=contract.address,
             rpc_url=url,
         )
+        if not url:
+            obs.error = f"no RPC endpoint resolved for chain {contract.chain_id}"
+            obs.error_kind = ErrorKind.NETWORK
+            return obs
         try:
             client = ChainClient(url, timeout=self.timeout)
             facts = verify_contract(
