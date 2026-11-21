@@ -49,6 +49,7 @@ from .registry import (
     write_target_records,
 )
 from .state import WatchState
+from .source import SourceBundle, SourceClient, SourceDiff, diff_bundles
 
 __all__ = [
     "Event",
@@ -80,4 +81,8 @@ __all__ = [
     "validate_targets",
     "write_target_records",
     "WatchState",
+    "SourceBundle",
+    "SourceClient",
+    "SourceDiff",
+    "diff_bundles",
 ]

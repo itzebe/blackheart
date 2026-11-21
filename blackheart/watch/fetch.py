@@ -98,6 +98,9 @@ class FetchResult:
     text_sha256: str = ""
     raw_sha256: str = ""
     bytes: int = 0
+    # Raw response body, kept for callers that need the exact bytes (JSON source
+    # bundles must not go through the HTML text normaliser).
+    body: bytes = b""
     etag: str = ""
     last_modified: str = ""
     not_modified: bool = False
@@ -298,6 +301,7 @@ class HttpFetcher:
                         except OSError:
                             pass
                     result.bytes = len(body)
+                    result.body = body
                     result.raw_sha256 = _sha256_hex(body)
                     result.text = normalize_html(body)
                     result.text_sha256 = _sha256_hex(result.text.encode("utf-8"))

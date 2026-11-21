@@ -1364,6 +1364,7 @@ def cmd_watch_cycle(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         email=bool(getattr(args, "email", False)),
         email_to=getattr(args, "email_to", ""),
+        source_diff=not bool(getattr(args, "skip_source", False)),
     )
     report = run_cycle(cfg)
     if args.json:
@@ -1453,6 +1454,7 @@ def cmd_watch_selftest(args: argparse.Namespace) -> int:
             ),
         })
     contract_target = next((t for t in targets if t.contracts), None)
+    obs = None
     if contract_target:
         ref = contract_target.contracts[0]
         obs = RpcClient(timeout=args.timeout).observe(ref)
@@ -1465,6 +1467,22 @@ def cmd_watch_selftest(args: argparse.Namespace) -> int:
                 f"chain {obs.chain_id} block {obs.block_number} "
                 f"fingerprint {obs.fingerprint[:18]} proxy={obs.proxy}"
                 if obs.ok else obs.error
+            ),
+        })
+    if contract_target and obs is not None and obs.ok:
+        from .watch.source import SourceClient
+
+        address = obs.implementation if obs.proxy and obs.implementation else ref.address
+        bundle = SourceClient(timeout=args.timeout).fetch(obs.chain_id, address)
+        checks.append({
+            "check": "verified_source",
+            "target": contract_target.slug,
+            "source": bundle.url,
+            "ok": bundle.ok,
+            "detail": (
+                f"{bundle.status} match={bundle.match} files={len(bundle.files)} "
+                f"compiler={bundle.compiler_version}"
+                if bundle.ok else f"{bundle.status}: {bundle.error}"
             ),
         })
     passed = sum(1 for c in checks if c["ok"])
@@ -4961,6 +4979,8 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--skip-policy", action="store_true")
     wc.add_argument("--skip-repos", action="store_true")
     wc.add_argument("--skip-contracts", action="store_true")
+    wc.add_argument("--skip-source", action="store_true",
+                    help="do not fetch verified source (Sourcify) when a deployment changes")
     wc.add_argument("--max-policy", type=int, help="cap policy pages fetched this cycle")
     wc.add_argument("--max-repos", type=int, help="cap repositories checked this cycle")
     wc.add_argument("--max-contracts", type=int, help="cap contracts checked this cycle")
@@ -4983,7 +5003,7 @@ def build_parser() -> argparse.ArgumentParser:
     wp.add_argument("--dry-run", action="store_true")
     wp.add_argument("--json", action="store_true")
     wp.set_defaults(func=cmd_watch_cycle, skip_policy=False, skip_repos=True,
-                    skip_contracts=True, max_policy=None, max_repos=None,
+                    skip_contracts=True, skip_source=True, max_policy=None, max_repos=None,
                     max_contracts=None, email=False, email_to="", issue=False)
 
     ws = wsub.add_parser("status", help="show durable state without network access")

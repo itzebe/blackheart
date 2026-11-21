@@ -18,6 +18,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -39,7 +40,8 @@ from .fetch import (
     HttpFetcher,
     RpcClient,
 )
-from .registry import Target, load_registry
+from .registry import ContractRef, Target, load_registry
+from .source import SourceClient, SourceDiff, diff_bundles
 from .state import WatchState, state_path
 
 __all__ = [
@@ -126,7 +128,9 @@ def policy_diff(
 
     def numbers_neutral(t: str) -> str:
         t = re.sub(r"<(counter|timestamp|clock|epoch|hex)>", "#", t)
-        t = re.sub(r"\d[\d,]*", "#", t)
+        # Decimals and currency amounts move every hour on live program pages
+        # (``Vault TVL $79,950.72`` -> ``$79,952``); they are metrics, not policy.
+        t = re.sub(r"\d[\d,]*(?:\.\d+)?", "#", t)
         # ``Submissions: 190`` and the stabilised ``Submissions <counter>`` are
         # the same fact; the colon is punctuation, not a policy change.
         return re.sub(r":\s*#", " #", t)
@@ -191,6 +195,8 @@ class CycleConfig:
     email: bool = False
     email_to: str = ""
     quiet: bool = False
+    #: Fetch and diff verified source when a deployment changes (Sourcify).
+    source_diff: bool = True
 
 
 @dataclass
@@ -303,6 +309,7 @@ def run_cycle(
     fetcher: Optional[HttpFetcher] = None,
     github: Optional[GitHubClient] = None,
     rpc: Optional[RpcClient] = None,
+    source: Optional[SourceClient] = None,
 ) -> CycleReport:
     """Run one monitoring cycle and return an honest report."""
     started = time.monotonic()
@@ -325,6 +332,8 @@ def run_cycle(
     fetcher = fetcher or HttpFetcher(timeout=config.timeout)
     github = github or GitHubClient(timeout=config.timeout)
     rpc = rpc or RpcClient(timeout=config.timeout)
+    if source is None and config.source_diff:
+        source = SourceClient(timeout=config.timeout)
 
     state = WatchState.load(config.state_dir)
     if state.warning:
@@ -342,7 +351,7 @@ def run_cycle(
                 if not config.skip_repos:
                     _check_repos(target, tr, state, github, config)
                 if not config.skip_contracts:
-                    _check_contracts(target, tr, state, rpc, config)
+                    _check_contracts(target, tr, state, rpc, config, source, cycle_id)
             except Exception as exc:  # noqa: BLE001 -- one target cannot kill the cycle
                 tr.failures.append(f"{target.slug}: cycle error {type(exc).__name__}: {exc}")
                 state.record_failure(f"{target.slug}:cycle", str(exc))
@@ -809,18 +818,106 @@ def _check_repos(
 # Contracts
 # --------------------------------------------------------------------------- #
 
+def _older_than(iso: object, *, days: int) -> bool:
+    if not isinstance(iso, str) or not iso:
+        return False
+    try:
+        then = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then) >= timedelta(days=days)
+
+
+def _write_source_diff(
+    out_dir: str, cycle_id: str, slug: str, key: str, diff: SourceDiff
+) -> str:
+    root = Path(out_dir) / "source-diffs"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{cycle_id or 'cycle'}-{slug}-{key}.diff"
+    body = diff.unified or "(manifest-only delta: previous source text is unavailable)\n"
+    path.write_text(body, encoding="utf-8")
+    return str(path)
+
+
+def _refresh_source(
+    target: Target,
+    ref: ContractRef,
+    obs: ContractObservation,
+    previous: dict,
+    deployment_moved: bool,
+    source: Optional[SourceClient],
+    config: CycleConfig,
+    cycle_id: str,
+) -> tuple[dict, Optional[SourceDiff], str]:
+    """Fetch verified source only when the deployment moved; diff it if so."""
+    if source is None:
+        return previous, None, ""
+    address = (obs.implementation if obs.proxy and obs.implementation else ref.address).lower()
+    previous_address = str(previous.get("address", "")).lower()
+    # A contract Sourcify does not verify is retried weekly, not every hour; a
+    # transient fetch error is retried on the next cycle.
+    stale_gap = (
+        previous.get("status") == "not_verified"
+        and _older_than(previous.get("last_attempt_at"), days=7)
+    )
+    retry = previous.get("status") == "error" or stale_gap
+    if previous and previous_address == address and not deployment_moved and not retry:
+        return previous, None, ""
+
+    chain_id = obs.chain_id or ref.chain_id
+    bundle = source.fetch(chain_id, address)
+    if not bundle.ok:
+        return (
+            {
+                **previous,
+                "address": address,
+                "status": bundle.status,
+                "error": bundle.error,
+                "url": bundle.url,
+                "last_attempt_at": utcnow(),
+            },
+            None,
+            "",
+        )
+
+    delta: Optional[SourceDiff] = None
+    diff_path = ""
+    if previous.get("manifest") and (
+        previous_address != address or previous.get("manifest") != bundle.manifest()
+    ):
+        old_bundle = source.fetch(chain_id, previous_address) if previous_address != address else None
+        candidate = diff_bundles(
+            old_bundle if old_bundle is not None and old_bundle.ok else None,
+            bundle,
+            old_manifest=previous.get("manifest") or {},
+        )
+        if not candidate.empty:
+            delta = candidate
+            if not config.dry_run:
+                diff_path = _write_source_diff(
+                    config.out_dir, cycle_id, target.slug, ref.key, candidate
+                )
+    record = bundle.record()
+    record["last_attempt_at"] = utcnow()
+    return record, delta, diff_path
+
+
 def _check_contracts(
     target: Target,
     tr: TargetReport,
     state: WatchState,
     rpc: RpcClient,
     config: CycleConfig,
+    source: Optional[SourceClient] = None,
+    cycle_id: str = "",
 ) -> None:
     refs = target.contracts[: config.max_contracts] if config.max_contracts else target.contracts
     for ref in refs:
         obs = rpc.observe(ref)
-        tr.contracts.append(obs.to_dict())
         if not obs.ok:
+            tr.contracts.append(obs.to_dict())
             error = f"contract {ref.key}: {obs.error or obs.error_kind}"
             tr.failures.append(error)
             state.record_failure(f"contract:{target.slug}:{ref.key}", error)
@@ -846,6 +943,29 @@ def _check_contracts(
         old_admin = str(prev.get("admin", ""))
         old_owner = str(prev.get("owner", ""))
         evidence = (ref.provenance,) if ref.provenance else ()
+
+        source_record, source_diff, diff_path = _refresh_source(
+            target,
+            ref,
+            obs,
+            prev.get("source") or {},
+            bool(old_fp) and obs.fingerprint != old_fp,
+            source,
+            config,
+            cycle_id,
+        )
+        extra: dict = {}
+        if source_diff is not None:
+            delta = source_diff.to_dict()
+            delta["diff_path"] = diff_path
+            extra["source_diff"] = delta
+        elif source_record.get("status") == "error" and not any(
+            gap.startswith("verified source unavailable") for gap in tr.gaps
+        ):
+            tr.gaps.append(
+                f"verified source unavailable for {ref.key}: "
+                f"{source_record.get('error', '')[:160]}"
+            )
 
         if old_fp and obs.fingerprint != old_fp:
             kind = Kind.CONTRACT_IMPL if (
@@ -873,6 +993,7 @@ def _check_contracts(
                         "implementation_new": obs.implementation,
                         "deployment_evidence": True,
                         "note": "on-chain runtime fingerprint moved; this is a deployment change",
+                        **extra,
                     },
                 )
             )
@@ -892,6 +1013,7 @@ def _check_contracts(
                         "address": ref.address,
                         "block_number": obs.block_number,
                         "deployment_evidence": True,
+                        **extra,
                     },
                 )
             )
@@ -933,8 +1055,8 @@ def _check_contracts(
                     },
                 )
             )
-        if not old_fp:
-            # First observation is a baseline, not a "new contract" alert.
-            pass
 
-        state.set_contract(target.slug, ref.key, obs.to_dict())
+        observation = obs.to_dict()
+        observation["source"] = source_record
+        tr.contracts.append(observation)
+        state.set_contract(target.slug, ref.key, observation)

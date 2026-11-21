@@ -19,6 +19,7 @@ import pytest
 
 from blackheart.deployed import PROXY_SLOTS
 from blackheart.watch.classify import (
+    CONTRACT_KINDS,
     Kind,
     SCORE_THRESHOLD,
     SCORE_WEIGHTS,
@@ -28,7 +29,7 @@ from blackheart.watch.classify import (
     score_lead,
 )
 from blackheart.watch.cycle import CycleConfig, run_cycle
-from blackheart.watch.fetch import GitHubClient, HttpFetcher, RpcClient
+from blackheart.watch.fetch import FetchResult, GitHubClient, HttpFetcher, RpcClient
 from blackheart.watch.notify import EmailConfig, send_email
 from blackheart.watch.registry import (
     ContractRef,
@@ -42,6 +43,7 @@ from blackheart.watch.registry import (
     write_target_records,
 )
 from blackheart.watch.report import render_cycle, render_investigation
+from blackheart.watch.source import SourceBundle, SourceClient, diff_bundles
 
 PROXY = "0x" + "aa" * 20
 IMPL_A = "0x" + "11" * 20
@@ -266,10 +268,39 @@ def _config(tmp_path: Path) -> CycleConfig:
         state_dir=str(tmp_path / "state"),
         out_dir=str(tmp_path / "out"),
         timeout=5,
+        source_diff=False,
     )
 
 
-def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None):
+class _FakeSource:
+    """Deterministic stand-in for Sourcify: bundles keyed by address."""
+
+    def __init__(self, bundles: dict[str, dict[str, str]] | None = None) -> None:
+        self.bundles = {k.lower(): v for k, v in (bundles or {}).items()}
+        self.calls: list[tuple[int, str]] = []
+
+    def fetch(self, chain_id: int, address: str) -> SourceBundle:
+        self.calls.append((chain_id, address.lower()))
+        files = self.bundles.get(address.lower())
+        url = f"https://sourcify.test/{chain_id}/{address}"
+        if files is None:
+            return SourceBundle(
+                chain_id=chain_id, address=address.lower(), url=url, status="not_verified"
+            )
+        return SourceBundle(
+            chain_id=chain_id,
+            address=address.lower(),
+            url=url,
+            ok=True,
+            status="verified",
+            files=dict(files),
+            match="exact_match",
+            compiler="solc",
+            compiler_version="0.8.24+commit.e11b9ed9",
+        )
+
+
+def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=None):
     base = _base(server)
     return run_cycle(
         cfg,
@@ -277,6 +308,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None):
         fetcher=fetcher or HttpFetcher(timeout=5, retries=0),
         github=github or GitHubClient(base_url=base, timeout=5, retries=0),
         rpc=rpc or RpcClient(timeout=5, overrides={1: base + "/rpc"}),
+        source=source,
     )
 
 
@@ -391,12 +423,30 @@ def test_numeric_only_policy_diff_is_not_material():
     )
     assert material is False
     assert changed == []
-    assert "metric" in summary
+
     summary, changed, material = policy_diff(
         "Submissions: 190. Scope is the dApp.",
         "Submissions <counter>. Scope is the dApp.",
     )
     assert material is False and changed == []
+
+
+def test_decimal_metric_change_is_not_a_policy_change():
+    """Live program pages tick TVL every hour; that is not a scope change."""
+    from blackheart.watch.cycle import policy_diff
+
+    summary, changed, material = policy_diff(
+        "Primary Pool $56,000 Vault TVL $79,950.72 Start Date 02 November 2026.",
+        "Primary Pool $56,000 Vault TVL $79,952 Start Date 02 November 2026.",
+    )
+    assert material is False and changed == []
+    assert "metric" in summary
+
+    summary, changed, material = policy_diff(
+        "Vault TVL $79,952. Rewards are USDC.",
+        "Vault TVL $79,952. Rewards are paid in ETH only.",
+    )
+    assert material is True and changed
 
 
 def test_contract_bytecode_change_is_a_deployment_change(server, tmp_path):
@@ -621,6 +671,160 @@ def test_email_never_leaks_a_password():
     result = send_email("s", "b", config=cfg, timeout=1)
     assert result["sent"] is False
     assert "super-secret" not in json.dumps(result)
+
+
+# --------------------------------------------------------------------------- #
+# Verified source (Sourcify)
+# --------------------------------------------------------------------------- #
+
+class _StaticFetcher:
+    def __init__(self, *, ok: bool, status: int = 200, body: bytes = b"") -> None:
+        self.ok, self.status, self.body = ok, status, body
+        self.urls: list[str] = []
+
+    def fetch(self, url: str, **_kwargs) -> FetchResult:
+        self.urls.append(url)
+        return FetchResult(url=url, ok=self.ok, status=self.status, body=self.body,
+                           error="" if self.ok else f"HTTP {self.status}")
+
+
+def test_source_client_parses_a_verified_bundle():
+    payload = {
+        "sources": {"src/Vault.sol": {"content": "contract Vault {}"}},
+        "compilation": {"compiler": "solc", "compilerVersion": "0.8.24+commit.e11b9ed9"},
+        "match": "exact_match",
+        "verifiedAt": "2026-11-21T00:00:00Z",
+    }
+    client = SourceClient(fetcher=_StaticFetcher(ok=True, body=json.dumps(payload).encode()))
+    bundle = client.fetch(1, "0xAbC0000000000000000000000000000000000001")
+    assert bundle.ok and bundle.status == "verified"
+    assert bundle.files == {"src/Vault.sol": "contract Vault {}"}
+    assert bundle.compiler_version.startswith("0.8.24")
+    record = bundle.record()
+    assert record["address"] == "0xabc0000000000000000000000000000000000001"
+    assert record["files"] == 1 and record["fingerprint"]
+    assert "content" not in json.dumps(record)
+
+
+def test_source_client_treats_404_as_not_verified():
+    client = SourceClient(fetcher=_StaticFetcher(ok=False, status=404))
+    bundle = client.fetch(1, "0x" + "00" * 20)
+    assert bundle.ok is False and bundle.status == "not_verified"
+
+
+def test_source_diff_names_changed_files_and_functions():
+    old = SourceBundle(chain_id=1, address="0x" + "11" * 20, ok=True, status="verified",
+                       files={"src/Vault.sol": "function withdraw() {}\nfunction ping() {}\n",
+                              "src/Gone.sol": "contract Gone {}\n"})
+    new = SourceBundle(chain_id=1, address="0x" + "44" * 20, ok=True, status="verified",
+                       files={"src/Vault.sol": "function withdraw() { require(false); }\nfunction ping() {}\n",
+                              "src/New.sol": "contract New {}\n"})
+    diff = diff_bundles(old, new)
+    assert diff.files_modified == ["src/Vault.sol"]
+    assert diff.files_added == ["src/New.sol"]
+    assert diff.files_removed == ["src/Gone.sol"]
+    assert "withdraw" in diff.functions
+    assert "withdraw" in diff.sensitive_functions
+    assert "src/Vault.sol" in diff.unified and diff.empty is False
+
+
+def test_deployment_change_carries_a_verified_source_diff(server, tmp_path):
+    targets = _targets(_base(server))
+    cfg = _config(tmp_path)
+    source = _FakeSource({
+        IMPL_A: {"src/Vault.sol": "contract Vault { function withdraw() {} }\n"},
+        IMPL_B: {"src/Vault.sol": "contract Vault { function withdraw() { revert(); } }\n"},
+    })
+    _run(server, targets, cfg, source=source)
+    assert source.calls == [(1, IMPL_A.lower())]
+
+    server.state["impl_addr"] = IMPL_B
+    server.state["impls"][IMPL_B.lower()] = "0x6004600055"
+    report = _run(server, targets, cfg, source=source)
+    blocked = next(t for t in report.targets if t.target.slug == "blocked")
+    change = next(e for e in blocked.events if e.kind == Kind.CONTRACT_IMPL)
+    delta = change.detail["source_diff"]
+    assert delta["files_modified"] == ["src/Vault.sol"]
+    assert "withdraw" in delta["sensitive_functions"]
+    assert delta["address_old"] == IMPL_A.lower() and delta["address_new"] == IMPL_B.lower()
+    diff_file = Path(delta["diff_path"])
+    assert diff_file.is_file() and "withdraw" in diff_file.read_text()
+    # The old implementation is fetched too, so the diff is real text.
+    assert (1, IMPL_A.lower()) in source.calls[1:]
+    lead = next(l for l in blocked.leads if l.event.kind == Kind.CONTRACT_IMPL)
+    record = render_investigation(lead)
+    assert "Verified source delta" in record and "withdraw" in record
+
+
+def test_source_diff_names_added_external_calls():
+    old = SourceBundle(
+        chain_id=1, address="0x" + "aa" * 20, ok=True, status="verified",
+        files={"src/Vault.sol": "contract Vault { function f() external {} }\n"},
+    )
+    new = SourceBundle(
+        chain_id=1, address="0x" + "bb" * 20, ok=True, status="verified",
+        files={
+            "src/Vault.sol": (
+                "contract Vault { function f() external { token.transfer(to, 1); } }\n"
+            )
+        },
+    )
+    delta = diff_bundles(old, new)
+    assert any("token.transfer" in line for line in delta.external_calls)
+    assert delta.to_dict()["external_calls"] == delta.external_calls
+
+
+def test_source_absent_is_a_gap_not_a_failure_or_a_change(server, tmp_path):
+    targets = _targets(_base(server))
+    cfg = _config(tmp_path)
+    source = _FakeSource({})
+    report = _run(server, targets, cfg, source=source)
+    blocked = next(t for t in report.targets if t.target.slug == "blocked")
+    assert blocked.failures == []
+    assert [e for e in blocked.events if e.kind in CONTRACT_KINDS] == []
+    assert blocked.contracts[0]["source"]["status"] == "not_verified"
+
+
+def test_source_is_not_refetched_when_nothing_moved(server, tmp_path):
+    targets = _targets(_base(server))
+    cfg = _config(tmp_path)
+    source = _FakeSource({IMPL_A: {"src/Vault.sol": "contract Vault {}\n"}})
+    _run(server, targets, cfg, source=source)
+    assert len(source.calls) == 1
+    _run(server, targets, cfg, source=source)
+    _run(server, targets, cfg, source=source)
+    assert len(source.calls) == 1
+
+
+def test_source_transient_error_is_retried_without_a_false_diff(server, tmp_path):
+    class _Flaky(_FakeSource):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.fail = True
+
+        def fetch(self, chain_id, address):
+            if self.fail:
+                self.calls.append((chain_id, address.lower()))
+                return SourceBundle(
+                    chain_id=chain_id, address=address.lower(), status="error",
+                    error="timeout",
+                )
+            return super().fetch(chain_id, address)
+
+    targets = _targets(_base(server))
+    cfg = _config(tmp_path)
+    source = _Flaky({IMPL_A: {"src/Vault.sol": "contract Vault {}\n"}})
+    first = _run(server, targets, cfg, source=source)
+    blocked = next(t for t in first.targets if t.target.slug == "blocked")
+    assert any(g.startswith("verified source unavailable") for g in blocked.gaps)
+    assert blocked.contracts[0]["source"]["status"] == "error"
+
+    source.fail = False
+    second = _run(server, targets, cfg, source=source)
+    blocked = next(t for t in second.targets if t.target.slug == "blocked")
+    assert [e for e in blocked.events if e.kind in CONTRACT_KINDS] == []
+    assert blocked.contracts[0]["source"]["status"] == "verified"
+    assert len(source.calls) == 2
 
 
 # --------------------------------------------------------------------------- #

@@ -337,8 +337,11 @@ See `docs/MULTI_MODEL.md` §7.
   participation gate defaults to false; a security-relevant change on a gated
   target is `POLICY BLOCKED`, never actionable. It handles ETag/304, canonical
   repository names, empty repositories, counter/timestamp noise and numeric-only
-  policy diffs, and it never treats a commit as a deployment. A 100-point score
-  needs 80 for active investigation. The primary scheduler is
+  policy diffs, and it never treats a commit as a deployment. When a deployment
+  actually moves, `blackheart/watch/source.py` fetches the old and new verified
+  source from Sourcify (free, no key) and attaches a bounded per-file diff with
+  the changed function names; an unchanged address is never re-fetched. A
+  100-point score needs 80 for active investigation. The primary scheduler is
   `.github/workflows/bounty-watch.yml` (cron `7 * * * *`, cached state,
   deduplicated rolling issues, total-outage-only failure); the OpenHands wrapper
   is in `automations/bounty-watch/`. Acceptance bar: `tests/test_watch.py`.
