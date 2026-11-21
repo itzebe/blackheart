@@ -8,7 +8,7 @@
       "program_status": "ACTIVE",
       "submission_permitted": false,
       "policy_urls": 2,
-      "repos": 2,
+      "repos": 1,
       "contracts": 17,
       "record": "A/lido.json"
     },
@@ -42,7 +42,7 @@
       "submission_permitted": false,
       "policy_urls": 2,
       "repos": 2,
-      "contracts": 0,
+      "contracts": 12,
       "record": "A/zircuit.json"
     },
     {
@@ -53,7 +53,7 @@
       "submission_permitted": false,
       "policy_urls": 1,
       "repos": 2,
-      "contracts": 0,
+      "contracts": 11,
       "record": "A/frax.json"
     },
     {
@@ -64,7 +64,7 @@
       "submission_permitted": false,
       "policy_urls": 1,
       "repos": 1,
-      "contracts": 0,
+      "contracts": 4,
       "record": "A/whitechain.json"
     },
     {
@@ -119,7 +119,7 @@
       "submission_permitted": false,
       "policy_urls": 2,
       "repos": 2,
-      "contracts": 0,
+      "contracts": 8,
       "record": "B/morpheus.json"
     },
     {
@@ -316,7 +316,7 @@
       "program_status": "ACTIVE",
       "submission_permitted": false,
       "policy_urls": 1,
-      "repos": 1,
+      "repos": 0,
       "contracts": 0,
       "record": "C/reddit.json"
     },

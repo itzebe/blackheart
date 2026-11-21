@@ -64,8 +64,11 @@ RPC_BY_CHAIN: dict[int, str] = {
     10: "https://mainnet.optimism.io",
     56: "https://bsc-dataseed.binance.org",
     137: "https://polygon-rpc.com",
+    252: "https://rpc.frax.com",
+    1875: "https://rpc.whitechain.io",
     8453: "https://mainnet.base.org",
     42161: "https://arb1.arbitrum.io/rpc",
+    48900: "https://mainnet.zircuit.com",
     59144: "https://rpc.linea.build",
 }
 

@@ -23,7 +23,7 @@
   ],
   "repos": [
     {
-      "repo": "safe-global/safe-smart-account",
+      "repo": "safe-fndn/safe-smart-account",
       "role": "Safe smart account contracts",
       "provenance": "https://github.com/safe-global/safe-smart-account"
     },
@@ -33,8 +33,8 @@
       "provenance": "https://github.com/safe-global/safe-deployments"
     },
     {
-      "repo": "safe-global/safe-wallet-web",
-      "role": "Safe web wallet",
+      "repo": "safe-global/safe-wallet-monorepo",
+      "role": "Safe web wallet monorepo",
       "provenance": "https://github.com/safe-global/safe-wallet-web"
     }
   ],

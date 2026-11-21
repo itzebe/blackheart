@@ -32,7 +32,72 @@
       "provenance": "https://github.com/MorpheusAIs/Docs"
     }
   ],
-  "contracts": [],
+  "contracts": [
+    {
+      "key": "morpheus-buildersv4-arbitrum",
+      "chain_id": 42161,
+      "address": "0xC0eD68f163d44B6e9985F0041fDf6f67c6BCFF3f",
+      "name": "BuildersV4 (Arbitrum One)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-treasuryv2-arbitrum",
+      "chain_id": 42161,
+      "address": "0xCBE3d2c3AdE62cf7aa396e8cA93D2A8bff96E257",
+      "name": "BuildersTreasuryV2 (Arbitrum One)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-feeconfig-arbitrum",
+      "chain_id": 42161,
+      "address": "0xc03d87085E254695754a74D2CF76579e167Eb895",
+      "name": "FeeConfig (Arbitrum One)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-rewardpool-arbitrum",
+      "chain_id": 42161,
+      "address": "0x281bc6F84952Abe53F6921dcD76c879d3C4b6375",
+      "name": "RewardPool (Arbitrum One)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-buildersv4-base",
+      "chain_id": 8453,
+      "address": "0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9",
+      "name": "BuildersV4 (Base)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-treasuryv2-base",
+      "chain_id": 8453,
+      "address": "0x9eba628581896ce086cb8f1A513ea6097A8FC561",
+      "name": "BuildersTreasuryV2 (Base)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-feeconfig-base",
+      "chain_id": 8453,
+      "address": "0x845FBB4B3e2207BF03087b8B94D2430AB11088eE",
+      "name": "FeeConfig (Base)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    },
+    {
+      "key": "morpheus-rewardpool-base",
+      "chain_id": 8453,
+      "address": "0xDC99a8596e395E52aba2BD08C623E1e428Dc3980",
+      "name": "RewardPool (Base)",
+      "proxy": true,
+      "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+    }
+  ],
   "eligibility": {
     "ai_agent_allowed": "unknown",
     "participation_authorized": false,

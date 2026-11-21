@@ -26,7 +26,96 @@
       "provenance": "https://github.com/FraxFinance/fraxtal"
     }
   ],
-  "contracts": [],
+  "contracts": [
+    {
+      "key": "frax-token",
+      "chain_id": 1,
+      "address": "0x853d955aCEf822Db058eb8505911ED77F175b99e",
+      "name": "FRAX token",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "fxs-token",
+      "chain_id": 1,
+      "address": "0x3432B6A60D23Ca0dFCa7761B7ab56459D9C964D0",
+      "name": "FXS token",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "frxeth-token",
+      "chain_id": 1,
+      "address": "0x5E8422345238F34275888049021821E8E08CAa1f",
+      "name": "frxETH",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "sfrxeth-token",
+      "chain_id": 1,
+      "address": "0xac3E018457B222d93114458476f3E3416Abbe38F",
+      "name": "sfrxETH",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "sfrax-token",
+      "chain_id": 1,
+      "address": "0xA663B02CF0a4b149d2aD41910CB81e23e1c41c32",
+      "name": "sFRAX",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "vefxs",
+      "chain_id": 1,
+      "address": "0xc8418aF6358FFddA74e09Ca9CC3Fe03Ca6aDC5b0",
+      "name": "veFXS",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "fpi-token",
+      "chain_id": 1,
+      "address": "0x5Ca135cB8527d76e932f34B5145575F9d8cbE08E",
+      "name": "FPI",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "fpis-token",
+      "chain_id": 1,
+      "address": "0xc2544A32872A91F4A553b404C6950e89De901fdb",
+      "name": "FPIS",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "fraxswap-factory-v2",
+      "chain_id": 1,
+      "address": "0x43eC799eAdd63848443E2347C49f5f52e8Fe0F6f",
+      "name": "Fraxswap Factory v2",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "fraxswap-router-v2",
+      "chain_id": 1,
+      "address": "0xC14d550632db8592D1243Edc8B95b0Ad06703867",
+      "name": "Fraxswap Router v2",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    },
+    {
+      "key": "fraxlend-pair-frax-fxs",
+      "chain_id": 1,
+      "address": "0xDbe88DBAc39263c47629ebbA02b3eF4cf0752A72",
+      "name": "Fraxlend V1 FRAX/FXS pair",
+      "proxy": false,
+      "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+    }
+  ],
   "eligibility": {
     "ai_agent_allowed": "unknown",
     "participation_authorized": false,

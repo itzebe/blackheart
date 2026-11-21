@@ -14,13 +14,7 @@
       "note": ""
     }
   ],
-  "repos": [
-    {
-      "repo": "reddit/baseplate",
-      "role": "service framework (archived)",
-      "provenance": "https://github.com/reddit/baseplate"
-    }
-  ],
+  "repos": [],
   "contracts": [],
   "eligibility": {
     "ai_agent_allowed": "unknown",
@@ -34,11 +28,12 @@
   },
   "restrictions": [
     "HackerOne program; platform participation is excluded by the operator.",
-    "Passive monitoring only."
+    "Passive monitoring only.",
+    "reddit/baseplate is archived (last push 2025-03-24); no active code repository is monitored."
   ],
   "known_issues": [],
   "focus": [],
   "value_class": "medium",
-  "notes": "HackerOne page monitored for policy changes only.",
+  "notes": "Passive policy monitoring only; the previously tracked repository is archived.",
   "submission_permitted": false
 }

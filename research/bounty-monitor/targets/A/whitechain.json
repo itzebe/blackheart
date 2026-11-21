@@ -21,7 +21,40 @@
       "provenance": "https://github.com/whitechain-labs/bridge-contracts"
     }
   ],
-  "contracts": [],
+  "contracts": [
+    {
+      "key": "whitechain-bridge-eth",
+      "chain_id": 1,
+      "address": "0x94C9d55F064980ED1faf0ABB42f3548700619039",
+      "name": "WCH Bridge (Ethereum side)",
+      "proxy": true,
+      "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+    },
+    {
+      "key": "whitechain-mapper-eth",
+      "chain_id": 1,
+      "address": "0x81250edf514CB5918dc57858010dfC67b5125770",
+      "name": "WCH Mapper (Ethereum side)",
+      "proxy": true,
+      "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+    },
+    {
+      "key": "whitechain-bridge-l2",
+      "chain_id": 1875,
+      "address": "0x94C9d55F064980ED1faf0ABB42f3548700619039",
+      "name": "WCH Bridge (Whitechain side)",
+      "proxy": true,
+      "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+    },
+    {
+      "key": "whitechain-mapper-l2",
+      "chain_id": 1875,
+      "address": "0x81250edf514CB5918dc57858010dfC67b5125770",
+      "name": "WCH Mapper (Whitechain side)",
+      "proxy": true,
+      "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+    }
+  ],
   "eligibility": {
     "ai_agent_allowed": "unknown",
     "participation_authorized": false,

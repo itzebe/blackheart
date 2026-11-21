@@ -432,7 +432,104 @@
           "provenance": "https://github.com/zircuit-labs/consensus-proxy"
         }
       ],
-      "contracts": [],
+      "contracts": [
+        {
+          "key": "zircuit-l1-cross-domain-messenger",
+          "chain_id": 1,
+          "address": "0x2a721cBE81a128be0F01040e3353c3805A5EA091",
+          "name": "L1CrossDomainMessengerProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-l1-standard-bridge",
+          "chain_id": 1,
+          "address": "0x386B76D9cA5F5Fb150B6BFB35CF5379B22B26dd8",
+          "name": "L1StandardBridgeProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-proxy-admin",
+          "chain_id": 1,
+          "address": "0x5B1Ef673d9c316b3Ee9Ed3B4E3cC84952bfC5257",
+          "name": "ProxyAdmin",
+          "proxy": false,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-system-config",
+          "chain_id": 1,
+          "address": "0x30F82a1Ca89226E8b8815d6EbB728e3b18a428ff",
+          "name": "SystemConfigProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-sp1-verifier-gateway",
+          "chain_id": 1,
+          "address": "0xf35A4088eA0231C44B9DB52D25c0E9E2fEe31f67",
+          "name": "SP1VerifierGateway",
+          "proxy": false,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-optimism-portal",
+          "chain_id": 1,
+          "address": "0x17bfAfA932d2e23Bd9B909Fd5B4D2e2a27043fb1",
+          "name": "OptimismPortalProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-mintable-erc20-factory",
+          "chain_id": 1,
+          "address": "0xc77ece87C91C44AFb5f19638f9a0F75b5d90E932",
+          "name": "OptimismMintableERC20FactoryProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-l2-output-oracle",
+          "chain_id": 1,
+          "address": "0x92Ef6Af472b39F1b363da45E35530c24619245A4",
+          "name": "L2OutputOracleProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-l1-erc721-bridge",
+          "chain_id": 1,
+          "address": "0x994eEb321F9cD79B077a5455fC248c77f30Dd244",
+          "name": "L1ERC721BridgeProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-superchain-config",
+          "chain_id": 1,
+          "address": "0x745393Cc03b5fE668ECd52c0E625f59aAD6D3Da0",
+          "name": "SuperchainConfigProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-resolver-registry",
+          "chain_id": 1,
+          "address": "0x6c89104690452AD7e209f0ab72287C2561d5cF0E",
+          "name": "ResolverRegistryProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        },
+        {
+          "key": "zircuit-crisis-control-registry",
+          "chain_id": 1,
+          "address": "0x7d43EB137185aEa81A020563099e940Bb380F35e",
+          "name": "CrisisControlRegistryProxy",
+          "proxy": true,
+          "provenance": "https://docs.zircuit.com/addresses/l1-bridge"
+        }
+      ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
         "participation_authorized": false,
@@ -470,7 +567,8 @@
         "accounting"
       ],
       "value_class": "high",
-      "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only."
+      "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only.",
+      "contracts_note": "Inventory verified 2026-11-21: code present at the address and, where a proxy, an EIP-1967 implementation slot."
     },
     {
       "slug": "frax",
@@ -500,7 +598,96 @@
           "provenance": "https://github.com/FraxFinance/fraxtal"
         }
       ],
-      "contracts": [],
+      "contracts": [
+        {
+          "key": "frax-token",
+          "chain_id": 1,
+          "address": "0x853d955aCEf822Db058eb8505911ED77F175b99e",
+          "name": "FRAX token",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "fxs-token",
+          "chain_id": 1,
+          "address": "0x3432B6A60D23Ca0dFCa7761B7ab56459D9C964D0",
+          "name": "FXS token",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "frxeth-token",
+          "chain_id": 1,
+          "address": "0x5E8422345238F34275888049021821E8E08CAa1f",
+          "name": "frxETH",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "sfrxeth-token",
+          "chain_id": 1,
+          "address": "0xac3E018457B222d93114458476f3E3416Abbe38F",
+          "name": "sfrxETH",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "sfrax-token",
+          "chain_id": 1,
+          "address": "0xA663B02CF0a4b149d2aD41910CB81e23e1c41c32",
+          "name": "sFRAX",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "vefxs",
+          "chain_id": 1,
+          "address": "0xc8418aF6358FFddA74e09Ca9CC3Fe03Ca6aDC5b0",
+          "name": "veFXS",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "fpi-token",
+          "chain_id": 1,
+          "address": "0x5Ca135cB8527d76e932f34B5145575F9d8cbE08E",
+          "name": "FPI",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "fpis-token",
+          "chain_id": 1,
+          "address": "0xc2544A32872A91F4A553b404C6950e89De901fdb",
+          "name": "FPIS",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "fraxswap-factory-v2",
+          "chain_id": 1,
+          "address": "0x43eC799eAdd63848443E2347C49f5f52e8Fe0F6f",
+          "name": "Fraxswap Factory v2",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "fraxswap-router-v2",
+          "chain_id": 1,
+          "address": "0xC14d550632db8592D1243Edc8B95b0Ad06703867",
+          "name": "Fraxswap Router v2",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        },
+        {
+          "key": "fraxlend-pair-frax-fxs",
+          "chain_id": 1,
+          "address": "0xDbe88DBAc39263c47629ebbA02b3eF4cf0752A72",
+          "name": "Fraxlend V1 FRAX/FXS pair",
+          "proxy": false,
+          "provenance": "https://docs.frax.finance/smart-contracts/all-contract-addresses"
+        }
+      ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
         "participation_authorized": false,
@@ -538,7 +725,8 @@
         "Flox"
       ],
       "value_class": "high",
-      "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only."
+      "notes": "No verified mainnet contract addresses recorded; repository and policy monitoring only.",
+      "contracts_note": "Inventory verified 2026-11-21: code present at the address and, where a proxy, an EIP-1967 implementation slot."
     },
     {
       "slug": "whitechain",
@@ -563,7 +751,40 @@
           "provenance": "https://github.com/whitechain-labs/bridge-contracts"
         }
       ],
-      "contracts": [],
+      "contracts": [
+        {
+          "key": "whitechain-bridge-eth",
+          "chain_id": 1,
+          "address": "0x94C9d55F064980ED1faf0ABB42f3548700619039",
+          "name": "WCH Bridge (Ethereum side)",
+          "proxy": true,
+          "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+        },
+        {
+          "key": "whitechain-mapper-eth",
+          "chain_id": 1,
+          "address": "0x81250edf514CB5918dc57858010dfC67b5125770",
+          "name": "WCH Mapper (Ethereum side)",
+          "proxy": true,
+          "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+        },
+        {
+          "key": "whitechain-bridge-l2",
+          "chain_id": 1875,
+          "address": "0x94C9d55F064980ED1faf0ABB42f3548700619039",
+          "name": "WCH Bridge (Whitechain side)",
+          "proxy": true,
+          "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+        },
+        {
+          "key": "whitechain-mapper-l2",
+          "chain_id": 1875,
+          "address": "0x81250edf514CB5918dc57858010dfC67b5125770",
+          "name": "WCH Mapper (Whitechain side)",
+          "proxy": true,
+          "provenance": "https://docs.whitechain.io/build/bridge/portal-bridge"
+        }
+      ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
         "participation_authorized": false,
@@ -590,7 +811,8 @@
         "mapper"
       ],
       "value_class": "high",
-      "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded."
+      "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded.",
+      "contracts_note": "Inventory verified 2026-11-21: code present at the address and, where a proxy, an EIP-1967 implementation slot."
     },
     {
       "slug": "ticko",
@@ -845,7 +1067,72 @@
           "provenance": "https://github.com/MorpheusAIs/Docs"
         }
       ],
-      "contracts": [],
+      "contracts": [
+        {
+          "key": "morpheus-buildersv4-arbitrum",
+          "chain_id": 42161,
+          "address": "0xC0eD68f163d44B6e9985F0041fDf6f67c6BCFF3f",
+          "name": "BuildersV4 (Arbitrum One)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-treasuryv2-arbitrum",
+          "chain_id": 42161,
+          "address": "0xCBE3d2c3AdE62cf7aa396e8cA93D2A8bff96E257",
+          "name": "BuildersTreasuryV2 (Arbitrum One)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-feeconfig-arbitrum",
+          "chain_id": 42161,
+          "address": "0xc03d87085E254695754a74D2CF76579e167Eb895",
+          "name": "FeeConfig (Arbitrum One)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-rewardpool-arbitrum",
+          "chain_id": 42161,
+          "address": "0x281bc6F84952Abe53F6921dcD76c879d3C4b6375",
+          "name": "RewardPool (Arbitrum One)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-buildersv4-base",
+          "chain_id": 8453,
+          "address": "0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9",
+          "name": "BuildersV4 (Base)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-treasuryv2-base",
+          "chain_id": 8453,
+          "address": "0x9eba628581896ce086cb8f1A513ea6097A8FC561",
+          "name": "BuildersTreasuryV2 (Base)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-feeconfig-base",
+          "chain_id": 8453,
+          "address": "0x845FBB4B3e2207BF03087b8B94D2430AB11088eE",
+          "name": "FeeConfig (Base)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        },
+        {
+          "key": "morpheus-rewardpool-base",
+          "chain_id": 8453,
+          "address": "0xDC99a8596e395E52aba2BD08C623E1e428Dc3980",
+          "name": "RewardPool (Base)",
+          "proxy": true,
+          "provenance": "https://gitbook.mor.org/smart-contracts/documentation/builders-protocol/deployed-contracts"
+        }
+      ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
         "participation_authorized": false,
@@ -869,7 +1156,8 @@
         "Distribution"
       ],
       "value_class": "high",
-      "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded."
+      "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded.",
+      "contracts_note": "Inventory verified 2026-11-21: code present at the address and, where a proxy, an EIP-1967 implementation slot."
     },
     {
       "slug": "opensea",

@@ -30,6 +30,7 @@ from blackheart.watch.classify import (
 )
 from blackheart.watch.cycle import CycleConfig, run_cycle
 from blackheart.watch.fetch import (
+    RPC_BY_CHAIN,
     FetchResult,
     GitHubClient,
     HttpFetcher,
@@ -342,6 +343,17 @@ def test_packaged_registry_is_complete_and_independent():
     assert any(k.id == "PHALA-001-KMS-KEY-SUBSTITUTION" and k.monitor for k in phala.known_issues)
     # Verified contract inventory is non-trivial.
     assert sum(len(t.contracts) for t in targets) >= 25
+    # The priority group carries a real deployment inventory, each entry traceable
+    # to an official page, so change detection has something to compare.
+    by_slug = {t.slug: t for t in targets}
+    for slug in ("zircuit", "frax", "whitechain", "morpheus"):
+        contracts = by_slug[slug].contracts
+        assert contracts, f"{slug} has no monitored contract"
+        assert all(c.provenance.startswith("https://") for c in contracts)
+    # Every monitored chain must have a known endpoint. A chain that is missing
+    # would silently fall back to mainnet and fail the chain-id check every hour.
+    used_chains = {c.chain_id for t in targets for c in t.contracts}
+    assert used_chains <= set(RPC_BY_CHAIN), used_chains - set(RPC_BY_CHAIN)
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):
@@ -842,7 +854,7 @@ def test_hourly_workflow_is_guarded_and_runs_the_real_cycle():
     root = Path(__file__).resolve().parents[1]
     path = root / ".github/workflows/bounty-watch.yml"
     d = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert d[True]["schedule"] == [{"cron": "7 * * * *"}]
+    assert d[True]["schedule"] == [{"cron": "7,27,47 * * * *"}]
     assert d["permissions"] == {"contents": "read", "issues": "write"}
     assert d["concurrency"] == {"group": "bounty-watch", "cancel-in-progress": False}
     steps = d["jobs"]["watch"]["steps"]
@@ -851,8 +863,18 @@ def test_hourly_workflow_is_guarded_and_runs_the_real_cycle():
     assert "Save durable monitoring state" in names
     assert "Publish deduplicated issues" in names
     assert "Fail only on a total outage" in names
+    due = next(s for s in steps if s.get("id") == "due")
+    assert "blackheart watch due" in due["run"]
+    assert "min-interval 50" in due["run"]
     cycle = next(s for s in steps if s.get("id") == "cycle")
     assert "python3 -m blackheart watch cycle" in cycle["run"]
+    # Extra cron slots are cheap only if every expensive step is gated on the
+    # freshness check.
+    assert "steps.due.outputs.due == 'true'" in cycle["if"]
+    for name in ("Upload the cycle report and evidence", "Save durable monitoring state",
+                 "Publish deduplicated issues"):
+        step = next(s for s in steps if s.get("name") == name)
+        assert "steps.due.outputs.due == 'true'" in step["if"], name
     assert "pip install" not in path.read_text(encoding="utf-8")
     assert "eth_sendRawTransaction" not in path.read_text(encoding="utf-8")
     publish = next(s for s in steps if s.get("name") == "Publish deduplicated issues")
@@ -903,3 +925,26 @@ def test_unknown_chain_is_a_gap_not_an_observation_on_mainnet(monkeypatch):
     assert obs.error_kind != "ok"
     assert "no RPC endpoint resolved for chain 999999" in obs.error
     assert obs.fingerprint == ""
+
+
+def test_due_gate_prevents_back_to_back_cycles(tmp_path):
+    """Several cron slots an hour must still yield about one real cycle."""
+    from blackheart.cli import main as cli_main
+    from blackheart.watch.state import WatchState
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    state = WatchState.load(state_dir)
+    state.begin_cycle()
+    state.save()
+
+    assert cli_main(["watch", "due", "--state", str(state_dir), "--min-interval", "50"]) == 3
+
+    state = WatchState.load(state_dir)
+    state.data["last_cycle_at"] = "2020-01-01T00:00:00+00:00"
+    state.save()
+    assert cli_main(["watch", "due", "--state", str(state_dir), "--min-interval", "50"]) == 0
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert cli_main(["watch", "due", "--state", str(empty), "--min-interval", "50"]) == 0

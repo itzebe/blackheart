@@ -16,7 +16,7 @@
   ],
   "repos": [
     {
-      "repo": "spotify/backstage",
+      "repo": "backstage/backstage",
       "role": "developer portal",
       "provenance": "https://github.com/spotify/backstage"
     }
