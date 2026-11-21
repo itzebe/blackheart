@@ -32,7 +32,7 @@ the opcodes a dispatcher uses. It is not a full EVM and is never presented as on
 from __future__ import annotations
 
 import random
-from typing import Optional
+from typing import Any, Optional
 
 from ..deployed import function_selector
 from ..deployed_selectors import (
@@ -151,6 +151,11 @@ class DispatchSparker:
             except Exception:  # a signature the repo helper cannot hash is not our defect
                 continue
             abi_selectors.add(sel)
+            expectation: dict[str, Any] = {"not_fallback": True}
+            if "expect_defect" in case:
+                # Only a case that states its own ground truth contributes to
+                # precision/recall; the rest are excluded rather than assumed clean.
+                expectation["expect_defect"] = bool(case["expect_defect"])
             tests.append(
                 GeneratedTest(
                     test_id=fingerprint("abi", name, sel),
@@ -158,7 +163,7 @@ class DispatchSparker:
                     kind="abi_selector_reaches_dispatch",
                     code=_hex(raw),
                     input={"selector": sel, "calldata_suffix": "00" * 32},
-                    expectation={"not_fallback": True},
+                    expectation=expectation,
                     rationale=(
                         f"{name}: {sig} is in the ABI, so a call must be routed by the "
                         "dispatcher rather than fall through to the unknown-selector path"
@@ -273,6 +278,25 @@ class DispatchSparker:
                 "analyser must report it reachable"
             ),
         })
+
+        # 4. A published ABI that claims a selector the dispatcher does not route --
+        #    the shape of an upgrade whose ABI was not regenerated, or an optimiser
+        #    that dropped an arm. Ground truth is execution, not analysis: solc
+        #    compiled the code, so the arm is absent and a call with that selector
+        #    takes the unknown-selector path (the analyser must notice).
+        base = next((c for c in self.default_corpus() if c.get("abi")), None)
+        if base is not None:
+            cases.append({
+                "name": "abi-declares-unrouted-selector",
+                "code": base["code"],
+                "abi": ["notImplementedInThisBuild()"],
+                "expect_defect": True,
+                "ground_truth": (
+                    f"{base['name']} was compiled without notImplementedInThisBuild(); "
+                    "executing that selector takes the unknown-selector path, so a "
+                    "dispatcher that routes it is a defect"
+                ),
+            })
         return cases
 
     def _adversarial_tests(self, *, seed: int) -> list[GeneratedTest]:

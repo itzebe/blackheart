@@ -241,3 +241,42 @@ def test_a_fixture_that_dispatches_on_0x00000000_is_scored_by_execution():
     scored = {c.selector: c for c in cases}
     assert scored[zero].actual == "REACHABLE"
     assert scored[zero].agree is not None
+
+
+def test_known_answer_corpus_declares_a_positive_so_recall_is_measurable():
+    """A corpus of negatives only makes precision look perfect and recall undefined.
+
+    Before this test the known-answer corpus declared 16 cases and *none* with
+    ``expect_defect: True``, so ``testsparker --known-answer`` could not compute
+    recall at all -- and the generator dropped the field even when it was present,
+    so the metric would have stayed unavailable regardless. Both halves are pinned
+    here: a declared positive reaches the test, and the adapter finds it.
+    """
+    from blackheart.evaluation import compute_metrics
+    from blackheart.testsparker import get_adapter
+
+    adapter = get_adapter("dispatch")
+    corpus = adapter.known_answer_corpus()
+    assert any(c.get("expect_defect") for c in corpus), "no positive case in the corpus"
+
+    tests = adapter.generate(corpus=corpus)
+    outcomes = [adapter.execute(t) for t in tests]
+    expected = {t.test_id for t in tests if t.expectation.get("expect_defect")}
+    assert expected, "the declared ground truth never reached a generated test"
+
+    metrics = compute_metrics(outcomes, known_answer=True, expected_defects=expected)
+    assert metrics["recall"]["value"] == 1.0, metrics["recall"]
+    assert metrics["false_positives"] == 0, metrics
+    assert metrics["false_negatives"] == 0, metrics
+
+
+def test_cli_reports_precision_and_recall_with_known_answer(tmp_path, capsys):
+    import json as _json
+
+    from blackheart.cli import main
+
+    # A known-answer run is a measurement, so a correct detection exits 0.
+    assert main(["testsparker", "--known-answer", "--json"]) == 0
+    payload = _json.loads(capsys.readouterr().out)
+    assert payload["metrics"]["recall"]["value"] == 1.0
+    assert payload["metrics"]["precision"]["value"] == 1.0
