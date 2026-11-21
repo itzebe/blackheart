@@ -387,10 +387,13 @@ def test_blocked_string_is_single_sourced():
     assert "NOT VERIFIED" in POLICY_UNVERIFIED_BLOCKER
 
 
-def test_doctrine_exposes_the_gate():
+def test_doctrine_exposes_the_seven_mandatory_gates():
     data = doctrine.doctrine_dict()
     gate = data["bounty_gate"]
-    assert [g["letter"] for g in gate["gates"]] == ["A", "B", "C", "D"]
+    assert [g["name"] for g in gate["gates"]] == [
+        "Deployment", "Eligibility", "Reachability", "Security violation",
+        "Impact", "Novelty", "Reportability"]
+    assert [c["key"] for c in gate["classifications"]] == ["A", "B", "C", "D", "F"]
     assert len(gate["dispositions"]) == 6
     assert gate["policy_unverified"] == POLICY_UNVERIFIED_BLOCKER
     assert "sole authority" in gate["rule"]
@@ -398,6 +401,50 @@ def test_doctrine_exposes_the_gate():
     block = doctrine.doctrine_prompt_block()
     assert "official bug bounty policy" in block
     assert "never by an internal score" in block
+
+
+def test_the_doctrine_forbids_invented_numeric_thresholds():
+    """A generic 80/100 bar is not a program requirement and may not be used as one."""
+    assert doctrine.BOUNTY_NO_THRESHOLD_RULE in doctrine.doctrine_document()
+    doc = doctrine.doctrine_document()
+    # The prohibition may *name* the score it bans; it may not *impose* one.
+    assert "80-point" not in doc
+    for score in ("80/100", "90/100"):
+        assert doc.count(score) <= 1, score
+    assert "cannot be compensated" in doctrine.BOUNTY_NO_THRESHOLD_RULE
+
+
+def test_every_disposition_reports_one_of_five_classifications():
+    from blackheart.bounty import CLASSIFICATIONS, classification_for
+
+    assert CLASSIFICATIONS == ("A", "B", "C", "D", "F")
+    for disposition in Disposition.ORDER:
+        assert classification_for(disposition) in CLASSIFICATIONS, disposition
+
+
+def test_informational_is_class_c_not_a_sixth_class():
+    """An observation without a qualifying impact fails Gate 5, so it is C."""
+    from blackheart.bounty import classification_for
+
+    assert classification_for(Disposition.INFORMATIONAL) == "C"
+    assert classification_for(Disposition.NOT_ASSESSED) == "F"
+
+
+def test_classification_never_promotes_without_every_gate():
+    from blackheart.bounty import classification_for
+
+    for disposition in Disposition.ORDER:
+        assert (classification_for(disposition) == "A") == (
+            disposition == Disposition.SUBMISSION_READY), disposition
+
+
+def test_gate_output_carries_the_classification():
+    from blackheart.bounty import CLASSIFICATIONS
+
+    out = gate_candidate(_record(asset_scope="out_of_scope"))
+    payload = out.to_dict()
+    assert payload["classification"] in CLASSIFICATIONS
+    assert payload["classification"] == out.classification
 
     doc = doctrine.doctrine_document()
     assert "## Bounty eligibility gate" in doc

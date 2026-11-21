@@ -343,67 +343,105 @@ Deliberately not factors: advertised bounty size, program popularity, ease of re
 
 > The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision.
 
-The priority score above orders research. It never decides eligibility, and no candidate needs a minimum score to be submitted. Every candidate passes these four gates:
+The priority score above orders research. It never decides eligibility, and no candidate needs a minimum score to be submitted.
 
-### Gate A -- Official policy verification
+> No invented numeric threshold decides whether a candidate is submitted, critical, or eligible. A generic score (80/100, 90/100, or any other composite) is not a program requirement, not a severity definition and not a measure of exploitability, so it may not be used as one. If a program publishes its own scoring system, use that system exactly and cite its source; otherwise do not invent one. A mandatory gate failure cannot be compensated by strength in another gate, and a technically valid but ineligible finding is archived honestly rather than promoted.
 
-*What do the program's official rules actually say?*
+Every candidate passes these seven mandatory gates. They are independent and non-compensating: a failure in one fixes the classification, whatever the others say.
 
-- program name
-- official policy URL
-- retrieval date
-- policy revision where available
-- in-scope assets
-- out-of-scope assets
-- explicit exclusions
-- severity definitions
-- required impact
-- reward conditions
+### Gate 1 -- Deployment
 
-### Gate B -- Technical validation
+*Is this exact code live, at a known address, on the chain the program covers?*
 
-*Is this a real, reproduced vulnerability?*
+- exact deployed address
+- verified implementation (proxy -> implementation slot)
+- correct chain / chain id
+- evidence of active deployment (state, balances, traffic)
+- source identity: deployed bytecode against the repository at a pinned commit
 
-- exact vulnerable component and version
+*If it fails:* no address, no implementation, no chain -> not a candidate
+
+### Gate 2 -- Eligibility
+
+*Do the program's published rules include this asset and this class?*
+
+- official program scope
+- eligible asset
+- no applicable exclusion (known issue, audit, duplicate, admin key, third party)
+- the exact policy sections relied on, with retrieval date and text hash
+
+*If it fails:* out of scope or excluded -> C, valid but not payable
+
+### Gate 3 -- Reachability
+
+*Can the stated attacker actually get there, without a privilege nobody granted them?*
+
+- realistic attacker capabilities
+- no undisclosed privileged assumption
 - reproducible attack path
-- attacker capabilities and prerequisites
-- actual security impact
-- affected deployment or users
+- preconditions, capital and cost
+
+*If it fails:* needs a role, key or whitelist -> not this attacker's path
+
+### Gate 4 -- Security violation
+
+*What invariant is broken, and can an independent researcher reproduce it?*
+
+- explicit security invariant
+- demonstrated violation
 - independent reproduction
-- supporting evidence
-- root cause
+- exact transaction sequence and observed state
 
-### Gate C -- Eligibility assessment
+*If it fails:* no invariant and no reproduction -> D or F
 
-*Do the demonstrated facts satisfy the published rules?*
+### Gate 5 -- Impact
 
-- asset in scope
-- class eligible
-- impact matches a published severity definition
-- no exclusion applies
-- not already known, fixed or disclosed
-- any extra evidence the program requires
-- reward actually available
-- exact policy sections cited
+*Who loses what, and does the attacker come out ahead?*
 
-### Gate D -- Final disposition
+- actual affected asset or user
+- quantified economic consequences
+- realistic attacker economics (cost against gain, repeatability, liquidity)
 
-*Which disposition does the evidence support?*
+*If it fails:* no measurable loss and no attacker profit -> C
 
-- A submission-ready
-- B potentially payable
-- C valid but not payable
-- D invalid or disproven
-- E informational
-- F not assessed
+### Gate 6 -- Novelty
 
-### Dispositions (not severity classes)
+*Is this already known, audited, fixed or acknowledged?*
+
+- audit comparison
+- existing issue and PR comparison
+- known-fix comparison
+- previously acknowledged behaviour excluded
+- closest prior disclosure and the material difference
+
+*If it fails:* known or already fixed -> D
+
+### Gate 7 -- Reportability
+
+*Can a triager act on this without asking us anything?*
+
+- clear technical explanation
+- reproducible PoC
+- evidence sufficient for independent triage
+- exact commands, addresses and block numbers
+
+*If it fails:* cannot be reproduced from the report -> F
+
+### Classifications (what the candidate is)
+
+- **A** -- PAYABLE CANDIDATE — all seven mandatory gates pass, with evidence supporting eligibility and the applicable impact category
+- **B** -- POTENTIALLY PAYABLE — a technically convincing finding exists, but an explicitly identified external eligibility or deployment question remains unresolved
+- **C** -- VALID, NOT PAYABLE — the technical defect exists, but a mandatory bounty requirement fails
+- **D** -- REJECTED — the hypothesis is incorrect, non-reproducible or not exploitable
+- **F** -- INCOMPLETE RESEARCH LEAD — a plausible technical hypothesis exists, but there is insufficient evidence to establish a vulnerability
+
+### Gate dispositions (the process state, not the classification)
 
 - **A** -- submission-ready: meets verified technical and program eligibility requirements
 - **B** -- potentially payable: plausible qualifying vulnerability with outstanding validation
 - **C** -- valid but not payable: technically valid, but excluded or otherwise ineligible
 - **D** -- invalid or disproven
-- **E** -- informational: demonstrable observation without an established qualifying impact
+- **E** -- informational: demonstrable observation without an established qualifying impact (reports as classification C)
 - **F** -- not assessed: insufficient evidence to reach a conclusion
 
 A reassessment reports one of four payment determinations, derived from the disposition so the two can never disagree:

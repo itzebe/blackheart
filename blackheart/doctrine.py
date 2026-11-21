@@ -647,62 +647,122 @@ BOUNTY_GATE_RULE = (
 BOUNTY_POLICY_UNVERIFIED = "BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED"
 
 
+#: The rule that replaced invented numeric thresholds. Stated once, rendered in
+#: the doctrine and in every bounty-report agent, so no mission can reintroduce a
+#: generic 80/100 bar as if it were a program requirement.
+BOUNTY_NO_THRESHOLD_RULE = (
+    "No invented numeric threshold decides whether a candidate is submitted, "
+    "critical, or eligible. A generic score (80/100, 90/100, or any other "
+    "composite) is not a program requirement, not a severity definition and not a "
+    "measure of exploitability, so it may not be used as one. If a program "
+    "publishes its own scoring system, use that system exactly and cite its "
+    "source; otherwise do not invent one. A mandatory gate failure cannot be "
+    "compensated by strength in another gate, and a technically valid but "
+    "ineligible finding is archived honestly rather than promoted."
+)
+
+
 @dataclass(frozen=True)
 class BountyGate:
-    """One of the four gates every candidate must pass before it can be submitted."""
+    """One of the seven mandatory gates every candidate must pass.
+
+    The gates are independent and non-compensating: failing any one fixes the
+    classification, whatever the others say.
+    """
 
     letter: str
     name: str
     question: str
     records: tuple[str, ...]
+    failure: str = ""
 
     def to_dict(self) -> dict:
         return {"letter": self.letter, "name": self.name,
-                "question": self.question, "records": list(self.records)}
+                "question": self.question, "records": list(self.records),
+                "failure": self.failure}
 
 
 BOUNTY_GATES: tuple[BountyGate, ...] = (
     BountyGate(
-        "A", "Official policy verification",
-        "What do the program's official rules actually say?",
-        ("program name", "official policy URL", "retrieval date",
-         "policy revision where available", "in-scope assets",
-         "out-of-scope assets", "explicit exclusions", "severity definitions",
-         "required impact", "reward conditions"),
+        "1", "Deployment",
+        "Is this exact code live, at a known address, on the chain the program covers?",
+        ("exact deployed address", "verified implementation (proxy -> implementation slot)",
+         "correct chain / chain id", "evidence of active deployment (state, balances, traffic)",
+         "source identity: deployed bytecode against the repository at a pinned commit"),
+        "no address, no implementation, no chain -> not a candidate",
     ),
     BountyGate(
-        "B", "Technical validation",
-        "Is this a real, reproduced vulnerability?",
-        ("exact vulnerable component and version", "reproducible attack path",
-         "attacker capabilities and prerequisites", "actual security impact",
-         "affected deployment or users", "independent reproduction",
-         "supporting evidence", "root cause"),
+        "2", "Eligibility",
+        "Do the program's published rules include this asset and this class?",
+        ("official program scope", "eligible asset",
+         "no applicable exclusion (known issue, audit, duplicate, admin key, third party)",
+         "the exact policy sections relied on, with retrieval date and text hash"),
+        "out of scope or excluded -> C, valid but not payable",
     ),
     BountyGate(
-        "C", "Eligibility assessment",
-        "Do the demonstrated facts satisfy the published rules?",
-        ("asset in scope", "class eligible",
-         "impact matches a published severity definition",
-         "no exclusion applies", "not already known, fixed or disclosed",
-         "any extra evidence the program requires", "reward actually available",
-         "exact policy sections cited"),
+        "3", "Reachability",
+        "Can the stated attacker actually get there, without a privilege nobody granted them?",
+        ("realistic attacker capabilities", "no undisclosed privileged assumption",
+         "reproducible attack path", "preconditions, capital and cost"),
+        "needs a role, key or whitelist -> not this attacker's path",
     ),
     BountyGate(
-        "D", "Final disposition",
-        "Which disposition does the evidence support?",
-        ("A submission-ready", "B potentially payable", "C valid but not payable",
-         "D invalid or disproven", "E informational", "F not assessed"),
+        "4", "Security violation",
+        "What invariant is broken, and can an independent researcher reproduce it?",
+        ("explicit security invariant", "demonstrated violation",
+         "independent reproduction", "exact transaction sequence and observed state"),
+        "no invariant and no reproduction -> D or F",
+    ),
+    BountyGate(
+        "5", "Impact",
+        "Who loses what, and does the attacker come out ahead?",
+        ("actual affected asset or user", "quantified economic consequences",
+         "realistic attacker economics (cost against gain, repeatability, liquidity)"),
+        "no measurable loss and no attacker profit -> C",
+    ),
+    BountyGate(
+        "6", "Novelty",
+        "Is this already known, audited, fixed or acknowledged?",
+        ("audit comparison", "existing issue and PR comparison", "known-fix comparison",
+         "previously acknowledged behaviour excluded",
+         "closest prior disclosure and the material difference"),
+        "known or already fixed -> D",
+    ),
+    BountyGate(
+        "7", "Reportability",
+        "Can a triager act on this without asking us anything?",
+        ("clear technical explanation", "reproducible PoC",
+         "evidence sufficient for independent triage",
+         "exact commands, addresses and block numbers"),
+        "cannot be reproduced from the report -> F",
     ),
 )
 
-#: The six dispositions (Gate D). Not severity classes: a valid Low stays a valid
-#: Low whatever its disposition.
+#: What a candidate *is*, in the program's own terms. Five classes, no sixth:
+#: an "informational" observation is class C, because it fails Gate 5 (impact).
+BOUNTY_CLASSIFICATIONS: tuple[tuple[str, str], ...] = (
+    ("A", "PAYABLE CANDIDATE — all seven mandatory gates pass, with evidence "
+          "supporting eligibility and the applicable impact category"),
+    ("B", "POTENTIALLY PAYABLE — a technically convincing finding exists, but an "
+          "explicitly identified external eligibility or deployment question remains "
+          "unresolved"),
+    ("C", "VALID, NOT PAYABLE — the technical defect exists, but a mandatory bounty "
+          "requirement fails"),
+    ("D", "REJECTED — the hypothesis is incorrect, non-reproducible or not exploitable"),
+    ("F", "INCOMPLETE RESEARCH LEAD — a plausible technical hypothesis exists, but "
+          "there is insufficient evidence to establish a vulnerability"),
+)
+
+#: The six process dispositions a gate run can end in. These are not the
+#: classification: a disposition says what the process concluded, a classification
+#: says what the candidate is. ``E`` (informational) reports as classification ``C``.
 BOUNTY_DISPOSITIONS: tuple[tuple[str, str], ...] = (
     ("A", "submission-ready: meets verified technical and program eligibility requirements"),
     ("B", "potentially payable: plausible qualifying vulnerability with outstanding validation"),
     ("C", "valid but not payable: technically valid, but excluded or otherwise ineligible"),
     ("D", "invalid or disproven"),
-    ("E", "informational: demonstrable observation without an established qualifying impact"),
+    ("E", "informational: demonstrable observation without an established qualifying impact "
+          "(reports as classification C)"),
     ("F", "not assessed: insufficient evidence to reach a conclusion"),
 )
 
@@ -822,7 +882,9 @@ def doctrine_dict() -> dict:
         "prioritisation_non_factors": list(PRIORITISATION_NON_FACTORS),
         "bounty_gate": {
             "rule": BOUNTY_GATE_RULE,
+            "no_threshold_rule": BOUNTY_NO_THRESHOLD_RULE,
             "gates": [g.to_dict() for g in BOUNTY_GATES],
+            "classifications": [{"key": k, "meaning": v} for k, v in BOUNTY_CLASSIFICATIONS],
             "dispositions": [{"key": k, "meaning": v} for k, v in BOUNTY_DISPOSITIONS],
             "payment_determinations": [
                 {"determination": k, "source": v} for k, v in PAYMENT_DETERMINATIONS],
@@ -1043,7 +1105,13 @@ def doctrine_document() -> str:
     lines.append("")
     lines.append("The priority score above orders research. It never decides "
                  "eligibility, and no candidate needs a minimum score to be "
-                 "submitted. Every candidate passes these four gates:")
+                 "submitted.")
+    lines.append("")
+    lines.append("> " + BOUNTY_NO_THRESHOLD_RULE)
+    lines.append("")
+    lines.append("Every candidate passes these seven mandatory gates. They are "
+                 "independent and non-compensating: a failure in one fixes the "
+                 "classification, whatever the others say.")
     lines.append("")
     for g in BOUNTY_GATES:
         lines.append(f"### Gate {g.letter} -- {g.name}")
@@ -1052,8 +1120,16 @@ def doctrine_document() -> str:
         lines.append("")
         for r in g.records:
             lines.append(f"- {r}")
+        if g.failure:
+            lines.append("")
+            lines.append(f"*If it fails:* {g.failure}")
         lines.append("")
-    lines.append("### Dispositions (not severity classes)")
+    lines.append("### Classifications (what the candidate is)")
+    lines.append("")
+    for key, meaning in BOUNTY_CLASSIFICATIONS:
+        lines.append(f"- **{key}** -- {meaning}")
+    lines.append("")
+    lines.append("### Gate dispositions (the process state, not the classification)")
     lines.append("")
     for key, meaning in BOUNTY_DISPOSITIONS:
         lines.append(f"- **{key}** -- {meaning}")
@@ -1104,8 +1180,9 @@ __all__ = [
     "FindingSection", "FINDING_SECTIONS", "CONFIRMATION_REQUIRED_FIELDS",
     "PriorityFactor", "PRIORITY_FACTORS", "PRIORITISATION_NON_FACTORS",
     "priority_score", "prioritize",
-    "BOUNTY_GATE_RULE", "BOUNTY_POLICY_UNVERIFIED", "BountyGate",
-    "BOUNTY_GATES", "BOUNTY_DISPOSITIONS", "PAYMENT_DETERMINATIONS",
+    "BOUNTY_GATE_RULE", "BOUNTY_NO_THRESHOLD_RULE", "BOUNTY_POLICY_UNVERIFIED",
+    "BountyGate", "BOUNTY_GATES", "BOUNTY_CLASSIFICATIONS",
+    "BOUNTY_DISPOSITIONS", "PAYMENT_DETERMINATIONS",
     "Responsibility", "RESPONSIBILITIES",
     "SECURITY_INVARIANTS",
     "doctrine_dict", "doctrine_prompt_block", "doctrine_document",

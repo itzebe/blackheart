@@ -66,11 +66,14 @@ Mission 01 said so in its own classification, but the 65/100 score still implied
 | M3 | Modelled impact on hypothetical balances | An "economic impact" that no attacker could realise |
 | M4 | Assumed base-class semantics were hostile | A design default was read as a defect |
 | M5 | No reviewer pass on "is this even a defect?" | The missing premise survived to the report |
-| M6 | Scored a non-candidate (65/100) | A number implied progress where a binary fact said "no" |
+| M6 | Scored a non-candidate (65/100) | A number implied progress where a binary fact said "no". Mission 02 repeated this and then removed it — see `MISSION02_METHODOLOGY_REVISION.md` |
 
-M6 is the most corrosive: a score can be computed for anything, so it must never be computed
-before the binary gates pass. The `blackheart.bounty.gate` module added after Mission 01 encodes
-exactly this — four gates, one disposition, no score.
+M6 is the most corrosive: a score can be computed for anything, so it must never be computed at
+all. The first response to Mission 01 was a four-gate module that still allowed a score to rank
+candidates; the second response (revision 2, below) replaced the four gates with seven mandatory
+ones and banned the invented threshold outright — the doctrine now states it
+(`BOUNTY_NO_THRESHOLD_RULE`), the gate module exposes five classifications, and a regression test
+fails if a generic score is reintroduced as a rule.
 
 ## 3. The corrected method, as applied in Mission 02
 
@@ -85,7 +88,9 @@ exactly this — four gates, one disposition, no score.
 4. **Economic gate.** Compute attacker cost against damage on *real* balances. If the cheapest
    action costs more than the damage, the "attack" is a fee, not an exploit.
 5. **Reviewer gate.** Argue the finding down before writing it up.
-6. **Score last, if at all.** Only after 1–5 pass.
+6. **Never score.** A composite score, and any numeric "submission bar" such as 80/100, is an
+   invented rule that no program published. Classification is by the seven mandatory gates, and a
+   failure in one is not compensated by strength in another (`doctrine.BOUNTY_NO_THRESHOLD_RULE`).
 
 ## 4. What Mission 02 did differently, concretely
 

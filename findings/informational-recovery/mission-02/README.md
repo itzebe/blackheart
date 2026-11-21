@@ -3,6 +3,9 @@
 Result: **no payable candidate**. Two class-C observations, one class-F lead, three
 deployment-verified contracts, eleven fork tests against live Polygon state.
 
+**Classification is by seven mandatory gates, never by a score.** There is no 80/100 bar: that was
+an invented threshold, removed on 2026-11-21 (see the revision record).
+
 Start with `MISSION02_EXECUTIVE_REPORT.md`. The documents map to the mission brief as follows.
 
 | brief | file |
@@ -18,6 +21,7 @@ Start with `MISSION02_EXECUTIVE_REPORT.md`. The documents map to the mission bri
 | 9 | `MISSION02_TEST_RESULTS.md` |
 | 10 | `MISSION02_FINAL_BOUNTY_GATE.md` |
 | 11 | `SHA256SUMS.txt` |
+| rev 2 | `MISSION02_METHODOLOGY_REVISION.md` — removes the invented 80/100 bar; seven mandatory gates, five classifications |
 
 Supporting material:
 

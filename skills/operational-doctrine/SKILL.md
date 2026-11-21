@@ -178,27 +178,43 @@ reward conditions. No internal score, generic numeric threshold, or universal
 severity-to-payout assumption decides eligibility. A valid Low or Medium finding
 stays eligible whenever the program's own rules say it is.
 
-Every candidate passes four gates:
+Every candidate passes seven mandatory gates. They are independent and
+non-compensating: a failure in one fixes the classification, whatever the others
+say. No invented numeric threshold stands in for them — a generic 80/100 bar is
+not a program requirement, not a severity definition and not a measure of
+exploitability. If a program publishes its own scoring system, use it exactly and
+cite its source; otherwise do not invent one.
 
-- **A — Official policy verification.** Record the program, the official policy
-  URL, the retrieval date, the revision where available, the in-scope and
-  out-of-scope assets, the exclusions, the severity definitions, the required
-  impact and the reward conditions. Never substitute a blog post, a third-party
-  summary or an industry convention for the program's own rules.
-- **B — Technical validation.** The exact vulnerable component and version, a
-  reproducible attack path, the attacker's capabilities and prerequisites, the
-  actual impact, the affected deployment, independent reproduction, the evidence
-  and the root cause. A source-level defect is not a live vulnerability.
-- **C — Eligibility assessment.** Is the asset in scope, the class eligible, the
-  impact inside a published severity definition, no exclusion applicable, the
-  issue not already known/fixed/disclosed, any extra evidence the program requires
-  present, and a reward actually available? Cite the exact policy sections.
-- **D — Final disposition.** One of: **A** submission-ready · **B** potentially
-  payable · **C** valid but not payable · **D** invalid or disproven ·
-  **E** informational · **F** not assessed. These are not severity classes. Report
-  the derived payment determination — **PAYABLE** (A) · **POTENTIALLY PAYABLE**
-  (B) · **NOT PAYABLE** (C, D, E) · **UNRESOLVED** (F) — and quote the exact policy
-  clause it rests on. A score of 65, 80 or 95 changes none of this.
+- **1 — Deployment.** Exact deployed address, verified implementation (read the
+  proxy's implementation slot, never a README), the correct chain, evidence of
+  active deployment, and source identity against the repository at a pinned
+  commit. Code in a repository is not a deployment.
+- **2 — Eligibility.** The official program scope, the eligible asset, no
+  applicable exclusion, and the exact policy sections with retrieval date and text
+  hash. Never substitute a blog post, a third-party summary or an industry
+  convention for the program's own rules.
+- **3 — Reachability.** Realistic attacker capabilities, no undisclosed privileged
+  assumption, a reproducible path, and its preconditions and cost. A path that
+  needs a role, a key or a whitelist is not this attacker's path.
+- **4 — Security violation.** An explicit invariant, a demonstrated violation, and
+  independent reproduction with the exact sequence and observed state. A
+  source-level defect is not a live vulnerability.
+- **5 — Impact.** The affected asset or user, a quantified loss, and the attacker's
+  cost against gain, repeatability and liquidity. No measurable loss and no
+  attacker profit is class C.
+- **6 — Novelty.** Compare against audits, issues and PRs, known fixes, and
+  previously acknowledged behaviour; name the closest prior disclosure and the
+  material difference.
+- **7 — Reportability.** A clear explanation, a reproducible PoC, evidence
+  sufficient for independent triage, and exact commands, addresses and block
+  numbers.
+
+Report one of five classifications — **A** payable candidate · **B** potentially
+payable · **C** valid, not payable · **D** rejected · **F** incomplete research
+lead. There is no sixth class: an "informational" observation is **C**, because it
+fails Gate 5. Separately report the derived payment determination — **PAYABLE**
+(A) · **POTENTIALLY PAYABLE** (B) · **NOT PAYABLE** (C, D) · **UNRESOLVED** (F) —
+and quote the exact policy clause it rests on. No score changes any of this.
 
 If the official policy cannot be retrieved or verified the answer is
 `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`. A technical finding may stay

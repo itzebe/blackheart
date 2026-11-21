@@ -42,27 +42,57 @@ a threshold can never suppress a genuinely eligible Low/Medium finding.
 `VALID_BUT_NOT_PAYABLE` is deliberately distinct from `INVALID`: a real bug the
 program does not pay for is **never** reported as not-a-bug.
 
-## The mandatory official-policy gate (Gates A–D)
+## The seven mandatory gates
 
-No candidate becomes submission-ready without passing this gate. The official,
-program-specific policy is the sole authority; the internal research score is
-prioritisation metadata that the gate **never reads**.
+No candidate becomes submission-ready without passing every gate. The gates are
+independent and **non-compensating**: a failure in one fixes the classification,
+whatever the others say. The official, program-specific policy is the sole
+authority; the internal research score is prioritisation metadata that the gate
+**never reads**.
 
-| Gate | Question | Recorded |
-|---|---|---|
-| **A** Official policy verification | What do the official rules actually say? | program, policy URL, retrieval date, revision, in/out-of-scope assets, exclusions, severity definitions, required impact, reward conditions |
-| **B** Technical validation | Is this a real, reproduced vulnerability? | component + version, attack path, attacker prerequisites, impact, affected deployment, independent reproduction, evidence, root cause |
-| **C** Eligibility assessment | Do the facts satisfy the published rules? | scope, class, severity definition, exclusions, known/fixed/duplicate, extra evidence, reward availability, cited policy sections |
-| **D** Final disposition | Which disposition does the evidence support? | A · B · C · D · E · F (below) |
+> No invented numeric threshold decides whether a candidate is submitted, critical
+> or eligible. A generic 80/100 (or 90/100, or any composite) is not a program
+> requirement, not a severity definition and not a measure of exploitability. If a
+> program publishes its own scoring system, use that system exactly and cite its
+> source; otherwise do not invent one. A technically valid but ineligible finding
+> is archived honestly, and an eligible Low is never discarded for scoring low.
 
-| Disposition | Meaning |
+| Gate | Question | Recorded | If it fails |
+|---|---|---|---|
+| **1 Deployment** | Is this exact code live, at a known address, on the chain the program covers? | exact address, verified implementation (proxy → implementation slot), chain id, evidence of active deployment, source identity against a pinned commit | not a candidate |
+| **2 Eligibility** | Do the published rules include this asset and this class? | official scope, eligible asset, no applicable exclusion, the exact policy sections with retrieval date and text hash | class C |
+| **3 Reachability** | Can the stated attacker get there without a privilege nobody granted them? | attacker capabilities, no undisclosed privileged assumption, reproducible path, preconditions and cost | not this attacker's path |
+| **4 Security violation** | What invariant is broken, and can an independent researcher reproduce it? | explicit invariant, demonstrated violation, independent reproduction, exact sequence and observed state | D or F |
+| **5 Impact** | Who loses what, and does the attacker come out ahead? | affected asset or user, quantified loss, attacker cost against gain, repeatability, liquidity | class C |
+| **6 Novelty** | Is this already known, audited, fixed or acknowledged? | audit comparison, issue/PR comparison, known-fix comparison, closest prior disclosure and the difference | D |
+| **7 Reportability** | Can a triager act on this without asking us anything? | clear explanation, reproducible PoC, sufficient evidence, exact commands and block numbers | F |
+
+### Classifications (what the candidate is)
+
+| Class | Meaning |
 |---|---|
-| `A_SUBMISSION_READY` | meets verified technical and program eligibility requirements |
-| `B_POTENTIALLY_PAYABLE` | plausible qualifying vulnerability with outstanding validation |
-| `C_VALID_NOT_PAYABLE` | technically valid, but excluded or otherwise ineligible |
-| `D_INVALID_OR_DISPROVEN` | invalid or disproven |
-| `E_INFORMATIONAL` | demonstrable observation without an established qualifying impact |
-| `F_NOT_ASSESSED` | insufficient evidence to reach a conclusion |
+| **A** | PAYABLE CANDIDATE — all seven gates pass, with evidence for eligibility and the applicable impact category |
+| **B** | POTENTIALLY PAYABLE — technically convincing, but an explicitly identified external eligibility or deployment question remains unresolved |
+| **C** | VALID, NOT PAYABLE — the technical defect exists, but a mandatory bounty requirement fails |
+| **D** | REJECTED — incorrect, non-reproducible or not exploitable |
+| **F** | INCOMPLETE RESEARCH LEAD — a plausible hypothesis, insufficient evidence to establish a vulnerability |
+
+There is no sixth class. An "informational" observation is class **C**, because it
+fails Gate 5 (impact).
+
+### Gate dispositions (the process state)
+
+The six dispositions are what a gate run concluded; they are **not** the
+classification, and `classification_for()` is the only bridge between them.
+
+| Disposition | Meaning | Class |
+|---|---|---|
+| `A_SUBMISSION_READY` | meets verified technical and program eligibility requirements | A |
+| `B_POTENTIALLY_PAYABLE` | plausible qualifying vulnerability with outstanding validation | B |
+| `C_VALID_NOT_PAYABLE` | technically valid, but excluded or otherwise ineligible | C |
+| `D_INVALID_OR_DISPROVEN` | invalid or disproven | D |
+| `E_INFORMATIONAL` | demonstrable observation without an established qualifying impact | C |
+| `F_NOT_ASSESSED` | insufficient evidence to reach a conclusion | F |
 
 Dispositions are **not** severity classes: a valid Low stays a valid Low whatever
 its disposition. If the official policy cannot be retrieved or verified the gate

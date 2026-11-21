@@ -77,14 +77,14 @@ one reward, budget 5). That is not an exploit; it is the protocol's intended spa
 
 ## 5. The two class-C observations
 
-**C-1 — Published implementation address is stale (score 62/100, not payable).**
+**C-1 — Published implementation address is stale (class C, not payable).**
 `managed-oracle/script/README.md` at `24a5930b` states the Polygon implementation is
 `0x3555e39a…` (23,148 B). The proxy's EIP-1967 slot holds `0x8c7556a4…` (24,524 B). Anyone who
 verifies, monitors, or diffs against the documented address is looking at superseded code. It is
 a documentation/operational defect, not a smart-contract vulnerability; the bounty covers
 production contracts and supporting off-chain code, not a README. **Not payable.**
 
-**C-2 — Failed `report` callback has no retry on the reporter (score 55/100, not payable,
+**C-2 — Failed `report` callback has no retry on the reporter (class C, not payable,
 impact unresolved).**
 `PolymarketOOReporter._onRequestResolved` calls the registering module's `report(requestId)` in a
 `try/catch` and, on failure, only emits `ReportCallbackFailed`. The comment says the report "must
@@ -93,16 +93,20 @@ be retried permissionlessly", but the reporter exposes **no** function that call
 depends on the Polymarket module exposing its own permissionless pull — a third-party contract,
 which the policy excludes. Class C, explicitly unresolved rather than dressed up.
 
-## 6. Ranked candidates
+## 6. Candidates, by gate
 
-| rank | id | class | score | payable? |
-|---|---|---|---|---|
-| 1 | C-1 stale published implementation address | C | 62 | no — not a contract vulnerability |
-| 2 | C-2 non-retryable report callback | C/F | 55 | no — third-party module, impact unproven |
-| — | H01–H14 | D/F | — | no |
+There is no composite score and no numeric submission bar. Each candidate is classified by the
+seven mandatory gates (deployment, eligibility, reachability, security violation, impact, novelty,
+reportability); a failure in one fixes the class. See `MISSION02_FINAL_BOUNTY_GATE.md`.
 
-Nothing reaches the 80-point submission bar. Per the mission's instruction, no candidate is
-presented as a priority submission.
+| id | decisive gate | class | payable? |
+|---|---|---|---|
+| C-1 stale published implementation address | Gate 2 — a README is not an eligible asset | C | no |
+| C-2 non-retryable report callback | Gate 3 — no unprivileged trigger; Gates 4–5 unproven | C | no |
+| H13 `VotingV2` division by zero | Gate 4 — no reproducer | F | no |
+| H01–H12, H14–H16 | Gate 3 or Gate 4 — disproven, or role-gated | D | no |
+
+No candidate is presented as a priority submission, because none passes the gates.
 
 ## 7. The twelve questions, answered directly
 
@@ -129,9 +133,9 @@ presented as a priority submission.
     source diffs, live-state reads and 11 fork tests at a pinned block; all checksummed in
     `SHA256SUMS.txt`.
 12. **What should the next mission investigate?** The Polymarket module side of C-2 (is there a
-    permissionless pull?), and the `SignedProposer` batch path **once it has a verified
-    deployment** — it is the newest, least-audited code and is currently un-deployable to
-    investigate.
+    permissionless pull?), and `SignedProposer` **only after** a deployment is verified — it is the
+    newest, least-audited code and is currently un-deployable to investigate.
+
 
 ## 8. Honest limits
 

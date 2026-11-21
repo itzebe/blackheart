@@ -17,10 +17,16 @@ own rules say it is.
 
 The gate is deliberately a separate step from :func:`blackheart.bounty.evaluate`:
 ``evaluate`` reads a *structured* ``ProgramPolicy`` and produces one of ten
-outcomes; this gate records the **four-gate process** an operator must complete
-(Gate A policy verification, Gate B technical validation, Gate C eligibility
-assessment, Gate D disposition) and refuses to call anything submission-ready
-without traceable policy evidence.
+outcomes; this gate records the **seven mandatory gates** an operator must pass
+(:data:`blackheart.doctrine.BOUNTY_GATES` -- deployment, eligibility,
+reachability, security violation, impact, novelty, reportability) and refuses to
+call anything submission-ready without traceable policy evidence.
+
+The gates are independent and non-compensating, and no invented numeric
+threshold may stand in for them (``doctrine.BOUNTY_NO_THRESHOLD_RULE``). The
+classification a candidate is reported under is one of five
+(:data:`CLASSIFICATIONS`); the six dispositions below are the process states that
+map onto them.
 
 If the official policy cannot be retrieved or verified, the answer is
 ``BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED``, never an invented decision.
@@ -32,11 +38,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..doctrine import BOUNTY_POLICY_UNVERIFIED
+from ..doctrine import BOUNTY_GATES, BOUNTY_POLICY_UNVERIFIED
 from . import Severity, sha256_text
 
 __all__ = [
     "Disposition",
+    "CLASSIFICATIONS",
+    "MANDATORY_GATES",
+    "classification_for",
     "POLICY_UNVERIFIED_BLOCKER",
     "CandidateRecord",
     "GateOutcome",
@@ -84,6 +93,39 @@ class Disposition:
                        "established qualifying impact",
         NOT_ASSESSED: "F — not assessed: insufficient evidence to reach a conclusion",
     }
+
+
+#: The seven mandatory gates, re-exported so a caller does not need to reach into
+#: the doctrine to enumerate them.
+MANDATORY_GATES = BOUNTY_GATES
+
+#: The five classifications a candidate is reported under. ``E`` is deliberately
+#: absent: an informational observation fails Gate 5 (impact) and is class ``C``.
+CLASSIFICATIONS = ("A", "B", "C", "D", "F")
+
+#: Disposition -> classification. A disposition says what the process concluded;
+#: a classification says what the candidate is. They are different axes, and this
+#: is the only bridge between them.
+_CLASSIFICATION_BY_DISPOSITION = {
+    Disposition.SUBMISSION_READY: "A",
+    Disposition.POTENTIALLY_PAYABLE: "B",
+    Disposition.VALID_NOT_PAYABLE: "C",
+    Disposition.INVALID: "D",
+    Disposition.INFORMATIONAL: "C",
+    Disposition.NOT_ASSESSED: "F",
+}
+
+
+def classification_for(disposition: str) -> str:
+    """Map a gate disposition to one of :data:`CLASSIFICATIONS`.
+
+    ``A`` is reachable only from ``SUBMISSION_READY``, so no candidate can be
+    reported payable without having passed every mandatory gate.
+    """
+    try:
+        return _CLASSIFICATION_BY_DISPOSITION[disposition]
+    except KeyError:
+        raise ValueError(f"unknown disposition: {disposition!r}") from None
 
 
 #: What a submission-ready disposition requires, stated once so no workflow can
@@ -244,11 +286,17 @@ class GateOutcome:
     def label(self) -> str:
         return Disposition.LABELS.get(self.disposition, self.disposition)
 
+    @property
+    def classification(self) -> str:
+        """The reported class: one of A, B, C, D, F."""
+        return classification_for(self.disposition)
+
     def to_dict(self) -> dict:
         return {
             "candidate_id": self.candidate_id,
             "disposition": self.disposition,
             "determination": self.determination,
+            "classification": self.classification,
             "label": self.label,
             "submission_ready": self.submission_ready,
             "policy_verified": self.policy_verified,

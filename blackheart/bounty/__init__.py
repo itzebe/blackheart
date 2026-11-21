@@ -55,6 +55,9 @@ __all__ = [
     "reevaluate",
     "sha256_text",
     "Disposition",
+    "CLASSIFICATIONS",
+    "MANDATORY_GATES",
+    "classification_for",
     "CandidateRecord",
     "GateOutcome",
     "POLICY_UNVERIFIED_BLOCKER",
@@ -562,10 +565,13 @@ def prepare_submission(finding: Finding, ev: Evaluation) -> dict:
 # ``sha256_text`` from this module, so the symbols must exist first. The function
 # is re-exported as ``gate_candidate`` because ``bounty.gate`` names the submodule.
 from .gate import (  # noqa: E402
+    CLASSIFICATIONS,
+    MANDATORY_GATES,
     PAYMENT_DETERMINATIONS,
     CandidateRecord,
     Disposition,
     GateOutcome,
+    classification_for,
     POLICY_UNVERIFIED_BLOCKER,
     SUBMISSION_READY_REQUIRES,
     assert_submission_ready,

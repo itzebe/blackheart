@@ -348,9 +348,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   driven by `blackheart bounty`. It keeps technical validity, severity, scope and
   payout as **four separate axes** and reports one of ten outcomes, so a
   valid-but-non-payable finding is never called invalid and a payable Low/Medium
-  is never suppressed (`evaluate()` takes no confidence score). Policies are
-  captured as immutable, provenance-carrying snapshots (source URL, date, text
-  SHA-256); a policy change re-evaluates without rewriting prior decisions.
+  is never suppressed (`evaluate()` takes no confidence score). **No invented
+  numeric threshold decides submission or severity** — not 80/100, not any
+  composite; the seven mandatory gates (deployment, eligibility, reachability,
+  security violation, impact, novelty, reportability) are independent and
+  non-compensating, and an "informational" observation is class C because it fails
+  the impact gate. Policies are captured as immutable, provenance-carrying
+  snapshots (source URL, date, text SHA-256); a policy change re-evaluates without
+  rewriting prior decisions.
   Submission is *prepared*, never sent. **Eligibility is decided by the program's
   own published policy, never by a score** (`blackheart/bounty/gate.py`, Gates A–D,
   six dispositions mapped to the four payment determinations `PAYABLE` /
