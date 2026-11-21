@@ -1,0 +1,59 @@
+{
+  "candidate_id": "RESUPPLY-B",
+  "target": "Resupply",
+  "component": "keeper redemption loop",
+  "program": "Resupply Finance",
+  "policy_url": "https://docs.resupply.finance/faq/bug-bounties",
+  "policy_verified_at": "2026-11-17",
+  "policy_revision": "",
+  "policy_sha256": "fca98558f2dcfaaaed2db2781fb1e5fc26ae500cde9a699efd90d1485ce98136",
+  "policy_text": "# Workstream A \u2014 Official Resupply Bounty Policy & Eligibility\n\nCaptured 2026-11-17 from the official documentation. Primary source:\n`https://docs.resupply.finance/faq/bug-bounties` (Markdown mirror:\n`https://docs.resupply.finance/faq/bug-bounties.md`). Verbatim copy saved at\n`evidence/bounty_policy_page.md`.\n\n## Program operator and submission channel\n\n- **Operator:** Resupply team, self-hosted. No Immunefi listing exists\n  (`https://immunefi.com/bug-bounty/resupply/` \u2192 HTTP 404).\n- **Channel:** `security@resupply.fi` (email only).\n\n## Verbatim policy (as published)\n\n> **Scope:** Issues which can lead to substantial loss of money, critical bugs like a broken\n> liveliness condition or irreversible loss of funds.\n\n> **Disclosure policy:**\n> * Let us know as soon as possible upon discovery of a potential security issue.\n> * Provide us a reasonable amount of time to resolve the issue before any disclosure **to the\n>   public or a third-party.**\n\n> **Exclusions:**\n> * Already known vulnerabilities (no complete public list is publicly maintained \u2014 absence\n>   from docs does not mean unknown to the team).\n> * Vulnerabilities in front-end code not leading to smart contract vulnerabilities.\n\n> **Submission requirements:**\n> * One email per batch. Send all of your findings in a single email.\n> * AI agents must identify themselves. \u2026 the subject line must be prefixed with your role,\n>   model, and harness, in this format: `[Agent][GPT 6.1 Sol][Openclaw]`. Submissions from\n>   agents without this prefix are ignored.\n> * **No loss-of-funds, no response.** Reports that do not demonstrate actual loss of funds or\n>   broken liveliness will not be responded to. We receive a high volume of low-quality\n>   AI-generated submissions and do not triage below this bar.\n> * Already-known issues. \u2026 Reports of issues already known to the team will not be responded to.\n\n> **Eligibility:**\n> * You must be the first reporter of the vulnerability\n> * You must be able to verify a signature from same address\n> * Provide enough information about the vulnerability\n\n> **Bounty payout:**\n>\n> | Likelihood     | Low Severity | Medium Severity | High Severity |\n> | -------------- | ------------ | --------------- | ------------- |\n> | Almost Certain | $10,000.00   | $50,000.00      | $250,000.00   |\n> | Possible       | $1,000.00    | $10,000.00      | $50,000.00    |\n> | Unlikely       | $1,000.00    | $1,000.00       | $10,000.00    |\n\n> **Contact:** security@resupply.fi\n> Repeated submissions that fail to meet the loss-of-funds or broken-liveliness bar will\n> result in the submitting email address being permanently blocked.\n\n## Eligibility questions (resolved / unresolved)\n\n| # | Question | Finding | Source |\n|---|---|---|---|\n| 1 | Current program operator / channel | Resolved: self-hosted email `security@resupply.fi`; no Immunefi listing | bounty page; Immunefi 404 |\n| 2 | Is the repo / deployed protocol in scope | Resolved: smart-contract issues are in scope; repo is public (`resupplyfi/resupply`), contracts on Ethereum mainnet | bounty page; `faq/contract-addresses` |\n| 3 | Is AI-assisted research permitted | Resolved: permitted, but the subject line **must** carry an `[Agent][model][harness]` prefix or the report is ignored | bounty page |\n| 4 | Must PoCs use a mainnet fork | **Unresolved** \u2014 policy does not state a PoC format. \"demonstrate actual loss of funds or broken liveliness\" is the bar. | bounty page |\n| 5 | Severity taxonomy | Resolved: 3 severities (Low/Medium/High) \u00d7 3 likelihoods (Almost Certain/Possible/Unlikely) | bounty page |\n| 6 | Minimum payable severity | Resolved: Low is payable ($1,000 floor); there is no stated minimum severity gate, but the **loss-of-funds / broken-liveness** bar is mandatory | bounty page |\n| 7 | Minimum bounty threshold | Resolved: **$1,000** (Unlikely/Low). The headline $250,000 requires **Almost Certain + High** | bounty page |\n| 8 | Impact categories / exclusions | Resolved: loss of money and broken liveness are in scope; front-end-only and already-known are excluded | bounty page |\n| 9 | Rules on previously known issues | Resolved: already-known issues are excluded; **no public list is maintained** | bounty page |\n| 10 | Rules on unmerged fixes / private reports / public disclosures | **Partially resolved:** \"already known to the team\" is the exclusion. A **publicly visible** fix branch (this repo's fix branches are public) plausibly makes the issue \"known\". Private prior reports cannot be ruled out. | bounty page; GitHub API |\n| 11 | Does economic loss to the Insurance Pool qualify | Plausibly yes (\"substantial loss of money\"); the docs make Insurance Pool holders the bearers of bad-debt/liquidation loss | bounty page; `insurance-pool` doc |\n| 12 | Does protocol liveness / redemption disruption qualify | Yes, explicitly (\"broken liveliness condition\") | bounty page |\n\n## The critical eligibility bar\n\n> \"Reports that do not demonstrate actual loss of funds or broken liveliness will not be\n> responded to.\"\n\nThis is the gate. A finding must show **actual** loss of funds or a **broken** liveness\ncondition \u2014 not a theoretical inefficiency, not a design smell, and not an issue already\nknown to the team.\n\n## Mandatory submission format (for the eventual email)\n\n- Subject prefix: `[Agent][<model>][<harness>]` \u2014 e.g. `[Agent][Claude ...][OpenHands]`.\n- One email, all findings batched.\n- Self-identified as AI-generated.\n\n## Unresolved / caveats\n\n- No published PoC-format requirement.\n- No published list of known issues, so \"already known\" must be inferred from the team's own\n  public branches, commits, and merged PRs.\n- The docs page carries a relative \"Last updated 9 hours ago\" marker (GitBook), i.e. it was\n  refreshed on/around 2026-11-17 \u2014 the policy is current as of this mission.\n",
+  "in_scope_assets": [
+    "Resupply protocol contracts on Ethereum mainnet"
+  ],
+  "out_of_scope_assets": [
+    "front-end-only issues",
+    "already-known vulnerabilities"
+  ],
+  "exclusions": [],
+  "severity_criteria": {
+    "bar": "actual loss of funds or broken liveness"
+  },
+  "required_impact": "substantial loss of money, a broken liveness condition, or irreversible loss of funds, with a PoC",
+  "reward_conditions": "$1,000 to $250,000; first reporter only; security@resupply.fi",
+  "demonstrated_impact": "the keeper skipped every Convex-staked pair",
+  "attacker_prerequisites": [
+    "none: a liveness failure"
+  ],
+  "reproduction_status": "CONFIRMED",
+  "evidence_refs": [
+    "research/resupply/mission02/"
+  ],
+  "root_cause": "maxRedeem(pair) gate returned zero for Convex-staked pairs",
+  "affected_deployment": "Resupply, Ethereum mainnet",
+  "deployment_verified": true,
+  "asset_scope": "in_scope",
+  "vulnerability_class": "denial-of-service",
+  "program_severity": "",
+  "impact_meets_policy": true,
+  "known_or_fixed": true,
+  "duplicate_check": "fix authored 2026-08-16",
+  "remediation_check": "live on-chain since 2026-08-16",
+  "reward_available": null,
+  "expected_payout": "",
+  "policy_sections": [
+    "Verbatim policy: Exclusions (already known)"
+  ],
+  "disposition": "C_VALID_NOT_PAYABLE",
+  "blockers": [
+    "already known, fixed or disclosed: fix authored 2026-08-16"
+  ],
+  "reasons": [
+    "official policy verified: Resupply Finance",
+    "reproduced with 1 evidence reference(s)",
+    "asset 'Resupply' verified in scope"
+  ],
+  "submission_recommendation": "",
+  "research_score": null,
+  "score_note": "research prioritisation metadata only; this value is never read by the eligibility gate and cannot make a finding eligible or ineligible"
+}

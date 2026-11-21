@@ -1,0 +1,18 @@
+# differential control run
+# command (run from /tmp/uma-harness)
+forge test --match-contract SuperbondControl -vv
+
+Ran 2 tests for test/uma/SuperbondControl.t.sol:SuperbondControl
+[PASS] test_control_resolvesTruthfulSuperbondAssertionTrue() (gas: 755270)
+Logs:
+  control asserter delta: 1000000000
+  control disputer delta: -2000000000
+
+[PASS] test_upstream_resolvesTruthfulSuperbondAssertionFalse() (gas: 658109)
+Logs:
+  upstream asserter delta: -2000000000
+  upstream disputer delta: 1000000000
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 1.80ms (937.58µs CPU time)
+
+Ran 1 test suite in 11.47ms (1.80ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)

@@ -1,0 +1,103 @@
+To:      bugs@umaproject.org
+Subject: Confidential report: SuperbondEscalationManager never implements getPrice()
+         (OOv3 escalation manager) — I believe this is outside your published scope
+
+STATUS: DRAFT — NOT SENT. Sending requires the operator's explicit approval.
+
+---
+
+This report was prepared with the assistance of an AI research agent (OpenHands)
+and reviewed by me before sending.
+
+Hello UMA team,
+
+I am reporting a defect I found in your Optimistic Oracle V3 code while researching
+escalation managers. I want to be direct about scope before anything else: the
+affected contract does not appear to be deployed by UMA on any network, so I do not
+believe it falls inside your published bug bounty scope, and I am not asking for a
+reward. I would rather you know it exists than not. If you disagree and consider it
+in scope, please tell me your process and I will follow it.
+
+1. Summary
+
+SuperbondEscalationManager switches an assertion from DVM arbitration to
+escalation-manager arbitration once its bond exceeds `superbond`, but never
+implements getPrice(). The inherited implementation has an empty body and returns
+int256 0. OptimisticOracleV3 treats any price other than numericalTrue (1e18) as
+"assertion false", so every disputed assertion routed through this manager resolves
+against the asserter and pays the disputer. The asserter cannot win, whatever the
+truth of the claim.
+
+2. Affected code
+
+  packages/core/contracts/optimistic-oracle-v3/implementation/escalation-manager/
+    SuperbondEscalationManager.sol   (1,514 bytes, solc 0.8.16, AGPL-3.0-only)
+  .../escalation-manager/BaseEscalationManager.sol
+    getPrice(bytes32,uint256,bytes) public view virtual returns (int256) {}   // empty
+
+Verified on UMAprotocol/protocol at commit
+00e962161d9c123de16e3c86c0500a530eaa319b (2026-11-14), and still present at
+master when I re-checked on 2026-11-21.
+
+3. Mechanism
+
+  a. An asserter asserts with escalationManager = this contract and a bond above
+     `superbond`, so getAssertionPolicy() returns arbitrateViaEscalationManager =
+     true.
+  b. A disputer disputes, posting an equal bond.
+  c. settleAssertion() calls _oracleGetPrice(), which routes to the escalation
+     manager because arbitrateViaEscalationManager is true.
+  d. getPrice() returns 0. 0 != 1e18, so settlementResolution = false and
+     bondRecipient = disputer.
+
+  int256 resolvedPrice = _oracleGetPrice(...);
+  assertion.settlementResolution = resolvedPrice == numericalTrue;      // false
+  address bondRecipient = resolvedPrice == numericalTrue ? asserter : disputer;
+
+4. Impact
+
+Anyone can dispute a superbond assertion and take the asserter's bond, with no
+risk: the outcome does not depend on the claim being true. Measured in a Foundry test
+against the pinned source, with the bond set to OOv3's minimum for the currency
+(2,000,000,000 base units): asserter -2,000,000,000, disputer +1,000,000,000 net
+(after its own bond is returned), UMA Store +1,000,000,000 as the oracle fee. The
+attacker needs no privilege, no ownership and no special timing — only the ability
+to post a bond, which is returned.
+
+5. Reproduction
+
+The tests are two self-contained Foundry files, which I can send on request. Run
+against the pinned source, they assert with a superbond manager, dispute, settle, and
+log the three balance deltas above. A guarded control runs the same flow on the DVM
+path (superbond not exceeded) and shows the asserter winning, which isolates the
+missing override as the cause.
+
+  git clone https://github.com/UMAprotocol/protocol && cd protocol
+  git checkout 00e962161d9c123de16e3c86c0500a530eaa319b
+  # add the two test files, then:
+  forge test --match-contract SuperbondEscalation -vv
+
+6. Suggested fix
+
+Implement getPrice() so that an arbitration outcome is never silently 0 — either
+return the arbitrated price, or revert when no outcome has been recorded for the
+assertion. Either way an unimplemented arbitration path must not resolve an
+assertion false.
+
+7. Novelty
+
+Not covered by the January 2023 OpenZeppelin audit of the Optimistic Asserter
+family: each of that report's findings maps to a different fix. I found no public
+issue, PR, commit or advisory describing it. Nothing about this has been published.
+
+8. Disclosure
+
+I have not disclosed this to anyone, have not published it, and will not, unless we
+agree otherwise. I have made no mainnet transaction and have not touched any live
+deployment or user funds. If you would like the harness, a patch, or a different
+format, say so. If you consider the contract out of scope, tell me and I will record
+it as informational and close it.
+
+Regards,
+[NAME]
+[CONTACT]

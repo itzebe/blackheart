@@ -1,0 +1,13 @@
+UMA-SUPERBOND-01 — deployment check against UMA's published network manifests
+Retrieved 2026-11-21 from UMAprotocol/protocol@master, packages/core/networks/.
+Manifests are UMA's own address book: a contract UMA deployed appears here.
+
+# manifests fetched (12): 1 10 100 137 288 1116 9001 42161 43114 81457 8453 11155111
+# keys containing 'EscalationManager' in any fetched manifest:
+(no lines above = UMA deploys no escalation manager on these 12 chains)
+
+# keys containing 'superbond' (case-insensitive):
+(no lines above = no superbond contract in any manifest)
+
+# what UMA does deploy on Ethereum mainnet (1.json, 51 entries), for contrast:
+AddressWhitelist, Arbitrum_ParentMessenger, BinaryOptionLongShortPairFinancialProductLibrary, CappedYieldDollarLongShortPairFinancialProductLibrary, CoveredCallLongShortPairFinancialProductLibrary, DSGuardFactory, DSProxyFactory, DesignatedVotingFactory, DesignatedVotingV2Factory, EmergencyProposer, ExpiringMultiPartyCreator, ExpiringMultiPartyLib, FinancialContractsAdmin, Finder, FixedSlashSlashingLibrary, Governor, GovernorHub, GovernorRootTunnel, GovernorV2, IdentifierWhitelist, LinearLongShortPairFinancialProductLibrary, LongShortPairCreator, MockOracleAncillary, Multicall2, Optimism_ParentMessenger, Optimism_ParentMessenger, Optimism_ParentMessenger, Optimism_ParentMessenger, OptimisticGovernor, OptimisticOracle, OptimisticOracleV2, OptimisticOracleV3, OracleHub, OracleRootTunnel, OriginValidator, PerpetualCreator, PerpetualLib, Proposer, ProposerV2, RangeBondLongShortPairFinancialProductLibrary, Registry, SimpleSuccessTokenLongShortPairFinancialProductLibrary, SkinnyOptimisticOracle, Store, SuccessTokenLongShortPairFinancialProductLibrary, TokenFactory, Voting, VotingToken, VotingUpgraderV2, VotingV2, WETH9

@@ -1,0 +1,12 @@
+UMA-SUPERBOND-01 — deployment check (read-only, local source tree)
+Revision: 00e962161d9c123de16e3c86c0500a530eaa319b
+
+# Instantiations of any escalation manager outside test code:
+# (grep 'new .*EscalationManager' excluding /test/ and node_modules)
+(no lines above = no non-test instantiation)
+
+# Any 'EscalationManager' key in the published network manifests:
+(no lines above = no network manifest names an escalation manager)
+
+# Any 'EscalationManager' reference in deploy/ or scripts/:
+(no lines above = no deploy script references an escalation manager)

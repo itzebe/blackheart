@@ -1,0 +1,27 @@
+# forge version
+forge Version: 1.10.0
+Commit SHA: 083e22994195d6a7e3ad3104d0b57f478c9b9062
+Build Timestamp: 2026-11-19T15:37:35.100584945Z (1795102655)
+Build Profile: build
+
+# pinned upstream source revision (UMAprotocol/protocol)
+00e962161d9c123de16e3c86c0500a530eaa319b
+Sat Nov 14 12:12:38 2026 +0000 fix(fx-tunnel-relayer): skip oversize proofs and bound logs (#4987)
+
+# harness forge-std / OZ pins
+15b2df92a05d4d2f76a06653872fefb287e0e01c
+dc44c9f1a4c3b10af99492eed84f83ed244203f6
+
+# command (run from /tmp/uma-harness)
+forge test --match-contract SuperbondEscalationAttacks -vv
+
+Ran 1 test for test/uma/SuperbondEscalationAttacks.t.sol:SuperbondEscalationAttacks
+[PASS] test_superbondArbitrationHasNoPriceImplementation() (gas: 662058)
+Logs:
+  bond: 2000000000
+  asserter delta: 2000000000
+  disputer profit: 1000000000
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 1.45ms (284.35µs CPU time)
+
+Ran 1 test suite in 11.14ms (1.45ms CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)

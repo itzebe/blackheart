@@ -1,0 +1,58 @@
+{
+  "candidate_id": "ATLASSIAN-MCP-L1",
+  "target": "Atlassian MCP Server",
+  "component": "https://mcp.atlassian.com",
+  "program": "Atlassian (Bugcrowd)",
+  "policy_url": "https://bugcrowd.com/engagements/atlassian",
+  "policy_verified_at": "2026-11-19T06:04:04Z",
+  "policy_revision": "",
+  "policy_sha256": "a74a675fbbc16656aa9cf8513c8d2b01fab803f69c508812813101d5b2f9d27f",
+  "policy_text": "# Scope verification \u2014 Bugcrowd Atlassian program\nURL: https://bugcrowd.com/engagements/atlassian\nRetrieved: 2026-11-19T06:04:04Z (UTC)\nHTTP: 200 (page rendered, JS SPA; scope read from rendered Targets section)\n\nPROGRAM: Bugcrowd \u2014 Atlassian\nSTATUS: In progress (started 2023-11-06); Last Updated 05 Oct 2026 13:57:28 GMT+0\nSAFE HARBOR: yes (program tag)\n\nASSET (verbatim from Targets > 'Rovo, Rovo Dev and other AI Features'):\n  Atlassian MCP Server \u2014 https://mcp.atlassian.com\n\nREWARD CHART for that tier: P1 $12000 / P2 $6000 / P3 $325 / P4 $250\n\nHARD CONSTRAINTS (verbatim excerpts):\n  - 'Use of any automated tools/scanners is strictly prohibited'\n  - 'Denial of Service (DoS) reports on cloud products are specifically out of scope'\n  - 'Any customer instance ... Do not test customer instances or affect customer data ... Test only your own instances.'\n  - 'No pivoting or post exploitation attacks ... are allowed on this program.'\n  - Out of scope for AI tier: 'Trivial jailbreak prompt injections', 'Vulnerabilities exposed through multi-turn attacks', 'Supply Chain Vulnerabilities', 'Vulnerabilities related to GraphQL'\n  - 'do not attempt to validate or authenticate with these credentials'\n",
+  "in_scope_assets": [
+    "Atlassian MCP Server - https://mcp.atlassian.com"
+  ],
+  "out_of_scope_assets": [
+    "customer instances",
+    "DoS on cloud products",
+    "trivial jailbreak prompt injections",
+    "GraphQL vulnerabilities"
+  ],
+  "exclusions": [],
+  "severity_criteria": {
+    "P1": "$12,000",
+    "P2": "$6,000",
+    "P3": "$325",
+    "P4": "$250"
+  },
+  "required_impact": "a qualifying vulnerability in the Atlassian MCP Server",
+  "reward_conditions": "P1 $12,000 / P2 $6,000 / P3 $325 / P4 $250",
+  "demonstrated_impact": "",
+  "attacker_prerequisites": [],
+  "reproduction_status": "",
+  "evidence_refs": [],
+  "root_cause": "",
+  "affected_deployment": "",
+  "deployment_verified": null,
+  "asset_scope": "in_scope",
+  "vulnerability_class": "token-version-confusion",
+  "program_severity": "",
+  "impact_meets_policy": null,
+  "known_or_fixed": null,
+  "duplicate_check": "",
+  "remediation_check": "",
+  "reward_available": null,
+  "expected_payout": "",
+  "policy_sections": [
+    "Targets: Rovo, Rovo Dev and other AI Features"
+  ],
+  "disposition": "F_NOT_ASSESSED",
+  "blockers": [
+    "reproduction status '' with no evidence attached: nothing can be assessed"
+  ],
+  "reasons": [
+    "official policy verified: Atlassian (Bugcrowd)"
+  ],
+  "submission_recommendation": "",
+  "research_score": null,
+  "score_note": "research prioritisation metadata only; this value is never read by the eligibility gate and cannot make a finding eligible or ineligible"
+}

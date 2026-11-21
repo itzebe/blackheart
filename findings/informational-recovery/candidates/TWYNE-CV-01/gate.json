@@ -1,0 +1,20 @@
+{
+  "candidate_id": "TWYNE-CV-01",
+  "disposition": "F_NOT_ASSESSED",
+  "determination": "UNRESOLVED",
+  "label": "F \u2014 not assessed: insufficient evidence to reach a conclusion",
+  "submission_ready": false,
+  "policy_verified": false,
+  "policy_evidence": {
+    "program": "Twyne (Immunefi)",
+    "url": "https://immunefi.com/bug-bounty/twyne/information/",
+    "retrieved_at": "2026-11-11",
+    "revision": "",
+    "sha256": "e5c2d2b40c77a0974636af2c97b515ab916507a360a9849715588bc930f4dc5c"
+  },
+  "blockers": [
+    "BLOCKED \u2014 OFFICIAL BOUNTY POLICY NOT VERIFIED",
+    "official policy needs a source URL, a retrieval date and a SHA-256 that matches the captured text"
+  ],
+  "reasons": []
+}

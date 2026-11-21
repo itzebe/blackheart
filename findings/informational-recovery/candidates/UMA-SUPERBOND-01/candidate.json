@@ -1,0 +1,67 @@
+{
+  "candidate_id": "UMA-SUPERBOND-01",
+  "target": "UMA",
+  "component": "packages/core/contracts/.../SuperbondEscalationManager.sol",
+  "program": "UMA Protocol",
+  "policy_url": "https://docs.uma.xyz/resources/audit-and-bug-bounty-programs",
+  "policy_verified_at": "2026-11-18",
+  "policy_revision": "",
+  "policy_sha256": "726e52e408e221aabad710bd14fb49cb7a495384abd19b393daaf66b0d233880",
+  "policy_text": "> For the complete documentation index, see [llms.txt](https://docs.uma.xyz/llms.txt). Markdown versions of documentation pages are available by appending `.md` to page URLs; this page is available as [Markdown](https://docs.uma.xyz/resources/audit-and-bug-bounty-programs.md).\n\n# Audit & Bug Bounty Programs\n\nSecurity of the platform is our highest priority. All contract code and balances are publicly verifiable, and security researchers are eligible for a bug bounty for reporting undiscovered vulnerabilities.\n\n### Audits <a href=\"#audits\" id=\"audits\"></a>\n\nOpenZeppelin has performed the following audits on UMA contracts:\n\n* [Common and oracle directory contracts: April 28, 2020](https://blog.openzeppelin.com/uma-audit-phase-1/)\n* [Financial-templates directory contracts: May 12, 2020](https://blog.openzeppelin.com/uma-audit-phase-2/)\n* [Updates to the Expiring Multiparty contracts and flash loan mitigations for the voting contracts: September 9, 2020](https://blog.openzeppelin.com/uma-audit-phase-3/)\n* [Perpetual Multiparty template contracts: February 2, 2021](https://blog.openzeppelin.com/uma-audit-phase-4/)\n* [Insured Bridge contracts: December 1, 2021](https://blog.openzeppelin.com/uma-audit-l2-bridges/)\n* [Governance, cross-chain oracle, and optimistic rewarder contracts: January 7, 2022](https://blog.openzeppelin.com/uma-audit-phase-6/)\n* [UMA Optimistic Governor Audit: July 21, 2022](https://blog.openzeppelin.com/uma-optimistic-governor-audit/)\n* [DVM 2.0 voting and governance contracts: December 2, 2022](https://blog.openzeppelin.com/uma-dvm-2-0-audit/)\n* [DVM 2.0 incremental updates: December 8, 2022](https://blog.openzeppelin.com/uma-dvm-2-0-incremental-audit)\n* [Optimistic Asserter contract: January 30, 2023](https://blog.openzeppelin.com/uma-optimistic-asserter-audit)\n* [Optimistic Governor migration to Optimistic Oracle v3: June 26, 2023](https://blog.openzeppelin.com/uma-optimistic-governor-incremental-audit)\n* [Oracle bridging contracts upgrade: April 30, 2025](https://www.openzeppelin.com/news/uma-oracle-bridging-contracts-upgrade-audit)\n* [Managed Optimistic Oracle contract: August 26, 2025](https://www.openzeppelin.com/news/managed-optimistic-oracle-audit)\n* [Dispute Router module and Across diff audit: March 2, 2026](https://www.openzeppelin.com/news/uma-and-across-incremental-audit)\n\nAdditionally, OpenZeppelin audits incremental upgrades to UMA's contracts on a continuous basis. The continuous audit report can be found [here](https://blog.openzeppelin.com/uma-continuous-audit/).\n\n### Bug Bounty Rewards <a href=\"#bug-bounty-rewards\" id=\"bug-bounty-rewards\"></a>\n\nUMA encourages the community to audit our contracts and security; we also encourage the responsible disclosure of any issues. The bug bounty program is intended to recognize the value of working with the community of independent security researchers and sets out our definition of good faith in the context of finding and reporting vulnerabilities, as well as what you can expect from us in return.\n\nUMA offers substantial rewards for discoveries that can prevent the loss of assets, the freezing of assets, or harm to users.\n\nAll rewards will be paid in $UMA, and the amount of compensation will vary depending on bug severity. Reward amounts typically correspond to severity in the following manner.\n\n| Severity | Reward amount in USD |\n| -------- | -------------------- |\n| Low      | $250                 |\n| Medium   | $3,000               |\n| High     | $10,000              |\n| Critical | up to $1,000,000     |\n\nSeverity is calculated according to the [OWASP](https://owasp.org/www-project-risk-assessment-framework/) risk rating model based on Impact and Likelihood.\n\n![](https://2020722513-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2FKdaoNjf9AzgWFNHyPo5b%2Fuploads%2FxqbuiId1IQafAqPVA5z6%2Fseverity.png?alt=media\\&token=2a4aa2dc-f650-49bf-9a63-bccf8a46de84)\n\n### Scope <a href=\"#scope\" id=\"scope\"></a>\n\nThe scope of our bug bounty program includes any and all of UMA's production smart contracts. It does not include known issues with the intended behavior.\n\n#### In scope <a href=\"#in-scope\" id=\"in-scope\"></a>\n\n* All UMA, Oval, or Across smart contracts that are deployed to mainnet or are otherwise noted as being applicable.\n* Bot or other offchain code to support deployed smart contracts.\n\n#### Examples of what\u2019s in scope: <a href=\"#examples-of-whats-in-scope\" id=\"examples-of-whats-in-scope\"></a>\n\n* Being able to steal funds\n* Being able to freeze funds or render them inaccessible by their owners\n\n#### Out of scope: <a href=\"#out-of-scope\" id=\"out-of-scope\"></a>\n\n* Issues that have already been submitted by another user or are already known to the UMA team\n  * Note: this includes bugs known to the UMA team, but have not been disclosed due to active mitigation efforts.\n* Vulnerabilities in contracts built on top of the protocol by third-party developers (such as smart contract wallets)\n* Vulnerabilities that require ownership of an admin key\n* Any files, modules or libraries other than the ones mentioned above\n* More efficient gas solutions (although these suggestions are appreciated)\n* Any points listed as an already known weaknesses\n* Any points listed in an audit report\n\n### Submissions <a href=\"#submissions\" id=\"submissions\"></a>\n\nPlease email your submissions to <bugs@umaproject.org>.\n\nThe submission must include clear and concise steps to reproduce the discovered vulnerability.\n\n### Terms & Conditions <a href=\"#terms--conditions\" id=\"terms--conditions\"></a>\n\nIf you comply with the policies below when reporting a security issue to us, we will not initiate a lawsuit or law enforcement investigation against you in response to your report.\n\nWe ask that you:\n\n* Report any vulnerability you\u2019ve discovered promptly.\n* Avoid violating the privacy of others, disrupting our systems, destroying data, or harming user experience.\n* Use only <bugs@umaproject.org> to discuss vulnerabilities with us.\n* Keep the details of any discovered vulnerabilities confidential until they are publicly announced by Risk Labs.\n* Perform testing only on in-scope systems, and respect systems and activities which are out-of-scope.\n* Not engage in blackmail, extortion, or any other unlawful conduct.\n* Not be a current or former UMA Foundation employee, vendor, contractor, or the employee of an UMA vendor or contractor.\n\nPublic disclosure of the bug or the indication of an intention to exploit it on Mainnet will make the report ineligible for a bounty. If in doubt about other aspects of the bounty, most of the [Ethereum Foundation bug bounty program rules](https://bounty.ethereum.org/) will apply.\n\nAny questions? Reach us via email (<bugs@umaproject.org>). For more information on the UMA platform, check out our [website](http://www.umaproject.org/) and [Github](https://github.com/UMAprotocol/).\n\nAll reward determinations, including eligibility and payment amount, are made at UMA\u2019s sole discretion. UMA reserves the right to reject submissions and alter the terms and conditions of this program without notice.\n\n\n---\n\n# Agent Instructions\nThis documentation is published with GitBook. GitBook is the documentation platform designed so that both humans and AI agents can read, navigate, and reason over technical content effectively. Learn more at gitbook.com.\n\n## Querying This Documentation\nIf you need additional information that is not directly available in this page, you can query the documentation by asking a question.\n\nPerform an HTTP GET request on the following URL with the `ask` and `goal` query parameters:\n\n```\nGET https://docs.uma.xyz/resources/audit-and-bug-bounty-programs.md?ask=<question>&goal=<user_goal>\n```\n\n`ask` is the immediate question: it should be specific, self-contained, and written in natural language.\n`goal` is what the user is ultimately trying to achieve, the reason they need the answer. Sharing it helps GitBook give you a better, more relevant answer. A goal is most helpful when it describes the outcome the user wants rather than restating the question. For example, with `ask=how do I create an API token`, a goal like `automate deployments from our CI pipeline` lets GitBook tailor the answer to that use case.\n\nThe response will contain a direct answer to the question and relevant excerpts and sources from the documentation.\n\nUse this mechanism when the answer is not explicitly present in the current page, you need clarification or additional context, or you want to retrieve related documentation sections.\n",
+  "in_scope_assets": [
+    "UMA, Oval or Across smart contracts deployed to mainnet or otherwise noted as being applicable"
+  ],
+  "out_of_scope_assets": [
+    "contracts built on top of the protocol by third-party developers",
+    "items listed in an audit report",
+    "issues already submitted or already known to the UMA team",
+    "any files, modules or libraries other than the in-scope contracts and offchain bot code"
+  ],
+  "exclusions": [],
+  "severity_criteria": {
+    "model": "OWASP risk rating (Impact x Likelihood)"
+  },
+  "required_impact": "a vulnerability in a UMA production smart contract deployed to mainnet or otherwise noted as being applicable",
+  "reward_conditions": "Low $250 / Medium $3,000 / High $10,000 / Critical up to $1,000,000 in $UMA; reports to bugs@umaproject.org with reproduction steps",
+  "demonstrated_impact": "any assertion above superbond resolves false because getPrice() is never overridden; the disputer takes the honest asserter's bond",
+  "attacker_prerequisites": [
+    "unprivileged asserter or disputer using the shipped escalation manager",
+    "the manager must be deployed by an integrator"
+  ],
+  "reproduction_status": "CONFIRMED",
+  "evidence_refs": [
+    "findings/informational-recovery/candidates/UMA-SUPERBOND-01/FINDING.md",
+    "findings/informational-recovery/candidates/UMA-SUPERBOND-01/REPRODUCTION.md",
+    "findings/informational-recovery/candidates/UMA-SUPERBOND-01/evidence/superbond_attack_run.txt",
+    "findings/informational-recovery/candidates/UMA-SUPERBOND-01/evidence/superbond_control_run.txt",
+    "findings/informational-recovery/candidates/UMA-SUPERBOND-01/evidence/deployment_check.txt"
+  ],
+  "root_cause": "SuperbondEscalationManager inherits BaseEscalationManager.getPrice(), which returns 0; OOv3 compares it to numericalTrue (1e18)",
+  "affected_deployment": "",
+  "deployment_verified": false,
+  "asset_scope": "out_of_scope",
+  "vulnerability_class": "incorrect-settlement",
+  "program_severity": "",
+  "impact_meets_policy": null,
+  "known_or_fixed": false,
+  "duplicate_check": "one commit since the Feb-2023 rename; absent from the Jan-2023 OpenZeppelin audit and from public issues/PRs",
+  "remediation_check": "unfixed at master, verified 2026-11-21",
+  "reward_available": null,
+  "expected_payout": "",
+  "policy_sections": [
+    "Scope: in scope (deployed to mainnet or otherwise noted as applicable)",
+    "Scope: out of scope (files, modules or libraries other than those mentioned)",
+    "Scope: out of scope (third-party developer contracts)"
+  ],
+  "disposition": "C_VALID_NOT_PAYABLE",
+  "blockers": [
+    "asset 'UMA' is out of scope for UMA Protocol"
+  ],
+  "reasons": [
+    "official policy verified: UMA Protocol",
+    "reproduced with 5 evidence reference(s)"
+  ],
+  "submission_recommendation": "",
+  "research_score": 65,
+  "score_note": "research prioritisation metadata only; this value is never read by the eligibility gate and cannot make a finding eligible or ineligible"
+}
