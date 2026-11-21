@@ -360,4 +360,10 @@ the previous revision verbatim and `SHA256SUMS.rev1.txt` preserves its checksums
 | id | target | class | decisive gate | note |
 |---|---|---|---|---|
 | C-3 | Managed OO, Polygon (`0x2C0367a9…`) | C | 4/5 | `Expired` is unobservable (`_getStateForDispute`), so disputes never lapse and only the resolver closes the window. Fork-proven; 375.00 USDC to delay a market one DVM round (final fee + burned bond). `MISSION02_POSTAUDIT_DELTA.md` §3 |
+| C-4 | Reporter, `priceSettled` | C | 3/6 | the settled `int256` is stored as the outcome with no 0/1 validation. Whitelisted-proposer gated; disputable. `MISSION02_HARDER_PUSH.md` |
 | F-2 | Managed OO, `requestManagerSetReward` | F | n/a | manager pays a reward increase, the requester receives a decrease. Unreachable: no caller, and the reporter holds no `REQUEST_MANAGER_ROLE`. `MISSION02_POSTAUDIT_DELTA.md` §4 |
+
+Second pass (2026-11-21): the DVM pre-emption attack (block disputes by pre-requesting the
+VotingV2 tuple) is killed twice over — `onlyRegisteredContract` and idempotent duplicate requests —
+and the reporter float is not drainable (`CallerNotSelf`, one-shot budgets, owner-only sweep).
+See `mission-02/MISSION02_HARDER_PUSH.md`.

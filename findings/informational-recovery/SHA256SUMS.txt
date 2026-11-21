@@ -2,7 +2,7 @@
 # fork-proven) and F-2 (latent requestManagerSetReward asymmetry) appended.
 # revision 5 (2026-11-21): SEND_BRIEFING.md added (full technical detail + the exact
 # email to send). Nothing has been sent. rev1-4 history preserved.
-7034672444e912b5e805dedaf5d4cbec4fb15dabef1c329f6067158989929a77  ./CANDIDATE_REGISTER.md
+6a6ce65f89e6b134d7f2fa337a5521381f05ec74f0162776281818a9af8102a7  ./CANDIDATE_REGISTER.md
 3e32d4df586bd486f5b8c194cd25684c75fe922dbd68c1ce92115b4723fbee31  ./CANDIDATE_REGISTER.rev1.md
 67bff94615e05facc5fdbf44f795d18753e9ef9c24a8eba4e9e6c7defa0fca6f  ./EXECUTIVE_SUMMARY.md
 345a8c14dd05f38976a2f633c58e2d53d16522a551a6b41afe7b294fc9d6d137  ./FINAL_REPORT.md

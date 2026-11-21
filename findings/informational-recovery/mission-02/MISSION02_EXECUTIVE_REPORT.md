@@ -24,8 +24,10 @@ was submitted, published, deployed, merged or sent.
 - Eleven Foundry tests run against **live Polygon state at block 97,702,628** prove the gates
   hold for an unprivileged caller: `11 passed, 0 failed`.
 
-Two class-C observations and one rejected hypothesis remain. The newest, C-3, was found by reading
-the post-audit delta and proved on a fork. Follow-up research (same day) closed
+Three class-C observations and one rejected hypothesis remain. C-3 was found by reading the
+post-audit delta and proved on a fork; C-4 (an unvalidated outcome) is the weakest and is gated by
+the proposer whitelist. The second pass also killed the only idea that looked payable — pre-empting
+the DVM price request to make disputes impossible — on two independent facts. Follow-up research (same day) closed
 the second: a failed `report` callback is retried through the module's permissionless pull, so it is
 an architectural observation, not a reporting failure (`MISSION02_FOLLOWUP_DIRECTIONS.md`).
 
