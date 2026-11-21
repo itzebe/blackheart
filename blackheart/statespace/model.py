@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
+from ..invariants.engine import partition, unevaluable  # noqa: F401 -- re-exported
+
 # --------------------------------------------------------------------------- #
 # Dispositions -- the explicit lifecycle statuses the mission requires.
 # --------------------------------------------------------------------------- #
@@ -311,5 +313,10 @@ class SequenceTarget(Protocol):
 
 
 def violated(state: Any, invariants: list[Any]) -> list[str]:
-    """Return the invariant ids a state violates (the shared evaluation)."""
-    return sorted({inv.inv_id for inv in invariants if not inv.holds(state)})
+    """Return the invariant ids a state *demonstrably* violates.
+
+    A predicate that cannot be evaluated is not a violation and is not a pass;
+    :func:`unevaluable` names those ids so a caller never reports "no violation"
+    when it merely could not tell.
+    """
+    return partition(state, invariants)[0]

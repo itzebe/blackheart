@@ -198,6 +198,10 @@ def test_verify_cli_records_provenance_without_trusting_the_string(tmp_path, cap
         ctx = tmp_path / f"{claimed}.json"
         ctx.write_text(json.dumps({"reachable": True, "review_independence": claimed}),
                        encoding="utf-8")
-        assert cmd_verify(argparse.Namespace(finding=str(fpath), ctx=str(ctx))) == 0
-        out = json.loads(capsys.readouterr().out)
+        # This finding is not confirmed, so the exit code must say so (a rejected
+        # finding is not a pass); the provenance rule is what this test pins.
+        assert cmd_verify(argparse.Namespace(finding=str(fpath), ctx=str(ctx))) == 1
+        captured = capsys.readouterr()
+        out = json.loads(captured.out)
         assert out["review_independence"] == expected
+        assert "not a confirmed finding" in captured.err

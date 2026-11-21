@@ -53,6 +53,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
+from ..invariants.engine import partition
 from ..models import AttackStep
 from ..value import analyse
 
@@ -131,6 +132,10 @@ class CoverageCertificate:
     #: result is complete for *every* sequence length, not merely the bound.
     complete_for_all_depths: bool = False
     per_invariant: dict[str, int] = field(default_factory=dict)
+    #: Invariants whose predicate raised on a reached state. Non-empty voids the
+    #: completeness claim: the space was enumerated, but some invariant could not
+    #: be evaluated over it, so "no counterexample exists" was never established.
+    unevaluable: list[str] = field(default_factory=list)
     violations: list[dict] = field(default_factory=list)
     economic: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -154,6 +159,7 @@ class CoverageCertificate:
             "states_reached": self.states_reached,
             "complete_for_all_depths": self.complete_for_all_depths,
             "per_invariant": self.per_invariant,
+            "unevaluable": list(self.unevaluable),
             "violations": self.violations,
             "economic": self.economic,
             "notes": self.notes,
@@ -166,6 +172,14 @@ class CoverageCertificate:
             return (
                 f"BROKEN: {n} length-optimal counterexample(s) found within "
                 f"{self.sequences_tested} sequences (depth <= {self.complete_to_depth})."
+            )
+        if self.unevaluable:
+            return (
+                f"INCOMPLETE: the space was enumerated to depth "
+                f"{self.complete_to_depth}, but {len(self.unevaluable)} declared "
+                f"invariant(s) could not be evaluated on reached states "
+                f"({', '.join(self.unevaluable)}). No completeness claim is made "
+                f"for them -- this is 'could not tell', not 'clean'."
             )
         if self.exhaustive:
             if self.complete_for_all_depths:
@@ -263,19 +277,19 @@ def _enumerate(alphabet: list[AlphabetEntry], depth: int) -> Iterator[list[Alpha
         yield list(combo)
 
 
-def _check(target: Any, state: Any, invs: list[Any]) -> set[str]:
-    """Every invariant that does not hold on ``state`` (un-evaluable ones ignored)."""
-    bad: set[str] = set()
-    for inv in invs:
-        try:
-            if not inv.holds(state):
-                bad.add(inv.inv_id)
-        except Exception:  # noqa: BLE001 -- un-evaluable predicate is not a hit
-            continue
-    return bad
+def _check(target: Any, state: Any, invs: list[Any]) -> tuple[set[str], set[str]]:
+    """Split ``state`` into (violated, unevaluable) invariant ids.
+
+    An unevaluable predicate is not a hit -- but it is not a pass either. The
+    second set is carried to the certificate, which refuses its completeness
+    claim while it is non-empty.
+    """
+    bad, unknown = partition(state, invs)
+    return set(bad), set(unknown)
 
 
-def _replay(target: Any, symbols: list[AlphabetEntry], invs: list[Any]) -> tuple[Any, set[str]]:
+def _replay(target: Any, symbols: list[AlphabetEntry],
+            invs: list[Any]) -> tuple[Any, set[str], set[str]]:
     """Run ``symbols`` from a fresh state; return the final state and violations.
 
     Checks every invariant after every step, so a violation that is transient (a
@@ -284,13 +298,16 @@ def _replay(target: Any, symbols: list[AlphabetEntry], invs: list[Any]) -> tuple
     """
     state = target.reset()
     bad: set[str] = set()
+    unknown: set[str] = set()
     for s in symbols:
         try:
             target.step(state, s.op, s.actor, dict(s.params))
         except Exception:  # noqa: BLE001 -- an invalid step is a dead branch
             continue
-        bad |= _check(target, state, invs)
-    return state, bad
+        bad_step, unknown_step = _check(target, state, invs)
+        bad |= bad_step
+        unknown |= unknown_step
+    return state, bad, unknown
 
 
 def _supports_state_dedup(target: Any) -> bool:
@@ -373,6 +390,12 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     cert.sequences_in_space = sum(cert.alphabet_size ** d
                                   for d in range(1, cert.complete_to_depth + 1))
     cert.exhaustive = (cert.complete_to_depth == cfg.max_depth) and not cert.truncated_reason
+    if cert.unevaluable:
+        cert.notes.append(
+            f"{len(cert.unevaluable)} invariant(s) could not be evaluated on reached "
+            f"states ({', '.join(cert.unevaluable)}); the certificate makes no "
+            f"completeness claim for them"
+        )
     if not cert.violations:
         cert.notes.append(
             "no declared invariant broken within the enumerated bound; see the "
@@ -427,7 +450,11 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
     frontier: list[tuple[Any, list[AlphabetEntry]]] = [(start, [])]
     cert.states_reached = 1
 
-    for inv_id in sorted(_check(target, start, invs)):
+    start_bad, start_unknown = _check(target, start, invs)
+    for inv_id in sorted(start_unknown):
+        if inv_id not in cert.unevaluable:
+            cert.unevaluable.append(inv_id)
+    for inv_id in sorted(start_bad):
         _record_violation(cert, cfg, target, inv_id, [], start, seen_failures, name)
 
     for depth in range(1, cfg.max_depth + 1):
@@ -445,7 +472,11 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
                 except Exception:  # noqa: BLE001 -- an invalid step is a dead branch
                     continue
                 child_seq = seq + [entry]
-                for inv_id in sorted(_check(target, child, invs)):
+                child_bad, child_unknown = _check(target, child, invs)
+                for inv_id in sorted(child_unknown):
+                    if inv_id not in cert.unevaluable:
+                        cert.unevaluable.append(inv_id)
+                for inv_id in sorted(child_bad):
                     _record_violation(cert, cfg, target, inv_id, child_seq, child,
                                       seen_failures, name)
                 key = _state_key(child)
@@ -491,8 +522,11 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
             if cert.sequences_tested >= cfg.max_sequences:
                 budget_hit = True
                 break
-            state, violated = _replay(target, symbols, invs)
+            state, violated, unknown = _replay(target, symbols, invs)
             cert.sequences_tested += 1
+            for inv_id in sorted(unknown):
+                if inv_id not in cert.unevaluable:
+                    cert.unevaluable.append(inv_id)
             for inv_id in sorted(violated):
                 _record_violation(cert, cfg, target, inv_id, symbols, state,
                                   seen_failures, name)

@@ -39,6 +39,7 @@ from .models import (
     AssetStatus,
     AttackStep,
     AuthorizationRecord,
+    Classification,
     Finding,
     InvariantFailure,
 )
@@ -230,6 +231,10 @@ def cmd_fuzz(args: argparse.Namespace) -> int:
     for f in report.failures:
         print(f"  - {f.inv_id}: seed={f.seed} minimal_len={len(f.minimal_sequence)} "
               f"reproducible={f.reproducible} attacker_reachable={f.reachable_by_attacker}")
+    if report.unevaluable:
+        print(f"WARNING: {len(report.unevaluable)} invariant(s) could not be evaluated "
+              f"({', '.join(report.unevaluable)}); this run cannot be called clean",
+              file=sys.stderr)
     return 0
 
 
@@ -785,6 +790,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         memory=args.memory,
         memory_path=args.memory_path,
         control_factory=control_factory if args.control else None,
+        control_name=(args.control or ""),
         in_scope=(True if args.in_scope else None),
         scope_reference=args.scope_reference or "",
         authorization_gate_passed=(True if args.authorized else None),
@@ -873,8 +879,21 @@ def cmd_differential(args: argparse.Namespace) -> int:
 
 @_fixture_command
 def cmd_verify(args: argparse.Namespace) -> int:
-    finding = Finding.from_dict(json.loads(Path(args.finding).read_text(encoding="utf-8")))
-    ctx_data = json.loads(Path(args.ctx).read_text(encoding="utf-8"))
+    # Malformed input is a user error, not a crash: report it and exit 2.
+    try:
+        finding_data = json.loads(Path(args.finding).read_text(encoding="utf-8"))
+        ctx_data = json.loads(Path(args.ctx).read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(f"error: cannot read the finding/context: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:  # json.JSONDecodeError is a ValueError
+        print(f"error: the finding/context is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    try:
+        finding = Finding.from_dict(finding_data)
+    except (TypeError, ValueError) as exc:
+        print(f"error: invalid --finding: {exc}", file=sys.stderr)
+        return 2
     if not isinstance(ctx_data, dict):
         print("error: --ctx must be a JSON object of verification context fields",
               file=sys.stderr)
@@ -891,7 +910,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
     )
     result = IndependentVerifier().verify(finding, ctx)
     print(json.dumps(result.to_dict(), indent=2))
-    return 0
+    # The exit code must agree with the verdict: a rejected finding is not a pass.
+    confirmed = result.classification == Classification.CONFIRMED
+    if not confirmed:
+        print(f"verify: {result.classification.value} -- not a confirmed finding",
+              file=sys.stderr)
+    return 0 if confirmed else 1
 
 
 def cmd_triage(args: argparse.Namespace) -> int:
@@ -1731,7 +1755,11 @@ def cmd_chain(args: argparse.Namespace) -> int:
         print(f"\n{len(all_chains())} executable chains (run one with --run <id>)")
         return 0
 
-    spec = get_chain(args.run)
+    try:
+        spec = get_chain(args.run)
+    except KeyError as exc:
+        print(f"error: {exc.args[0] if exc.args else exc}", file=sys.stderr)
+        return 2
     vuln = run_chain(args.run)
     control = run_chain_control(args.run)
     payload = {
@@ -2888,7 +2916,12 @@ def cmd_statespace(args: argparse.Namespace) -> int:
             print(json.dumps({"written": written}, indent=2))
             return 0
         if args.run:
-            model = _load_statespace_model(args)
+            try:
+                model = _load_statespace_model(args)
+            except KeyError as exc:
+                print(json.dumps({"error": str(exc.args[0]) if exc.args else str(exc),
+                                  "known_fixtures": _statespace_fixture_names()}, indent=2))
+                return 2
             if model is None:
                 print(json.dumps({"error": "provide --fixture or --model"}, indent=2))
                 return 2
@@ -2947,7 +2980,12 @@ def cmd_statespace(args: argparse.Namespace) -> int:
     # need an *executable* target, which only a fixture provides: a SystemModel has
     # no runtime semantics, so we do not pretend to search one.
     if sub in ("model", "hypotheses"):
-        model = _load_statespace_model(args)
+        try:
+            model = _load_statespace_model(args)
+        except KeyError as exc:
+            print(json.dumps({"error": str(exc.args[0]) if exc.args else str(exc),
+                              "known_fixtures": _statespace_fixture_names()}, indent=2))
+            return 2
         if model is None:
             print(json.dumps({"error": "provide --fixture or --model"}, indent=2))
             return 2
@@ -2960,7 +2998,12 @@ def cmd_statespace(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
-    target = _load_statespace_target(args)
+    try:
+        target = _load_statespace_target(args)
+    except KeyError as exc:
+        print(json.dumps({"error": str(exc.args[0]) if exc.args else str(exc),
+                          "known_fixtures": _statespace_fixture_names()}, indent=2))
+        return 2
     if target is None:
         print(json.dumps({
             "error": "explore/discover need an executable target; provide --fixture",
@@ -2978,6 +3021,10 @@ def cmd_statespace(args: argparse.Namespace) -> int:
 
     if sub == "explore":
         print(json.dumps(report.to_dict(), indent=2))
+        if report.unevaluable:
+            print(f"WARNING: {len(report.unevaluable)} invariant(s) could not be "
+                  f"evaluated ({', '.join(report.unevaluable)}); 'no violation' here "
+                  f"is 'could not tell'", file=sys.stderr)
         return 0
 
     if sub == "discover":
@@ -2991,6 +3038,7 @@ def cmd_statespace(args: argparse.Namespace) -> int:
         payload = {
             "target": target.name,
             "sequences_tried": report.sequences_tried,
+            "unevaluable": list(report.unevaluable),
             "violations": [v.to_dict() for v in report.violations],
             "verdicts": [r.to_dict() for r in results],
         }
@@ -3500,6 +3548,14 @@ def _make_statespace_fixture(name: str):
     if name in heldout_names():
         return make_heldout(name)
     return make_fixture(name)
+
+
+def _statespace_fixture_names() -> list[str]:
+    from .statespace import fixture_names
+    from .statespace.hard import hard_names
+    from .statespace.heldout import heldout_names
+
+    return sorted(set(fixture_names()) | set(hard_names()) | set(heldout_names()))
 
 
 def _load_statespace_target(args: argparse.Namespace):

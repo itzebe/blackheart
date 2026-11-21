@@ -156,6 +156,15 @@ whose identity does not match the execution:
   declare them too and they must match (a commit may be given as a full-length
   prefix of 7+ characters). A record verified at one commit does not silently
   cover another.
+- `control_component` -- optional, and the only other component the record
+  authorises: the guarded twin a differential check compares the target against
+  (`hunt --control`). It is a comparison, not a grant: a control cannot be
+  promoted into authority for a third component, and a record that declares none
+  leaves the differential check failing closed.
+- A caller that resolves a registry alias (`vulnerable`) to a model's canonical
+  name (`vulnerable-vault`) declares both on its `ExecutionTarget`, so a record
+  naming either binds and the nested executions -- which re-authorise the
+  canonical name -- stay covered by the same record.
 
 The registry also proves one class of language error without judgement:
 `cross_language_mismatch()` rejects a record whose framework or runtime names a

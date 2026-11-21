@@ -7,11 +7,33 @@ and are already tested, passes each stage's real output to the next, and never
 upgrades a lead it did not prove.
 
 ```bash
-blackheart hunt --target vulnerable --control safe --in-scope --authorized
+blackheart hunt --target vulnerable --control safe --in-scope --authorized \
+  --compatibility record.json
 blackheart hunt --target vulnerable --memory            # recall + write back proven attacks
 blackheart hunt --target vulnerable --scenario sandwich # search the ordering space too
 blackheart hunt --target safe                            # a clean bounded negative
 ```
+
+## Compatibility: the record must cover the comparison
+
+The hunt is a compatibility-gated execution, and so is every engine it calls. One
+record authorises exactly two components: the target under test
+(`target_component`) and, when the hunt is given `--control`, the guarded twin it
+is compared against (`control_component`). A record that declares no control
+leaves the differential check failing closed at the gate -- the run reports the
+error, it does not fall back to the target's authority.
+
+A registry alias and the model's canonical name are the *same* component
+(`vulnerable` resolves to `vulnerable-vault`). The hunt declares both at its
+boundary and resolves `--control` the same way, so a record naming either form
+binds at the hunt boundary *and* at the nested engine boundary. Without that, the
+two boundaries would compare the record against different strings and no record
+could satisfy both.
+
+An **unevaluable invariant** is reported, never folded into the result: if a
+declared predicate raises on a reached state, the hunt's `unevaluable` list and
+its verdict note say so, because a negative that could not be evaluated is
+"could not tell", not "clean".
 
 ## The stages
 
