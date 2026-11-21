@@ -349,7 +349,10 @@ class EngineAdapter:
     description: str = ""
 
     def __init__(self, workspace: str | Path, *, config: Optional[dict] = None):
-        self.workspace = Path(workspace)
+        # Absolute: an engine is executed with ``cwd`` set to the *target*, so a
+        # relative workspace would make every artifact path relative to the target
+        # and the adapter would look for the report in the wrong directory.
+        self.workspace = Path(workspace).resolve()
         self.config = dict(config or {})
 
     def __init_subclass__(cls, **kwargs: Any) -> None:

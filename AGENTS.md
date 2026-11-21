@@ -443,6 +443,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   the same exhaustive bound leaves the guarded twin clean —
   `tests/test_differential_escalation.py`. Re-measure, do not re-assert: a
   stochastic negative is "not found within budget", never "clean".
+- **External engines** live in `blackheart/engines/` behind a pinned manifest
+  (`blackheart/engines/toolchain.json`): Slither, Wake, Halmos, Echidna, Medusa plus
+  the Foundry/solc toolchain. `blackheart engines bootstrap` installs them,
+  `engines doctor` verifies every pin (exit 1 on a gap), and `engines run` executes
+  them only under a compatibility record bound to the target. Verified live:
+  Slither produced 23 findings on `harnesses/dvdf`; Echidna produced the exact
+  counterexample `inc(10)` on a property harness; Halmos builds but fails on
+  forge-std v1.17's `deployCode` cheatcode and is recorded as failed, never clean.
+  A relative run workspace used to lose the report and report `FAILED` — fixed in
+  `EngineAdapter.__init__`, acceptance bar `tests/test_engine_workspace.py`.
+  See `docs/ARSENAL.md`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 
