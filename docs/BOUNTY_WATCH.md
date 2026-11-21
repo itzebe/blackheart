@@ -209,7 +209,12 @@ A matching event is `KNOWN / DUPLICATE` and cannot be promoted.
 
 Primary: `.github/workflows/bounty-watch.yml`.
 
-- Cron `7 * * * *` (hourly, UTC, off the hour).
+- Cron `7,27,47 * * * *` — three slots an hour, UTC, off the hour. GitHub's
+  scheduler is best-effort and can delay a slot by many minutes; three slots keep
+  the cadence near hourly even when one is late.
+- A `Check whether a cycle is due` step runs only on scheduled events and skips
+  the cycle when `state.json`'s `last_cycle_at` is under 50 minutes old, so extra
+  slots are a cheap no-op and a delayed slot never fires a duplicate cycle.
 - `concurrency: bounty-watch` with `cancel-in-progress: false` — no two cycles
   interleave.
 - `actions/cache/restore` and `actions/cache/save` around
@@ -294,14 +299,16 @@ first observations, not changes.
 - **Eligibility is a recorded fact, not a legal determination.** The registry
   reflects the operator's prior research; a policy change is surfaced for review,
   never auto-applied.
-- **The GitHub Actions `schedule` is configured but has not been observed to
-  fire on time.** `bounty-watch` (cron `7 * * * *`) produced **zero scheduled
-  runs** across the 09:07, 10:07 and 11:07 UTC slots on 2026-11-21, while the
-  sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and 15:50Z**
-  on the two previous days. GitHub does run schedules in this repository, but
-  with delays of hours. Manual dispatch is verified; hourly cadence is **not**
-  claimed. A reliable hourly trigger needs an external cron with a scoped token
-  or the OpenHands automation, both pending operator approval.
+- **The GitHub Actions `schedule` is best-effort and has not been observed to
+  fire on time.** On 2026-11-21 the single-slot `bounty-watch` (then cron
+  `7 * * * *`) produced **zero scheduled runs** across six hourly slots, while
+  the sibling daily `uma-drift-monitor` (cron `06:17`) ran at **15:32Z and
+  15:50Z** on the two previous days — i.e. GitHub does run schedules in this
+  repository, but with delays of hours. The cron was changed to `7,27,47 * * * *`
+  with a due-gate to make the most of each slot, but this is a **mitigation, not
+  a guarantee**: hourly cadence is not claimed until a scheduled run is actually
+  observed. A guaranteed hourly trigger needs an external free cron with a
+  scoped token, or the OpenHands automation — both pending operator approval.
 
 ## Acceptance evidence
 
@@ -314,7 +321,7 @@ first observations, not changes.
 | 5 | source changes distinguished from deployments | `deployment_evidence: false` on every repo event; `test_repo_change_is_not_deployment_evidence`; a deployment change carries a real Sourcify delta (`test_deployment_change_carries_a_verified_source_diff`), and unchanged code never re-fetches (`test_source_is_not_refetched_when_nothing_moved`) |
 | 6 | known-issue exclusions enforced | six known issues; `test_known_issue_is_suppressed` |
 | 7 | restricted targets cannot be promoted | `test_permitted_target_can_reach_actionable_but_blocked_cannot`; all 43 default to monitor-only |
-| 8 | hourly scheduler configured and execution verified | cron `7 * * * *`; YAML + embedded Python validated; **manual dispatch runs 1 and 2 succeeded**; `test_hourly_workflow_is_guarded_and_runs_the_real_cycle`. The scheduled trigger itself was **not** observed: 0 runs across three hourly slots, while the sibling daily workflow ran ~9 h late |
+| 8 | hourly scheduler configured and execution verified | cron `7,27,47 * * * *` + due-gate; YAML + embedded Python validated; **manual dispatch run `44912448128` on `main` succeeded end-to-end**; `test_hourly_workflow_is_guarded_and_runs_the_real_cycle`. The scheduled trigger itself was **not** observed: 0 runs across six hourly slots, while the sibling daily workflow ran ~9 h late. Hourly cadence is a mitigation, not a verified claim |
 | 9 | state survives a restart | `test_second_cycle_deduplicates_and_survives_restart` reloads from disk; cache restore/save in the workflow |
 | 10 | a failed source is reported honestly | Open Bug Bounty 403 recorded as `SOURCE INACCESSIBLE`; `test_failed_source_is_reported_honestly` |
 | 11 | no paid services or unauthorized actions | stdlib only, public endpoints, read-only RPC; `test_hourly_workflow...` asserts no `pip install` and no `eth_sendRawTransaction` |

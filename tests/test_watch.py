@@ -842,7 +842,7 @@ def test_hourly_workflow_is_guarded_and_runs_the_real_cycle():
     root = Path(__file__).resolve().parents[1]
     path = root / ".github/workflows/bounty-watch.yml"
     d = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert d[True]["schedule"] == [{"cron": "7 * * * *"}]
+    assert d[True]["schedule"] == [{"cron": "7,27,47 * * * *"}]
     assert d["permissions"] == {"contents": "read", "issues": "write"}
     assert d["concurrency"] == {"group": "bounty-watch", "cancel-in-progress": False}
     steps = d["jobs"]["watch"]["steps"]
@@ -851,8 +851,18 @@ def test_hourly_workflow_is_guarded_and_runs_the_real_cycle():
     assert "Save durable monitoring state" in names
     assert "Publish deduplicated issues" in names
     assert "Fail only on a total outage" in names
+    # A scheduled slot only runs the cycle when the last one is at least 50 min
+    # old, so three cron slots collapse to ~one cycle an hour.
+    due = next(s for s in steps if s.get("id") == "due")
+    assert "last_cycle_at" in due["run"] and "due=true" in due["run"]
     cycle = next(s for s in steps if s.get("id") == "cycle")
     assert "python3 -m blackheart watch cycle" in cycle["run"]
+    assert "steps.due.outputs.due == 'true'" in cycle["if"]
+    for gate in ("Upload the cycle report and evidence",
+                 "Save durable monitoring state",
+                 "Publish deduplicated issues"):
+        step = next(s for s in steps if s.get("name") == gate)
+        assert "steps.due.outputs.due == 'true'" in step["if"]
     assert "pip install" not in path.read_text(encoding="utf-8")
     assert "eth_sendRawTransaction" not in path.read_text(encoding="utf-8")
     publish = next(s for s in steps if s.get("name") == "Publish deduplicated issues")
