@@ -252,6 +252,7 @@ python3 -m blackheart watch cycle                   # one full read-only cycle
 python3 -m blackheart watch cycle --target lido --json
 python3 -m blackheart watch cycle --skip-source      # no Sourcify fetch/diff
 python3 -m blackheart watch status                  # durable state summary
+python3 -m blackheart watch due                     # exit 0 if a cycle is due, 3 if not
 python3 -m blackheart watch selftest                # real policy + GitHub + RPC smoke test
 ```
 
