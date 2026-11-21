@@ -132,3 +132,93 @@ def render_synthesis(results) -> str:
             lines.append(f"  - `{v.get('invariant_id')}` broken by: {seq}")
         lines.append("")
     return "\n".join(lines)
+
+
+def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
+    """The machine-readable form of a Rust surface scan."""
+    by_rule: dict[str, int] = {}
+    for flag in flags:
+        by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    return {
+        "language": "rust",
+        "root": report.root,
+        "files_scanned": len(report.files),
+        "modules": len(report.modules),
+        "functions": len(report.functions),
+        "dispatchables": len(report.dispatchables),
+        "leads": len(flags),
+        "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": list(report.errors),
+        "disclaimer": DISCLAIMER,
+        "surface": [
+            {
+                "module": module.name,
+                "path": module.path,
+                "storage_items": list(module.storage_items),
+                "dispatchables": [
+                    {
+                        "name": f.name,
+                        "signature": f.signature,
+                        "weight": f.weight,
+                        "line": f.line,
+                    }
+                    for f in module.dispatchables
+                ],
+            }
+            for module in report.modules
+        ],
+        "candidates": [flag.as_dict() for flag in flags],
+    }
+
+
+def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+    """The human-readable form of a Rust surface scan."""
+    lines: list[str] = []
+    lines.append("# Attack-surface ingestion (Rust / Substrate)")
+    lines.append("")
+    lines.append(f"- root: `{report.root}`")
+    lines.append(f"- files scanned: {len(report.files)}")
+    lines.append(f"- modules: {len(report.modules)}")
+    lines.append(f"- dispatchables (attacker-reachable): {len(report.dispatchables)}")
+    lines.append(f"- leads: {len(flags)}")
+    lines.append("")
+
+    if report.dispatchables:
+        lines.append("## Dispatchables")
+        lines.append("")
+        lines.append("| module | dispatchable | weight | line |")
+        lines.append("|---|---|---|---|")
+        for module in report.modules:
+            for f in module.dispatchables:
+                weight = f.weight or "—"
+                lines.append(f"| {module.name} | `{f.name}` | `{weight}` | {module.path}:{f.line} |")
+        lines.append("")
+
+    if flags:
+        lines.append("## Candidate leads")
+        lines.append("")
+        lines.append("| severity | rule | category | function | location | evidence |")
+        lines.append("|---|---|---|---|---|---|")
+        for flag in flags:
+            evidence = flag.evidence.replace("|", "\\|")
+            lines.append(
+                f"| {flag.severity_hint} | `{flag.rule}` | {flag.category} | "
+                f"`{flag.function}` | {flag.path}:{flag.line} | `{evidence}` |"
+            )
+        lines.append("")
+        lines.append("### The question each lead asks")
+        lines.append("")
+        for flag in flags:
+            lines.append(f"- **{flag.rule}** ({flag.path}:{flag.line}) — {flag.question}")
+        lines.append("")
+
+    if report.errors:
+        lines.append("## What this scan could not read")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- {error}")
+        lines.append("")
+
+    lines.append("> " + DISCLAIMER)
+    lines.append("")
+    return "\n".join(lines)

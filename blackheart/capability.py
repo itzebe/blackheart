@@ -96,10 +96,32 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         "deployment-truth",
-        "no",
-        "No built-in verified-source / bytecode / storage-layout fetch and comparison.",
-        "not implemented",
-        "Source==deployed was checked by hand each mission.",
+        "partial",
+        "Read-only deployed facts: chain id, block, runtime code, standard proxy "
+        "slots, EIP-7702 designators and selector presence.",
+        "`python3 -m blackheart deployed <address>`; tests/test_deployed.py, "
+        "tests/test_deployed_selectors.py",
+        "It does not fetch and diff verified source, recompile it, or see a closed "
+        "component's logic.",
+    ),
+    Capability(
+        "rust-substrate-ingestion",
+        "yes",
+        "Scans a Rust crate or pallet into dispatchables, weights, storage items and "
+        "bodies, and rule-matches them into category-linked leads.",
+        "`python3 -m blackheart ingest <crate> --language rust`; tests/test_ingest_rust.py",
+        "Lexer-grade: it does not expand macros, resolve trait bounds or type-check. A "
+        "dispatchable it fails to recognise is a blind spot, reported in `errors`.",
+    ),
+    Capability(
+        "assumption-interrogation",
+        "yes",
+        "Derives the claims the code makes and attempts to falsify each one, in both "
+        "Solidity and Rust.",
+        "`python3 -m blackheart interrogate <path>`; tests/test_interrogate.py",
+        "A SURVIVED verdict is a static check that found no counterexample, never a "
+        "proof; each verdict prints what it could not see, and UNTESTABLE is kept "
+        "distinct from clean.",
     ),
     Capability(
         "closed-source-components",
@@ -159,10 +181,20 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "arbitrary Solidity is still not modelled.",
     ),
     Diagnosis(
-        "No deployment-truth layer",
-        "Source==deployed is a manual check and a place to be wrong.",
+        "No verified-source diff",
+        "Deployed code, proxies and selectors are verified read-only, but the source "
+        "that claims to produce that bytecode is not fetched and compared.",
+        "partial",
+        "Fetch verified source (Sourcify/Etherscan), recompile with the recorded "
+        "settings, and diff runtime bytecode and storage layout automatically.",
+    ),
+    Diagnosis(
+        "Only two environments are scannable",
+        "Solidity and Rust/Substrate are ingested. Go, Move, Cairo and JavaScript "
+        "services are detected by `compat detect` but have no rule engine here.",
         "open",
-        "Fetch verified source, bytecode and storage layout, and diff them automatically.",
+        "Add a scanner and a rule set per environment, reusing the flag and "
+        "interrogation contracts so a new language cannot invent a new verdict.",
     ),
 )
 
