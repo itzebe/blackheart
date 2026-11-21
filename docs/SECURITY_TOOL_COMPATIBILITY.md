@@ -283,8 +283,10 @@ flags; `missing()` names every unmet one, so "complete" is a checked claim.
 
 ## The registry
 
-Every entry below was checked on the date shown: each official documentation URL
-returned HTTP 200 on **2026-11-20** (`curl -s -o /dev/null -L -w '%{http_code}'`).
+Every entry below was checked on the date shown in its section: each official
+documentation URL returned HTTP 200 on that date (`curl -s -o /dev/null -L -w
+'%{http_code}'`); the Solidity to JavaScript/TypeScript entries were checked on
+2026-11-20 and the Vyper entry on 2026-11-21.
 The registry is a *starting point*: a language, framework or tool that is absent
 here is BLOCKED until it is researched, documented and added. The date records
 when the documentation was checked, not a runtime probe of an installed tool --
@@ -319,6 +321,38 @@ Known incompatibilities:
 - Halmos requires a Foundry project and a symbolic-friendly harness
 - Echidna and Medusa need their own harness contract; pointing them at a
   production entrypoint is not a test
+- a fork test is only as faithful as the block it pins; record the block
+
+### Vyper
+
+- **Versions:** 0.3.x-0.4.x via the compiler the project pins (Foundry builds `.vy` with it)
+- **Frameworks:** Foundry (Vyper sources), Ape, Titanoboa, Brownie
+- **Runtime:** EVM (local anvil or Titanoboa's in-process EVM; never a broadcast)
+- **Verified:** 2026-11-21
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| vyper | https://docs.vyperlang.org/ | compiler, arithmetic, access control, reentrancy, storage layout |
+| Foundry | https://book.getfoundry.sh/ | build, local test harness, invariant violation, reentrancy, arithmetic |
+| Slither | https://github.com/crytic/slither | static analysis, reentrancy, access control, dangerous constructs |
+| Titanoboa | https://github.com/vyperlang/titanoboa | in-process EVM harness, unit tests, trace debugging, stateful sequences |
+| Hypothesis | https://hypothesis.readthedocs.io/ | property-based fuzzing, invariant violation, stateful sequences |
+
+Native approaches:
+
+- `boa` + `pytest` harness against the local EVM (never a broadcast)
+- Hypothesis property campaigns driven through Titanoboa
+- `forge build` with the project's pinned vyper, then `forge test` locally
+- static analysis before dynamic testing
+
+Known incompatibilities:
+
+- Echidna, Medusa and Halmos do not analyse Vyper; use Titanoboa and Hypothesis
+  instead of substituting an EVM tool that ignores the source
+- Foundry compiles Vyper only when the pinned compiler is installed and the build
+  is configured for it; record the vyper version
+- Vyper `flag` members are 1-based (the first member is 1), unlike a Solidity
+  enum; an empty flag is 0 and is a distinct value
 - a fork test is only as faithful as the block it pins; record the block
 
 ### Rust/Substrate

@@ -846,17 +846,46 @@ def cmd_differential(args: argparse.Namespace) -> int:
     For every pair the vulnerable model MUST yield at least one
     attacker-reachable violation and the guarded model MUST yield none. A pair
     that does not behave this way is a regression in the engine or a target.
+
+    A random walk is not a proof of absence: a narrow numeric window (accumulate
+    debt past the borrow LTV but stay under the liquidation threshold, then
+    liquidate) can sit a few steps away and still be missed by sampling. When the
+    random search finds nothing on the vulnerable twin, the pair escalates to the
+    bounded-exhaustive certifier, which enumerates *every* sequence to ``--depth``
+    and therefore cannot miss a violation inside that bound. The guarded twin is
+    certified with the same bound, so the contrast is established by the same
+    search on both sides rather than by sampling on one and exhaustion on the
+    other.
     """
+    from .assurance import CertifyConfig, certify
     from .invariants import DIFFERENTIAL_PAIRS, FuzzConfig, StatefulFuzzer
     from .invariants.registry import make_target
 
     cfg = FuzzConfig(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
+    depth = max(0, int(getattr(args, "depth", 4)))
     results = []
     ok = True
     for vuln, guard, hypothesis in DIFFERENTIAL_PAIRS:
         vr = StatefulFuzzer(make_target(vuln), cfg).run()
         gr = StatefulFuzzer(make_target(guard), cfg).run()
         v_reach = [f for f in vr.failures if f.reachable_by_attacker]
+        broken = sorted({f.inv_id for f in v_reach})
+        strategy = "fuzz"
+        witness = None
+        if not v_reach and depth > 0:
+            cert = certify(make_target(vuln),
+                           CertifyConfig(max_depth=depth, price_findings=False))
+            hits = [v for v in cert.violations if v.get("reachable_by_attacker")]
+            if hits:
+                # The contrast only holds if the same exhaustive search leaves the
+                # guarded twin clean; otherwise the pair proves nothing.
+                gcert = certify(make_target(guard),
+                                CertifyConfig(max_depth=depth, price_findings=False))
+                if not gcert.violations:
+                    v_reach = hits
+                    broken = sorted({v["invariant_id"] for v in hits})
+                    strategy = "certify"
+                    witness = hits[0]["minimal_sequence"]
         passed = bool(v_reach) and len(gr.failures) == 0
         ok = ok and passed
         results.append({
@@ -865,16 +894,62 @@ def cmd_differential(args: argparse.Namespace) -> int:
             "vulnerable_failures": len(vr.failures),
             "vulnerable_attacker_reachable": len(v_reach),
             "guarded_failures": len(gr.failures),
-            "invariants_broken": sorted({f.inv_id for f in v_reach}),
+            "invariants_broken": broken,
+            "detected_by": strategy,
+            "witness": witness,
             "passed": passed,
         })
         mark = "PASS" if passed else "FAIL"
+        note = "" if strategy == "fuzz" else f" (certified at depth {depth})"
         print(f"[{mark}] {vuln:22} vs {guard:22} "
-              f"vuln_fail={len(vr.failures):2} guarded_fail={len(gr.failures):2}")
+              f"vuln_fail={len(vr.failures):2} guarded_fail={len(gr.failures):2}{note}")
     if args.out:
         Path(args.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
-    print(f"\n{sum(r['passed'] for r in results)}/{len(results)} differential pairs behaved as expected")
+    escalated = sum(1 for r in results if r["detected_by"] == "certify")
+    print(f"\n{sum(r['passed'] for r in results)}/{len(results)} differential pairs "
+          f"behaved as expected ({escalated} found only by the certifier)")
     return 0 if ok else 1
+
+
+def cmd_adversary(args: argparse.Namespace) -> int:
+    """Adversary emulation: list the profiles, or plan one profile's campaign.
+
+    The plan is objective-first: it starts from what the actor wants to take,
+    checks the profile can afford the preconditions, and lays out the stages with
+    the engine that runs each, the evidence it must produce, and the condition the
+    actor must wait for. Without an authorization record no stage is executable --
+    the reasoning is free, the execution is gated.
+    """
+    from .adversary import PROFILES, plan_campaign, profile, scanner_contrast
+    from .scope import load_record
+
+    if args.adversary_command == "profiles":
+        payload = {"profiles": [p.to_dict() for p in PROFILES.values()],
+                   "scanner_contrast": scanner_contrast()}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        for p in PROFILES.values():
+            print(f"{p.name:12} tier={p.tier.value:11} dwell={p.dwell_days:3}d "
+                  f"capital={p.capital_units:>12,}")
+            print(f"  {p.summary}")
+            print(f"  capabilities: {', '.join(sorted(c.value for c in p.capabilities))}")
+        print("\nwhat a stateless scanner cannot see:")
+        for row in scanner_contrast():
+            print(f"  {row['stage']:10} cannot: {row['scanner_cannot']}")
+        return 0
+
+    record = load_record(args.authz) if getattr(args, "authz", None) else None
+    plan = plan_campaign(
+        profile(args.profile), args.objective, args.asset,
+        target=getattr(args, "target", "") or "", record=record,
+    )
+    if args.json:
+        print(json.dumps({**plan.to_dict(), "scanner_contrast": scanner_contrast()},
+                         indent=2))
+    else:
+        print(plan.summary())
+    return 0 if plan.feasible else 1
 
 
 @_fixture_command
@@ -4926,11 +5001,23 @@ def cmd_testsparker(args: argparse.Namespace) -> int:
         corpus = adapter.known_answer_corpus()
     tests = adapter.generate(seed=args.seed, corpus=corpus, limit=args.limit)
     outcomes = [adapter.execute(t) for t in tests]
+
+    metrics = None
+    if args.known_answer:
+        # Ground truth is the case's own declaration; without one the rate is
+        # reported as unavailable rather than assumed clean.
+        from .evaluation import compute_metrics
+
+        expected = {t.test_id for t in tests if t.expectation.get("expect_defect")}
+        metrics = compute_metrics(outcomes, known_answer=True,
+                                  expected_defects=expected)
+
     if args.json:
-        print(_json.dumps(
-            {"tests": [t.to_dict() for t in tests],
-             "outcomes": [o.to_dict() for o in outcomes]},
-            indent=2, sort_keys=True))
+        payload = {"tests": [t.to_dict() for t in tests],
+                   "outcomes": [o.to_dict() for o in outcomes]}
+        if metrics is not None:
+            payload["metrics"] = metrics
+        print(_json.dumps(payload, indent=2, sort_keys=True))
         return 0
     from collections import Counter
 
@@ -4938,12 +5025,25 @@ def cmd_testsparker(args: argparse.Namespace) -> int:
     print(f"adapter={args.adapter} seed={args.seed} generated={len(tests)}")
     for disp in sorted(counts):
         print(f"  {disp}: {counts[disp]}")
+    if metrics is not None:
+        for name in ("precision", "recall"):
+            rate = metrics[name]
+            if rate["value"] is None:
+                print(f"  {name}: unavailable -- {rate['unavailable_reason']}")
+            else:
+                print(f"  {name}: {rate['value']:.2f} "
+                      f"({rate['numerator']}/{rate['denominator']})")
+        print(f"  expected_defects={metrics['true_positives'] + metrics['false_negatives']} "
+              f"false_positives={metrics['false_positives']} "
+              f"false_negatives={metrics['false_negatives']}")
     defects = [o for o in outcomes if o.defect_signal]
     if defects:
         print(f"defect signals: {len(defects)} (candidates, not findings)")
         for o in defects[:5]:
             print(f"  {o.test_id}: {o.detail}")
-        return 1
+        # A known-answer run is a measurement: finding the declared defect is the
+        # expected result, not a failure.
+        return 1 if metrics is None else 0
     return 0
 
 
@@ -5321,8 +5421,38 @@ def build_parser() -> argparse.ArgumentParser:
     df.add_argument("--runs", type=int, default=400)
     df.add_argument("--steps", type=int, default=10)
     df.add_argument("--seed", type=int, default=0)
+    df.add_argument(
+        "--depth", type=int, default=6,
+        help="when random search finds nothing on a vulnerable twin, escalate to the "
+             "bounded-exhaustive certifier at this depth (0 disables the escalation)",
+    )
     df.add_argument("--out")
     df.set_defaults(func=cmd_differential)
+
+    from .adversary import PROFILES as _ADVERSARY_PROFILES
+
+    adv = sub.add_parser(
+        "adversary",
+        help="adversary emulation: plan the campaign a given capability set would run",
+    )
+    advsub = adv.add_subparsers(dest="adversary_command", required=True)
+    ap = advsub.add_parser("profiles", help="list the adversary profiles")
+    ap.add_argument("--json", action="store_true")
+    ap.set_defaults(func=cmd_adversary)
+    apl = advsub.add_parser(
+        "plan",
+        help="lay out the staged campaign a profile would run for one objective",
+    )
+    apl.add_argument("--profile", required=True,
+                     choices=sorted(_ADVERSARY_PROFILES))
+    apl.add_argument("--objective", required=True,
+                     help="one of the three mindset outcomes, verbatim")
+    apl.add_argument("--asset", required=True)
+    apl.add_argument("--target", default="", help="target component name (default: asset)")
+    apl.add_argument("--authz", help="authorization record JSON; without it the plan "
+                                     "is thinking only and no stage is executable")
+    apl.add_argument("--json", action="store_true")
+    apl.set_defaults(func=cmd_adversary)
 
     cm = sub.add_parser("campaign", help="run the authorization-gated attack loop")
     cm.add_argument("--engagement", required=True)
