@@ -24,6 +24,7 @@ Start with `MISSION02_EXECUTIVE_REPORT.md`. The documents map to the mission bri
 | 11 | `SHA256SUMS.txt` |
 | rev 2 | `MISSION02_METHODOLOGY_REVISION.md` — removes the invented 80/100 bar; seven mandatory gates, five classifications |
 | follow-up | `MISSION02_FOLLOWUP_DIRECTIONS.md` — `SignedProposer` deployment search (blocked); the Polymarket retry (O-2 rejected) |
+| both surfaces | `MISSION02_VOTINGV2_AND_POLYMARKET.md` — VotingV2 slashing escape (killed on freeze ordering); Polymarket resolution is atomic with settlement |
 | harder push | `MISSION02_HARDER_PUSH.md` — the DVM pre-emption attack (killed twice), the float drain (killed), C-4 (outcome validation gap) |
 | delta | `MISSION02_POSTAUDIT_DELTA.md` — the 309-line post-audit delta read hard; C-3 (post-expiry disputes, fork-proven), F-2 (latent reward asymmetry) |
 

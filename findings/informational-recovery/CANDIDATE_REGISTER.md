@@ -367,3 +367,10 @@ Second pass (2026-11-21): the DVM pre-emption attack (block disputes by pre-requ
 VotingV2 tuple) is killed twice over — `onlyRegisteredContract` and idempotent duplicate requests —
 and the reporter float is not drainable (`CallerNotSelf`, one-shot budgets, owner-only sweep).
 See `mission-02/MISSION02_HARDER_PUSH.md`.
+
+### Fourth pass (2026-11-21) — VotingV2 and Polymarket
+
+| id | target | class | note |
+|---|---|---|---|
+| H37 | VotingV2 slashing escape (unstake after the round freeze) | E | **killed** — the freeze is at the first *reveal* (`VotingV2.sol:473`), not the first commit; `requestUnstake` reverts throughout the reveal (`_inActiveReveal`) and calls `_updateTrackers` first, so the round resolves before the stake can move. `MISSION02_VOTINGV2_AND_POLYMARKET.md` §1 |
+| — | Polymarket resolution timing | fact | settlement and market resolution are atomic in one tx (`0xef796d9a…`, block 97,704,916): `Settle` → `RequestResolved` → module → CTF proxy. A dispute blocks the whole cascade. `MISSION02_VOTINGV2_AND_POLYMARKET.md` §2 |
