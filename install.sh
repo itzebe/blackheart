@@ -121,7 +121,7 @@ install_foundry() {
 }
 
 # --------------------------------------------------------------------------- #
-# Prebuilt binaries (echidna, medusa, aderyn)
+# Prebuilt binaries (gitleaks, trivy)
 # --------------------------------------------------------------------------- #
 download_release() {
   local name="$1" url="$2" extract="$3" target="$4"
@@ -139,10 +139,8 @@ download_release() {
 install_binaries() {
   [ "$CORE_ONLY" = 1 ] && return 0
   # echidna and medusa are installed by `blackheart engines bootstrap` from the
-  # pinned manifest, so they are not downloaded again here.
-  download_release aderyn \
-    "https://github.com/Cyfrin/aderyn/releases/download/aderyn-v0.6.8/aderyn-x86_64-unknown-linux-gnu.tar.xz" \
-    "tar xJf" aderyn
+  # pinned manifest, so they are not downloaded again here. aderyn was removed:
+  # upstream retired it and withdrew every download, so the old URL 404s.
   download_release gitleaks \
     "https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz" \
     "tar xzf" gitleaks

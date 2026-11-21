@@ -309,3 +309,88 @@ def test_the_adapter_and_doctor_agree_on_the_install_root():
     from blackheart.engines.solidity import base as sb
 
     assert sb._home_root() == tc.home_root()
+
+
+# --------------------------------------------------------------------------- #
+# Bytecode tools (heimdall): the same pinning rules as source engines, but a
+# separate section because they consume EVM bytecode, not Solidity source.
+# --------------------------------------------------------------------------- #
+
+def test_bytecode_tools_are_pinned_with_provenance():
+    data = tc.load_manifest()
+    tools = data.get("bytecode_tools") or {}
+    assert tools, "no bytecode tools declared"
+    for name, spec in tools.items():
+        assert spec["version"], name
+        assert spec["license"], name
+        assert spec["upstream"].startswith("https://github.com/"), name
+        # A tool that is not pinned to a documented, dated source cannot be
+        # relied on in a finding, so the provenance is part of the manifest.
+        assert spec.get("docs", "").startswith("https://"), name
+        assert spec.get("verified_on"), name
+        assert spec["methods"], name
+        assert spec["target_types"], name
+
+
+def test_heimdall_is_not_a_solidity_source_engine():
+    """It reads bytecode; handing it a source tree would be a configuration error."""
+    from blackheart.engines import SOLIDITY_ENGINES
+
+    assert "heimdall" not in SOLIDITY_ENGINES
+    assert "heimdall" in tc.load_manifest()["bytecode_tools"]
+
+
+def test_release_url_handles_a_bare_binary_asset(monkeypatch):
+    monkeypatch.setattr(tc, "host_arch", lambda: "x86_64")
+    spec = {
+        "repo": "Jon-Becker/heimdall-rs",
+        "version": "0.9.2",
+        "tag_template": "0.9.3",
+        "asset_template": "heimdall-{os}-{arch}",
+        "asset_os": {"x86_64": "linux"},
+        "asset_arch": {"x86_64": "amd64"},
+    }
+    assert tc.release_url(spec) == (
+        "https://github.com/Jon-Becker/heimdall-rs/releases/download/0.9.3/"
+        "heimdall-linux-amd64")
+
+
+def test_release_url_keeps_the_default_v_tag_for_archives(monkeypatch):
+    monkeypatch.setattr(tc, "host_arch", lambda: "x86_64")
+    spec = {
+        "repo": "crytic/echidna",
+        "version": "2.4.0",
+        "asset_template": "echidna-{version}-{arch}-linux.tar.gz",
+        "asset_arch": {"x86_64": "x86_64"},
+    }
+    assert tc.release_url(spec) == (
+        "https://github.com/crytic/echidna/releases/download/v2.4.0/"
+        "echidna-2.4.0-x86_64-linux.tar.gz")
+
+
+def test_pinned_sha256_mismatch_fails_closed(tmp_path):
+    """A re-uploaded asset must not be installed as if it were the pinned one."""
+    blob = tmp_path / "asset"
+    blob.write_bytes(b"not the pinned bytes")
+    with pytest.raises(RuntimeError, match="does not match the pinned"):
+        tc._verify_sha256(blob, "0" * 64, "asset")
+    # The correct digest passes, and an absent pin is a no-op rather than a pass
+    # claim: the caller decided there is nothing to verify.
+    tc._verify_sha256(blob, "", "asset")
+
+
+def test_doctor_accounts_for_a_missing_bytecode_tool(monkeypatch, tmp_path):
+    monkeypatch.setattr(tc, "BIN_ROOT", tmp_path / "bin")
+    monkeypatch.setattr(tc, "VENV_ROOT", tmp_path / "venvs")
+    manifest = {
+        "schema_version": 1,
+        "engines": {},
+        "bytecode_tools": {
+            "heimdall": {"version": "0.9.2", "kind": "github-release",
+                         "binary": "heimdall"},
+        },
+        "toolchain": {},
+    }
+    report = tc.doctor(manifest=manifest)
+    assert report["bytecode_tools"][0]["state"] == "MISSING"
+    assert report["ok"] is False

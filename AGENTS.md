@@ -247,6 +247,16 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   a confirmation. The mandatory release gates (`doctor`, `coverage`, `differential`)
   run with every provider key stripped; `tests/test_reviewer_optional.py` is the
   acceptance bar that fails if a hard dependency is reintroduced. Do not add one.
+- **Bytecode tools** are pinned in the `bytecode_tools` section of
+  `blackheart/engines/toolchain.json` and installed/verified by the same
+  `engines bootstrap` / `engines doctor` machinery as the source engines —
+  currently **Heimdall** (MIT, bare-binary release, SHA-256 pinned), which
+  decompiles runtime bytecode into an ABI and CFG so a *closed* component is no
+  longer a blank wall. It is a lead generator: decompiled output is a
+  reconstruction, never source, and never a finding without a reproduction.
+  `aderyn` was **removed**: upstream retired it and withdrew every download, so
+  the pinned URL 404s. A registry entry nobody can install is a lie about the
+  toolchain, and `tests/test_toolchain.py` fails if one returns.
 - **Universal RPC resolution** lives in `blackheart/rpc.py`. No fork test or
   `deployed` check hardcodes an endpoint any more: `resolve_rpc` honours the
   operator's `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then the keyless

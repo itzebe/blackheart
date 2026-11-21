@@ -22,6 +22,19 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _installed(tool: str) -> bool:
+    """Is the engine actually available to the engine layer?
+
+    `shutil.which` only sees PATH. `blackheart engines bootstrap` installs into
+    isolated venvs and `~/.blackheart/bin`, neither of which is on PATH, so a
+    `which`-based gate skipped every engine test on a host where the engines were
+    installed and working -- the worst possible outcome for a verification test.
+    """
+    from blackheart.engines.solidity.base import resolve_tool
+
+    return resolve_tool(tool) is not None
+
+
 def _harness_ready(root: Path) -> bool:
     return (root / HARNESS / "lib" / "forge-std").is_dir()
 
@@ -63,20 +76,20 @@ def test_fuzz_seed_reproduces_the_same_counterexample(harness: AdversarialHarnes
     assert again.facts.get("fuzz_seed") == seed
 
 
-@pytest.mark.skipif(shutil.which("echidna") is None, reason="echidna not installed")
+@pytest.mark.skipif(not _installed("echidna"), reason="echidna not installed")
 def test_echidna_falsifies_the_property(harness: AdversarialHarness):
     res = harness.echidna(limit=8000)
     assert res.facts.get("falsified") is True, res.output
     assert res.facts.get("seed"), "echidna must report a seed"
 
 
-@pytest.mark.skipif(shutil.which("medusa") is None, reason="medusa not installed")
+@pytest.mark.skipif(not _installed("medusa"), reason="medusa not installed")
 def test_medusa_falsifies_the_property(harness: AdversarialHarness):
     res = harness.medusa(limit=20000)
     assert res.facts.get("property_failed") is True, res.output
 
 
-@pytest.mark.skipif(shutil.which("halmos") is None, reason="halmos not installed")
+@pytest.mark.skipif(not _installed("halmos"), reason="halmos not installed")
 def test_halmos_proves_safe_and_finds_counterexample(harness: AdversarialHarness):
     res = harness.halmos()
     assert res.facts.get("passed", 0) >= 2, "two proofs must succeed"
@@ -84,13 +97,13 @@ def test_halmos_proves_safe_and_finds_counterexample(harness: AdversarialHarness
     assert res.facts.get("witnesses"), "a concrete witness address must be returned"
 
 
-@pytest.mark.skipif(shutil.which("slither") is None, reason="slither not installed")
+@pytest.mark.skipif(not _installed("slither"), reason="slither not installed")
 def test_slither_flags_the_reentrancy(harness: AdversarialHarness):
     res = harness.slither()
     assert res.facts.get("reentrancy") is True, res.output
 
 
-@pytest.mark.skipif(shutil.which("myth") is None, reason="mythril not installed")
+@pytest.mark.skipif(not _installed("myth"), reason="mythril not installed")
 def test_mythril_flags_state_access_after_external_call(harness: AdversarialHarness):
     harness.build()
     res = harness.mythril()
