@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to BLACKHEART are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Distribution surface: Apache-2.0 license, NOTICE, package metadata, a clean
+  wheel/sdist build, a tagged release workflow with checksums, and a verified
+  clean-venv install smoke test.
+
+## [1.0.0] - 2026-11-22
+
+### Added
+
+- Product surface: `version`, `info`, `guide`, `init`, `demo`, `doctor --json`
+  and the global `--version` flag.
+- SARIF 2.1.0 export, SARIF import, and an incremental finding baseline with
+  `--fail-on-new`.
+- Universal hunt, durable scheduler, production triggers, program-specific
+  bounty gate, bounty watchtower, and the adversarial state-space engine.
+- Historical-rediscovery discovery corpus, universal value/profitability engine,
+  completeness assurance (oracle audit, bounded-exhaustive certifier, portfolio),
+  coverage-guided corpus fuzzer, and 25 modelled attack classes with guarded
+  twins.
+- Solidity and Rust/Substrate ingestion, the language-aware toolchain registry
+  and fail-closed compatibility gate, external engine adapters, and universal
+  RPC resolution.
+- Findings repository with evidence-gated confirmation, independent-review
+  provenance, and a hash-chained ledger.
+- Offline quickstart, capability statement and the operational doctrine.
+
+[Unreleased]: https://github.com/itzebe/blackheart/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/itzebe/blackheart/releases/tag/v1.0.0
