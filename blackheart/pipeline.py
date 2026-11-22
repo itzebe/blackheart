@@ -85,6 +85,8 @@ class PipelineConfig:
     #: Use a solc AST instead of the lexer when a surface is available.
     ast_path: str = ""
     compiler_ast: bool = False
+    #: Explicit compiler binary for ``compiler_ast`` (forge, solc or a path).
+    compiler: str = ""
     control_address: str = ""
     control_source: str = ""
     control_contract: str = ""
@@ -131,6 +133,7 @@ class PipelineConfig:
             "contract": self.contract_name,
             "ast_path": self.ast_path,
             "compiler_ast": self.compiler_ast,
+            "compiler": self.compiler,
             "control_source": self.control_source,
             "control_contract": self.control_contract,
             "control_address": self.control_address.lower(),
@@ -719,7 +722,17 @@ def _load_ast_roots(path: str) -> list[dict]:
     sources = payload.get("sources") if isinstance(payload, dict) else None
     if isinstance(sources, dict):
         for source in sources.values():
-            ast = source.get("AST") if isinstance(source, dict) else None
+            if not isinstance(source, dict):
+                continue
+            ast = source.get("AST") or source.get("ast")
+            if isinstance(ast, dict) and isinstance(ast.get("nodes"), list):
+                roots.append(ast)
+    # Foundry build-info: {"output": {"sources": {path: {"ast": {...}}}}}
+    output = payload.get("output") if isinstance(payload, dict) else None
+    build_sources = output.get("sources") if isinstance(output, dict) else None
+    if isinstance(build_sources, dict):
+        for source in build_sources.values():
+            ast = source.get("ast") if isinstance(source, dict) else None
             if isinstance(ast, dict) and isinstance(ast.get("nodes"), list):
                 roots.append(ast)
     return roots
@@ -821,7 +834,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     elif config.compiler_ast:
         from .ingest.solc import compile_sources
 
-        compiled = compile_sources(files)
+        compiled = compile_sources(files, compiler=config.compiler)
         if compiled.ok:
             roots = [a.ast for a in compiled.artifacts.values() if a.ast]
             contracts = _ast_contracts(roots, files)

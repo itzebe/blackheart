@@ -41,10 +41,15 @@ blackheart pipeline --source ./src --contract Vault --ast build/ast.json
 
 # Compile locally first; fall back to the lexer with the compiler's reason
 blackheart pipeline --source ./src --contract Vault --compiler-ast
+# Pin the compiler used by --compiler-ast
+blackheart pipeline --source ./src --contract Vault --compiler-ast \
+  --compiler ~/.local/bin/solc-0.8.16
 ```
 
-The AST path uses the compiler's resolved parameter and return types, struct
-fields, modifier names, bases and source offsets. It does not silently repair a
+`--ast` accepts a raw source-unit AST, a solc `--combined-json` payload, or a
+Foundry build-info file (`output.sources[*].ast`). The AST path uses the
+compiler's resolved parameter and return types, struct fields, modifier names,
+bases and source offsets. It does not silently repair a
 node whose `src` cannot be resolved: that body stays empty and is reported as
 unmodelled. A missing compiler or an empty AST falls back to the lexer and the
 model stage names why.

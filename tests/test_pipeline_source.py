@@ -161,6 +161,35 @@ def test_source_pipeline_can_build_the_surface_from_a_supplied_ast(tmp_path):
     assert result.model["binding"]["surface_source"] == "ast"
     assert result.invariant_id == "authorization:owner"
 
+    build_info = tmp_path / "build-info.json"
+    build_info.write_text(__import__("json").dumps(
+        {"output": {"sources": {"Vault.sol": {"ast": ast}}}}), encoding="utf-8")
+    foundry = run_source_pipeline(PipelineConfig(
+        source_path=str(sol), contract_name="Vault", ast_path=str(build_info),
+        max_depth=1, write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert foundry.model["binding"]["surface_source"] == "ast"
+    assert foundry.invariant_id == "authorization:owner"
+
+
+def test_compiler_ast_passes_the_explicit_compiler(tmp_path, monkeypatch):
+    from blackheart.ingest import solc
+
+    path = _write(tmp_path)
+    seen = {}
+
+    def fake(files, **kwargs):
+        seen.update(kwargs)
+        return solc.SourceCompile("NO_COMPILER", reason="test")
+
+    monkeypatch.setattr(solc, "compile_sources", fake)
+    run_source_pipeline(PipelineConfig(
+        source_path=str(path), contract_name="Vault", compiler_ast=True,
+        compiler="/opt/solc-0.8.16", max_depth=2, write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert seen["compiler"] == "/opt/solc-0.8.16"
+
 
 def test_compiler_ast_falls_back_to_the_scanner_with_a_named_reason(tmp_path, monkeypatch):
     from blackheart.ingest import solc
@@ -168,7 +197,8 @@ def test_compiler_ast_falls_back_to_the_scanner_with_a_named_reason(tmp_path, mo
     path = _write(tmp_path)
     monkeypatch.setattr(
         solc, "compile_sources",
-        lambda files: solc.SourceCompile("NO_COMPILER", reason="no compiler on PATH"),
+        lambda files, **kwargs: solc.SourceCompile(
+            "NO_COMPILER", reason="no compiler on PATH"),
     )
     result = run_source_pipeline(PipelineConfig(
         source_path=str(path), contract_name="Vault", compiler_ast=True,
