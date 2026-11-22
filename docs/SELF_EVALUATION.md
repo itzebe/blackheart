@@ -10,7 +10,7 @@ recalled from memory or estimated.
 
 ## 1. Does it actually miss bugs? Yes — and the misses were measurable
 
-### 1.1 The differential corpus (27 ground-truth vulnerable/guarded pairs)
+### 1.1 The differential corpus (28 pairs; the table below is the 27-pair measurement)
 
 `blackheart differential` asserts, for each pair, that the vulnerable model yields
 an attacker-reachable violation **and** the guarded twin yields none. That is a
@@ -24,6 +24,10 @@ recall-and-precision check with ground truth built in.
 | 400 × 10 (default) | random `StatefulFuzzer` | 27 / 27 |
 | 0 (no random runs) | certifier, depth 4 | **26 / 27** |
 | 0 (no random runs) | certifier, depth 6 | **27 / 27** |
+
+`H29-allowance-reuse` was added after these measurements. It is certified at
+depth 1 and reached by the default enhanced budget (`tests/test_corpus_allowance.py`),
+but the table above is **not** re-asserted for it: re-measure, do not re-assert.
 
 The miss at 60 × 14 was `hl-pm-liquidation`: the planted bug fires only when debt
 is pushed **past the borrow LTV but kept under the liquidation threshold**, then
