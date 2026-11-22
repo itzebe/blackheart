@@ -31,6 +31,10 @@ module and carries that module's verdict.
 # Compile verified source and bind it to the deployed runtime (needs solc/forge)
 blackheart pipeline --chain-id 1 --address 0x... --rpc https://... --block 19000000
 
+# Or run the same loop on a local tree, with no address and no hand-written hypothesis
+blackheart pipeline --source ./src --contract Vault --max-depth 4 \
+  --control-source ./fixed --control-contract VaultGuarded --poc --no-finding
+
 # Compose several contracts with explicit links, or infer unambiguous ones
 blackheart closure protocol --source ./src --link Vault.deposit=Token.mint --certify
 blackheart closure protocol --source ./src --infer --certify

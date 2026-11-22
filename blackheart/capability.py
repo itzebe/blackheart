@@ -168,6 +168,23 @@ CAPABILITIES: tuple[Capability, ...] = (
         "false, never assumed. An EIP-1967/EIP-1167 proxy is resolved to its implementation.",
     ),
     Capability(
+        "autonomous-source-pipeline",
+        "partial",
+        "Runs source -> model -> certify -> price -> independent re-run -> optional "
+        "Foundry PoC -> evidence-backed finding from a local .sol tree, with no "
+        "human-authored hypothesis and no deployment address. The certifier enumerates "
+        "every declared invariant, the value engine ranks the witnesses, a fresh model "
+        "re-runs the selected one, and an optional guarded source contract supplies the "
+        "control. A local run never claims a deployment binding.",
+        "`blackheart.pipeline.run_source_pipeline`, `blackheart pipeline --source`; "
+        "tests/test_pipeline_source.py",
+        "The hypothesis is only as good as the declared invariants and the modelled "
+        "statement subset; a source-only run cannot establish on-chain scope or "
+        "authorization, so its strongest honest status is REPRODUCED unless the operator "
+        "declares both. A model-level reproduction is not a Foundry PoC unless --poc runs "
+        "and passes, and severity/payout still come from the official policy.",
+    ),
+    Capability(
         "verified-source-to-finding",
         "partial",
         "Runs the whole loop in one command: attest, synthesise, certify, price, "
@@ -620,6 +637,18 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "Gated `forge test` runner added; the tool and a completed harness are still required.",
     ),
     Diagnosis(
+        "A source-only investigation still needed a human to state the hypothesis",
+        "The certifier could find a witness, but an operator had to choose the target, "
+        "build the model, pick the invariant and decide whether the result was worth a "
+        "finding.",
+        "fixed",
+        "`run_source_pipeline` scans a local tree, synthesises the model, enumerates every "
+        "declared invariant, prices each witness, selects the strongest, re-runs it in a "
+        "fresh model against an optional guarded source control, optionally runs a Foundry "
+        "PoC, and writes the evidence-backed record. It never upgrades a local model to a "
+        "deployment claim.",
+    ),
+    Diagnosis(
         "No model synthesis",
         "The executable model was authored by hand for every target.",
         "partial",
@@ -742,8 +771,9 @@ def as_dict() -> dict:
             "of gas, reads live V2 reserves, plans a deployment, infers unambiguous call "
             "links (optionally from Slither's compiler graph) and leases work across "
             "workers. It still cannot compile or execute arbitrary Solidity itself, "
-            "cannot model arbitrary statements, arrays of structs, external-call return "
-            "values, virtual dispatch, symbolic MUL/EXP or a symbolic array length, and "
+            "cannot model arbitrary statements, arrays of structs, multi-return or "
+            "conditional external-call return values, virtual dispatch, symbolic MUL/EXP "
+            "or a symbolic array length, and "
             "cannot read the semantics of a closed body. A payable bug therefore still "
             "needs a human hypothesis and a real reproduction."
         ),
