@@ -1009,6 +1009,63 @@ class GuardedLiquidationWindow(LiquidationWindow):
             super().step(st, op, actor, params)
 
 
+# 14. Allowance reuse -- a transfer that moves tokens without decrementing the
+#     allowance it spent, so the same approval is spendable again.
+
+@dataclass
+class AllowanceState:
+    balance: dict[str, int] = field(default_factory=dict)
+    allowance: int = 0
+    transferred: int = 0
+
+
+class ReusedAllowance(_Snap, Target):
+    name = "allowance-reuse-vulnerable"
+    ATTACKER, VICTIM = "attacker", "victim"
+    APPROVED = 100
+
+    def reset(self) -> AllowanceState:
+        return AllowanceState(balance={self.ATTACKER: 0, self.VICTIM: self.APPROVED},
+                              allowance=self.APPROVED, transferred=0)
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("transferFrom", [self.ATTACKER],
+                       {"amount": [1, 2, 100]}, weight=5)]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec(
+            "allowance-conserved",
+            "an allowance is decremented by every transfer it authorises",
+            lambda st: st.allowance + st.transferred == self.APPROVED,
+            severity_if_broken="high")]
+
+    def step(self, st: AllowanceState, op: str, actor: str, params: dict[str, Any]) -> None:
+        if op != "transferFrom":
+            return
+        amount = int(params.get("amount", 0))
+        if amount <= 0 or amount > st.balance.get(self.VICTIM, 0) or amount > st.allowance:
+            return
+        st.balance[self.VICTIM] -= amount
+        st.balance[self.ATTACKER] = st.balance.get(self.ATTACKER, 0) + amount
+        st.transferred += amount
+        # Vulnerable: the allowance is never decremented.
+
+
+class GuardedAllowance(ReusedAllowance):
+    name = "allowance-reuse-patched"
+
+    def step(self, st: AllowanceState, op: str, actor: str, params: dict[str, Any]) -> None:
+        if op != "transferFrom":
+            return
+        amount = int(params.get("amount", 0))
+        if amount <= 0 or amount > st.balance.get(self.VICTIM, 0) or amount > st.allowance:
+            return
+        st.balance[self.VICTIM] -= amount
+        st.balance[self.ATTACKER] = st.balance.get(self.ATTACKER, 0) + amount
+        st.transferred += amount
+        st.allowance -= amount
+
+
 def corpus() -> list[HistoricalCase]:
     """The full corpus. Cases with models are benchmarkable; the rest are
     documented, traceable references kept for root-cause coverage and for the
@@ -1117,6 +1174,16 @@ def corpus() -> list[HistoricalCase]:
         repository="aave/aave-v3-core",
         holdout=True,
         vulnerable=LiquidationWindow, patched=GuardedLiquidationWindow)
+    add(case_id="H29-allowance-reuse", title="An approval is spendable more than once",
+        protocol="ERC-20 allowance class", root_cause="access-control", year=2023,
+        loss_usd=None,
+        invariant_statement="an allowance is decremented by every transfer it authorises",
+        attacker_outcome="drain a victim's approved balance repeatedly",
+        reference="ERC-20 allowance handling; transferFrom without allowance decrement",
+        advisory="allowance-reuse class",
+        repository="OpenZeppelin/openzeppelin-contracts",
+        holdout=True,
+        vulnerable=ReusedAllowance, patched=GuardedAllowance)
     add(case_id="H17-arithmetic-underflow", title="Unchecked subtraction underflows a balance",
         protocol="BEC token class", root_cause="arithmetic", year=2018, loss_usd=None,
         invariant_statement="total supply never increases through a transfer",

@@ -188,6 +188,10 @@ class MemoryEntry:
     outcome: str = ""            # the attacker outcome the attack achieved
     evidence: str = ""           # pointer to the certificate / evidence id
     created_at: str = ""
+    #: What the source attack assumed about its target. A transfer is refused
+    #: when the new target cannot satisfy them, instead of silently keeping a
+    #: truncated prefix that no longer means what the certificate proved.
+    assumptions: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -200,6 +204,7 @@ class MemoryEntry:
             "outcome": self.outcome,
             "evidence": self.evidence,
             "created_at": self.created_at,
+            "assumptions": dict(self.assumptions),
         }
 
     @classmethod
@@ -214,7 +219,30 @@ class MemoryEntry:
             outcome=d.get("outcome", ""),
             evidence=d.get("evidence", ""),
             created_at=d.get("created_at", ""),
+            assumptions=dict(d.get("assumptions", {})),
         )
+
+
+def assumptions_from_sequence(seq: list[AttackStep]) -> dict:
+    """The capabilities a proven sequence relied on, reduced to checkable facts."""
+    return {
+        "required_ops": list(dict.fromkeys(s.action for s in seq)),
+        "min_actors": len({s.actor for s in seq}),
+    }
+
+
+def _assumptions_hold(entry: MemoryEntry, ops: list[Any]) -> tuple[bool, str]:
+    """Check a stored entry's assumptions against a target's exposed operations."""
+    assumptions = entry.assumptions or {}
+    for name in assumptions.get("required_ops", []):
+        if _best_op(StepShape(op=name, op_tokens=_tokens(name)), ops) is None:
+            return False, f"missing operation {name!r}"
+    min_actors = int(assumptions.get("min_actors", 0) or 0)
+    available = {a for op in ops for a in (getattr(op, "actors", ()) or ())}
+    if min_actors > len(available):
+        return False, (f"needs {min_actors} distinct actor role(s), "
+                       f"the target exposes {len(available)}")
+    return True, "assumptions hold"
 
 
 def _is_boundary(value: Any, domain: Iterable[Any]) -> bool:
@@ -306,6 +334,7 @@ class AttackMemory:
             steps=shape_from_sequence(sequence, ops_by_name),
             outcome=outcome,
             evidence=evidence or str(certificate.get("witness") is not None),
+            assumptions=assumptions_from_sequence(sequence),
         )
         return self.record(entry)
 
@@ -334,10 +363,35 @@ class AttackMemory:
         ops = list(target.ops())
         seeds: list[list[AttackStep]] = []
         for score, entry in self.nearest(sig, limit=limit, min_score=min_score):
+            holds, _ = _assumptions_hold(entry, ops)
+            if not holds:
+                continue
             seq = _project(entry, ops, target)
             if seq:
                 seeds.append(seq)
         return seeds
+
+    def transfer_decisions(self, target: Any, *, limit: int = 5,
+                           min_score: float = 0.0, root_cause: str = "") -> list[dict]:
+        """Why each nearby entry was accepted or refused for ``target``.
+
+        This is the audit trail the plain ``seeds_for`` cannot show: a refused
+        transfer names the assumption the new target does not satisfy, so a
+        "no seed" result is explainable rather than silent.
+        """
+        sig = signature_of(target, root_cause=root_cause)
+        ops = list(target.ops())
+        out: list[dict] = []
+        for score, entry in self.nearest(sig, limit=limit, min_score=min_score):
+            holds, reason = _assumptions_hold(entry, ops)
+            out.append({
+                "entry_id": entry.entry_id,
+                "score": round(score, 4),
+                "accepted": holds,
+                "reason": reason,
+                "assumptions": dict(entry.assumptions),
+            })
+        return out
 
     def summary(self) -> dict:
         entries = self._load()

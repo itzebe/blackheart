@@ -465,10 +465,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   every engine uses — so thinking is free and execution is gated. Acceptance bar:
   `tests/test_adversary.py`. See `docs/ADVERSARY.md`.
 - **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the
-  differential corpus at stated budgets (9/27 at 1×2, 23/27 at 12×8, 26/27 at
-  60×14, 27/27 at the default budget; 26/27 certifier-only at depth 4, 27/27 at
-  depth 6), the gap analysis against Slither / Echidna / Medusa / Halmos / CodeQL /
-  Semgrep, and the ranked gap list with an acceptance bar per gap. The
+  27-pair differential corpus at stated budgets (9/27 at 1×2, 23/27 at 12×8, 26/27
+  at 60×14, 27/27 at the default budget; 26/27 certifier-only at depth 4, 27/27 at
+  depth 6; the corpus is now 28 pairs after `H29-allowance-reuse`, and that case is
+  not folded into the old figures), the gap analysis against Slither / Echidna /
+  Medusa / Halmos / CodeQL / Semgrep, and the ranked gap list with an acceptance
+  bar per gap. The
   differential now **escalates to the bounded-exhaustive certifier** when random
   search finds nothing (`--depth`, default 6) and accepts the escalation only when
   the same exhaustive bound leaves the guarded twin clean —
@@ -530,6 +532,41 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   cleared per transaction, absent from persistent snapshots), EIP-4844 `BLOBHASH`
   and EIP-7516 `BLOBBASEFEE` (`blackheart/evmworld.py`; acceptance bar
   `tests/test_evmworld_opcodes.py`).
+- **Bounded symbolic EVM** (`blackheart/symbolic/evm.py`). It walks real runtime
+  bytecode, forks on a symbolic `JUMPI`, and asks the solver for a witness. It
+  models unbounded integers (not 256-bit wrapping) and halts at any opcode it
+  cannot model, reporting `unsupported` rather than treating the path as safe.
+  `find_witness(..., reverted=True, extra=...)` answers "is there an input that
+  reaches this state?", and the witness reproduces on `evmworld`. Acceptance bar:
+  `tests/test_symbolic_evm.py`.
+- **SMT backend seam** (`blackheart/symbolic/solver.py`). `solve(..., backend=...)`
+  accepts an external solver. Its `SAT` is re-evaluated against every constraint
+  and the declared domain before it is believed; its `UNSAT` is ignored unless
+  `trust_backend_unsat=True`, preserving "UNSAT only with a proof". Acceptance bar:
+  `tests/test_solver_backend.py`.
+- **Verified-source to certified model** (`blackheart/ingest/verified.py`).
+  `build_verified_model(chain_id, address)` attests the deployment, scans the
+  verified Solidity, synthesises the model, and certifies it. The attestation is
+  bound by the bundle fingerprint. Statuses are `NOT_VERIFIED`, `UNMODELLED`,
+  `BLOCKED`, `ERROR`, `CERTIFIED`, `NO_VIOLATION`; a negative names its bound.
+  Acceptance bar: `tests/test_verified_pipeline.py`.
+- **Vyper semantic model** (`blackheart/ingest/vyper_synth.py`). Translates a Vyper
+  module into the same `ContractSurface` the Solidity interpreter consumes
+  (`self.x` -> `x`, `assert c` -> `require(c)`), then reuses `synthesize` and the
+  certifier. An unreadable construct stays in the body and marks the operation
+  unmodelled. Acceptance bar: `tests/test_vyper_synth.py`.
+- **Transfer provenance** (`blackheart/learning/transfer.py`). Every `MemoryEntry`
+  records the assumptions its certificate relied on (`required_ops`, `min_actors`).
+  `seeds_for` refuses an entry whose assumptions the new target cannot satisfy, and
+  `transfer_decisions` explains each accept/refusal. Acceptance bar:
+  `tests/test_transfer_provenance.py`.
+- **Bytecode differential fuzzing** (`blackheart/evm_fuzz.py`). Deploys a
+  vulnerable and a guarded runtime code into `evmworld`, runs the same calldata
+  against both, and reports `outcome`/`state`/`return` divergences. A divergence is
+  a lead; the guarded side is the control. Acceptance bar: `tests/test_evm_fuzz.py`.
+- **Corpus growth**: `H29-allowance-reuse` is a holdout ERC-20 allowance model with
+  a priced attacker profit and victim loss. Acceptance bar:
+  `tests/test_corpus_allowance.py`.
 
 ## When you add anything
 
