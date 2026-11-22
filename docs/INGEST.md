@@ -239,3 +239,17 @@ its vulnerable shape and requires the guarded twin to be silent.
 
 Anything the scanner could not read is returned in `errors`, never dropped. A
 dispatchable it failed to recognise is a blind spot the caller must know about.
+
+## Taint leads (`blackheart dataflow`)
+
+The scanner produces a surface; `blackheart dataflow <path>` adds an SSA-lite
+def-use pass over the same source. It propagates parameters, `msg.sender`,
+`msg.value`, external-call returns and state through internal calls to a
+fixpoint, merges `if` branches with phi nodes, and reports a flow with its
+contract, function, source line, source-to-sink path and whether a recognised
+owner/admin guard protects it.
+
+A flow is a **lead**. It is not a finding, it does not execute the contract, and
+virtual dispatch, overloaded names, inline assembly and arbitrary data structures
+remain unresolved. `pipeline --source --dataflow` adds the same pass as a named
+lead stage before the certifier.

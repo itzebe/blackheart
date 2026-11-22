@@ -113,3 +113,21 @@ threat model -> objectives -> attack surface -> chains -> adversarial tests
   reference. A hypothesis cannot be rendered as a vulnerability.
 - **No fabricated data.** Every evidence id refers to bytes produced by a real
   command; the fuzzer reports the seed it actually used.
+
+## Execution routing, SMT and CI artifacts
+
+`blackheart/execution/route.py` selects a real ephemeral `anvil` node when Foundry
+is installed and the local `evmworld` interpreter otherwise. The selected engine,
+the requested engine and the fallback reason travel with the result, so a local
+model run is never presented as a chain run. `revm` is detected but has no stable
+CLI contract and is not executed.
+
+`blackheart/symbolic/smt.py` is an optional Z3 discharge for the symbolic path
+conditions. Z3 is not a dependency: absent means `UNKNOWN` with a reason; a SAT
+model is re-evaluated against every constraint and declared domain; UNSAT is
+accepted only over those finite domains. The solver name is carried in the
+symbolic result.
+
+`pipeline --sarif`, `--write-baseline`, `--baseline` and `--fail-on-new` connect
+the findings repository to the places developers already watch: SARIF for code
+scanning and a content-addressed baseline for CI regression gates.
