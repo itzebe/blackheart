@@ -3052,7 +3052,33 @@ def cmd_findings(args: argparse.Namespace) -> int:
         if rec is None:
             print(f"no finding {args.finding!r}", file=sys.stderr)
             return 2
-        text = repo.export_json(rec) if args.format == "json" else repo.export_markdown(rec)
+        if args.format == "json":
+            text = repo.export_json(rec)
+        elif args.format == "sarif":
+            from .findings.sarif import dumps, to_sarif, validate
+            document = to_sarif([rec])
+            errors = validate(document)
+            if errors:
+                print(json.dumps({"valid": False, "errors": errors}, indent=2))
+                return 1
+            text = dumps(document)
+        else:
+            text = repo.export_markdown(rec)
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+
+    if args.sub == "sarif":
+        from .findings.sarif import dumps, to_sarif, validate
+        document = to_sarif(repo.all())
+        errors = validate(document)
+        if errors:
+            print(json.dumps({"valid": False, "errors": errors}, indent=2))
+            return 1
+        text = dumps(document)
         if args.out:
             Path(args.out).write_text(text, encoding="utf-8")
             print(f"wrote {args.out}")
@@ -3080,6 +3106,45 @@ def cmd_findings(args: argparse.Namespace) -> int:
         return 0 if result["ok"] else 1
 
     print("unknown findings subcommand", file=sys.stderr)
+    return 2
+
+
+# --------------------------------------------------------------------------- #
+# Incremental finding baseline
+# --------------------------------------------------------------------------- #
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """Create or compare a content-addressed finding baseline."""
+    from .baseline import compare, create, dumps, render_markdown
+    from .findings import FindingRepository
+
+    repo = FindingRepository(args.findings, args.name)
+
+    if args.sub == "create":
+        text = dumps(create(repo.all()))
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+
+    if args.sub == "compare":
+        try:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+            diff = compare(baseline, repo.all())
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"baseline error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(diff.to_dict(), indent=2))
+        else:
+            print(render_markdown(diff))
+        if args.fail_on_new and diff.has_new:
+            return 1
+        return 0
+
+    print("unknown baseline subcommand", file=sys.stderr)
     return 2
 
 
@@ -6327,11 +6392,15 @@ def build_parser() -> argparse.ArgumentParser:
     fk.add_argument("--duplicate", action="store_true", help="record a duplicate relationship")
     fk.set_defaults(func=cmd_findings)
 
-    fe = fsub.add_parser("export", help="export one finding as Markdown or JSON")
+    fe = fsub.add_parser("export", help="export one finding as Markdown, JSON or SARIF")
     fe.add_argument("--finding", required=True)
-    fe.add_argument("--format", choices=["md", "json"], default="md")
+    fe.add_argument("--format", choices=["md", "json", "sarif"], default="md")
     fe.add_argument("--out")
     fe.set_defaults(func=cmd_findings)
+
+    fsar = fsub.add_parser("sarif", help="export the whole repository as SARIF 2.1.0")
+    fsar.add_argument("--out")
+    fsar.set_defaults(func=cmd_findings)
 
     fr = fsub.add_parser("report", help="consolidated research report over all findings")
     fr.add_argument("--out")
@@ -6341,6 +6410,23 @@ def build_parser() -> argparse.ArgumentParser:
     fi.add_argument("--key-path")
     fi.add_argument("--require-signatures", action="store_true")
     fi.set_defaults(func=cmd_findings)
+
+    bl = sub.add_parser(
+        "baseline",
+        help="content-addressed finding baseline (new/resolved/changed)",
+    )
+    bl.add_argument("--findings", default="research/private/findings")
+    bl.add_argument("--name", default="findings")
+    bsub = bl.add_subparsers(dest="sub", required=True)
+    bc = bsub.add_parser("create", help="write a baseline JSON document")
+    bc.add_argument("--out", required=True)
+    bc.set_defaults(func=cmd_baseline)
+    bd = bsub.add_parser("compare", help="compare the repository against a baseline")
+    bd.add_argument("--baseline", required=True)
+    bd.add_argument("--json", action="store_true")
+    bd.add_argument("--fail-on-new", action="store_true",
+                    help="exit 1 when a new finding appears")
+    bd.set_defaults(func=cmd_baseline)
 
     dr = sub.add_parser("doctor", help="portability and health check")
     dr.add_argument("--registry", default=str(Path.home() / ".blackheart/tools/registry.json"))
