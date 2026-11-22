@@ -119,6 +119,9 @@ class PipelineConfig:
     poc_timeout: int = 600
     run_mutation_audit: bool = False
     mutation_classes: tuple[str, ...] = ()
+    #: Add SSA-lite whole-program taint flows to the source run. This is a lead
+    #: stage, never a finding and never a substitute for the certifier.
+    dataflow: bool = False
     #: Constructor arguments and a proxy deployment for the source PoC.
     constructor_args: list = field(default_factory=list)
     proxy: bool = False
@@ -155,6 +158,7 @@ class PipelineConfig:
             "run_poc": self.run_poc,
             "run_mutation_audit": self.run_mutation_audit,
             "mutation_classes": list(self.mutation_classes),
+            "dataflow": self.dataflow,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
         }
@@ -172,6 +176,8 @@ class PipelineResult:
     model: Optional[dict] = None
     deployment: dict = field(default_factory=dict)
     certificate: dict = field(default_factory=dict)
+    source_trace: list[dict] = field(default_factory=list)
+    dataflow: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     mutation: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
@@ -233,6 +239,8 @@ class PipelineResult:
             "model": self.model,
             "deployment": self.deployment,
             "certificate": self.certificate,
+            "source_trace": list(self.source_trace),
+            "dataflow": self.dataflow,
             "poc": self.poc,
             "mutation": self.mutation,
             "economic": self.economic,
@@ -917,6 +925,20 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = ["no externally callable function could be modelled"]
         return result
 
+    if config.dataflow:
+        try:
+            from .dataflow import analyse_source
+
+            flow = analyse_source(files, contract_name=contract.name)
+            result.dataflow = flow.to_dict()
+            _stage(result, "dataflow", "LEADS",
+                   f"{len(flow.unprivileged)} unprivileged taint flow(s) "
+                   f"across {flow.functions} function(s)", result.dataflow)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.dataflow = {"status": "ERROR",
+                               "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "dataflow", "ERROR", result.dataflow["detail"])
+
     try:
         cert = certify(target, CertifyConfig(max_depth=config.max_depth,
                                              price_findings=False))
@@ -948,6 +970,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     result.invariant_id = invariant_id
     result.certificate = violation
     result.economic = economic
+    from .witness import source_trace as _source_trace
+
+    result.source_trace = [frame.to_dict() for frame in
+                           _source_trace(contract, steps,
+                                         source_path=contract.path or config.source_path)]
     _stage(result, "certify", "CERTIFIED",
            f"{invariant_id}: {len(steps)} step(s); selected from "
            f"{len(cert.violations)} violation(s)", violation)

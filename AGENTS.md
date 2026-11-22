@@ -375,6 +375,36 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   report "not found" on a host where all of them were installed. Acceptance bar:
   `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
   A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
+- **Whole-program taint** lives in `blackheart/dataflow/` and is driven by
+  `blackheart dataflow <path>`. It is an SSA-lite def-use pass over the scanner's
+  statement subset: parameters, `msg.sender`/`msg.value`, external-call returns
+  and state are propagated through internal calls to a fixpoint, `if` branches
+  merge with phi nodes, and a flow carries its function path and source line. A
+  recognised owner/admin guard is recorded on the flow rather than hidden. A
+  flow is a **lead**, never a finding; acceptance bar `tests/test_dataflow.py`.
+  `pipeline --source --dataflow` adds the lead stage to the loop.
+- **Execution routing** lives in `blackheart/execution/route.py` and is driven
+  by `blackheart evm-exec`. It runs one bytecode message on a real ephemeral
+  `anvil` node through `eth_call` when Foundry is installed, and otherwise on the
+  local `evmworld` interpreter. The engine and the fallback reason are carried
+  with the result, so a local model run is never labelled as a chain run. `revm`
+  is detected but has no stable CLI contract here. Acceptance bar
+  `tests/test_execution_route.py`.
+- **SMT path conditions** are optional in `blackheart/symbolic/smt.py` and
+  selected with `--smt` on `symbolic-evm` / `ingest --symbolic`. Z3 is not a
+  dependency: when absent the answer is an explicit `UNKNOWN` with a reason; a
+  SAT model is re-evaluated against every constraint and declared domain, and
+  UNSAT is accepted only over those finite domains. Acceptance bar
+  `tests/test_smt.py`.
+- **Witness source mapping** lives in `blackheart/witness.py`: a certified step
+  maps to its contract, function, source line and statement, and an unmapped step
+  says why. `pipeline --source` carries the trace; acceptance bar
+  `tests/test_witness.py`.
+- **CI artifacts** are wired into `blackheart pipeline`: `--sarif` exports the
+  findings repository as SARIF 2.1.0, `--write-baseline` / `--baseline` /
+  `--fail-on-new` give a content-addressed regression gate. The existing
+  `blackheart baseline` and `blackheart findings sarif` commands remain the
+  lower-level entry points.
 - **Bytecode tools** are pinned in the `bytecode_tools` section of
   `blackheart/engines/toolchain.json` and installed/verified by the same
   `engines bootstrap` / `engines doctor` machinery as the source engines —

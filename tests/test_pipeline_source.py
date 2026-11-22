@@ -238,3 +238,21 @@ def test_compiler_ast_falls_back_to_the_scanner_with_a_named_reason(tmp_path, mo
     assert result.status == "REPRODUCED", result.to_dict()
     assert result.model["binding"]["surface_source"] == "scanner"
     assert any("compiler AST unavailable" in reason for reason in result.model["reasons"])
+
+
+def test_source_pipeline_adds_taint_leads_and_a_source_trace(tmp_path):
+    path = _write(tmp_path)
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="Vault",
+        max_depth=3,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+        dataflow=True,
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.dataflow["flows"]
+    assert any(f["unprivileged"] for f in result.dataflow["unprivileged_flows"])
+    assert result.source_trace
+    assert result.source_trace[0]["function"]
+    assert any(stage.stage == "dataflow" for stage in result.stages)
