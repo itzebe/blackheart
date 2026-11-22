@@ -221,18 +221,24 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
 - **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,
-  `blackheart/evm_fuzz.py`, `blackheart/ingest/verified.py` and
-  `blackheart/venues/amm.py`, driven by `symbolic-evm`, `evm-diff`, `evm-fuzz` and
-  `verified-model`. The symbolic EVM wraps constants at 256 bits, folds shifts /
-  `SIGNEXTEND` / `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of concrete memory,
-  and prunes with the linear solver; symbolic arithmetic stays unbounded. A
-  verified source is rebound to the deployed runtime (metadata stripped, proxy
-  resolved) only when the caller supplies a recompiler; a decompiler's surface is
-  parsed with every body unmodelled; the AMM prices a constant-product sandwich.
-  Honest limits: `docs/EVM_DEPTH.md`; acceptance bars:
-  `tests/test_symbolic_evm.py`, `tests/test_evm_fuzz.py`,
+  `blackheart/evm_fuzz.py`, `blackheart/ingest/verified.py`,
+  `blackheart/ingest/storage_layout.py` and `blackheart/venues/amm.py`, driven by
+  `symbolic-evm`, `evm-diff`, `evm-fuzz`, `verified-model` and `layout diff`. The
+  symbolic EVM wraps constants at 256 bits, folds shifts / `SIGNEXTEND` /
+  `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of concrete memory, and prunes with
+  the linear solver. `--wrap` forks symbolic ADD/SUB on overflow/underflow;
+  symbolic MUL/EXP stay unbounded. A witness or a differential divergence becomes
+  a runnable Foundry test with `--poc-out` (`symbolic/poc.py`). A verified source
+  is rebound to the deployed runtime (metadata stripped, proxy resolved) only when
+  the caller supplies a recompiler; a decompiler's surface is parsed with every
+  body unmodelled; a storage-layout diff refuses a moved or type-changed
+  variable; the AMM prices a multi-hop constant-product sandwich net of gas.
+  Honest limits:
+  `docs/EVM_DEPTH.md`; acceptance bars: `tests/test_symbolic_evm.py`,
+  `tests/test_poc.py`, `tests/test_evm_fuzz.py`,
   `tests/test_verified_pipeline.py`, `tests/test_decompiled_ingest.py`,
-  `tests/test_venues_amm.py`, `tests/test_cli_evm.py`.
+  `tests/test_storage_layout.py`, `tests/test_venues_amm.py`,
+  `tests/test_cli_evm.py`.
 - **Two environments are ingested, not one.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
   `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it).

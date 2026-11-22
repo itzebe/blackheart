@@ -5294,30 +5294,63 @@ def _read_hex(path: str) -> bytes:
 
 def cmd_symbolic_evm(args: argparse.Namespace) -> int:
     """Bounded symbolic execution over real runtime bytecode."""
-    from .symbolic.evm import explore
+    from .symbolic.evm import explore, find_witness
+    from .symbolic.poc import witness_poc
 
     inputs: dict[str, tuple[int, int]] = {}
     for item in args.input:
         name, _, span = item.partition("=")
         lo, _, hi = span.partition("..")
         inputs[name] = (int(lo, 0), int(hi, 0) if hi else int(lo, 0))
-    result = explore(_read_hex(args.code), inputs=inputs or None,
-                     max_paths=args.max_paths, max_steps=args.max_steps)
+    code = _read_hex(args.code)
+    result = explore(code, inputs=inputs or None,
+                     max_paths=args.max_paths, max_steps=args.max_steps,
+                     wrap_symbolic=args.wrap)
     payload = result.to_dict()
     payload["paths_detail"] = [p.to_dict() for p in result.paths[:args.limit]]
+    if args.poc_out:
+        witness = find_witness(result, reverted=True) or find_witness(result, reverted=False)
+        if witness:
+            poc = witness_poc(code, witness[0])
+            Path(args.poc_out).write_text(poc.render(), encoding="utf-8")
+            payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
+        else:
+            payload["poc"] = None
     print(json.dumps(payload, indent=2))
     return 1 if result.reverted_paths else 0
+
+
+def cmd_layout(args: argparse.Namespace) -> int:
+    """Compare two solc storage layouts; a moved slot is a compatibility break."""
+    from .ingest.storage_layout import diff_layouts, parse_layout
+
+    before = parse_layout(Path(args.before).read_text(encoding="utf-8"))
+    after = parse_layout(Path(args.after).read_text(encoding="utf-8"))
+    diff = diff_layouts(before, after)
+    print(json.dumps(diff.to_dict(), indent=2))
+    return 0 if diff.compatible else 1
 
 
 def cmd_evm_diff(args: argparse.Namespace) -> int:
     """Run the same calldata against two runtime bytecodes and report divergence."""
     from .evm_fuzz import calldata_words, differential_fuzz
+    from .symbolic.poc import DivergencePoc
 
     calldatas = [bytes.fromhex(c[2:] if c.startswith("0x") else c) for c in args.calldata]
     if args.words:
         calldatas.extend(calldata_words(int(w, 0) for w in args.words.split(",")))
-    report = differential_fuzz(_read_hex(args.vulnerable), _read_hex(args.guarded), calldatas)
-    print(json.dumps(report.to_dict(), indent=2))
+    vulnerable, guarded = _read_hex(args.vulnerable), _read_hex(args.guarded)
+    report = differential_fuzz(vulnerable, guarded, calldatas)
+    payload = report.to_dict()
+    if args.poc_out and report.divergences:
+        first = report.divergences[0]
+        raw = first.calldata[2:] if first.calldata.startswith("0x") else first.calldata
+        poc = DivergencePoc(vulnerable, guarded, bytes.fromhex(raw))
+        Path(args.poc_out).write_text(poc.render(), encoding="utf-8")
+        payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
+    elif args.poc_out:
+        payload["poc"] = None
+    print(json.dumps(payload, indent=2))
     return 1 if report.found else 0
 
 
@@ -6919,7 +6952,17 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--max-paths", type=int, default=64)
     sym.add_argument("--max-steps", type=int, default=2000)
     sym.add_argument("--limit", type=int, default=32, help="paths to print in detail")
+    sym.add_argument("--wrap", action="store_true",
+                     help="fork symbolic ADD/SUB on 256-bit overflow/underflow")
+    sym.add_argument("--poc-out", help="write a Foundry test from the first witness")
     sym.set_defaults(func=cmd_symbolic_evm)
+
+    lay = sub.add_parser("layout", help="compare two solc storage layouts")
+    lays = lay.add_subparsers(dest="sub", required=True)
+    ld = lays.add_parser("diff", help="diff two storageLayout JSON files")
+    ld.add_argument("before", help="old storageLayout JSON")
+    ld.add_argument("after", help="new storageLayout JSON")
+    ld.set_defaults(func=cmd_layout)
 
     ed = sub.add_parser("evm-diff", help="differential fuzz two runtime bytecodes")
     ed.add_argument("vulnerable", help="hex runtime bytecode file")
@@ -6927,6 +6970,7 @@ def build_parser() -> argparse.ArgumentParser:
     ed.add_argument("--calldata", action="append", default=[],
                     help="hex calldata (repeatable)")
     ed.add_argument("--words", help="comma-separated integers, one ABI word each")
+    ed.add_argument("--poc-out", help="write a Foundry test from the first divergence")
     ed.set_defaults(func=cmd_evm_diff)
 
     ef = sub.add_parser("evm-fuzz", help="coverage-guided fuzzing of one runtime bytecode")
