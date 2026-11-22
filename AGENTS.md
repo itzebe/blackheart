@@ -235,9 +235,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`
   maps a solc source-unit AST or combined-json payload into the same
   `ContractSurface` model, used by `pipeline --source --ast FILE` and
-  `--compiler-ast` (pin the binary with `--compiler PATH`). `--ast` accepts a
-  source-unit AST, combined-json payload or Foundry build-info. The AST path
-  never repairs an unresolvable body: it stays
+  `--compiler-ast` (pin the binary with `--compiler PATH`; `--include-path` and
+  `--remapping` extend discovery). The compile is narrowed to the target's
+  import closure, and Foundry `foundry.toml`/`remappings.txt` plus ancestor
+  `node_modules` are discovered automatically. `--ast` accepts a source-unit
+  AST, combined-json payload, Foundry build-info file or build-info directory.
+  The AST path never repairs an unresolvable body: it stays
   empty and unmodelled. Acceptance bar: `tests/test_ast_surface.py`.
   Ingestion removes the hand-transcription step that opened every earlier mission: a lexer-grade Solidity scanner recovers contracts,
   functions (visibility, mutability, modifiers, params, line, body), state

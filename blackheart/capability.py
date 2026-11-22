@@ -208,12 +208,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         "source-to-runtime-binding",
         "partial",
         "Writes verified Sourcify files into a temporary Foundry/solc project, compiles "
-        "them, and compares the selected runtime bytecode with the deployed runtime after "
-        "stripping solc metadata. `build_verified_model` attempts this by default whenever "
+        "the selected contract's import closure, and compares the runtime bytecode with "
+        "the deployed runtime after stripping solc metadata. It discovers Foundry "
+        "`foundry.toml`/`remappings.txt` and ancestor `node_modules`, selects an exact "
+        "`solc-<version>` when the pragma requires one, and names the compiler's "
+        "unresolved import. `build_verified_model` attempts this by default whenever "
         "runtime code is supplied.",
         "`blackheart.ingest.solc`, `build_verified_model`; tests/test_solc.py, "
         "tests/test_verified_pipeline.py",
-        "It requires a compiler on the host and resolvable imports; a missing compiler is "
+        "It still requires a compiler on the host and a resolvable dependency tree; a missing compiler is "
         "RECOMPILE_FAILED, never source_bound. The source is still the explorer's verified "
         "bundle, and a metadata-only match is not a proof of semantic equivalence.",
     ),

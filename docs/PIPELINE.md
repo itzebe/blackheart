@@ -48,11 +48,14 @@ blackheart pipeline --source ./src --contract Vault --max-depth 4 \
   --compiler-ast --poc --no-finding
 ```
 
-`--compiler-ast` compiles the tree and builds the surface from solc's AST; if no
-compiler is available it falls back to the lexer and names the reason. Pin the
-binary with `--compiler PATH` (for example a versioned `solc-0.8.16`). `--ast FILE`
-uses a supplied source-unit AST, combined-json payload or Foundry build-info
-file without compiling.
+`--compiler-ast` compiles the target's import closure and builds the surface
+from solc's AST; if no compiler is available it falls back to the lexer and names
+the reason. Pin the binary with `--compiler PATH` (for example a versioned
+`solc-0.8.16`), add import roots with `--include-path PATH`, and add remappings
+with `--remapping PREFIX=TARGET`. Foundry `foundry.toml`/`remappings.txt` and
+ancestor `node_modules` are discovered automatically. `--ast FILE` uses a
+supplied source-unit AST, combined-json payload, Foundry build-info file, or
+build-info directory without compiling.
 
 `--source` scans a local `.sol` file or tree, synthesises the executable model,
 lets the bounded-exhaustive certifier enumerate **every** declared invariant,
