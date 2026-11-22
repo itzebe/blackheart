@@ -232,8 +232,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`.
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
-  `blackheart ingest <path>`. It removes the hand-transcription step that opened
-  every earlier mission: a lexer-grade Solidity scanner recovers contracts,
+  `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`
+  maps a solc source-unit AST or combined-json payload into the same
+  `ContractSurface` model, used by `pipeline --source --ast FILE` and
+  `--compiler-ast`. The AST path never repairs an unresolvable body: it stays
+  empty and unmodelled. Acceptance bar: `tests/test_ast_surface.py`.
+  Ingestion removes the hand-transcription step that opened every earlier mission: a lexer-grade Solidity scanner recovers contracts,
   functions (visibility, mutability, modifiers, params, line, body), state
   variables and declared modifiers, then twelve rules emit `CandidateFlag`s with
   the exact `file:line` as evidence. Every rule maps to a category in
