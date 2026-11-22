@@ -1,20 +1,44 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "blackheart"
 version = "1.0.0"
-description = "Attacker-driven security research and exploit-verification engine (portable OpenHands toolkit)"
+description = "Attacker-driven smart-contract and pallet security research and exploit-verification engine"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{name = "BLACKHEART contributors"}]
+keywords = ["security", "smart-contracts", "solidity", "substrate", "fuzzing", "sarif", "bounty"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
 requires-python = ">=3.11"
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/itzebe/blackheart"
+Repository = "https://github.com/itzebe/blackheart"
+Issues = "https://github.com/itzebe/blackheart/issues"
+Documentation = "https://github.com/itzebe/blackheart/blob/main/docs/QUICKSTART.md"
+
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "build>=1.2", "pyyaml>=6"]
 gha = ["pyyaml>=6"]
 
 [project.scripts]
 blackheart = "blackheart.cli:main"
+
+[tool.setuptools]
+include-package-data = true
 
 [tool.setuptools.packages.find]
 include = ["blackheart*"]
