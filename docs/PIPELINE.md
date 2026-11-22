@@ -1,0 +1,102 @@
+# The close-the-loop pipeline
+
+`blackheart pipeline` is the one operation that turns a **verified deployment**
+into a **priced, independently re-run finding** — or says exactly which step
+stopped it.
+
+It introduces no engine. It composes modules that already exist and carries each
+module's own verdict:
+
+| Stage | Module | What it decides |
+|---|---|---|
+| `attest` | `blackheart.verified_source` | Is there verified source for this address? |
+| `model` | `blackheart.ingest.verified` | Does the source scan and synthesise into an executable model? |
+| `certify` | `blackheart.discovery.certify` | Is there a reproducible violating sequence within the bound? |
+| `price` | `blackheart.value` | What did the attacker gain, and who lost? |
+| `verify` | `blackheart.statespace.verify` | Does it reproduce in a fresh model, and does a guarded control hold? |
+| `evidence` | `blackheart.evidence` | Store the reproduction, certificate, price and verdict as immutable evidence. |
+| `finding` | `blackheart.findings` | Write the A–J record, with the honest verdict. |
+
+## Usage
+
+```bash
+blackheart pipeline \
+  --chain-id 1 \
+  --address 0x... \
+  --control-address 0x... \
+  --repository sourcify:1:0x... \
+  --compatibility record.json \
+  --in-scope --authorized \
+  --findings research/private/findings \
+  --evidence research/private/evidence \
+  --reports research/private/reports \
+  --report
+```
+
+Without `--control-address` the result can reach `REPRODUCED` but **not**
+`VERIFIED`, and the finding is `STRONGLY_SUPPORTED`, never `CONFIRMED`. Without
+`--in-scope --authorized` the independent verifier records the scope as
+unestablished and the same downgrade applies. That is deliberate: a reproduced
+model violation is not an authorized, controlled vulnerability.
+
+## Statuses and exit codes
+
+| Status | Meaning | Exit |
+|---|---|---|
+| `VERIFIED` | Independently reproduced in a fresh model, a guarded control held, and scope/authorization were established. A finding is written `CONFIRMED`. | 0 |
+| `REPRODUCED` | Reproduced in a fresh model, but no control or no scope. A finding is written `STRONGLY_SUPPORTED`. | 0 |
+| `NO_VIOLATION` | No violation within the certifier bound. A bounded negative, not safety. No finding. | 0 |
+| `CERTIFIED_LEAD` | A reproducible model witness exists, but the verifier rejected it or could not establish it. No finding. | 1 |
+| `ERROR` | The model, certifier, pricer or verifier failed. No finding. | 1 |
+| `BLOCKED` | The compatibility gate refused before the model ran. No finding. | 2 |
+| `NOT_VERIFIED` | No verified source for the address. No model. | 3 |
+| `UNMODELLED` | Verified source exists, but no executable surface could be recovered. | 3 |
+
+## What it proves — and what it does not
+
+A `VERIFIED` result proves:
+
+- the verified source was fetched and bound to the address;
+- the source synthesised into an executable model;
+- a bounded-exhaustive search found a sequence that breaks a declared invariant;
+- the sequence reproduced in a **fresh** model instance;
+- when a control was supplied, the control did **not** break the same invariant;
+- the value engine priced the consequence (or said it could not);
+- the finding carries evidence and an independent verification result.
+
+It does **not** prove:
+
+- that the source is the deployed bytecode — `source_bound` is only true when a
+  caller supplied a recompilation and it matched;
+- that the model covers arbitrary Solidity — it covers a fixed statement subset,
+  and unmodelled operations do not move state;
+- that the violation is a Foundry PoC — the reproduction is model-level, and the
+  finding says so;
+- that the finding is payable or correctly classified — severity is `unrated` and the
+  program's official policy decides eligibility and payout;
+- that a clean result is safe — `NO_VIOLATION` is bounded by `--max-depth` and the
+  modelled surface.
+
+## Identity and the compatibility gate
+
+The pipeline builds the model under the same language-aware gate as every other
+engine. The identity is:
+
+- component: `ingest:<ContractName>`
+- repository: `--repository`, or `sourcify:<chain>:<address>`
+- commit: `--commit`, or the verified source fingerprint
+
+The compatibility record must bind to that identity. A mismatched record is
+`BLOCKED` before the model is built. The result prints the identity it used, so a
+record can be written from it.
+
+## Acceptance
+
+`tests/test_pipeline.py` pins the honest paths:
+
+- vulnerable source + clean control + scope -> `VERIFIED`, `CONFIRMED`, evidence;
+- vulnerable source without a control -> `REPRODUCED`, `STRONGLY_SUPPORTED`;
+- clean source -> `NO_VIOLATION`, no finding;
+- a control that also violates -> `CERTIFIED_LEAD`, no finding;
+- unverified address -> `NOT_VERIFIED`, no model;
+- mismatched compatibility record -> `BLOCKED`, no model, no finding.

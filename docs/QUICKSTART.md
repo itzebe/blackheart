@@ -62,6 +62,10 @@ blackheart ingest /path/to/target --synthesize --symbolic
 # 3. Run the universal hunt against an executable target (names: blackheart targets)
 blackheart hunt --target <target-name> --compatibility <record>
 
+# 3b. Close the loop on a verified deployment: source model -> price -> verify -> finding
+blackheart pipeline --chain-id 1 --address 0x... \
+    --control-address 0x... --compatibility <record> --in-scope --authorized
+
 # 4. Document what you actually verified
 blackheart findings --dir findings add --file finding.json
 blackheart findings --dir findings summary
@@ -93,5 +97,5 @@ A blocked run is never a clean run. Read the message and fix the named field.
 - No submission. `blackheart bounty gate` prepares a decision; a human sends it.
 - No provider key is required for core research or release.
 
-See `docs/CAPABILITIES.md` for the measured statement and `docs/DOCTRINE.md` for
-the method.
+See `docs/CAPABILITIES.md` for the measured statement, `docs/PIPELINE.md` for
+the close-the-loop statuses, and `docs/DOCTRINE.md` for the method.

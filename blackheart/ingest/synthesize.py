@@ -427,6 +427,15 @@ class SynthesizedTarget(Target, PureState):
         """The interpreted operations, for a symbolic pass over the same model."""
         return tuple(self._op_models.values())
 
+    def fresh_instance(self) -> "SynthesizedTarget":
+        """A new target with the same surface and no shared mutable state.
+
+        The independent verifier requires a fresh instance, not a reset of the
+        instance that produced the witness.
+        """
+        return type(self)(self.contract, self.op_models(), tuple(self.invariants()),
+                          self._owner_var, self._mappings, self._scalars)
+
     def invariants(self) -> list[InvariantSpec]:
         return list(self._invariants)
 

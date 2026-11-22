@@ -131,3 +131,12 @@ def test_the_new_execution_and_minimization_depth_is_claimed_honestly():
     assert "forge" in by_name["witness-poc-execution"].limitation
     assert by_name["calldata-minimization"].status == "yes"
     assert "not a proven minimal" in by_name["calldata-minimization"].limitation
+
+
+def test_close_the_loop_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["verified-source-to-finding"]
+    assert cap.status == "partial"
+    assert "model-level" in cap.limitation
+    assert "guarded control" in cap.limitation
+    assert "severity is unrated" in cap.limitation
