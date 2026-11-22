@@ -44,10 +44,20 @@ blackheart pipeline --source ./src --contract Vault --compiler-ast
 # Pin the compiler used by --compiler-ast
 blackheart pipeline --source ./src --contract Vault --compiler-ast \
   --compiler ~/.local/bin/solc-0.8.16
+# Add an import root or remapping when the project does not declare it
+blackheart pipeline --source ./src --contract Vault --compiler-ast \
+  --include-path ./node_modules --remapping '@oz/=./node_modules/@oz/'
 ```
 
-`--ast` accepts a raw source-unit AST, a solc `--combined-json` payload, or a
-Foundry build-info file (`output.sources[*].ast`). The AST path uses the
+`--compiler-ast` narrows the build to the selected contract's internal import
+closure, so an unrelated broken contract cannot fail the target's build. It
+reads `foundry.toml` (`libs`, `allow_paths`, `remappings`), `remappings.txt`,
+and ancestor `node_modules`/`lib` directories automatically, selects the exact
+`solc-<version>` a `pragma solidity 0.8.16;` requires when it is installed, and
+names the compiler's own unresolved-import diagnostic on failure.
+
+`--ast` accepts a raw source-unit AST, a solc `--combined-json` payload, a
+Foundry build-info file (`output.sources[*].ast`), or a build-info directory. The AST path uses the
 compiler's resolved parameter and return types, struct fields, modifier names,
 bases and source offsets. It does not silently repair a
 node whose `src` cannot be resolved: that body stays empty and is reported as

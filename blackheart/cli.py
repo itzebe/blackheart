@@ -5776,6 +5776,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         compiler=getattr(args, "compiler", "") or "",
+        include_paths=tuple(getattr(args, "include_path", []) or ()),
+        remappings=tuple(getattr(args, "remapping", []) or ()),
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         control_address=args.control_address or "",
@@ -7901,6 +7903,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "to the lexer with the compiler's reason when unavailable")
     pl.add_argument("--compiler", default="",
                     help="with --compiler-ast, the compiler binary (forge, solc or a path)")
+    pl.add_argument("--include-path", action="append", default=[],
+                    help="with --compiler-ast, an import root (repeatable)")
+    pl.add_argument("--remapping", action="append", default=[],
+                    help="with --compiler-ast, a solc remapping PREFIX=TARGET (repeatable)")
     pl.add_argument("--control-source", default="",
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",

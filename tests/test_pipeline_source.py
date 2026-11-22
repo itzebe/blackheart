@@ -171,6 +171,17 @@ def test_source_pipeline_can_build_the_surface_from_a_supplied_ast(tmp_path):
     assert foundry.model["binding"]["surface_source"] == "ast"
     assert foundry.invariant_id == "authorization:owner"
 
+    build_dir = tmp_path / "out" / "build-info"
+    build_dir.mkdir(parents=True)
+    (build_dir / "1.json").write_text(__import__("json").dumps(
+        {"output": {"sources": {"Vault.sol": {"ast": ast}}}}), encoding="utf-8")
+    directory = run_source_pipeline(PipelineConfig(
+        source_path=str(sol), contract_name="Vault", ast_path=str(build_dir),
+        max_depth=1, write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert directory.model["binding"]["surface_source"] == "ast"
+    assert directory.invariant_id == "authorization:owner"
+
 
 def test_compiler_ast_passes_the_explicit_compiler(tmp_path, monkeypatch):
     from blackheart.ingest import solc
@@ -189,6 +200,26 @@ def test_compiler_ast_passes_the_explicit_compiler(tmp_path, monkeypatch):
         evidence_root=str(tmp_path / "evidence"),
     ))
     assert seen["compiler"] == "/opt/solc-0.8.16"
+
+
+def test_compiler_ast_passes_include_paths_and_remappings(tmp_path, monkeypatch):
+    from blackheart.ingest import solc
+
+    path = _write(tmp_path)
+    seen = {}
+
+    def fake(files, **kwargs):
+        seen.update(kwargs)
+        return solc.SourceCompile("NO_COMPILER", reason="test")
+
+    monkeypatch.setattr(solc, "compile_sources", fake)
+    run_source_pipeline(PipelineConfig(
+        source_path=str(path), contract_name="Vault", compiler_ast=True,
+        include_paths=("deps",), remappings=("@oz/=deps/",), max_depth=2,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert seen["include_paths"] == ("deps",)
+    assert seen["remappings"] == ("@oz/=deps/",)
 
 
 def test_compiler_ast_falls_back_to_the_scanner_with_a_named_reason(tmp_path, monkeypatch):

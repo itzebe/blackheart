@@ -87,6 +87,8 @@ class PipelineConfig:
     compiler_ast: bool = False
     #: Explicit compiler binary for ``compiler_ast`` (forge, solc or a path).
     compiler: str = ""
+    include_paths: tuple[str, ...] = ()
+    remappings: tuple[str, ...] = ()
     control_address: str = ""
     control_source: str = ""
     control_contract: str = ""
@@ -134,6 +136,8 @@ class PipelineConfig:
             "ast_path": self.ast_path,
             "compiler_ast": self.compiler_ast,
             "compiler": self.compiler,
+            "include_paths": list(self.include_paths),
+            "remappings": list(self.remappings),
             "control_source": self.control_source,
             "control_contract": self.control_contract,
             "control_address": self.control_address.lower(),
@@ -712,8 +716,14 @@ def _source_contracts(files: dict[str, str]):
 
 
 def _load_ast_roots(path: str) -> list[dict]:
-    """Read a source-unit AST or a solc combined-json payload into AST roots."""
-    payload = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    """Read an AST file, or every JSON file in a Foundry build-info directory."""
+    root_path = Path(path).expanduser()
+    if root_path.is_dir():
+        roots: list[dict] = []
+        for candidate in sorted(root_path.glob("*.json")):
+            roots.extend(_load_ast_roots(str(candidate)))
+        return roots
+    payload = json.loads(root_path.read_text(encoding="utf-8"))
     roots: list[dict] = []
     if isinstance(payload, dict) and isinstance(payload.get("nodes"), list):
         roots.append(payload)
@@ -834,7 +844,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     elif config.compiler_ast:
         from .ingest.solc import compile_sources
 
-        compiled = compile_sources(files, compiler=config.compiler)
+        scanner_contracts = _source_contracts(files)
+        target_surface = _pick_contract(scanner_contracts, config.contract_name)
+        entry = (target_surface.path,) if target_surface is not None else ()
+        source_root = Path(config.source_path).expanduser()
+        project_root = source_root if source_root.is_dir() else source_root.parent
+        compiled = compile_sources(
+            files, compiler=config.compiler, entry_files=entry,
+            include_paths=config.include_paths, remappings=config.remappings,
+            project_root=project_root)
         if compiled.ok:
             roots = [a.ast for a in compiled.artifacts.values() if a.ast]
             contracts = _ast_contracts(roots, files)
