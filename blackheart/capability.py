@@ -109,6 +109,28 @@ CAPABILITIES: tuple[Capability, ...] = (
         "reported unsupported. A path budget that runs out is not a clean result.",
     ),
     Capability(
+        "sarif-interchange",
+        "yes",
+        "Exports the findings repository as SARIF 2.1.0 with the evidence-gated "
+        "verdict, a stable content fingerprint, a record digest and the full A-J "
+        "record embedded for a lossless round-trip.",
+        "`blackheart findings sarif`; tests/test_sarif.py",
+        "SARIF's `level` is a presentation hint. The verdict and the evidence "
+        "gate travel in `properties`; a consumer that ignores them can over-read "
+        "a result.",
+    ),
+    Capability(
+        "incremental-baseline",
+        "yes",
+        "Creates a content-addressed finding baseline and compares a fresh "
+        "repository against it: new, resolved, changed (verdict/severity) and "
+        "unchanged, with `--fail-on-new` for CI.",
+        "`blackheart baseline create|compare`; tests/test_baseline.py",
+        "Identity is the root-cause fingerprint, so a moved root-cause line is a "
+        "new identity and a new title is not. It covers findings, not raw ingest "
+        "flags.",
+    ),
+    Capability(
         "deployment-truth",
         "partial",
         "Read-only deployed facts (chain id, block, runtime code, proxy slots, "

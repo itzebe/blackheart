@@ -29,7 +29,8 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
 | Attacker mindset (the one question every mission answers; outcome + levers on every objective/hypothesis; role prompts) | `blackheart/mindset.py`, `blackheart mindset` | `tests/test_mindset.py` |
 | Operational doctrine (identity, 6-phase research lifecycle, attack surfaces, hypothesis shape, methods, validation, verdicts, review, prioritisation, responsibilities, security invariants) exposed to the orchestrator and carried by every role prompt | `blackheart/doctrine.py`, `blackheart doctrine` | `tests/test_doctrine.py` |
-| Findings documentation engine + persistent findings repository (A–J record, evidence-gated confirmation, search, linking, duplicate-by-root-cause, export md/json, consolidated report, hash-chained log) | `blackheart/findings/`, `blackheart findings` | `tests/test_findings.py` |
+| Findings documentation engine + persistent findings repository (A–J record, evidence-gated confirmation, search, linking, duplicate-by-root-cause, export md/json/SARIF 2.1.0, consolidated report, hash-chained log) | `blackheart/findings/`, `blackheart findings` | `tests/test_findings.py`, `tests/test_sarif.py` |
+| Incremental finding baseline (content-addressed identity; new / resolved / changed / unchanged against a committed baseline; `--fail-on-new` for CI) | `blackheart/baseline.py`, `blackheart baseline` | `tests/test_baseline.py` |
 | BLACKHEART identity (a wise and dangerous hacker with a black heart; leads every role prompt and every mission) | `blackheart/mindset.py` (`BLACKHEART_PERSONA`), `AGENTS.md` | `tests/test_mindset.py` |
 | Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |

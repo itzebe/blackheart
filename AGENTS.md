@@ -116,6 +116,22 @@ evidence-gated: a finding cannot become `CONFIRMED` without evidence, an
 independent verification result, and a named reviewer, and the CLI's only path to
 `CONFIRMED` resolves every evidence reference against the evidence store.
 
+The repository exports **SARIF 2.1.0** (`blackheart findings sarif`,
+`findings export --format sarif`). The result `level` is only a presentation
+hint: the record's verdict and the **evidence-gated** `confirmed` answer travel
+in `properties`, the full A-J record is embedded for a lossless round-trip, and
+`from_sarif` re-applies the confirmation gate and checks the record digest, so a
+hand-edited log cannot launder a `CONFIRMED` claim. Acceptance bar:
+`tests/test_sarif.py`; see `docs/SARIF.md`.
+
+The **incremental baseline** (`blackheart/baseline.py`, `blackheart baseline`)
+stores each finding's content fingerprint -- the same one SARIF emits -- and
+compares a fresh repository against it as **new / resolved / changed /
+unchanged**. A re-recorded finding with a new id or title is unchanged; a verdict
+or severity move is changed, not new; `--fail-on-new` exits 1 for CI. It covers
+findings, not raw ingest flags, and a moved root-cause line is a new identity.
+Acceptance bar: `tests/test_baseline.py`; see `docs/BASELINE.md`.
+
 **Reviewer-model support is optional, never a hard dependency.** Gate 6 of the
 verifier records the reviewer's real provenance
 (`ReviewIndependence.INDEPENDENT_MODEL` / `SAME_MODEL` / `UNRECORDED`) and refuses
