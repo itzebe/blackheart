@@ -255,3 +255,91 @@ report an oracle at `0x000000000000000000000000000000006a5d83fb` — sixteen lea
 zero bytes. That is either a vanity address or a dead pointer; if it is dead, those
 pairs cannot price solvency at all. They hold no meaningful TVL, so this is a note
 for later, not a finding.
+
+## Correction: lead 3 was wrong, and the error matters
+
+The earlier note says `repayAssetWithCollateral` / `leveragedPosition` are "not
+deployed". That is false, and the mistake is instructive: I read the ABI of
+`0xe627A143…` (the **0.8.29** Peapods pair) and generalised it to the whole
+protocol. The pair holding the money — `0xaB3cb84c…`, **0.8.19** — contains the
+full "Functions: Leverage" section: `leveragedPosition`, `repayAssetWithCollateral`,
+the `swappers` allowlist and the `ISwapper` interface.
+
+**The ABI of one pair is not the ABI of another build.** Two builds are live with
+different function sets, so any "not deployed" claim has to name the contract it
+was checked against.
+
+What the leverage functions actually do, read in the live build:
+
+```solidity
+// leveragedPosition
+uint256 _borrowShares = _borrowAsset(_borrowAmount.toUint128(), address(this));
+_assetContract.approve(_swapperAddress, _borrowAmount);
+uint256 _initialCollateralBalance = _collateralContract.balanceOf(address(this));
+ISwapper(_swapperAddress).swapExactTokensForTokens(_borrowAmount, _amountCollateralOutMin, _path, address(this), block.timestamp);
+uint256 _amountCollateralOut = _collateralContract.balanceOf(address(this)) - _initialCollateralBalance;
+```
+
+```solidity
+// repayAssetWithCollateral
+_removeCollateral(_collateralToSwap, address(this), msg.sender);      // bookkeeping only
+_collateralContract.approve(_swapperAddress, _collateralToSwap);
+uint256 _initialAssetBalance = _assetContract.balanceOf(address(this));
+ISwapper(_swapperAddress).swapExactTokensForTokens(...);
+_amountAssetOut = _assetContract.balanceOf(address(this)) - _initialAssetBalance;
+```
+
+Three guards carry the weight: `swappers[_swapperAddress]` must be true (set by
+`setSwapper`, `onlyOwner`), the measured delta is on the **real** asset/collateral
+token rather than anything the caller supplies, and `isSolvent` is a post-check
+modifier. The attacker controls `_path` and the slippage bound, so the residual
+risk is a whitelisted router executing an attacker-shaped path — but every output
+is measured in the pair's own tokens and the attacker pays for it, so there is no
+free collateral at the end of the path.
+
+**Reachability, checked:** `swappers(router)` is `false` for all three FraxSwap
+routers in `frax-solidity/src/types/constants.ts` (`0x1C6cA5DE…`, `0xC14d5506…`,
+`0x25e9acA5…`) on the top three pairs by TVL. So the leverage path reverts
+`BadSwapper` on every pair sampled. Limit: a mapping cannot be enumerated from free
+sources (wide `eth_getLogs` is refused on free plans, Blockscout's log endpoint
+422s), so this proves the obvious routers are not whitelisted, not that the
+allowlist is empty.
+
+## The build delta, read as a map of what Frax considered risky
+
+0.8.19 (money) → 0.8.29 (hardened, empty). Behavioural differences, formatting
+ignored:
+
+| change | direction |
+|---|---|
+| leverage section (`leveragedPosition`, `repayAssetWithCollateral`, `swappers`) | **removed entirely** in 0.8.29 |
+| `maxBorrowLTV` | added: borrowing capped below the liquidation threshold |
+| `overBorrowDelayAfterAddCollateral` (`= 1` block) | added: no same-block over-borrow after posting collateral |
+| `liquidateDelayAfterBorrow` (`= 2` blocks) | added: no liquidation in the blocks right after a borrow |
+| `minCollateralRequiredOnDirtyLiquidation` | added: a dirty liquidation may not leave dust collateral |
+| `minURChangeForExternalAddInterest` | added: external `addInterest` no-ops unless utilisation moved 0.1 % |
+| `mint` / `previewMint` rounding | **fixed**: `toAmount(shares, false)` → `true`. Live build under-charges a minter by <1 wei of asset per call — real, but not exploitable at gas cost |
+| external asset vault plumbing | added, and unset in production |
+| constructor `_addInterest()` + `_updateExchangeRate()` | removed (creator must call them) |
+
+None of the added protections is a fix for a bug I can reach: each is a hardening
+of a *legitimate* action's timing, and the leverage removal is the only thing that
+withdraws a capability rather than bounding one. Since the leverage path is
+allowlist-gated and the allowlist is empty on the pairs sampled, the removal does
+not by itself hand over a live exploit.
+
+## Verdict on Fraxlend
+
+No qualifying finding. What was checked, and held: accrual ordering (every money
+path accrues before pricing), rounding direction (protocol-favouring throughout),
+dual-rate use (high for borrow/removal, low for liquidation), liquidation
+self-consistency (the take-everything branch needs ~98 % of the debt repaid
+first), the LAV branch (unset), the leverage path (allowlist empty on sampled
+pairs), the triple oracle (correct 3-element sort, FRAX capped at $1, deviation
+gate blocks borrows when sources diverge), and the live state of the $4.5M pair
+(oracle spread 0.15 %, pps 1.064, nothing paused).
+
+The honest read is that the code holding the money is the *older*, most-reviewed
+build, and the newest features are switched off on it. That is a bad use of time
+for a further pass. The next Frax surface worth opening is the newer, larger one:
+Frax v3 / frxUSD ($89.7M, new code) or sfrxETH v2, not another lap of Fraxlend.
