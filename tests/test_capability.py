@@ -109,6 +109,22 @@ def test_source_symbolic_reachability_is_claimed_with_its_limit():
     assert "budget" in cap.limitation
 
 
+def test_sarif_interchange_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["sarif-interchange"]
+    assert cap.status == "yes"
+    assert "presentation hint" in cap.limitation
+    assert "properties" in cap.limitation
+
+
+def test_incremental_baseline_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["incremental-baseline"]
+    assert cap.status == "yes"
+    assert "moved root-cause line" in cap.limitation
+    assert "ingest flags" in cap.limitation
+
+
 def test_the_new_execution_and_minimization_depth_is_claimed_honestly():
     by_name = {c.name: c for c in capability.CAPABILITIES}
     assert by_name["witness-poc-execution"].status == "partial"
