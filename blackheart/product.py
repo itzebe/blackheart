@@ -263,7 +263,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "coverage-engine", "targets", "value", "interrogate", "evaluate", "evmbench",
     ),
     "Ingest & model": (
-        "ingest", "verified-model", "pipeline", "deployed", "symbolic-evm", "evm-diff",
+        "ingest", "verified-model", "pipeline", "closure", "deployed", "symbolic-evm", "evm-diff",
         "evm-fuzz", "poc", "layout", "dvdf", "forge-gen",
     ),
     "Evidence & findings": (

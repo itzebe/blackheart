@@ -638,6 +638,22 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   a priced attacker profit and victim loss. Acceptance bar:
   `tests/test_corpus_allowance.py`.
 
+- **The closure surface** (`blackheart closure`) is the additive layer around
+  `blackheart pipeline`: `ingest/solc.py` compiles verified source and binds it
+  to the deployed runtime after metadata stripping; `pocgen.py` renders and runs
+  a source-level Foundry test; `ingest/protocol.py` composes several contracts
+  with **explicit** links; `control.py` fetches a pinned patched commit and
+  replays the witness against it; `bytecode.py` proves a symbolic witness on the
+  concrete EVM; `assurance/mutation.py` asks whether the invariant set would
+  catch a mutation; `value/market.py` prices an ordering attack net of gas and
+  bribe; `planning.py` filters objectives through the program's own policy;
+  `parallel.py` and `corpus.py` provide bounded parallel work and a durable,
+  deduplicated corpus; `reviewer.py` uses a verified distinct reviewer directly.
+  Every one is `partial` except the bounded parallel/corpus and bytecode witness
+  replay, and each limitation is named in `blackheart capability` and
+  `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
+  `CONTROL_ALSO_VULNERABLE`, `SURVIVED` or `UNAVAILABLE` result into a finding.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an

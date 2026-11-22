@@ -278,6 +278,39 @@ class ModelRouter:
                           completion_tokens=resp.completion_tokens)
         return RoleResult.from_response(role, resp, data_class)
 
+    def complete_with(
+        self, provider: str, prompt: str, *, model: str = "",
+        data_class: str = DataClass.PUBLIC, system: str = "",
+        timeout: int = 60, max_retries: int = 2,
+    ) -> RoleResult:
+        """Complete on one named provider, with the same privacy gate.
+
+        This is the first-class reviewer path: the caller resolved a *distinct*
+        provider and asks it directly, instead of relying on ``route`` to pick
+        the primary again. A missing provider or a disallowed data class is an
+        honest failure result, never a silent local answer.
+        """
+        if data_class == DataClass.SECRET:
+            raise PrivacyViolation(
+                "SECRET material is never transmitted off-host, at any ceiling")
+        if not may_transmit(data_class, self.ceiling):
+            return RoleResult("reviewer", provider, model, False, data_class,
+                              error=f"data class {data_class} is above the off-host "
+                                    f"ceiling {self.ceiling}")
+        chosen = self._providers.get(provider)
+        if chosen is None:
+            return RoleResult("reviewer", provider, model, False, data_class,
+                              error=f"provider {provider!r} is not configured")
+        try:
+            resp = chosen.complete(prompt, model=model, system=system,
+                                   timeout=timeout, max_retries=max_retries)
+        except Exception as exc:  # noqa: BLE001 -- a reviewer failure is a result
+            return RoleResult("reviewer", provider, model, False, data_class,
+                              error=f"{type(exc).__name__}: {exc}")
+        self.quota.record(provider, prompt_tokens=resp.prompt_tokens,
+                          completion_tokens=resp.completion_tokens)
+        return RoleResult.from_response("reviewer", resp, data_class)
+
     def run_roles(
         self, prompt: str, *, roles: list[str], data_class: str = DataClass.PUBLIC,
         timeout: int = 60,

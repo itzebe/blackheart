@@ -40,6 +40,7 @@ from .ingest.verified import (
     source_files,
 )
 from .models import AttackStep, ReviewIndependence
+from .pocgen import execute_source_poc, render_source_poc
 from .statespace.explore import Violation
 from .statespace.verify import IndependentSequenceVerifier, VerifyConfig
 from .toolchain.enforce import (
@@ -93,6 +94,16 @@ class PipelineConfig:
     in_scope: Optional[bool] = None
     authorization_gate_passed: Optional[bool] = None
     scope_reference: str = ""
+    #: Optional RPC: when supplied, the deployed runtime is fetched and the
+    #: verified source is recompiled and bound to it. Without it, source_bound is
+    #: false and the finding says so.
+    rpc: str = ""
+    block: Optional[int] = None
+    #: Render and run the certificate as a source-level Foundry test. A PoC that
+    #: cannot be rendered is reported, never invented.
+    run_poc: bool = False
+    poc_timeout: int = 600
+    run_mutation_audit: bool = False
     #: Injected for tests and for callers that already hold a record.
     compatibility: Any = None
     client: Any = None
@@ -112,6 +123,10 @@ class PipelineConfig:
             "in_scope": self.in_scope,
             "authorization_gate_passed": self.authorization_gate_passed,
             "scope_reference": self.scope_reference,
+            "rpc": bool(self.rpc),
+            "block": self.block,
+            "run_poc": self.run_poc,
+            "run_mutation_audit": self.run_mutation_audit,
         }
 
 
@@ -125,7 +140,10 @@ class PipelineResult:
     target: str = ""
     invariant_id: str = ""
     model: Optional[dict] = None
+    deployment: dict = field(default_factory=dict)
     certificate: dict = field(default_factory=dict)
+    poc: dict = field(default_factory=dict)
+    mutation: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
     finding_id: str = ""
@@ -183,7 +201,10 @@ class PipelineResult:
             "target": self.target,
             "invariant_id": self.invariant_id,
             "model": self.model,
+            "deployment": self.deployment,
             "certificate": self.certificate,
+            "poc": self.poc,
+            "mutation": self.mutation,
             "economic": self.economic,
             "verification": self.verification,
             "finding_id": self.finding_id,
@@ -233,18 +254,20 @@ def _guard(compatibility: Any, identity: ExecutionTarget) -> Iterator[None]:
 
 
 def _build(config: PipelineConfig, att: Attestation, identity: ExecutionTarget,
-           *, client: Any = None) -> VerifiedModel:
+           *, client: Any = None, runtime_code: Optional[bytes] = None) -> VerifiedModel:
     with _guard(config.compatibility, identity):
         return build_verified_model(
             config.chain_id, att.address, client=client, max_depth=config.max_depth,
-            attestation=att,
+            attestation=att, runtime_code=runtime_code,
         )
 
 
 def _build_control(config: PipelineConfig, att: Attestation,
-                   identity: ExecutionTarget) -> tuple[Optional[VerifiedModel], str]:
+                   identity: ExecutionTarget,
+                   runtime_code: Optional[bytes] = None) -> tuple[Optional[VerifiedModel], str]:
     try:
-        model = _build(config, att, identity, client=config.control_client)
+        model = _build(config, att, identity, client=config.control_client,
+                       runtime_code=runtime_code)
     except CompatibilityError as exc:
         return None, f"control not authorized: {exc}"
     except Exception as exc:  # noqa: BLE001 -- a control failure must not sink the primary
@@ -272,7 +295,7 @@ def _sequence_text(steps: list[AttackStep]) -> list[str]:
 def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[AttackStep],
                  invariant_id: str, certificate: dict, economic: dict,
                  verification: dict, evidence_ids: list[str],
-                 identity: ExecutionTarget) -> FindingRecord:
+                 identity: ExecutionTarget, poc: Optional[dict] = None) -> FindingRecord:
     contract = model.contract or "contract"
     report = model.report
     path = report.path if report is not None else ""
@@ -320,7 +343,8 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         consequences=consequences,
         repro_environment=(
             f"verified source model at chain {config.chain_id}, address {config.address.lower()}; "
-            "Python statement-subset model (not a Foundry PoC)"
+            + ("source-level Foundry PoC: " + str(poc.get("status", ""))
+               if poc else "Python statement-subset model (no Foundry PoC was run)")
         ),
         repro_steps=_sequence_text(steps),
         repro_commands=[
@@ -329,7 +353,10 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         ],
         expected_behavior=f"{invariant_id} holds for every unprivileged sequence",
         observed_behavior=certificate.get("reason", "") or "the certifier found a violating witness",
-        execution_result="PASS" if certificate.get("reproducible") else "INCOMPLETE",
+        execution_result=(
+            "PASS (Foundry)" if (poc or {}).get("status") == "PASS"
+            else ("PASS (model)" if certificate.get("reproducible") else "INCOMPLETE")
+        ),
         repro_success_rate="deterministic model re-run" if certificate.get("reproducible") else "",
         evidence_ids=evidence_ids,
         traces=[json.dumps(t, sort_keys=True, default=str) for t in trace],
@@ -385,6 +412,19 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
 
+    runtime_code: Optional[bytes] = None
+    if config.rpc:
+        from .deployed import verify_contract
+        deployment = verify_contract(config.address, config.rpc, at_block=config.block)
+        result.deployment = deployment.to_dict()
+        _stage(result, "deploy", "VERIFIED" if deployment.verified else "UNAVAILABLE",
+               f"deployed runtime {deployment.code_size} bytes at block "
+               f"{deployment.block_number}", deployment.to_dict())
+        if deployment.verified and deployment.code:
+            runtime_code = bytes.fromhex(deployment.code[2:])
+        else:
+            result.reasons.append("deployed runtime was not read; source binding is unproven")
+
     repository = config.repository or f"sourcify:{config.chain_id}:{config.address.lower()}"
     commit = config.commit or (att.bundle.fingerprint() if att.bundle is not None else "")
     identity = ExecutionTarget(name=f"ingest:{contract.name}",
@@ -394,7 +434,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
 
     # 2. Model and certify ----------------------------------------------- #
     try:
-        model = _build(config, att, identity, client=config.client)
+        model = _build(config, att, identity, client=config.client,
+                       runtime_code=runtime_code)
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -448,6 +489,43 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         result.economic = {"error": f"{type(exc).__name__}: {exc}"}
         _stage(result, "price", "ERROR", result.economic["error"])
 
+    # 3a. Invariant-strength audit ---------------------------------------- #
+    if config.run_mutation_audit and model.target is not None:
+        from .assurance.mutation import audit_mutations
+        audit = audit_mutations(model.target, max_depth=min(config.max_depth, 3))
+        result.mutation = audit.to_dict()
+        _stage(result, "mutate",
+               "TRUSTWORTHY" if audit.trustworthy else "WEAK",
+               ("every mutation was caught" if audit.trustworthy
+                else f"{len(audit.weak)} mutation(s) survived; the clean result is weak evidence"),
+               audit.to_dict())
+    elif config.run_mutation_audit:
+        _stage(result, "mutate", "SKIPPED", "no synthesized target to mutate")
+
+    # 3b. Source-level Foundry PoC ---------------------------------------- #
+    if config.run_poc:
+        report = model.report
+        candidate = render_source_poc(
+            source_files(att), model.contract or contract.name,
+            report.path if report is not None else "", steps, invariant_id,
+        )
+        if not candidate.rendered:
+            result.poc = candidate.to_dict()
+            _stage(result, "poc", candidate.status, candidate.reason,
+                   candidate.to_dict())
+        else:
+            outcome = execute_source_poc(
+                candidate, compatibility=config.compatibility,
+                target_component=identity.name, repository=identity.repository,
+                commit=identity.commit, timeout=config.poc_timeout,
+                runner=getattr(config, "poc_runner", None),
+            )
+            result.poc = outcome.as_dict()
+            _stage(result, "poc", outcome.status, outcome.detail,
+                   outcome.as_dict())
+    else:
+        _stage(result, "poc", "SKIPPED", "run_poc is disabled")
+
     # 4. Independent verification ---------------------------------------- #
     control_model: Optional[VerifiedModel] = None
     control_reason = ""
@@ -459,10 +537,18 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             control_reason = (f"control {config.control_address.lower()} is not a verified, "
                               "modelled contract")
         else:
+            control_runtime: Optional[bytes] = None
+            if config.rpc:
+                from .deployed import verify_contract
+                control_dep = verify_contract(config.control_address, config.rpc,
+                                              at_block=config.block)
+                if control_dep.verified and control_dep.code:
+                    control_runtime = bytes.fromhex(control_dep.code[2:])
             control_identity = ExecutionTarget(
                 name=f"ingest:{control_contract.name}",
                 repository=repository, commit=commit)
-            control_model, control_reason = _build_control(config, control_att, control_identity)
+            control_model, control_reason = _build_control(
+                config, control_att, control_identity, runtime_code=control_runtime)
 
     control_factory = None
     if control_model is not None and control_model.target is not None:
@@ -521,8 +607,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         {
             "pipeline": result.to_dict(),
             "attestation": att.to_dict(),
+            "deployment": result.deployment,
             "binding": model.binding,
             "certificate": certificate,
+            "poc": result.poc,
+            "mutation": result.mutation,
             "economic": result.economic,
             "verification": result.verification,
             "identity": identity.to_dict(),
@@ -542,7 +631,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     record = _make_record(config, model, steps, invariant_id, certificate,
-                          result.economic, result.verification, evidence_ids, identity)
+                          result.economic, result.verification, evidence_ids, identity,
+                          poc=result.poc)
     if not (disposition == "INDEPENDENTLY_VERIFIED" and record.confirm()):
         record.status = FindingVerdict.STRONGLY_SUPPORTED.value
     repo = FindingRepository(config.findings_root)

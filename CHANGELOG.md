@@ -7,6 +7,15 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The closure surface: real solc/forge source-to-runtime binding, source-level
+  Foundry PoC rendering/execution, explicit multi-contract protocol composition,
+  pinned-commit guarded controls, concrete-EVM witness replay, invariant mutation
+  auditing, net-of-gas/bribe market and ordering economics, policy-aware
+  planning, a durable deduplicated corpus with bounded parallel execution, and
+  direct use of a verified independent reviewer. Exposed as `blackheart closure`
+  and, where relevant, through `blackheart pipeline --poc/--mutation-audit/--rpc`.
+  See `docs/CLOSURE.md`; every capability carries its limitation in
+  `blackheart capability`.
 - `blackheart pipeline`: one command from a verified deployment to a priced,
   independently re-run finding. It composes attestation, source synthesis,
   bounded-exhaustive certification, the value engine, independent verification,
