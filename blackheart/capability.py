@@ -51,9 +51,14 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "source-ingestion",
         "yes",
-        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites.",
-        "`python3 -m blackheart ingest <path>`; tests/test_ingest.py",
-        "Lexer-grade: it can miss constructs a compiler would resolve.",
+        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites, "
+        "and can build the same surface from a solc source-unit AST or combined-json payload "
+        "(`pipeline --source --ast`, or `--compiler-ast` to compile first). The AST path uses the "
+        "compiler's resolved parameter/return types, struct fields, modifier names and bases.",
+        "`python3 -m blackheart ingest <path>`, `blackheart pipeline --source --ast`; "
+        "tests/test_ingest.py, tests/test_ast_surface.py",
+        "The lexer remains the default and can miss constructs a compiler would resolve. The AST "
+        "path needs a compiler or a supplied AST; without either it falls back to the lexer and says so.",
     ),
     Capability(
         "candidate-weakness-flags",
@@ -647,6 +652,15 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "fresh model against an optional guarded source control, optionally runs a Foundry "
         "PoC, and writes the evidence-backed record. It never upgrades a local model to a "
         "deployment claim.",
+    ),
+    Diagnosis(
+        "Source surfaces were recovered only by a lexer",
+        "Inheritance, struct fields, parameter types and return types were re-derived from text, "
+        "so a construct the lexer missed became an unmodelled function with no trace of why.",
+        "fixed",
+        "`ingest/ast_surface.py` maps a solc source-unit AST into the same ContractSurface model; "
+        "`pipeline --source --ast FILE` uses it directly and `--compiler-ast` compiles first. "
+        "A missing compiler or AST falls back to the lexer with a named reason.",
     ),
     Diagnosis(
         "No model synthesis",

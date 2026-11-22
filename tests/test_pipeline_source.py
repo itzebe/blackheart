@@ -116,3 +116,64 @@ def test_source_pipeline_writes_an_evidence_backed_strongly_supported_finding(tm
     assert result.finding_id
     assert result.finding_status == "STRONGLY_SUPPORTED"
     assert (tmp_path / "findings").exists()
+
+
+def test_source_pipeline_can_build_the_surface_from_a_supplied_ast(tmp_path):
+    source = ("contract Vault {\n"
+              "    address public owner;\n"
+              "    function setOwner(address newOwner) external { owner = newOwner; }\n"
+              "}\n")
+    sol = tmp_path / "Vault.sol"
+    sol.write_text(source, encoding="utf-8")
+
+    def span(text):
+        start = source.index(text)
+        return f"{start}:{len(text)}:0"
+
+    ast = {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "Vault",
+        "contractKind": "contract",
+        "src": span("contract Vault {\n    address public owner;\n    function setOwner(address newOwner) external { owner = newOwner; }\n}"),
+        "baseContracts": [],
+        "nodes": [
+            {"nodeType": "VariableDeclaration", "name": "owner",
+             "stateVariable": True, "src": span("address public owner;"),
+             "typeDescriptions": {"typeString": "address"}},
+            {"nodeType": "FunctionDefinition", "name": "setOwner",
+             "kind": "function", "visibility": "external",
+             "stateMutability": "nonpayable",
+             "src": span("function setOwner(address newOwner) external { owner = newOwner; }"),
+             "parameters": {"parameters": [{
+                 "nodeType": "VariableDeclaration", "name": "newOwner",
+                 "typeDescriptions": {"typeString": "address"}}]},
+             "returnParameters": {"parameters": []},
+             "modifiers": []},
+        ],
+    }]}
+    ast_path = tmp_path / "Vault.ast.json"
+    ast_path.write_text(__import__("json").dumps(ast), encoding="utf-8")
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(sol), contract_name="Vault", ast_path=str(ast_path),
+        max_depth=1, write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.model["binding"]["surface_source"] == "ast"
+    assert result.invariant_id == "authorization:owner"
+
+
+def test_compiler_ast_falls_back_to_the_scanner_with_a_named_reason(tmp_path, monkeypatch):
+    from blackheart.ingest import solc
+
+    path = _write(tmp_path)
+    monkeypatch.setattr(
+        solc, "compile_sources",
+        lambda files: solc.SourceCompile("NO_COMPILER", reason="no compiler on PATH"),
+    )
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path), contract_name="Vault", compiler_ast=True,
+        max_depth=2, write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.model["binding"]["surface_source"] == "scanner"
+    assert any("compiler AST unavailable" in reason for reason in result.model["reasons"])

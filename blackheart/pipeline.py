@@ -82,6 +82,9 @@ class PipelineConfig:
     #: no attestation, no deployment claim, and no human-authored hypothesis.
     source_path: str = ""
     contract_name: str = ""
+    #: Use a solc AST instead of the lexer when a surface is available.
+    ast_path: str = ""
+    compiler_ast: bool = False
     control_address: str = ""
     control_source: str = ""
     control_contract: str = ""
@@ -126,6 +129,8 @@ class PipelineConfig:
             "address": self.address.lower(),
             "source_path": self.source_path,
             "contract": self.contract_name,
+            "ast_path": self.ast_path,
+            "compiler_ast": self.compiler_ast,
             "control_source": self.control_source,
             "control_contract": self.control_contract,
             "control_address": self.control_address.lower(),
@@ -703,6 +708,32 @@ def _source_contracts(files: dict[str, str]):
     )
 
 
+def _load_ast_roots(path: str) -> list[dict]:
+    """Read a source-unit AST or a solc combined-json payload into AST roots."""
+    payload = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    roots: list[dict] = []
+    if isinstance(payload, dict) and isinstance(payload.get("nodes"), list):
+        roots.append(payload)
+    elif isinstance(payload, dict) and isinstance(payload.get("AST"), dict):
+        roots.append(payload["AST"])
+    sources = payload.get("sources") if isinstance(payload, dict) else None
+    if isinstance(sources, dict):
+        for source in sources.values():
+            ast = source.get("AST") if isinstance(source, dict) else None
+            if isinstance(ast, dict) and isinstance(ast.get("nodes"), list):
+                roots.append(ast)
+    return roots
+
+
+def _ast_contracts(roots: list[dict], files: dict[str, str]):
+    from .ingest.ast_surface import surfaces_from_ast
+
+    contracts = []
+    for root in roots:
+        contracts.extend(surfaces_from_ast(root, files))
+    return tuple(contracts)
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
         return next((c for c in contracts if c.name == name), None)
@@ -770,7 +801,39 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
 
-    contracts = _source_contracts(files)
+    surface_source = "scanner"
+    ast_reason = ""
+    contracts = ()
+    if config.ast_path:
+        try:
+            contracts = _ast_contracts(_load_ast_roots(config.ast_path), files)
+        except (OSError, ValueError, TypeError) as exc:
+            result.status = "ERROR"
+            result.reasons = [f"could not read AST {config.ast_path!r}: {exc}"]
+            _stage(result, "model", "ERROR", result.reasons[0])
+            return result
+        if not contracts:
+            result.status = "UNMODELLED"
+            result.reasons = [f"AST {config.ast_path!r} has no contract definitions"]
+            _stage(result, "model", "UNMODELLED", result.reasons[0])
+            return result
+        surface_source = "ast"
+    elif config.compiler_ast:
+        from .ingest.solc import compile_sources
+
+        compiled = compile_sources(files)
+        if compiled.ok:
+            roots = [a.ast for a in compiled.artifacts.values() if a.ast]
+            contracts = _ast_contracts(roots, files)
+            if contracts:
+                surface_source = "ast"
+            else:
+                ast_reason = "the compiler produced no source-unit AST"
+        else:
+            ast_reason = (f"compiler AST unavailable ({compiled.status}): "
+                          f"{compiled.reason}; using the lexer scanner")
+    if not contracts:
+        contracts = _source_contracts(files)
     contract = _pick_contract(contracts, config.contract_name)
     if contract is None:
         result.status = "UNMODELLED"
@@ -809,13 +872,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         "contract": contract.name,
         "source_bound": False,
         "binding": {"source": "local", "path": config.source_path,
+                    "surface_source": surface_source,
                     "repository": identity.repository, "commit": identity.commit},
         "report": report.__dict__,
-        "reasons": [],
+        "reasons": [ast_reason] if ast_reason else [],
     }
     _stage(result, "model", result.model["status"],
            f"{contract.name}: {len(report.modelled_ops)} modelled, "
-           f"{len(report.unmodelled_ops)} unmodelled", result.model)
+           f"{len(report.unmodelled_ops)} unmodelled via {surface_source}"
+           + (f" ({ast_reason})" if ast_reason else ""), result.model)
     if not report.modelled_ops:
         result.status = "UNMODELLED"
         result.reasons = ["no externally callable function could be modelled"]

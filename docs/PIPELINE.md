@@ -45,8 +45,11 @@ model violation is not an authorized, controlled vulnerability.
 ```bash
 blackheart pipeline --source ./src --contract Vault --max-depth 4 \
   --control-source ./fixed --control-contract VaultGuarded \
-  --poc --no-finding
+  --compiler-ast --poc --no-finding
 ```
+
+`--compiler-ast` compiles the tree and builds the surface from solc's AST; if no
+compiler is available it falls back to the lexer and names the reason. `--ast FILE` uses a supplied source-unit AST or combined-json payload without compiling.
 
 `--source` scans a local `.sol` file or tree, synthesises the executable model,
 lets the bounded-exhaustive certifier enumerate **every** declared invariant,

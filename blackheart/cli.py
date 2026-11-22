@@ -5773,6 +5773,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         address=args.address or "",
         source_path=getattr(args, "source", "") or "",
         contract_name=getattr(args, "contract", "") or "",
+        ast_path=getattr(args, "ast", "") or "",
+        compiler_ast=getattr(args, "compiler_ast", False),
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         control_address=args.control_address or "",
@@ -7890,6 +7892,12 @@ def build_parser() -> argparse.ArgumentParser:
                          "no attestation and no deployment claim")
     pl.add_argument("--contract", default="",
                     help="with --source, the contract to model (default: best surface)")
+    pl.add_argument("--ast", default="",
+                    help="with --source, a solc source-unit AST or combined-json file "
+                         "to build the surface from instead of the lexer")
+    pl.add_argument("--compiler-ast", action="store_true",
+                    help="with --source, compile locally and use solc's AST; falls back "
+                         "to the lexer with the compiler's reason when unavailable")
     pl.add_argument("--control-source", default="",
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",

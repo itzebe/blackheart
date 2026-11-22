@@ -28,6 +28,27 @@ preserving byte offsets, so `file:line` is always the real line. It is not a
 compiler and can be fooled by exotic syntax, which is why the output is framed as
 leads.
 
+## Compiler AST surfaces
+
+The lexer is the default because it needs no compiler and tolerates partial
+source. When a compiler AST is available, `blackheart.ingest.ast_surface`
+maps it into the **same** `ContractSurface`/`FunctionSurface` objects, so
+synthesis, certification, pricing and verification do not change:
+
+```bash
+# Use a solc source-unit AST or combined-json payload
+blackheart pipeline --source ./src --contract Vault --ast build/ast.json
+
+# Compile locally first; fall back to the lexer with the compiler's reason
+blackheart pipeline --source ./src --contract Vault --compiler-ast
+```
+
+The AST path uses the compiler's resolved parameter and return types, struct
+fields, modifier names, bases and source offsets. It does not silently repair a
+node whose `src` cannot be resolved: that body stays empty and is reported as
+unmodelled. A missing compiler or an empty AST falls back to the lexer and the
+model stage names why.
+
 ## The rules and the categories they map to
 
 | rule | objective category | fires on |
