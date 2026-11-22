@@ -147,13 +147,36 @@ CAPABILITIES: tuple[Capability, ...] = (
         "reachability, not impact.",
     ),
     Capability(
+        "witness-poc-execution",
+        "partial",
+        "Writes a rendered PoC into a minimal Foundry project and runs `forge test` only "
+        "after the language-aware gate admits the target, reporting PASS / FAIL / "
+        "BLOCKED / INCOMPLETE. A blocked run never invokes forge.",
+        "`blackheart.symbolic.poc_runner`, `blackheart poc run`; "
+        "tests/test_poc_runner.py",
+        "It needs forge installed and a compatibility record bound to the target. A PASS "
+        "means the witness reproduced; it does not price the impact or prove a finding.",
+    ),
+    Capability(
+        "calldata-minimization",
+        "yes",
+        "Deterministic delta debugging over 32-byte calldata words: zero, halve, clear a "
+        "bit or drop a word while the caller's predicate still holds, so a report carries "
+        "the smallest reproducer the search found.",
+        "`blackheart.symbolic.minimize`, `symbolic-evm --minimize`, "
+        "`evm-diff --minimize`; tests/test_minimize.py, tests/test_cli_evm.py",
+        "It is a bounded search over an arbitrary predicate, so it returns a smaller "
+        "reproducer, not a proven minimal one.",
+    ),
+    Capability(
         "storage-layout-diff",
         "yes",
-        "Parses solc `storageLayout` JSON and reports added, removed, moved and "
-        "type-changed variables, with an explicit compatibility verdict: an append is "
-        "safe, an insert or a type change is not.",
-        "`blackheart.ingest.storage_layout`, `blackheart layout diff`; "
-        "tests/test_storage_layout.py",
+        "Parses solc `storageLayout` JSON, extracts it from a Foundry build-info or solc "
+        "combined JSON, and reports added, removed, moved and type-changed variables with "
+        "an explicit compatibility verdict: an append is safe, an insert or a type change "
+        "is not.",
+        "`blackheart.ingest.storage_layout`, `blackheart layout diff`, "
+        "`blackheart layout extract`; tests/test_storage_layout.py",
         "It compares the layout JSON the caller supplies; it does not fetch the layout "
         "or prove that the deployed storage matches it.",
     ),
@@ -346,12 +369,30 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "calls it with the witness calldata; `symbolic-evm --poc-out` writes it.",
     ),
     Diagnosis(
+        "A rendered PoC still needed a human to run it",
+        "The test existed but nothing compiled or executed it, so a witness could sit "
+        "between a lead and a reproduction indefinitely.",
+        "fixed",
+        "`blackheart poc run` writes the test into a minimal Foundry project and runs "
+        "`forge test` behind the compatibility gate; a blocked run never invokes forge, "
+        "and a PASS is recorded as a reproduced witness, not a finding.",
+    ),
+    Diagnosis(
+        "A reproducer carried noise that buried the signal",
+        "A 4 KB fuzz input or a 200-word calldata made the report harder to read and the "
+        "cause harder to see.",
+        "fixed",
+        "`--minimize` delta-debugs the calldata while the divergence or the terminal "
+        "outcome still holds; the PoC is rendered from the minimized input.",
+    ),
+    Diagnosis(
         "Equal runtime bytecode hid a storage-layout break",
         "A proxy upgrade can keep the bytecode identical and still move every variable "
         "below an inserted slot, which a bytecode comparison cannot see.",
         "fixed",
         "`ingest/storage_layout.py` and `blackheart layout diff` report added, removed, "
-        "moved and type-changed variables, and refuse compatibility on a move.",
+        "moved and type-changed variables, and refuse compatibility on a move; "
+        "`layout extract` pulls the layout straight out of a build-info.",
     ),
     Diagnosis(
         "Symbolic arithmetic could not overflow",

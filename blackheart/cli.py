@@ -5294,8 +5294,10 @@ def _read_hex(path: str) -> bytes:
 
 def cmd_symbolic_evm(args: argparse.Namespace) -> int:
     """Bounded symbolic execution over real runtime bytecode."""
+    from dataclasses import replace
+
     from .symbolic.evm import explore, find_witness
-    from .symbolic.poc import witness_poc
+    from .symbolic.poc import calldata_from_witness, witness_poc
 
     inputs: dict[str, tuple[int, int]] = {}
     for item in args.input:
@@ -5308,10 +5310,28 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
                      wrap_symbolic=args.wrap)
     payload = result.to_dict()
     payload["paths_detail"] = [p.to_dict() for p in result.paths[:args.limit]]
+
+    witnesses = None
+    if args.poc_out or args.minimize:
+        witnesses = (find_witness(result, reverted=True)
+                     or find_witness(result, reverted=False))
+    witness = witnesses[0] if witnesses else None
+    minimized = None
+    if args.minimize and witness:
+        from .evm_fuzz import run_bytecode
+        from .symbolic.minimize import minimize_calldata
+
+        original = calldata_from_witness(witness)
+        expected_ok = witness.get("_halt") != "revert"
+        minimized = minimize_calldata(
+            original, lambda data: run_bytecode(code, data).succeeded == expected_ok)
+        payload["minimized_calldata"] = "0x" + minimized.minimized.hex()
+        payload["minimization"] = minimized.to_dict()
     if args.poc_out:
-        witness = find_witness(result, reverted=True) or find_witness(result, reverted=False)
         if witness:
-            poc = witness_poc(code, witness[0])
+            poc = witness_poc(code, witness)
+            if minimized is not None:
+                poc = replace(poc, calldata=minimized.minimized)
             Path(args.poc_out).write_text(poc.render(), encoding="utf-8")
             payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
         else:
@@ -5320,7 +5340,7 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
     return 1 if result.reverted_paths else 0
 
 
-def cmd_layout(args: argparse.Namespace) -> int:
+def cmd_layout_diff(args: argparse.Namespace) -> int:
     """Compare two solc storage layouts; a moved slot is a compatibility break."""
     from .ingest.storage_layout import diff_layouts, parse_layout
 
@@ -5329,6 +5349,73 @@ def cmd_layout(args: argparse.Namespace) -> int:
     diff = diff_layouts(before, after)
     print(json.dumps(diff.to_dict(), indent=2))
     return 0 if diff.compatible else 1
+
+
+def cmd_layout_extract(args: argparse.Namespace) -> int:
+    """Pull storage layouts out of a Foundry build-info or solc combined JSON."""
+    from .ingest.storage_layout import layouts_from_build_info
+
+    try:
+        layouts = layouts_from_build_info(Path(args.build_info).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"could not read build info: {exc}", file=sys.stderr)
+        return 2
+    if not layouts:
+        print("no storageLayout found; compile with --storage-layout solc option",
+              file=sys.stderr)
+        return 2
+
+    if args.contract:
+        matches = {key: value for key, value in layouts.items()
+                   if key == args.contract or key.rsplit(":", 1)[-1] == args.contract}
+        if not matches:
+            print("contract not found; available: " + ", ".join(sorted(layouts)),
+                  file=sys.stderr)
+            return 2
+        if len(matches) > 1:
+            print("contract name is ambiguous; use a source-qualified key: "
+                  + ", ".join(sorted(matches)), file=sys.stderr)
+            return 2
+        payload = [entry.to_dict() for entry in next(iter(matches.values()))]
+    else:
+        payload = {key: [entry.to_dict() for entry in value]
+                   for key, value in sorted(layouts.items())}
+
+    text = json.dumps(payload, indent=2)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(args.out)
+    else:
+        print(text)
+    return 0
+
+
+def cmd_poc_run(args: argparse.Namespace) -> int:
+    """Run one generated PoC under the compatibility gate."""
+    from .symbolic.poc_runner import run_poc_text
+    from .toolchain.enforce import load_record
+
+    try:
+        solidity = Path(args.file).read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"could not read the PoC: {exc}", file=sys.stderr)
+        return 2
+    test_name = args.test_name or (
+        "test_divergence" if "test_divergence" in solidity else "test_witness")
+    record = None
+    if args.compatibility:
+        try:
+            record = load_record(args.compatibility)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"could not load compatibility record: {exc}", file=sys.stderr)
+            return 2
+    outcome = run_poc_text(
+        solidity, test_name=test_name, compatibility=record,
+        target_component=args.target_component, repository=args.repository,
+        commit=args.commit, timeout=args.timeout, keep_dir=args.keep_dir,
+    )
+    print(json.dumps(outcome.as_dict(), indent=2))
+    return {"PASS": 1, "FAIL": 0, "BLOCKED": 2, "INCOMPLETE": 3}[outcome.status]
 
 
 def cmd_evm_diff(args: argparse.Namespace) -> int:
@@ -5342,10 +5429,23 @@ def cmd_evm_diff(args: argparse.Namespace) -> int:
     vulnerable, guarded = _read_hex(args.vulnerable), _read_hex(args.guarded)
     report = differential_fuzz(vulnerable, guarded, calldatas)
     payload = report.to_dict()
-    if args.poc_out and report.divergences:
-        first = report.divergences[0]
-        raw = first.calldata[2:] if first.calldata.startswith("0x") else first.calldata
-        poc = DivergencePoc(vulnerable, guarded, bytes.fromhex(raw))
+
+    original = None
+    if report.divergences:
+        raw = report.divergences[0].calldata
+        original = bytes.fromhex(raw[2:] if raw.startswith("0x") else raw)
+    minimized = None
+    if args.minimize and original is not None:
+        from .symbolic.minimize import minimize_calldata
+
+        minimized = minimize_calldata(
+            original,
+            lambda data: differential_fuzz(vulnerable, guarded, [data]).found)
+        payload["minimization"] = minimized.to_dict()
+
+    if args.poc_out and original is not None:
+        data = minimized.minimized if minimized is not None else original
+        poc = DivergencePoc(vulnerable, guarded, data)
         Path(args.poc_out).write_text(poc.render(), encoding="utf-8")
         payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
     elif args.poc_out:
@@ -6955,14 +7055,39 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--wrap", action="store_true",
                      help="fork symbolic ADD/SUB on 256-bit overflow/underflow")
     sym.add_argument("--poc-out", help="write a Foundry test from the first witness")
+    sym.add_argument("--minimize", action="store_true",
+                     help="shrink the witness calldata while it still reproduces")
     sym.set_defaults(func=cmd_symbolic_evm)
 
-    lay = sub.add_parser("layout", help="compare two solc storage layouts")
+    lay = sub.add_parser("layout", help="extract or compare solc storage layouts")
     lays = lay.add_subparsers(dest="sub", required=True)
     ld = lays.add_parser("diff", help="diff two storageLayout JSON files")
     ld.add_argument("before", help="old storageLayout JSON")
     ld.add_argument("after", help="new storageLayout JSON")
-    ld.set_defaults(func=cmd_layout)
+    ld.set_defaults(func=cmd_layout_diff)
+    le = lays.add_parser("extract",
+                         help="extract storage layouts from build-info / solc JSON")
+    le.add_argument("build_info", help="Foundry build-info or solc combined JSON")
+    le.add_argument("--contract", help="contract name or source-qualified key")
+    le.add_argument("-o", "--out", help="write the layout to this file")
+    le.set_defaults(func=cmd_layout_extract)
+
+    poc = sub.add_parser("poc", help="run a generated witness PoC under the gate")
+    pocs = poc.add_subparsers(dest="sub", required=True)
+    pr = pocs.add_parser("run", help="write and run one generated PoC")
+    pr.add_argument("file", help="generated Solidity PoC")
+    pr.add_argument("--compatibility", metavar="RECORD",
+                    help="compatibility record JSON; without it the run is BLOCKED")
+    pr.add_argument("--target-component", required=True,
+                    help="component the record must bind to")
+    pr.add_argument("--repository", required=True,
+                    help="repository the record must bind to")
+    pr.add_argument("--commit", default="")
+    pr.add_argument("--test-name", default="",
+                    help="test function (default: detect test_witness/test_divergence)")
+    pr.add_argument("--timeout", type=int, default=600)
+    pr.add_argument("--keep-dir", help="keep the generated Foundry project here")
+    pr.set_defaults(func=cmd_poc_run)
 
     ed = sub.add_parser("evm-diff", help="differential fuzz two runtime bytecodes")
     ed.add_argument("vulnerable", help="hex runtime bytecode file")
@@ -6971,6 +7096,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="hex calldata (repeatable)")
     ed.add_argument("--words", help="comma-separated integers, one ABI word each")
     ed.add_argument("--poc-out", help="write a Foundry test from the first divergence")
+    ed.add_argument("--minimize", action="store_true",
+                    help="shrink the divergent calldata while it still diverges")
     ed.set_defaults(func=cmd_evm_diff)
 
     ef = sub.add_parser("evm-fuzz", help="coverage-guided fuzzing of one runtime bytecode")
