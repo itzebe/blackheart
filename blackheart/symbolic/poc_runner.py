@@ -155,7 +155,8 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
                  target_component: str, repository: str, commit: str = "",
                  timeout: int = 600, keep_dir: Optional[str] = None,
                  runner: Optional[Runner] = None,
-                 sources: Optional[dict[str, str]] = None) -> PocRunOutcome:
+                 sources: Optional[dict[str, str]] = None,
+                 fork_url: str = "", fork_block: Optional[int] = None) -> PocRunOutcome:
     """Write and run one generated PoC. The gate is checked before the tool."""
     if compatibility is None:
         return PocRunOutcome("BLOCKED", "no compatibility record; nothing was run", test_name)
@@ -177,8 +178,12 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
                                  test_name, project_dir=str(project) if keep_dir else "")
         invoke = runner or _default_runner
         try:
-            proc = invoke(["forge", "test", "--json", "--match-test", test_name],
-                          str(project), timeout)
+            command = ["forge", "test", "--json", "--match-test", test_name]
+            if fork_url:
+                command += ["--fork-url", fork_url]
+            if fork_block is not None:
+                command += ["--fork-block-number", str(fork_block)]
+            proc = invoke(command, str(project), timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return PocRunOutcome("INCOMPLETE", f"could not complete: {exc}", test_name,
                                  project_dir=str(project) if keep_dir else "")

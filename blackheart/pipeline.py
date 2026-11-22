@@ -104,6 +104,10 @@ class PipelineConfig:
     run_poc: bool = False
     poc_timeout: int = 600
     run_mutation_audit: bool = False
+    mutation_classes: tuple[str, ...] = ()
+    #: Constructor arguments and a proxy deployment for the source PoC.
+    constructor_args: list = field(default_factory=list)
+    proxy: bool = False
     #: Injected for tests and for callers that already hold a record.
     compatibility: Any = None
     client: Any = None
@@ -127,6 +131,9 @@ class PipelineConfig:
             "block": self.block,
             "run_poc": self.run_poc,
             "run_mutation_audit": self.run_mutation_audit,
+            "mutation_classes": list(self.mutation_classes),
+            "constructor_args": list(self.constructor_args),
+            "proxy": self.proxy,
         }
 
 
@@ -492,7 +499,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     # 3a. Invariant-strength audit ---------------------------------------- #
     if config.run_mutation_audit and model.target is not None:
         from .assurance.mutation import audit_mutations
-        audit = audit_mutations(model.target, max_depth=min(config.max_depth, 3))
+        audit = audit_mutations(model.target, classes=config.mutation_classes,
+                                max_depth=min(config.max_depth, 3))
         result.mutation = audit.to_dict()
         _stage(result, "mutate",
                "TRUSTWORTHY" if audit.trustworthy else "WEAK",
@@ -508,6 +516,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         candidate = render_source_poc(
             source_files(att), model.contract or contract.name,
             report.path if report is not None else "", steps, invariant_id,
+            constructor_args=config.constructor_args,
+            deployed_address=config.address if config.rpc else "",
+            proxy=config.proxy,
         )
         if not candidate.rendered:
             result.poc = candidate.to_dict()
@@ -519,6 +530,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 target_component=identity.name, repository=identity.repository,
                 commit=identity.commit, timeout=config.poc_timeout,
                 runner=getattr(config, "poc_runner", None),
+                fork_url=config.rpc, fork_block=config.block,
             )
             result.poc = outcome.as_dict()
             _stage(result, "poc", outcome.status, outcome.detail,

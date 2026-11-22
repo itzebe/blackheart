@@ -92,3 +92,84 @@ def test_an_unknown_actor_is_unsupported_not_silently_the_victim():
                                   [step], "conservation:balance-totalSupply")
     assert candidate.status == "UNSUPPORTED"
     assert "actor" in candidate.reason
+
+
+def test_constructor_arguments_are_rendered_not_inferred():
+    candidate = render_source_poc(
+        {"Vault.sol": SOURCE}, "Vault", "Vault.sol", STEPS,
+        "conservation:balance-totalSupply", constructor_args=[7, "0x1111111111111111111111111111111111111111"])
+    assert candidate.rendered
+    assert "new Vault(7, address(uint160(" in candidate.solidity
+    assert candidate.constructor_args == (7, "0x1111111111111111111111111111111111111111")
+
+
+def test_a_deployed_address_targets_the_forked_contract_instead_of_deploying():
+    candidate = render_source_poc(
+        {"Vault.sol": SOURCE}, "Vault", "Vault.sol", STEPS,
+        "conservation:balance-totalSupply",
+        deployed_address="0x2222222222222222222222222222222222222222")
+    assert candidate.rendered
+    assert "Vault target = Vault(address(uint160(" in candidate.solidity
+    assert "new Vault()" not in candidate.solidity
+
+
+def test_proxy_mode_deploys_an_implementation_behind_a_delegatecall_proxy():
+    candidate = render_source_poc(
+        {"Vault.sol": SOURCE}, "Vault", "Vault.sol", STEPS,
+        "conservation:balance-totalSupply", proxy=True)
+    assert candidate.rendered
+    assert "contract BHProxy" in candidate.solidity
+    assert "delegatecall" in candidate.solidity
+    assert "Vault target = Vault(address(proxy))" in candidate.solidity
+
+
+def test_fork_flags_reach_the_forge_command():
+    candidate = render_source_poc(
+        {"Vault.sol": SOURCE}, "Vault", "Vault.sol", STEPS,
+        "conservation:balance-totalSupply")
+    seen = {}
+
+    def runner(cmd, cwd, timeout):
+        seen["cmd"] = cmd
+        payload = {"test/Poc.t.sol:BlackheartCertificateTest": {
+            "passed": ["test_certificate_witness()"]}}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+    outcome = execute_source_poc(
+        candidate, compatibility=self_test_record(), target_component="ingest:Vault",
+        repository="blackheart", runner=runner, fork_url="https://rpc.invalid",
+        fork_block=42)
+    assert outcome.status == "PASS"
+    assert "--fork-url" in seen["cmd"]
+    assert "--fork-block-number" in seen["cmd"]
+
+
+def test_proxy_and_helper_deployments_are_rendered_explicitly():
+    from blackheart.pocgen import render_source_poc
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"amount": 1}, target_contract="Vault")]
+    candidate = render_source_poc(
+        {"Vault.sol": "contract Vault { function deposit(uint256) external {} }"},
+        "Vault", "Vault.sol", steps, "conservation:balance-totalSupply",
+        constructor_args=[7], proxy=True,
+        helper_deployments=(("Token", [1000]),))
+    assert candidate.rendered
+    assert "import {Vault, Token}" in candidate.solidity
+    assert "contract BHProxy" in candidate.solidity
+    assert "Token token = new Token(1000);" in candidate.solidity
+    assert "new Vault(7)" in candidate.solidity
+    assert candidate.proxy is True
+    assert [name for name, _ in candidate.helpers] == ["Token"]
+
+
+def test_deployed_address_targets_an_existing_contract():
+    from blackheart.pocgen import render_source_poc
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"amount": 1}, target_contract="Vault")]
+    candidate = render_source_poc(
+        {"Vault.sol": "contract Vault { function deposit(uint256) external {} }"},
+        "Vault", "Vault.sol", steps, "conservation:balance-totalSupply",
+        deployed_address="0x" + "11" * 20)
+    assert candidate.rendered
+    assert "Vault(address(uint160(" in candidate.solidity
+    assert "new Vault" not in candidate.solidity

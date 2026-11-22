@@ -127,6 +127,72 @@ def fetch_patched_source(
     return ControlSource("FETCHED", str(target), commit, files=files)
 
 
+def discover_control_commit(
+    repo_url: str,
+    vulnerable_commit: str,
+    dest: str | Path,
+    *,
+    paths: tuple[str, ...] = (),
+    depth: int = 200,
+    timeout: int = 180,
+    runner: Optional[GitRunner] = None,
+) -> ControlSource:
+    """Find the first descendant commit touching ``paths`` and fetch its source.
+
+    This is bounded: only ``depth`` commits are fetched, and a commit outside
+    that window is a named failure, never a guessed control. The vulnerable
+    commit itself is never returned.
+    """
+    if not vulnerable_commit:
+        return ControlSource("FETCH_FAILED", reason="a vulnerable commit is required")
+    target = Path(dest)
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+    invoke = runner or subprocess.run
+    commands = [
+        ["git", "clone", "--no-checkout", "--depth", str(depth), repo_url,
+         str(target)],
+        ["git", "-C", str(target), "cat-file", "-e", f"{vulnerable_commit}^{{commit}}"],
+    ]
+    try:
+        for cmd in commands:
+            proc = invoke(cmd, capture_output=True, text=True, timeout=timeout)
+            if getattr(proc, "returncode", 1) != 0:
+                return ControlSource("FETCH_FAILED", str(target), vulnerable_commit,
+                                     (getattr(proc, "stderr", "") or "")[:500])
+        log_cmd = ["git", "-C", str(target), "log", "--format=%H", "--reverse", "--all"]
+        if paths:
+            log_cmd += ["--", *paths]
+        proc = invoke(log_cmd, capture_output=True, text=True, timeout=timeout)
+        if getattr(proc, "returncode", 1) != 0:
+            return ControlSource("FETCH_FAILED", str(target), vulnerable_commit,
+                                 (getattr(proc, "stderr", "") or "")[:500])
+        candidates = [line.strip() for line in (getattr(proc, "stdout", "") or "").splitlines()
+                      if line.strip() and line.strip() != vulnerable_commit]
+        for candidate in candidates:
+            check = invoke(
+                ["git", "-C", str(target), "merge-base", "--is-ancestor",
+                 vulnerable_commit, candidate],
+                capture_output=True, text=True, timeout=timeout)
+            if getattr(check, "returncode", 1) != 0:
+                continue
+            checkout = invoke(["git", "-C", str(target), "checkout", candidate],
+                              capture_output=True, text=True, timeout=timeout)
+            if getattr(checkout, "returncode", 1) != 0:
+                return ControlSource("FETCH_FAILED", str(target), candidate,
+                                     (getattr(checkout, "stderr", "") or "")[:500])
+            files = load_source_tree(target)
+            if not files:
+                return ControlSource("FETCH_FAILED", str(target), candidate,
+                                     "the discovered commit contains no Solidity source")
+            return ControlSource("FETCHED", str(target), candidate, files=files)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ControlSource("FETCH_FAILED", str(target), vulnerable_commit, str(exc))
+    return ControlSource(
+        "FETCH_FAILED", str(target), vulnerable_commit,
+        f"no descendant commit touching the requested paths was found within {depth} commits")
+
+
 def build_control(files: dict[str, str], *, contract_name: str = "") -> ControlModel:
     """Scan, synthesize and return the control target (no certification claim)."""
     contracts = tuple(

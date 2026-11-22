@@ -649,9 +649,11 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   bribe; `planning.py` filters objectives through the program's own policy;
   `parallel.py` and `corpus.py` provide bounded parallel work and a durable,
   deduplicated corpus; `reviewer.py` uses a verified distinct reviewer directly.
-  Every one is `partial` except the bounded parallel/corpus and bytecode witness
-  replay, and each limitation is named in `blackheart capability` and
-  `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
+  Source-level PoCs accept supplied constructor args, helper deployments, a minimal
+  proxy and a deployed-address fork target. Control discovery finds a bounded
+  descendant commit touching named paths. Every capability is `partial` except the
+  Foundry backend, bounded parallel/corpus and bytecode witness replay, and each
+  limitation is named in `blackheart capability` and `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
   `CONTROL_ALSO_VULNERABLE`, `SURVIVED` or `UNAVAILABLE` result into a finding.
 
 ## When you add anything

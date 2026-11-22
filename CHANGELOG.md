@@ -7,6 +7,19 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Foundry execution backend for an arbitrary source tree and a caller-supplied test,
+  with a fork URL/block and the compatibility gate checked before the tool.
+- Source PoC constructor arguments, helper deployments, a minimal delegatecall proxy,
+  a deployed-address target and fork execution (`--constructor-args`, `--helper`,
+  `--proxy`, `--deployed-address`, `--fork-url`, `--fork-block`).
+- Automatic guarded-control discovery: a bounded descendant commit touching named
+  source paths, never the vulnerable commit itself.
+- Class-specific mutation families (accounting, arithmetic, access-control, oracle,
+  governance, reentrancy) and `--mutation-class`.
+- Static order-book sandwich, utilisation-driven lending curve, best-venue quote and
+  builder-bundle auction models, exposed through `closure market --model`.
+- Resumable corpus pending work, explicit invalidation, and portable shard
+  export/merge, exposed through `closure corpus`.
 - The closure surface: real solc/forge source-to-runtime binding, source-level
   Foundry PoC rendering/execution, explicit multi-contract protocol composition,
   pinned-commit guarded controls, concrete-EVM witness replay, invariant mutation
