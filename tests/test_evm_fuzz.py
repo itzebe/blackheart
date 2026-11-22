@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from blackheart.evm_fuzz import calldata_words, differential_fuzz, run_bytecode
+from blackheart.evm_fuzz import (
+    calldata_words,
+    coverage_fuzz,
+    differential_fuzz,
+    run_bytecode,
+)
 
 
 def _window() -> bytes:
@@ -56,3 +61,27 @@ def test_run_bytecode_returns_the_concrete_outcome():
     result = run_bytecode(_window(), calldata_words([800])[0])
     assert not result.succeeded
     assert str(result.halt) == "REVERT"
+
+
+# if calldata[0] != 0 jump to 7; otherwise stop at 6
+_BRANCH = bytes([0x60, 0x00, 0x35, 0x60, 0x07, 0x57, 0x00, 0x5B, 0x00])
+
+
+def test_pc_collection_is_opt_in():
+    assert run_bytecode(_BRANCH, b"").frame.pcs == []
+    traced = run_bytecode(_BRANCH, b"", collect_pcs=True)
+    assert traced.frame.pcs and traced.frame.pcs[0] == 0
+
+
+def test_coverage_fuzz_reaches_both_sides_of_a_branch():
+    report = coverage_fuzz(_BRANCH, [b""], iterations=200, seed=1)
+    assert 6 in report.covered
+    assert 7 in report.covered
+    assert report.new_paths >= 1
+    assert report.corpus_size >= 2
+
+
+def test_coverage_fuzz_records_reverting_inputs():
+    always_reverts = bytes([0x60, 0x00, 0x60, 0x00, 0xFD])
+    report = coverage_fuzz(always_reverts, [b""], iterations=5, seed=2)
+    assert report.reverting

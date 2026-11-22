@@ -93,7 +93,7 @@ pragma solidity 0.8.20;
 contract Opaque {
     uint256 public total;
     function bump() external {
-        for (uint256 i = 0; i < 3; i++) { total += 1; }
+        for (uint256 i = 0; i < total; i++) { total += 1; }
     }
 }
 """
@@ -157,3 +157,30 @@ def test_cli_synthesize_reports_a_broken_model(tmp_path):
     payload = json.loads(proc.stdout)
     assert payload["synthesis"][0]["broke"] is True
     assert payload["synthesis"][0]["modelled_ops"]
+
+
+def _loop_function(body: str):
+    from blackheart.ingest.solidity import FunctionSurface
+
+    return FunctionSurface(contract="C", name="f", signature="f()",
+                           visibility="external", mutability="nonpayable",
+                           modifiers=(), params=(), body=body, line=1)
+
+
+def test_a_bounded_loop_is_unrolled_into_its_effects():
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < 3; i++) { balances[msg.sender] += 1; }"), "owner")
+    assert model.modelled
+    assert len(model.effects) == 3
+
+
+def test_an_out_of_bound_loop_stays_unmodelled():
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < 100; i++) { balances[msg.sender] += 1; }"), "owner")
+    assert not model.modelled
+
+
+def test_a_loop_that_reads_its_index_stays_unmodelled():
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < 3; i++) { balances[msg.sender] += i; }"), "owner")
+    assert not model.modelled

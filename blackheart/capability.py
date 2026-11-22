@@ -92,7 +92,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "derives conservation invariants, and runs the certifier on it.",
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
         "Only a fixed statement subset is interpreted (assignment, +=/-=, mapping "
-        "writes, require/if-revert). Unmodelled operations do not move state.",
+        "writes, require/if-revert). A literal-bound `for` loop is unrolled up to 8 "
+        "iterations; a loop that reads its index or has a non-literal bound stays "
+        "unmodelled, and unmodelled operations do not move state.",
     ),
     Capability(
         "deployment-truth",
@@ -113,19 +115,23 @@ CAPABILITIES: tuple[Capability, ...] = (
         "/ CERTIFIED / NO_VIOLATION, with the source fingerprint attached.",
         "`blackheart.ingest.verified.build_verified_model`; tests/test_verified_pipeline.py",
         "It models the source surface, not the compiled bytecode; the statement subset "
-        "is the same one `ingest --synthesize` interprets, and a negative names its bound.",
+        "is the same one `ingest --synthesize` interprets, and a negative names its bound. "
+        "A recompilation is compared to the deployed runtime only when the caller supplies "
+        "one, and an EIP-1967/EIP-1167 proxy is resolved to its implementation address.",
     ),
     Capability(
         "bytecode-symbolic-execution",
         "partial",
         "Bounded symbolic execution over runtime bytecode: forks on a symbolic JUMPI, "
-        "asks the solver for a witness, and reproduces it on the concrete EVM; "
-        "`evm_fuzz` diffs a vulnerable and a guarded revision.",
+        "asks the solver for a witness, and reproduces it on the concrete EVM; constant "
+        "arithmetic wraps at 256 bits, shifts/SIGNEXTEND/BYTE/ADDMOD/MULMOD/EXP fold, "
+        "SHA3 of concrete memory is computed, and `evm_fuzz` diffs a vulnerable and a "
+        "guarded revision with coverage-guided mutation.",
         "`blackheart.symbolic.evm`, `blackheart.evm_fuzz`; tests/test_symbolic_evm.py, "
         "tests/test_evm_fuzz.py",
-        "Unbounded integers (no 256-bit wrapping); a path that hits SHA3, a call, a "
-        "symbolic memory/storage key or a symbolic bitwise mask is reported as "
-        "`unsupported`, never cleared.",
+        "Symbolic arithmetic is still unbounded (an overflow-dependent bug is out of "
+        "scope); a path that hits a call, a symbolic memory offset, a symbolic SHA3 or "
+        "a symbolic bitwise mask is reported as `unsupported`, never cleared.",
     ),
     Capability(
         "vyper-model-synthesis",
@@ -166,18 +172,53 @@ CAPABILITIES: tuple[Capability, ...] = (
         "distinct from clean.",
     ),
     Capability(
+        "linear-arithmetic",
+        "yes",
+        "Proves a conjunction of linear inequalities UNSAT and tightens variable "
+        "bounds; the symbolic solver uses it to prune infeasible branches.",
+        "`blackheart.symbolic.linear`; tests/test_linear_solver.py",
+        "Linear only: a product of two variables or a non-linear guard is not decided.",
+    ),
+    Capability(
+        "runtime-binding",
+        "partial",
+        "Recompiles verified source and compares it to the deployed runtime, stripping "
+        "the CBOR metadata tail; resolves EIP-1967 and EIP-1167 proxies.",
+        "`blackheart.ingest.verified`; tests/test_verified_pipeline.py",
+        "The recompiler is caller-supplied; a source that does not reproduce the "
+        "runtime is reported, never silently treated as the deployed code.",
+    ),
+    Capability(
+        "decompiled-surface",
+        "partial",
+        "Recovers a closed component's function names, selectors and parameters from "
+        "decompiler text and records every body as unmodelled.",
+        "`blackheart ingest.decompiled`, `blackheart verified-model --decompiled`; "
+        "tests/test_decompiled_ingest.py",
+        "A surface, not semantics: reachability can be asked, effects cannot.",
+    ),
+    Capability(
+        "amm-venue-simulation",
+        "partial",
+        "Constant-product pricing with basis-point fees and an exact sandwich "
+        "accounting of attacker profit and victim loss.",
+        "`blackheart.venues.amm`; tests/test_venues_amm.py",
+        "One pool, no order book, no multi-hop routing or gas.",
+    ),
+    Capability(
         "closed-source-components",
-        "no",
-        "Cannot analyse a component whose source is unavailable (e.g. a closed CLOB).",
-        "not implemented",
-        "A bug living in a closed layer is invisible to every engine here.",
+        "partial",
+        "The decompiler recovers a closed component's function surface; its effects "
+        "stay unmodelled.",
+        "`blackheart.ingest.decompiled`; tests/test_decompiled_ingest.py",
+        "A bug whose semantics live in the closed body is still invisible.",
     ),
     Capability(
         "economic-simulation-of-external-venues",
-        "no",
-        "No order-book or venue simulator; only local invariant models.",
-        "not implemented",
-        "Trading-strategy profitability against a live venue cannot be tested.",
+        "partial",
+        "A constant-product AMM venue prices a trade and a sandwich; no order book.",
+        "`blackheart.venues.amm`; tests/test_venues_amm.py",
+        "Order-book and multi-venue profitability cannot be tested.",
     ),
 )
 
@@ -232,10 +273,33 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
     Diagnosis(
         "No verified-source diff",
         "Deployed code, proxies and selectors are verified read-only; verified source "
-        "is fetched, but it is not recompiled and compared to the runtime bytecode.",
+        "is fetched, but it was not recompiled and compared to the runtime bytecode.",
+        "fixed",
+        "`ingest/verified.py` rebuilds the source through a caller-supplied recompiler, "
+        "strips the CBOR metadata tail, reports EXACT / METADATA_ONLY / MISMATCH, and "
+        "resolves EIP-1967/EIP-1167 proxies.",
+    ),
+    Diagnosis(
+        "No linear arithmetic in the solver",
+        "A contradiction between two linear guards could survive as UNKNOWN, wasting "
+        "the exploration budget on an infeasible branch.",
+        "fixed",
+        "`symbolic/linear.py` proves a linear conjunction UNSAT and tightens bounds; "
+        "the solver consults it before enumerating.",
+    ),
+    Diagnosis(
+        "Closed components are a blank wall",
+        "A bug in a closed layer was invisible to every engine.",
         "partial",
-        "Recompile the fetched source with the recorded settings and diff runtime "
-        "bytecode and storage layout automatically.",
+        "A decompiler's function surface is now parsed into the same model, but its "
+        "bodies stay unmodelled; only reachability can be asked.",
+    ),
+    Diagnosis(
+        "No venue or ordering economics",
+        "A transaction-ordering bug had no way to be priced.",
+        "partial",
+        "`venues/amm.py` prices a constant-product swap and a sandwich exactly; an "
+        "order book and multi-venue routing are still absent.",
     ),
     Diagnosis(
         "Only two environments are scannable",
@@ -254,12 +318,15 @@ def as_dict() -> dict:
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 25 bug classes, "
             "searches state machines, ingests real source, synthesises an executable model "
-            "for a common statement subset, certifies a model built from a verified "
-            "deployment, reasons symbolically over runtime bytecode within a bound, and runs "
-            "Foundry behind the compatibility gate when the tool is present. It still cannot "
-            "compile or execute arbitrary Solidity itself, cannot model arbitrary statements, "
-            "and cannot read closed components. A payable bug therefore still needs a human "
-            "hypothesis and a real reproduction."
+            "for a common statement subset (with bounded loop unrolling), certifies a model "
+            "built from a verified deployment, binds a recompilation to the deployed runtime, "
+            "recovers a closed component's surface, reasons symbolically over runtime "
+            "bytecode within a bound (constant wrapping, SHA3 of concrete memory, linear "
+            "pruning), prices a constant-product sandwich, and runs Foundry behind the "
+            "compatibility gate when the tool is present. It still cannot compile or execute "
+            "arbitrary Solidity itself, cannot model arbitrary statements or symbolic "
+            "arithmetic, and cannot read the semantics of a closed body. A payable bug "
+            "therefore still needs a human hypothesis and a real reproduction."
         ),
         "capabilities": [
             {
@@ -283,8 +350,11 @@ def render_markdown() -> str:
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
         "classes, search state machines, read real source, synthesise a model for a common "
-        "statement subset, and run Foundry behind the gate when present. It cannot compile or "
-        "run arbitrary Solidity itself, model arbitrary statements, or see closed components."
+        "statement subset with bounded loop unrolling, bind a recompilation to deployed "
+        "runtime, recover a closed component's surface, reason symbolically over bytecode "
+        "within a bound, price an AMM sandwich, and run Foundry behind the gate when present. "
+        "It cannot compile or run arbitrary Solidity itself, model arbitrary statements or "
+        "symbolic arithmetic, or read the semantics of a closed body."
     )
     lines.append("")
     lines.append("## Capabilities")
