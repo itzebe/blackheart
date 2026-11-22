@@ -18,7 +18,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
-from .expr import Bin, Const, Expr, Neg, Not, Var, eval_expr
+from .expr import Bin, Const, Expr, Index, Neg, Not, Var, eval_expr
 from .linear import linear_unsat
 
 INF = float("inf")
@@ -57,6 +57,8 @@ def interval(expr: Expr, bounds: dict[str, tuple[float, float]]) -> tuple[float,
         return (float(v), float(v)) if isinstance(v, (int, bool)) else (-INF, INF)
     if isinstance(expr, Var):
         return bounds.get(expr.name, (-INF, INF))
+    if isinstance(expr, Index):
+        return (-INF, INF)
     if isinstance(expr, Neg):
         lo, hi = interval(expr.operand, bounds)
         return (-hi, -lo)
