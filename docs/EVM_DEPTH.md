@@ -28,9 +28,9 @@ stops rather than guesses.
   records the inputs that revert. `run_bytecode(..., collect_pcs=True)` is the
   trace it reads; the trace is off by default.
 
-CLI: `blackheart symbolic-evm CODE --input cd0=0..1000 [--wrap] [--poc-out PoC.t.sol]`,
-`blackheart evm-diff VULN GUARDED --words 751`,
-`blackheart evm-fuzz CODE --iterations 500`.
+CLI: `blackheart symbolic-evm CODE --input cd0=0..1000 [--wrap] [--minimize]
+[--poc-out PoC.t.sol]`, `blackheart evm-diff VULN GUARDED --words 751
+[--minimize]`, `blackheart evm-fuzz CODE --iterations 500`.
 
 ## Witness to PoC
 
@@ -39,13 +39,35 @@ etches the supplied runtime bytecode at a fixed address with `vm.etch`, calls it
 with the witness calldata, and asserts the recorded terminal outcome
 (`assertFalse(ok)` for a revert, `assertTrue(ok)` otherwise). A differential
 divergence becomes a two-twin test that asserts the revert status or return value
-differs. It is a reproduction harness, not a finding: it does not compile or run
-itself, and a non-revert witness proves reachability, not impact.
+differs. It is a reproduction harness, not a finding: a non-revert witness proves
+reachability, not impact.
+
+`blackheart/symbolic/poc_runner.py` runs it. `blackheart poc run` writes the test
+into a minimal Foundry project and invokes `forge test --json` **only** after the
+language-aware gate admits the target. A blocked run never starts forge. The
+statuses are `PASS` (the assertion held: the witness reproduced), `FAIL` (the test
+ran and the assertion did not hold), `BLOCKED` (the gate refused or forge is
+absent) and `INCOMPLETE` (the build or output could not be interpreted). A `PASS`
+is a reproduced witness, not a priced finding.
 
 ```
 blackheart symbolic-evm CODE.hex --input cd0=0..1000 --poc-out Witness.t.sol
 blackheart evm-diff VULN.hex GUARDED.hex --words 751 --poc-out Divergence.t.sol
-forge test --match-contract Blackheart
+blackheart poc run Witness.t.sol --compatibility record.json \
+    --target-component C --repository org/repo --commit abc1234
+```
+
+## Minimizing a reproducer
+
+`blackheart/symbolic/minimize.py` delta-debugs 32-byte calldata words: it zeros a
+word, halves a value, clears a bit or drops a word, and keeps every change that
+still satisfies the caller's predicate. `symbolic-evm --minimize` preserves the
+terminal outcome on the concrete EVM; `evm-diff --minimize` preserves the
+divergence. The PoC is rendered from the minimized input. The search is bounded
+and returns a smaller reproducer, not a proven minimal one.
+
+```
+blackheart evm-diff VULN.hex GUARDED.hex --words 751,0,0 --minimize --poc-out Divergence.t.sol
 ```
 
 ## Storage-layout diff
@@ -54,9 +76,13 @@ forge test --match-contract Blackheart
 compares two of them. An **appended** variable is compatible; a **moved**,
 **removed** or **type-changed** variable is not, because every slot below the
 change now means something else. Equal runtime bytecode cannot show this.
+`layout extract` pulls the layout out of a Foundry build-info or a solc combined
+JSON, so the comparison does not start with hand transcription.
 
 ```
-blackheart layout diff old-layout.json new-layout.json   # exit 1 on a break
+blackheart layout extract out/build-info/abc.json --contract Vault -o old.json
+blackheart layout extract out/build-info/def.json --contract Vault -o new.json
+blackheart layout diff old.json new.json   # exit 1 on a break
 ```
 
 ## Deployment to model
@@ -104,4 +130,4 @@ conversion between the profit asset and the gas asset.
 - A recompiler shipped in-engine (the caller supplies one).
 - The semantics of a closed body.
 - Order-book, multi-venue and MEV-bundle simulation.
-- A PoC that compiles and runs itself (the caller runs `forge test`).
+- A bundled compiler: `poc run` invokes the host's `forge`, it does not ship one.

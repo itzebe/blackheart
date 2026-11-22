@@ -223,20 +223,26 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,
   `blackheart/evm_fuzz.py`, `blackheart/ingest/verified.py`,
   `blackheart/ingest/storage_layout.py` and `blackheart/venues/amm.py`, driven by
-  `symbolic-evm`, `evm-diff`, `evm-fuzz`, `verified-model` and `layout diff`. The
-  symbolic EVM wraps constants at 256 bits, folds shifts / `SIGNEXTEND` /
-  `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of concrete memory, and prunes with
-  the linear solver. `--wrap` forks symbolic ADD/SUB on overflow/underflow;
-  symbolic MUL/EXP stay unbounded. A witness or a differential divergence becomes
-  a runnable Foundry test with `--poc-out` (`symbolic/poc.py`). A verified source
-  is rebound to the deployed runtime (metadata stripped, proxy resolved) only when
-  the caller supplies a recompiler; a decompiler's surface is parsed with every
-  body unmodelled; a storage-layout diff refuses a moved or type-changed
-  variable; the AMM prices a multi-hop constant-product sandwich net of gas.
+  `symbolic-evm`, `evm-diff`, `evm-fuzz`, `verified-model`, `layout diff`,
+  `layout extract` and `poc run`. The symbolic EVM wraps constants at 256 bits,
+  folds shifts / `SIGNEXTEND` / `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of
+  concrete memory, and prunes with the linear solver. `--wrap` forks symbolic
+  ADD/SUB on overflow/underflow; symbolic MUL/EXP stay unbounded. A witness or a
+  differential divergence becomes a runnable Foundry test with `--poc-out`
+  (`symbolic/poc.py`); `poc run` writes it into a minimal Foundry project and
+  runs `forge test` only after the compatibility gate admits the target (a
+  blocked run never invokes forge), and `--minimize` shrinks the calldata while
+  the divergence or terminal outcome still holds (`symbolic/minimize.py`). A
+  verified source is rebound to the deployed runtime (metadata stripped, proxy
+  resolved) only when the caller supplies a recompiler; a decompiler's surface is
+  parsed with every body unmodelled; a storage-layout diff refuses a moved or
+  type-changed variable; the AMM prices a multi-hop constant-product sandwich net
+  of gas.
   Honest limits:
   `docs/EVM_DEPTH.md`; acceptance bars: `tests/test_symbolic_evm.py`,
-  `tests/test_poc.py`, `tests/test_evm_fuzz.py`,
-  `tests/test_verified_pipeline.py`, `tests/test_decompiled_ingest.py`,
+  `tests/test_poc.py`, `tests/test_poc_runner.py`, `tests/test_minimize.py`,
+  `tests/test_evm_fuzz.py`, `tests/test_verified_pipeline.py`,
+  `tests/test_decompiled_ingest.py`,
   `tests/test_storage_layout.py`, `tests/test_venues_amm.py`,
   `tests/test_cli_evm.py`.
 - **Two environments are ingested, not one.** `blackheart ingest` detects the
