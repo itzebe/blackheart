@@ -194,13 +194,15 @@ def build_verified_model(
     recompile: Optional[Callable[[dict[str, str], str], bytes]] = None,
     storage: Optional[dict[int, int]] = None,
     attestation: Optional[Attestation] = None,
+    auto_recompile: bool = True,
 ) -> VerifiedModel:
     """Attest, model and certify one deployed address. Never raises for a gap.
 
-    When ``runtime_code`` and ``recompile`` are supplied, the verified source is
-    rebuilt and compared with the deployed runtime; only a match sets
-    ``source_bound``. A mismatch does not silently discard the model -- it keeps
-    the model and says the source is not the deployed code.
+    When ``runtime_code`` is supplied, the verified source is rebuilt and
+    compared with the deployed runtime; only a match sets ``source_bound``. The
+    default is a real compiler (``solc``/``forge``); pass ``recompile`` to
+    override it or ``auto_recompile=False`` to leave the build to the caller. A
+    missing compiler or a failed build is reported, never hidden.
 
     ``attestation`` lets a caller that already attested the address reuse the
     read-only result, so a gated pipeline does not fetch the same source twice.
@@ -235,6 +237,9 @@ def build_verified_model(
     source_bound = False
     extra_reasons: tuple[str, ...] = ()
     if runtime_code is not None:
+        if recompile is None and auto_recompile:
+            from .solc import default_recompiler
+            recompile = default_recompiler(runtime_code)
         runtime = _bind_source(files, att.compiler, runtime_code, recompile)
         binding["runtime"] = runtime.to_dict()
         source_bound = runtime.bound

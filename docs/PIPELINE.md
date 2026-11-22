@@ -67,15 +67,32 @@ A `VERIFIED` result proves:
 It does **not** prove:
 
 - that the source is the deployed bytecode — `source_bound` is only true when a
-  caller supplied a recompilation and it matched;
+  real compiler rebuilt the source and the runtime matched (use `--rpc`); a
+  missing compiler is `RECOMPILE_FAILED`, not a match;
 - that the model covers arbitrary Solidity — it covers a fixed statement subset,
   and unmodelled operations do not move state;
-- that the violation is a Foundry PoC — the reproduction is model-level, and the
-  finding says so;
+- that the violation is a Foundry PoC — the reproduction is model-level unless
+  `--poc` rendered and ran one; a PoC is still a reproduction, not a priced finding;
 - that the finding is payable or correctly classified — severity is `unrated` and the
   program's official policy decides eligibility and payout;
 - that a clean result is safe — `NO_VIOLATION` is bounded by `--max-depth` and the
   modelled surface.
+
+## Optional proof stages
+
+- `--rpc URL [--block N]` fetches the deployed runtime and attempts a real
+  solc/forge recompilation; `source_bound` is reported honestly.
+- `--poc` renders and runs a source-level Foundry test for a conservation
+  invariant. With `--rpc`, the test targets the deployed address on a fork. It
+  accepts `--constructor-args` and `--proxy`. `INCOMPLETE` is not a failed
+  reproduction.
+- `--mutation-audit` asks whether the invariant set would catch a mutation;
+  `--mutation-class` selects class-specific families. A `SURVIVED` mutation is
+  weak-oracle evidence, not a bug.
+
+The full additive surface (protocol composition, pinned-commit controls,
+concrete-EVM witness replay, market economics, policy planning, corpus and
+reviewer use) is `blackheart closure`; see `docs/CLOSURE.md`.
 
 ## Identity and the compatibility gate
 
