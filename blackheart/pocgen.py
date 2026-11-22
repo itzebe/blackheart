@@ -30,6 +30,9 @@ STATUSES = ("RENDERED", "UNSUPPORTED", "INCOMPLETE")
 
 _IDENT = re.compile(r"^[A-Za-z_]\w*$")
 _CONSERVATION = re.compile(r"^conservation:([A-Za-z_]\w*)-([A-Za-z_]\w*)$")
+_AUTHORIZATION = re.compile(r"^authorization:([A-Za-z_]\w*)$")
+_SOLVENCY = re.compile(r"^solvency:([A-Za-z_]\w*)-([A-Za-z_]\w*)$")
+_BOUNDED = re.compile(r"^bounded:([A-Za-z_]\w*)-(\d+)$")
 
 
 @dataclass
@@ -98,12 +101,16 @@ def render_source_poc(
     helper_deployments: tuple[tuple[str, list[Any]], ...] = (),
 ) -> PocCandidate:
     """Render a Foundry test from the witness, or say why it cannot."""
-    match = _CONSERVATION.match(invariant_id)
-    if not match:
+    conservation = _CONSERVATION.match(invariant_id)
+    authorization = _AUTHORIZATION.match(invariant_id)
+    solvency = _SOLVENCY.match(invariant_id)
+    bounded = _BOUNDED.match(invariant_id)
+    if not (conservation or authorization or solvency or bounded):
         return PocCandidate(
             "UNSUPPORTED", invariant_id=invariant_id,
-            reason="only conservation:<mapping>-<total> invariants have a "
-                   "renderable public-getter assertion",
+            reason="renderable invariants are conservation:<mapping>-<total>, "
+                   "authorization:<field>, solvency:<asset>-<liability> and "
+                   "bounded:<field>-<bound>",
         )
     if not _IDENT.match(contract):
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
@@ -111,7 +118,8 @@ def render_source_poc(
     if not contract_path:
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason="the contract path is unknown")
-    mapping, total = match.groups()
+    if conservation:
+        mapping, total = conservation.groups()
     if not steps:
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason="the certificate has no witness steps")
@@ -178,6 +186,27 @@ contract BHProxy {
     }
 }
 """
+    if conservation:
+        assertion = (
+            f"        uint256 observed = target.{mapping}(attacker) + "
+            f"target.{mapping}(victim);\n"
+            f"        require(observed != target.{total}(), "
+            f"\"invariant held: no violation\");")
+    elif authorization:
+        field = authorization.group(1)
+        assertion = (f"        require(target.{field}() != initialOwner, "
+                     f"\"authorization held: owner unchanged\");")
+    elif solvency:
+        asset, liability = solvency.groups()
+        assertion = (f"        require(target.{asset}() < target.{liability}(), "
+                     f"\"solvency held: assets cover liabilities\");")
+    else:
+        field, bound = bounded.groups()
+        assertion = (f"        require(target.{field}() > {bound}, "
+                     f"\"bound held: field within bound\");")
+
+    snapshot = (f"        address initialOwner = target.{authorization.group(1)}();\n"
+                if authorization else "")
     solidity = f"""// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
@@ -202,9 +231,8 @@ contract BlackheartCertificateTest {{
         address victim = address(0xB0B);
 {helper_lines}
 {target_line}
-{calls}
-        uint256 observed = target.{mapping}(attacker) + target.{mapping}(victim);
-        require(observed != target.{total}(), "invariant held: no violation");
+{snapshot}{calls}
+{assertion}
     }}
 }}
 """

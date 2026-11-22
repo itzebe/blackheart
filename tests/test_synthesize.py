@@ -212,3 +212,42 @@ def test_symbolic_output_is_opt_in(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert "symbolic_reachability" not in json.loads(proc.stdout)
+
+
+WIDE = """
+pragma solidity 0.8.20;
+contract Wide {
+    uint256 public x;
+    uint256 public y;
+    function math(uint256 a) external {
+        x *= 2;
+        x += a;
+        x++;
+        if (a > 1) { y = 5; } else { y = 7; }
+    }
+    function clear() external { delete y; }
+    function guarded(uint256 a) external {
+        if (a > 0) { x = 9; require(a < 5); }
+    }
+}
+"""
+
+
+def test_compound_assignment_unary_delete_and_branches_are_modelled():
+    target, report = synthesize(_contract(WIDE))
+    assert set(report.modelled_ops) == {"math", "clear", "guarded"}
+    state = target.reset()
+    target.step(state, "math", "attacker", {"a": 3})
+    assert state["x"] == 4  # 0 * 2 + 3 + 1
+    assert state["y"] == 5
+    target.step(state, "clear", "attacker", {})
+    assert state["y"] == 0
+
+
+def test_a_conditional_require_reverts_the_whole_call_atomically():
+    target, _ = synthesize(_contract(WIDE))
+    state = target.reset()
+    target.step(state, "guarded", "attacker", {"a": 6})
+    assert state["x"] == 0  # the branch's require failed; no half-applied write
+    target.step(state, "guarded", "attacker", {"a": 2})
+    assert state["x"] == 9

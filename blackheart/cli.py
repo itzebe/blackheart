@@ -5829,7 +5829,9 @@ def _closure_sources(path: str):
 
 def _closure_steps(path: str):
     from .models import AttackStep
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    candidate = Path(path)
+    text = candidate.read_text(encoding="utf-8") if candidate.exists() else path
+    payload = json.loads(text)
     if not isinstance(payload, list):
         raise SystemExit("steps JSON must be a list")
     return [AttackStep(index=i, actor=str(s.get("actor", "attacker")),
@@ -5860,7 +5862,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 callee, eop = right.split(".", 1)
                 links.append(Link(caller, cop, callee, eop))
             target, report = build_protocol(surfaces, links=tuple(links),
-                                            name=args.name)
+                                            name=args.name,
+                                            infer_links=getattr(args, "infer", False))
             payload = {"target": target.to_dict(), "report": report.to_dict()}
             if args.certify:
                 cert = certify_exhaustive(target, max_depth=args.max_depth)
@@ -5938,6 +5941,31 @@ def cmd_closure(args: argparse.Namespace) -> int:
 
         if kind == "corpus":
             from .corpus import CorpusStore
+            if (args.queue_claim or args.queue_complete or args.queue_fail
+                    or args.queue_recover):
+                from .distributed import LeaseQueue
+                queue = LeaseQueue(args.queue or (args.path + ".queue"),
+                                   ttl=args.ttl)
+                keys = json.loads(args.keys) if args.keys else []
+                if args.queue_recover:
+                    return _closure_payload(args, queue.recover_stale(keys))
+                if args.queue_claim:
+                    if not args.worker:
+                        raise ValueError("--worker is required to claim")
+                    return _closure_payload(args, {
+                        "leases": [l.to_dict() for l in queue.claim(
+                            args.worker, keys, limit=args.limit)],
+                        "stats": queue.stats().to_dict()})
+                if args.queue_complete:
+                    if not args.worker:
+                        raise ValueError("--worker is required to complete")
+                    return _closure_payload(args, queue.complete(
+                        args.worker, args.queue_complete, args.epoch,
+                        verdict=args.verdict or "DONE",
+                        result=json.loads(args.result) if args.result else None))
+                return _closure_payload(args, queue.fail(
+                    args.worker, args.queue_fail, args.epoch,
+                    error=args.error or "worker reported failure"))
             store = CorpusStore(args.path)
             if args.invalidate:
                 entry = store.invalidate(json.loads(args.invalidate),
@@ -5967,7 +5995,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
             return _closure_payload(args, outcome.to_dict())
 
         if kind == "poc":
-            from .pocgen import execute_source_poc, render_source_poc
+            from .ingest.deploy import plan_deployment
+            from .pocgen import PocCandidate, execute_source_poc, render_source_poc
             files, surfaces = _closure_sources(args.source)
             chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
             if chosen is None:
@@ -5976,24 +6005,97 @@ def cmd_closure(args: argparse.Namespace) -> int:
             for item in args.helper or []:
                 name, _, raw = item.partition("=")
                 helpers.append((name, json.loads(raw or "[]")))
-            candidate = render_source_poc(
-                files, chosen.name, chosen.path, _closure_steps(args.steps),
-                args.invariant,
-                constructor_args=json.loads(args.constructor_args)
-                if args.constructor_args else None,
-                deployed_address=args.deployed_address,
+            constructor_args = (json.loads(args.constructor_args)
+                                if args.constructor_args else None)
+            deployment = plan_deployment(
+                files, chosen.name, constructor_args=constructor_args,
                 proxy=args.proxy, helper_deployments=tuple(helpers))
+            if deployment.ready:
+                candidate = render_source_poc(
+                    files, chosen.name, chosen.path, _closure_steps(args.steps),
+                    args.invariant, constructor_args=constructor_args,
+                    deployed_address=args.deployed_address,
+                    proxy=args.proxy, helper_deployments=tuple(helpers))
+            else:
+                candidate = PocCandidate(
+                    "UNSUPPORTED", invariant_id=args.invariant,
+                    reason="deployment plan is BLOCKED: " + "; ".join(
+                        step.reason for step in deployment.steps if not step.ready))
             outcome = execute_source_poc(
                 candidate, compatibility=_closure_record(args.compatibility),
                 target_component=f"ingest:{chosen.name}", repository=args.repository,
                 commit=args.commit, fork_url=args.fork_url,
                 fork_block=args.fork_block)
             return _closure_payload(args, {"candidate": candidate.to_dict(),
+                                           "deployment": deployment.to_dict(),
                                            "run": outcome.as_dict()})
+
+        if kind == "truth":
+            from .ingest.truth import deployment_truth
+            from .rpc import resolve_rpc
+            rpc = args.rpc or resolve_rpc("mainnet").url
+            if not rpc:
+                raise ValueError("no live RPC endpoint resolved; pass --rpc")
+            return _closure_payload(args, deployment_truth(
+                args.address, rpc, at_block=args.block).to_dict())
+
+        if kind == "equivalence":
+            from .ingest.equivalence import check_equivalence
+            files, _surfaces = _closure_sources(args.source)
+            runtime = bytes.fromhex(Path(args.runtime).read_text(encoding="utf-8").strip()
+                                    .removeprefix("0x"))
+            expected_abi = (json.loads(Path(args.abi).read_text(encoding="utf-8"))
+                            if args.abi else None)
+            report = check_equivalence(files, runtime, compiler=args.compiler,
+                                       expected_abi=expected_abi)
+            return _closure_payload(args, report.to_dict())
+
+        if kind == "deploy-plan":
+            from .ingest.deploy import plan_deployment
+            files, surfaces = _closure_sources(args.source)
+            chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
+            if chosen is None:
+                raise ValueError("contract not found")
+            helpers = []
+            for item in args.helper or []:
+                name, _, raw = item.partition("=")
+                helpers.append((name, json.loads(raw or "[]")))
+            plan = plan_deployment(
+                files, chosen.name,
+                constructor_args=(json.loads(args.constructor_args)
+                                  if args.constructor_args else None),
+                proxy=args.proxy, helper_deployments=tuple(helpers))
+            return _closure_payload(args, plan.to_dict())
 
         if kind == "foundry":
             from .ingest.foundry import run_foundry_test
-            files, _surfaces = _closure_sources(args.source)
+            files, surfaces = _closure_sources(args.source)
+            if args.auto:
+                from .pocgen import execute_source_poc, render_source_poc
+                chosen = (surfaces.get(args.contract) if args.contract
+                          else next(iter(surfaces.values()), None))
+                if chosen is None:
+                    raise ValueError("contract not found")
+                helpers = []
+                for item in args.helper or []:
+                    name, _, raw = item.partition("=")
+                    helpers.append((name, json.loads(raw or "[]")))
+                candidate = render_source_poc(
+                    files, chosen.name, chosen.path, _closure_steps(args.steps),
+                    args.invariant,
+                    constructor_args=(json.loads(args.constructor_args)
+                                      if args.constructor_args else None),
+                    deployed_address=args.deployed_address, proxy=args.proxy,
+                    helper_deployments=tuple(helpers))
+                outcome = execute_source_poc(
+                    candidate, compatibility=_closure_record(args.compatibility),
+                    target_component=(args.target_component or chosen.name),
+                    repository=args.repository, commit=args.commit,
+                    fork_url=args.fork_url, fork_block=args.fork_block)
+                return _closure_payload(args, {"candidate": candidate.to_dict(),
+                                               "run": outcome.as_dict()})
+            if not args.test:
+                raise ValueError("--test is required unless --auto is set")
             test_source = Path(args.test).read_text(encoding="utf-8")
             result = run_foundry_test(
                 files, test_source, compatibility=_closure_record(args.compatibility),
@@ -6027,6 +6129,25 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 result = LendingCurve(args.total_supply, args.total_borrow,
                                       args.base_rate_bps, args.slope_bps)
                 return _closure_payload(args, result.to_dict())
+            if args.model == "live":
+                from .value.live import fetch_live_market, live_sandwich
+                pairs = []
+                for item in args.pair:
+                    parts = item.split(":")
+                    if not parts or not parts[0]:
+                        raise ValueError("--pair needs an address")
+                    fee = int(parts[1]) if len(parts) > 1 and parts[1] else 30
+                    label = parts[2] if len(parts) > 2 else parts[0]
+                    pairs.append((parts[0], fee, label))
+                amount = args.victim or args.attacker or 1
+                report = fetch_live_market(args.rpc, pairs, amount_in=amount,
+                                           block=args.block)
+                payload = report.to_dict()
+                if args.victim and args.attacker and report.pools:
+                    payload["sandwich"] = live_sandwich(
+                        report.pools[0], victim_amount_in=args.victim,
+                        attacker_amount_in=args.attacker).to_dict()
+                return _closure_payload(args, payload)
             result = BundleAuction(args.gross, args.gas, args.priority_fee,
                                    args.bribe, args.inclusion_bps)
             return _closure_payload(args, result.to_dict())
@@ -7786,6 +7907,8 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--link", action="append", default=[],
                     help="CALLER.OP=CALLEE.OP (repeatable)")
     cp.add_argument("--name", default="protocol")
+    cp.add_argument("--infer", action="store_true",
+                    help="infer cross-contract links from source, resolving only uniquely")
     cp.add_argument("--certify", action="store_true")
     cp.add_argument("--max-depth", type=int, default=2)
     cp.add_argument("--out")
@@ -7845,6 +7968,17 @@ def build_parser() -> argparse.ArgumentParser:
     ccor.add_argument("--pending", help="JSON list of inputs; print the unseen subset")
     ccor.add_argument("--export-shard", default="")
     ccor.add_argument("--merge-shard", default="")
+    ccor.add_argument("--queue", default="", help="lease-queue path (default: <path>.queue)")
+    ccor.add_argument("--worker", default="")
+    ccor.add_argument("--keys", default="", help="JSON list of keys for queue operations")
+    ccor.add_argument("--limit", type=int, default=1)
+    ccor.add_argument("--ttl", type=float, default=300.0)
+    ccor.add_argument("--epoch", type=int, default=0)
+    ccor.add_argument("--queue-claim", action="store_true")
+    ccor.add_argument("--queue-complete", default="")
+    ccor.add_argument("--queue-fail", default="")
+    ccor.add_argument("--queue-recover", action="store_true")
+    ccor.add_argument("--error", default="")
     ccor.add_argument("--out")
     ccor.set_defaults(func=cmd_closure)
 
@@ -7873,9 +8007,34 @@ def build_parser() -> argparse.ArgumentParser:
     cpoc.add_argument("--out")
     cpoc.set_defaults(func=cmd_closure)
 
+    ctr = csub.add_parser("truth", help="join chain facts, proxy and verified source")
+    ctr.add_argument("--address", required=True)
+    ctr.add_argument("--rpc", default="")
+    ctr.add_argument("--block", type=int, default=None)
+    ctr.add_argument("--out")
+    ctr.set_defaults(func=cmd_closure)
+
+    ceq = csub.add_parser("equivalence", help="check source ABI/runtime against a deployment")
+    ceq.add_argument("--source", required=True)
+    ceq.add_argument("--runtime", required=True, help="file containing hex runtime code")
+    ceq.add_argument("--compiler", default="")
+    ceq.add_argument("--abi", default="", help="expected ABI JSON file")
+    ceq.add_argument("--out")
+    ceq.set_defaults(func=cmd_closure)
+
+    cdp = csub.add_parser("deploy-plan", help="plan a target/helper/proxy deployment")
+    cdp.add_argument("--source", required=True)
+    cdp.add_argument("--contract", default="")
+    cdp.add_argument("--constructor-args", default="", help="JSON list")
+    cdp.add_argument("--proxy", action="store_true")
+    cdp.add_argument("--helper", action="append", default=[],
+                     help="NAME=JSON_ARGS helper deployment (repeatable)")
+    cdp.add_argument("--out")
+    cdp.set_defaults(func=cmd_closure)
+
     cf = csub.add_parser("foundry", help="run a caller-supplied Foundry test against source")
     cf.add_argument("--source", required=True)
-    cf.add_argument("--test", required=True, help="Foundry test source file")
+    cf.add_argument("--test", default="", help="Foundry test source file (or use --auto)")
     cf.add_argument("--test-name", default="test_witness")
     cf.add_argument("--target-component", default="")
     cf.add_argument("--compatibility", default="")
@@ -7883,11 +8042,21 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--commit", default="")
     cf.add_argument("--fork-url", default="")
     cf.add_argument("--fork-block", type=int, default=None)
+    cf.add_argument("--auto", action="store_true",
+                    help="generate the test from --contract/--steps/--invariant")
+    cf.add_argument("--contract", default="")
+    cf.add_argument("--steps", default="[]", help="JSON witness steps for --auto")
+    cf.add_argument("--invariant", default="")
+    cf.add_argument("--constructor-args", default="", help="JSON list")
+    cf.add_argument("--proxy", action="store_true")
+    cf.add_argument("--deployed-address", default="")
+    cf.add_argument("--helper", action="append", default=[])
     cf.add_argument("--out")
     cf.set_defaults(func=cmd_closure)
 
     cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
-    cmk.add_argument("--model", choices=["cp", "orderbook", "lending", "bundle"], default="cp")
+    cmk.add_argument("--model", choices=["cp", "orderbook", "lending", "bundle", "live"],
+                     default="cp")
     cmk.add_argument("--pool-in", type=int, default=0)
     cmk.add_argument("--pool-out", type=int, default=0)
     cmk.add_argument("--fee-bps", type=int, default=30)
@@ -7904,6 +8073,10 @@ def build_parser() -> argparse.ArgumentParser:
     cmk.add_argument("--priority-fee", type=int, default=0)
     cmk.add_argument("--bribe", type=int, default=0)
     cmk.add_argument("--inclusion-bps", type=int, default=10000)
+    cmk.add_argument("--rpc", default="", help="live model: JSON-RPC endpoint")
+    cmk.add_argument("--pair", action="append", default=[],
+                     help="live model: ADDRESS[:FEE_BPS[:LABEL]] (repeatable)")
+    cmk.add_argument("--block", type=int, default=None)
     cmk.add_argument("--out")
     cmk.set_defaults(func=cmd_closure)
 

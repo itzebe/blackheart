@@ -648,12 +648,20 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   catch a mutation; `value/market.py` prices an ordering attack net of gas and
   bribe; `planning.py` filters objectives through the program's own policy;
   `parallel.py` and `corpus.py` provide bounded parallel work and a durable,
-  deduplicated corpus; `reviewer.py` uses a verified distinct reviewer directly.
-  Source-level PoCs accept supplied constructor args, helper deployments, a minimal
-  proxy and a deployed-address fork target. Control discovery finds a bounded
-  descendant commit touching named paths. Every capability is `partial` except the
-  Foundry backend, bounded parallel/corpus and bytecode witness replay, and each
-  limitation is named in `blackheart capability` and `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
+  deduplicated corpus; `distributed.py` adds epoch-fenced worker leases and stale
+  recovery on a shared volume; `reviewer.py` uses a verified distinct reviewer
+  directly, and the optional `ollama` provider can supply one locally without a
+  cloud key. `ingest/callgraph.py` infers cross-contract edges only when the
+  receiver resolves uniquely; `ingest/deploy.py` plans constructor args, helpers
+  and a minimal proxy and blocks on a missing argument; `ingest/equivalence.py`
+  adds ABI-selector evidence to a runtime match; `ingest/truth.py` joins chain
+  facts, proxy and verified source; `value/live.py` fetches Uniswap-V2 reserves
+  read-only. Source-level PoCs accept supplied constructor args, helper
+  deployments, a minimal proxy, a deployed-address fork target and four invariant
+  forms. Every capability is `partial` except the Foundry backend, bounded
+  parallel/corpus, the lease queue, the local reviewer and bytecode witness
+  replay, and each limitation is named in `blackheart capability` and
+  `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
   `CONTROL_ALSO_VULNERABLE`, `SURVIVED` or `UNAVAILABLE` result into a finding.
 
 ## When you add anything

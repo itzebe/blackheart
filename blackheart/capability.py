@@ -91,10 +91,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
         "derives conservation invariants, and runs the certifier on it.",
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
-        "Only a fixed statement subset is interpreted (assignment, +=/-=, mapping "
-        "writes, require/if-revert). A literal-bound `for` loop is unrolled up to 8 "
-        "iterations; a loop that reads its index or has a non-literal bound stays "
-        "unmodelled, and unmodelled operations do not move state.",
+        "The subset now includes compound assignment (`*=`, `/=`, `%=`), unary "
+        "increment/decrement, `delete`, `if/else` branches and conditional "
+        "`require`/`revert`, with atomic rollback. It is still a subset: structs, "
+        "arrays, external calls and general control flow are unmodelled, and an "
+        "unmodelled operation does not move state.",
     ),
     Capability(
         "source-symbolic-reachability",
@@ -447,7 +448,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart.ingest.foundry`, `blackheart.symbolic.poc_runner`; "
         "tests/test_foundry_backend.py, tests/test_poc_runner.py",
         "It is a test runner, not a semantics engine: the caller must supply the test and "
-        "the project setup. A PASS proves that test, not the protocol's safety.",
+        "the project setup, or use `--auto` to generate one from a renderable witness. A "
+        "PASS proves that test, not the protocol's safety.",
     ),
     Capability(
         "fork-stateful-poc",
@@ -457,9 +459,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "locally deployed copy.",
         "`blackheart.pocgen`, `blackheart.symbolic.poc_runner`, `blackheart pipeline --rpc "
         "--poc`; tests/test_pocgen.py",
-        "The fork is read-only unless Foundry impersonates accounts; the generated test still "
-        "only covers a conservation invariant and a single contract surface. A fork RPC is "
-        "an external dependency.",
+        "The fork is read-only unless Foundry impersonates accounts; the generated test covers "
+        "conservation, authorization, solvency or a bounded field on one contract surface. A "
+        "fork RPC is an external dependency.",
     ),
     Capability(
         "economic-simulation-of-external-venues",
@@ -469,8 +471,85 @@ CAPABILITIES: tuple[Capability, ...] = (
         "curve, a best-venue quote and a builder-bundle auction.",
         "`blackheart.venues.amm`, `blackheart.value.market`; tests/test_venues_amm.py, "
         "tests/test_market.py",
-        "Order-book depth is static, so queue position and latency are not tested; live "
-        "reserves and cross-venue routing are not fetched.",
+        "Order-book depth is static, so queue position and latency are not tested. "
+        "Uniswap-V2 reserves can now be fetched read-only and compared across pairs; V3, "
+        "cross-venue routing and live bundle inclusion are not modelled.",
+    ),
+
+    Capability(
+        "cross-contract-callgraph-inference",
+        "partial",
+        "Infers caller -> callee edges from explicit receiver types and from a "
+        "receiver function name that only one known contract exposes; ambiguous "
+        "receivers are reported unresolved.",
+        "`blackheart.ingest.callgraph`, `closure protocol --infer`; tests/test_callgraph.py",
+        "It is a source-regex inference, not a compiler call graph: virtual dispatch, "
+        "interfaces outside the supplied set and inline assembly are not resolved.",
+    ),
+    Capability(
+        "deployment-planning",
+        "partial",
+        "Reads constructor signatures, plans a target, helpers and a minimal proxy, "
+        "and blocks with the missing argument names instead of defaulting them.",
+        "`blackheart.ingest.deploy`, `closure deploy-plan`; tests/test_deploy_plan.py",
+        "Constructor arguments and helper wiring are still supplied by the operator; "
+        "no automatic dependency graph or proxy-admin setup is inferred.",
+    ),
+    Capability(
+        "semantic-equivalence-checks",
+        "partial",
+        "Adds ABI-selector evidence to a metadata-stripped runtime match: source "
+        "selectors missing from the deployed dispatcher are reported.",
+        "`blackheart.ingest.equivalence`, `closure equivalence`; tests/test_equivalence.py",
+        "PUSH4 scanning is a heuristic; there is no AST, storage-layout or semantic "
+        "equivalence proof, and extra deployed selectors are reported, not failed.",
+    ),
+    Capability(
+        "live-market-data",
+        "partial",
+        "Fetches Uniswap-V2 reserves with a read-only eth_call, quotes several pairs, "
+        "picks the best and runs the deterministic sandwich on the live snapshot.",
+        "`blackheart.value.live`, `closure market --model live`; tests/test_live_market.py",
+        "Only the V2 getReserves shape is decoded; V3 ticks, queue position, latency "
+        "and live bundle inclusion are not modelled.",
+    ),
+    Capability(
+        "distributed-lease-queue",
+        "yes",
+        "A hash-chained work queue with worker leases, monotonic epochs, stale-lease "
+        "recovery and dead-lettering, usable across processes on one shared volume.",
+        "`blackheart.distributed`, `closure corpus --queue-claim`; tests/test_distributed_queue.py",
+        "It is a shared-filesystem protocol, not a network service: workers on different "
+        "volumes do not share a queue.",
+    ),
+    Capability(
+        "local-reviewer-model",
+        "yes",
+        "An optional local Ollama OpenAI-compatible provider can serve as a reviewer "
+        "without a cloud account; it still passes the distinct-model and liveness gates.",
+        "`blackheart.providers.registry`, `blackheart.providers.router`; "
+        "tests/test_reviewer_optional.py",
+        "It requires a local Ollama install and a model distinct from the primary; a "
+        "missing or unverified local model is never reported as independent.",
+    ),
+    Capability(
+        "multi-invariant-source-poc",
+        "partial",
+        "Renders and runs source-level PoCs for conservation, authorization, solvency "
+        "and bounded-field invariants, with constructor args, helpers, proxy and fork.",
+        "`blackheart.pocgen`, `closure foundry --auto`; tests/test_pocgen.py, "
+        "tests/test_foundry_backend.py",
+        "Only four invariant forms are rendered, on a single contract surface; a "
+        "non-renderable invariant is UNSUPPORTED, never guessed.",
+    ),
+    Capability(
+        "deployment-truth-join",
+        "partial",
+        "Joins chain facts, proxy implementation and verified source into one record "
+        "with SOURCE_VERIFIED / IMPLEMENTATION_VERIFIED / BYTECODE_ONLY / UNVERIFIED.",
+        "`blackheart.ingest.truth`, `closure truth`; tests/test_deployment_truth.py",
+        "Verified source is still the explorer's claim, not a semantic equivalence "
+        "proof; a closed implementation remains opaque.",
     ),
 )
 
@@ -654,13 +733,13 @@ def render_markdown() -> str:
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
         "classes, search state machines, read real source, synthesise a model for a common "
-        "statement subset with bounded loop unrolling, bind a recompilation to deployed "
-        "runtime, recover a closed component's surface, reason symbolically over bytecode "
-        "within a bound (including opt-in ADD/SUB overflow), render a witness as a Foundry "
-        "PoC, diff a storage layout, price a multi-hop AMM sandwich net of gas, and run "
-        "Foundry behind the gate when present. It cannot compile or run arbitrary Solidity "
-        "itself, model arbitrary statements or symbolic MUL/EXP, or read the semantics of a "
-        "closed body."
+        "statement subset (branches, compound assignment, bounded loops), bind a "
+        "recompilation to deployed runtime, recover a closed component's surface, reason "
+        "symbolically over bytecode within a bound, render and run a Foundry PoC, diff a "
+        "storage layout, price a sandwich net of gas, fetch live V2 reserves, plan a "
+        "deployment, infer unambiguous call links and lease work across workers. It cannot "
+        "model arbitrary statements or symbolic MUL/EXP, prove semantic equivalence, or read "
+        "the semantics of a closed body, so a human still owns the final judgement."
     )
     lines.append("")
     lines.append("## Capabilities")

@@ -140,3 +140,18 @@ def test_close_the_loop_is_claimed_with_its_limit():
     assert "model-level" in cap.limitation
     assert "guarded control" in cap.limitation
     assert "severity is unrated" in cap.limitation
+
+
+def test_the_closure_depth_is_claimed_with_its_remaining_blind_spot():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    for name in ("cross-contract-callgraph-inference", "deployment-planning",
+                 "semantic-equivalence-checks", "live-market-data",
+                 "multi-invariant-source-poc", "deployment-truth-join"):
+        assert by_name[name].status == "partial", name
+        assert by_name[name].limitation, name
+    assert "not a compiler call graph" in by_name[
+        "cross-contract-callgraph-inference"].limitation
+    assert "V3" in by_name["live-market-data"].limitation
+    for name in ("distributed-lease-queue", "local-reviewer-model"):
+        assert by_name[name].status == "yes", name
+        assert by_name[name].limitation, name

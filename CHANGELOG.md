@@ -7,6 +7,24 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Broader source-model semantics: compound assignment (`*=`, `/=`, `%=`), unary
+  increment/decrement, `delete`, `if/else` branches and conditional
+  `require`/`revert`, with atomic rollback on revert.
+- Inferred cross-contract call edges (`ingest/callgraph.py`, `closure protocol --infer`),
+  resolved only when the receiver is unambiguous.
+- Deployment planning (`ingest/deploy.py`, `closure deploy-plan`): constructor
+  signatures, helper deployments and a minimal proxy; a missing argument blocks the
+  plan instead of defaulting to zero.
+- Semantic equivalence checks (`ingest/equivalence.py`, `closure equivalence`):
+  ABI selectors are compared with the deployed dispatcher.
+- Live Uniswap-V2 reserve fetching and cross-pair quoting (`value/live.py`,
+  `closure market --model live`).
+- File-backed distributed work leases with monotonic epochs, stale recovery and
+  dead-lettering (`distributed.py`, `closure corpus --queue-*`).
+- Optional local Ollama reviewer provider (`BLACKHEART_PROVIDERS=ollama`).
+- Source PoC assertions for authorization, solvency and bounded-field invariants,
+  and `closure foundry --auto` to generate and run the test from a witness.
+- Deployment truth join (`ingest/truth.py`, `closure truth`).
 - Foundry execution backend for an arbitrary source tree and a caller-supplied test,
   with a fork URL/block and the compatibility gate checked before the tool.
 - Source PoC constructor arguments, helper deployments, a minimal delegatecall proxy,
