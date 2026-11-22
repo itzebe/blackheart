@@ -5285,6 +5285,66 @@ def cmd_continuous(args: argparse.Namespace) -> int:
     return 0 if result.status == "COMPLETE" and not diff.get("regressions") else 1
 
 
+def _read_hex(path: str) -> bytes:
+    text = Path(path).read_text().strip()
+    if text.startswith(("0x", "0X")):
+        text = text[2:]
+    return bytes.fromhex("".join(text.split()))
+
+
+def cmd_symbolic_evm(args: argparse.Namespace) -> int:
+    """Bounded symbolic execution over real runtime bytecode."""
+    from .symbolic.evm import explore
+
+    inputs: dict[str, tuple[int, int]] = {}
+    for item in args.input:
+        name, _, span = item.partition("=")
+        lo, _, hi = span.partition("..")
+        inputs[name] = (int(lo, 0), int(hi, 0) if hi else int(lo, 0))
+    result = explore(_read_hex(args.code), inputs=inputs or None,
+                     max_paths=args.max_paths, max_steps=args.max_steps)
+    payload = result.to_dict()
+    payload["paths_detail"] = [p.to_dict() for p in result.paths[:args.limit]]
+    print(json.dumps(payload, indent=2))
+    return 1 if result.reverted_paths else 0
+
+
+def cmd_evm_diff(args: argparse.Namespace) -> int:
+    """Run the same calldata against two runtime bytecodes and report divergence."""
+    from .evm_fuzz import calldata_words, differential_fuzz
+
+    calldatas = [bytes.fromhex(c[2:] if c.startswith("0x") else c) for c in args.calldata]
+    if args.words:
+        calldatas.extend(calldata_words(int(w, 0) for w in args.words.split(",")))
+    report = differential_fuzz(_read_hex(args.vulnerable), _read_hex(args.guarded), calldatas)
+    print(json.dumps(report.to_dict(), indent=2))
+    return 1 if report.found else 0
+
+
+def cmd_evm_fuzz(args: argparse.Namespace) -> int:
+    """Coverage-guided fuzzing of one runtime bytecode."""
+    from .evm_fuzz import coverage_fuzz
+
+    seeds = [bytes.fromhex(s[2:] if s.startswith("0x") else s) for s in args.seed_calldata]
+    report = coverage_fuzz(_read_hex(args.code), seeds, iterations=args.iterations, seed=args.seed)
+    print(json.dumps(report.to_dict(), indent=2))
+    return 0
+
+
+def cmd_verified_model(args: argparse.Namespace) -> int:
+    """Attest a deployment, model its source, and certify it -- or model a surface."""
+    from .ingest.verified import build_decompiled_model, build_verified_model
+
+    if args.decompiled:
+        result = build_decompiled_model(Path(args.decompiled).read_text(), name=args.name)
+    else:
+        runtime = _read_hex(args.runtime) if args.runtime else None
+        result = build_verified_model(args.chain_id, args.address,
+                                      runtime_code=runtime, max_depth=args.max_depth)
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.status == "CERTIFIED" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -6850,6 +6910,42 @@ def build_parser() -> argparse.ArgumentParser:
                     help="evidence store root for the campaign artefact")
     ev.add_argument("--json", action="store_true")
     ev.set_defaults(func=cmd_continuous)
+
+    sym = sub.add_parser("symbolic-evm",
+                         help="bounded symbolic execution over runtime bytecode")
+    sym.add_argument("code", help="hex runtime bytecode file")
+    sym.add_argument("--input", action="append", default=[],
+                     help="symbolic calldata word as name=lo..hi (repeatable)")
+    sym.add_argument("--max-paths", type=int, default=64)
+    sym.add_argument("--max-steps", type=int, default=2000)
+    sym.add_argument("--limit", type=int, default=32, help="paths to print in detail")
+    sym.set_defaults(func=cmd_symbolic_evm)
+
+    ed = sub.add_parser("evm-diff", help="differential fuzz two runtime bytecodes")
+    ed.add_argument("vulnerable", help="hex runtime bytecode file")
+    ed.add_argument("guarded", help="hex runtime bytecode file")
+    ed.add_argument("--calldata", action="append", default=[],
+                    help="hex calldata (repeatable)")
+    ed.add_argument("--words", help="comma-separated integers, one ABI word each")
+    ed.set_defaults(func=cmd_evm_diff)
+
+    ef = sub.add_parser("evm-fuzz", help="coverage-guided fuzzing of one runtime bytecode")
+    ef.add_argument("code", help="hex runtime bytecode file")
+    ef.add_argument("--seed-calldata", action="append", default=[],
+                    help="initial calldata in hex (repeatable)")
+    ef.add_argument("--iterations", type=int, default=500)
+    ef.add_argument("--seed", type=int, default=0)
+    ef.set_defaults(func=cmd_evm_fuzz)
+
+    vm = sub.add_parser("verified-model",
+                        help="attest a deployment, model its source, certify it")
+    vm.add_argument("chain_id", type=int)
+    vm.add_argument("address")
+    vm.add_argument("--runtime", help="deployed runtime bytecode hex file")
+    vm.add_argument("--decompiled", help="decompiler text for a closed component")
+    vm.add_argument("--name", default="Decompiled")
+    vm.add_argument("--max-depth", type=int, default=4)
+    vm.set_defaults(func=cmd_verified_model)
 
     return p
 
