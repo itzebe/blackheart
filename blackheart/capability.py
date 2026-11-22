@@ -97,12 +97,54 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "deployment-truth",
         "partial",
-        "Read-only deployed facts: chain id, block, runtime code, standard proxy "
-        "slots, EIP-7702 designators and selector presence.",
+        "Read-only deployed facts (chain id, block, runtime code, proxy slots, "
+        "EIP-7702 designators, selectors) plus the verified source Sourcify publishes "
+        "for the address, bound by its fingerprint.",
         "`python3 -m blackheart deployed <address>`; tests/test_deployed.py, "
-        "tests/test_deployed_selectors.py",
-        "It does not fetch and diff verified source, recompile it, or see a closed "
-        "component's logic.",
+        "tests/test_deployed_selectors.py, tests/test_verified_pipeline.py",
+        "The fetched verified source is the explorer's claim, not a local "
+        "recompilation; a closed component's logic is still opaque.",
+    ),
+    Capability(
+        "verified-source-to-model",
+        "partial",
+        "Attests a deployment, scans its verified Solidity, synthesises the executable "
+        "model, and certifies it -- status NOT_VERIFIED / UNMODELLED / BLOCKED / ERROR "
+        "/ CERTIFIED / NO_VIOLATION, with the source fingerprint attached.",
+        "`blackheart.ingest.verified.build_verified_model`; tests/test_verified_pipeline.py",
+        "It models the source surface, not the compiled bytecode; the statement subset "
+        "is the same one `ingest --synthesize` interprets, and a negative names its bound.",
+    ),
+    Capability(
+        "bytecode-symbolic-execution",
+        "partial",
+        "Bounded symbolic execution over runtime bytecode: forks on a symbolic JUMPI, "
+        "asks the solver for a witness, and reproduces it on the concrete EVM; "
+        "`evm_fuzz` diffs a vulnerable and a guarded revision.",
+        "`blackheart.symbolic.evm`, `blackheart.evm_fuzz`; tests/test_symbolic_evm.py, "
+        "tests/test_evm_fuzz.py",
+        "Unbounded integers (no 256-bit wrapping); a path that hits SHA3, a call, a "
+        "symbolic memory/storage key or a symbolic bitwise mask is reported as "
+        "`unsupported`, never cleared.",
+    ),
+    Capability(
+        "vyper-model-synthesis",
+        "partial",
+        "Translates a Vyper module into the same ContractSurface the Solidity "
+        "interpreter consumes, so it reaches the same model and certifier.",
+        "`blackheart.ingest.vyper_synth`; tests/test_vyper_synth.py",
+        "Same fixed statement subset as Solidity synthesis; loops and raw calls are "
+        "unmodelled, and the translation does not type-check Vyper.",
+    ),
+    Capability(
+        "cross-target-transfer",
+        "partial",
+        "Records the assumptions a certificate relied on (required operations, actor "
+        "count) and refuses a transfer the new target cannot satisfy; "
+        "`transfer_decisions` explains each accept or refusal.",
+        "`blackheart.learning.transfer`; tests/test_transfer_provenance.py",
+        "Assumptions are structural, not semantic: a transfer is a seed a human still "
+        "has to verify against the real contract.",
     ),
     Capability(
         "rust-substrate-ingestion",
@@ -181,12 +223,19 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "arbitrary Solidity is still not modelled.",
     ),
     Diagnosis(
+        "No deployment-to-model path",
+        "A verified deployment still had to be transcribed into a Target by hand.",
+        "fixed",
+        "`ingest/verified.py` attests, scans, synthesises and certifies one address, "
+        "bound by the source fingerprint.",
+    ),
+    Diagnosis(
         "No verified-source diff",
-        "Deployed code, proxies and selectors are verified read-only, but the source "
-        "that claims to produce that bytecode is not fetched and compared.",
+        "Deployed code, proxies and selectors are verified read-only; verified source "
+        "is fetched, but it is not recompiled and compared to the runtime bytecode.",
         "partial",
-        "Fetch verified source (Sourcify/Etherscan), recompile with the recorded "
-        "settings, and diff runtime bytecode and storage layout automatically.",
+        "Recompile the fetched source with the recorded settings and diff runtime "
+        "bytecode and storage layout automatically.",
     ),
     Diagnosis(
         "Only two environments are scannable",
@@ -205,10 +254,12 @@ def as_dict() -> dict:
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 25 bug classes, "
             "searches state machines, ingests real source, synthesises an executable model "
-            "for a common statement subset, and runs Foundry behind the compatibility gate "
-            "when the tool is present. It still cannot compile or execute arbitrary Solidity "
-            "itself, cannot model arbitrary statements, and cannot read closed components. A "
-            "payable bug therefore still needs a human hypothesis and a real reproduction."
+            "for a common statement subset, certifies a model built from a verified "
+            "deployment, reasons symbolically over runtime bytecode within a bound, and runs "
+            "Foundry behind the compatibility gate when the tool is present. It still cannot "
+            "compile or execute arbitrary Solidity itself, cannot model arbitrary statements, "
+            "and cannot read closed components. A payable bug therefore still needs a human "
+            "hypothesis and a real reproduction."
         ),
         "capabilities": [
             {
