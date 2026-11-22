@@ -89,3 +89,13 @@ def test_cli_capability_matches_the_module():
     assert payload["can_find_payable_bug_unaided"] is False
     assert len(payload["capabilities"]) == len(capability.CAPABILITIES)
     assert len(payload["diagnosis"]) == len(capability.DIAGNOSIS)
+
+
+def test_the_new_depth_is_claimed_with_its_remaining_blind_spot():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert by_name["witness-to-poc"].status == "partial"
+    assert "does not compile" in by_name["witness-to-poc"].limitation
+    assert by_name["storage-layout-diff"].status == "yes"
+    assert "does not fetch" in by_name["storage-layout-diff"].limitation
+    assert by_name["symbolic-256-bit-arithmetic"].status == "partial"
+    assert "MUL" in by_name["symbolic-256-bit-arithmetic"].limitation

@@ -144,3 +144,55 @@ def test_an_undecidable_path_yields_no_witness():
     ])
     result = explore(code, inputs={"cd0": (0, 100)})
     assert find_witness(result, reverted=True) == []
+
+
+def _overflow_add_code() -> bytes:
+    """Revert iff ``cd0 + 2**256-1`` wraps and the wrapped result is zero."""
+    return bytes([0x7F]) + MASK.to_bytes(32, "big") + bytes([
+        0x60, 0x00, 0x35,        # PUSH1 0; CALLDATALOAD
+        0x01,                    # ADD
+        0x60, 0x00, 0x14,        # PUSH1 0; EQ
+        0x60, 0x2C, 0x57,        # PUSH1 44; JUMPI
+        0x00,                    # STOP
+        0x5B,                    # JUMPDEST (44)
+        0x60, 0x00, 0x60, 0x00, 0xFD,
+    ])
+
+
+def _underflow_sub_code() -> bytes:
+    """Revert iff ``cd0 - 1`` underflows to ``2**256-1``."""
+    return bytes([
+        0x60, 0x01,              # PUSH1 1
+        0x60, 0x00, 0x35,        # PUSH1 0; CALLDATALOAD
+        0x03,                    # SUB  (cd0 - 1)
+    ]) + bytes([0x7F]) + MASK.to_bytes(32, "big") + bytes([
+        0x14,                    # EQ
+        0x60, 0x2C, 0x57,        # PUSH1 44; JUMPI
+        0x00,                    # STOP
+        0x5B,                    # JUMPDEST (44)
+        0x60, 0x00, 0x60, 0x00, 0xFD,
+    ])
+
+
+def test_wrap_symbolic_reaches_the_overflow_path():
+    result = explore(_overflow_add_code(), inputs={"cd0": (0, 10)},
+                     wrap_symbolic=True)
+    witness = find_witness(result, reverted=True)
+    assert witness and witness[0]["cd0"] == 1
+
+
+def test_default_arithmetic_has_no_overflow_witness():
+    result = explore(_overflow_add_code(), inputs={"cd0": (0, 10)})
+    assert find_witness(result, reverted=True) == []
+
+
+def test_wrap_symbolic_reaches_the_underflow_path():
+    result = explore(_underflow_sub_code(), inputs={"cd0": (0, 10)},
+                     wrap_symbolic=True)
+    witness = find_witness(result, reverted=True)
+    assert witness and witness[0]["cd0"] == 0
+
+
+def test_default_arithmetic_has_no_underflow_witness():
+    result = explore(_underflow_sub_code(), inputs={"cd0": (0, 10)})
+    assert find_witness(result, reverted=True) == []

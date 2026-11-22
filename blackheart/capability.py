@@ -129,9 +129,42 @@ CAPABILITIES: tuple[Capability, ...] = (
         "guarded revision with coverage-guided mutation.",
         "`blackheart.symbolic.evm`, `blackheart.evm_fuzz`; tests/test_symbolic_evm.py, "
         "tests/test_evm_fuzz.py",
-        "Symbolic arithmetic is still unbounded (an overflow-dependent bug is out of "
-        "scope); a path that hits a call, a symbolic memory offset, a symbolic SHA3 or "
-        "a symbolic bitwise mask is reported as `unsupported`, never cleared.",
+        "Symbolic arithmetic is unbounded by default. `--wrap` forks ADD/SUB on their "
+        "256-bit overflow/underflow case, so those paths become reachable; symbolic MUL, "
+        "EXP and bitwise masks stay unbounded, and a path that hits a call, a symbolic "
+        "memory offset or a symbolic SHA3 is reported as `unsupported`, never cleared.",
+    ),
+    Capability(
+        "witness-to-poc",
+        "partial",
+        "Renders a runnable Foundry test from a symbolic witness or a differential "
+        "divergence: it etches the runtime bytecode at a fixed address, calls it with the "
+        "witness calldata, and asserts the recorded terminal outcome or the twin contrast.",
+        "`blackheart.symbolic.poc`, `blackheart symbolic-evm --poc-out`, "
+        "`blackheart evm-diff --poc-out`; tests/test_poc.py, tests/test_cli_evm.py",
+        "It writes the test, it does not compile or run it; the caller still runs "
+        "`forge test`, and a witness for a non-revert terminal state only proves "
+        "reachability, not impact.",
+    ),
+    Capability(
+        "storage-layout-diff",
+        "yes",
+        "Parses solc `storageLayout` JSON and reports added, removed, moved and "
+        "type-changed variables, with an explicit compatibility verdict: an append is "
+        "safe, an insert or a type change is not.",
+        "`blackheart.ingest.storage_layout`, `blackheart layout diff`; "
+        "tests/test_storage_layout.py",
+        "It compares the layout JSON the caller supplies; it does not fetch the layout "
+        "or prove that the deployed storage matches it.",
+    ),
+    Capability(
+        "symbolic-256-bit-arithmetic",
+        "partial",
+        "With `--wrap`, a symbolic ADD or SUB forks into its non-overflow and "
+        "overflow/underflow cases, each with the wrapped 256-bit result.",
+        "`blackheart.symbolic.evm._wrap_add/_wrap_sub`; tests/test_symbolic_evm.py",
+        "Only ADD/SUB are wrapped and only when the flag is on; symbolic MUL, EXP, "
+        "division and bitwise operations remain unbounded integers.",
     ),
     Capability(
         "vyper-model-synthesis",
@@ -200,10 +233,12 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "amm-venue-simulation",
         "partial",
-        "Constant-product pricing with basis-point fees and an exact sandwich "
-        "accounting of attacker profit and victim loss.",
+        "Constant-product pricing with basis-point fees, multi-hop routing, an exact "
+        "sandwich accounting of attacker profit and victim loss, and a gas charge "
+        "against the gross profit.",
         "`blackheart.venues.amm`; tests/test_venues_amm.py",
-        "One pool, no order book, no multi-hop routing or gas.",
+        "Each hop is one constant-product pool; there is no order book, no MEV bundle "
+        "and no automatic conversion between the profit asset and the gas asset.",
     ),
     Capability(
         "closed-source-components",
@@ -216,9 +251,10 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "economic-simulation-of-external-venues",
         "partial",
-        "A constant-product AMM venue prices a trade and a sandwich; no order book.",
+        "A constant-product AMM venue prices a trade, a multi-hop path and a sandwich, "
+        "with a gas charge; no order book.",
         "`blackheart.venues.amm`; tests/test_venues_amm.py",
-        "Order-book and multi-venue profitability cannot be tested.",
+        "Order-book and multi-venue bundle profitability cannot be tested.",
     ),
 )
 
@@ -302,6 +338,38 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "order book and multi-venue routing are still absent.",
     ),
     Diagnosis(
+        "A witness stopped at a printed assignment",
+        "A solver witness proved reachability but left the reproduction to hand-written "
+        "Foundry work, so the loop from witness to PoC stayed manual.",
+        "fixed",
+        "`symbolic/poc.py` renders a Foundry test that etches the runtime bytecode and "
+        "calls it with the witness calldata; `symbolic-evm --poc-out` writes it.",
+    ),
+    Diagnosis(
+        "Equal runtime bytecode hid a storage-layout break",
+        "A proxy upgrade can keep the bytecode identical and still move every variable "
+        "below an inserted slot, which a bytecode comparison cannot see.",
+        "fixed",
+        "`ingest/storage_layout.py` and `blackheart layout diff` report added, removed, "
+        "moved and type-changed variables, and refuse compatibility on a move.",
+    ),
+    Diagnosis(
+        "Symbolic arithmetic could not overflow",
+        "An overflow-dependent path was invisible because symbolic ADD/SUB were modelled "
+        "over unbounded integers.",
+        "partial",
+        "`symbolic-evm --wrap` forks ADD/SUB on the 256-bit overflow/underflow case; "
+        "symbolic MUL/EXP and bitwise operations are still unbounded.",
+    ),
+    Diagnosis(
+        "Ordering economics stopped at one pool",
+        "A multi-hop route or a gas bill could turn a nominal sandwich into a loss, and "
+        "the venue could not express either.",
+        "partial",
+        "`venues/amm.py` now chains hops and charges gas against the gross profit; an "
+        "order book and an MEV bundle remain absent.",
+    ),
+    Diagnosis(
         "Only two environments are scannable",
         "Solidity and Rust/Substrate are ingested. Go, Move, Cairo and JavaScript "
         "services are detected by `compat detect` but have no rule engine here.",
@@ -321,12 +389,14 @@ def as_dict() -> dict:
             "for a common statement subset (with bounded loop unrolling), certifies a model "
             "built from a verified deployment, binds a recompilation to the deployed runtime, "
             "recovers a closed component's surface, reasons symbolically over runtime "
-            "bytecode within a bound (constant wrapping, SHA3 of concrete memory, linear "
-            "pruning), prices a constant-product sandwich, and runs Foundry behind the "
-            "compatibility gate when the tool is present. It still cannot compile or execute "
-            "arbitrary Solidity itself, cannot model arbitrary statements or symbolic "
-            "arithmetic, and cannot read the semantics of a closed body. A payable bug "
-            "therefore still needs a human hypothesis and a real reproduction."
+            "bytecode within a bound (constant wrapping, opt-in 256-bit ADD/SUB overflow, "
+            "SHA3 of concrete memory, linear pruning), renders a witness as a Foundry PoC, "
+            "diffs a storage layout, prices a multi-hop constant-product sandwich net of "
+            "gas, and runs Foundry behind the compatibility gate when the tool is present. "
+            "It still cannot compile or execute arbitrary Solidity itself, cannot model "
+            "arbitrary statements or symbolic MUL/EXP, and cannot read the semantics of a "
+            "closed body. A payable bug therefore still needs a human hypothesis and a real "
+            "reproduction."
         ),
         "capabilities": [
             {
@@ -352,9 +422,11 @@ def render_markdown() -> str:
         "classes, search state machines, read real source, synthesise a model for a common "
         "statement subset with bounded loop unrolling, bind a recompilation to deployed "
         "runtime, recover a closed component's surface, reason symbolically over bytecode "
-        "within a bound, price an AMM sandwich, and run Foundry behind the gate when present. "
-        "It cannot compile or run arbitrary Solidity itself, model arbitrary statements or "
-        "symbolic arithmetic, or read the semantics of a closed body."
+        "within a bound (including opt-in ADD/SUB overflow), render a witness as a Foundry "
+        "PoC, diff a storage layout, price a multi-hop AMM sandwich net of gas, and run "
+        "Foundry behind the gate when present. It cannot compile or run arbitrary Solidity "
+        "itself, model arbitrary statements or symbolic MUL/EXP, or read the semantics of a "
+        "closed body."
     )
     lines.append("")
     lines.append("## Capabilities")

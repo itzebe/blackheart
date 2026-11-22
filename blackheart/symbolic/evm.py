@@ -137,8 +137,56 @@ def _halt(state: EvmPath, reason: str, *, reverted: bool = False) -> None:
     state.reverted = reverted
 
 
+def _wrap_add(state: EvmPath, left: Expr, right: Expr,
+              domains: dict[str, tuple[int, int]], pc: int) -> list[EvmPath]:
+    """Fork a symbolic ADD into its non-overflow and overflow cases.
+
+    Exact when both operands are in ``[0, 2**256)``; an operand produced by an
+    unwrapped symbolic MUL/EXP is already an approximation.
+    """
+    total = _bin(left, right, "+")
+    out: list[EvmPath] = []
+    for overflow in (False, True):
+        branch = state.clone()
+        if overflow:
+            branch.constraints.append(gt(total, Const(MASK)))
+            branch.stack.append(_bin(total, Const(MASK + 1), "-"))
+        else:
+            branch.constraints.append(lt(total, Const(MASK + 1)))
+            branch.stack.append(total)
+        if solve(branch.constraints, domains).status == "UNSAT":
+            continue
+        branch.pc = pc + 1
+        out.append(branch)
+    return out
+
+
+def _wrap_sub(state: EvmPath, left: Expr, right: Expr,
+              domains: dict[str, tuple[int, int]], pc: int) -> list[EvmPath]:
+    """Fork a symbolic SUB into its no-underflow and underflow cases.
+
+    Exact when both operands are in ``[0, 2**256)``; see ``_wrap_add``.
+    """
+    diff = _bin(left, right, "-")
+    out: list[EvmPath] = []
+    for underflow in (False, True):
+        branch = state.clone()
+        if underflow:
+            branch.constraints.append(lt(diff, Const(0)))
+            branch.stack.append(_bin(diff, Const(MASK + 1), "+"))
+        else:
+            branch.constraints.append(gt(diff, Const(-1)))
+            branch.stack.append(diff)
+        if solve(branch.constraints, domains).status == "UNSAT":
+            continue
+        branch.pc = pc + 1
+        out.append(branch)
+    return out
+
+
 def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
-              valid: frozenset[int], unsupported: set[str]) -> list[EvmPath]:
+              valid: frozenset[int], unsupported: set[str],
+              wrap_symbolic: bool = False) -> list[EvmPath]:
     """Execute one instruction. Returns successor states (0, 1 or 2)."""
     pc = state.pc
     op = code[pc]
@@ -300,6 +348,10 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         folded = _fold(a, b, fn, token)
         if folded is not None:
             push(folded)
+        elif op == 0x01 and wrap_symbolic:
+            return _wrap_add(state, a, b, domains, pc)
+        elif op == 0x03 and wrap_symbolic:
+            return _wrap_sub(state, a, b, domains, pc)
         elif op == 0x01:
             push(_bin(a, b, "+"))
         elif op == 0x02:
@@ -510,11 +562,15 @@ def explore(
     inputs: Optional[dict[str, tuple[int, int]]] = None,
     max_paths: int = 64,
     max_steps: int = 2_000,
+    wrap_symbolic: bool = False,
 ) -> EvmExploration:
     """Symbolically explore ``code`` with the declared symbolic inputs.
 
     ``inputs`` maps a calldata word name (``cd0``, ``cd1``, ...) to its integer
-    domain. A word that is not declared reads as zero.
+    domain. A word that is not declared reads as zero. With ``wrap_symbolic`` a
+    symbolic ADD/SUB forks on its 256-bit overflow/underflow case, so an
+    overflow-dependent path is reachable; it doubles the paths at each such
+    operation, so it is opt-in.
     """
     domains = dict(inputs or {"cd0": (0, 1_000)})
     valid = _jumpdests(code)
@@ -539,7 +595,8 @@ def explore(
             paths.append(state)
             truncated = True
             continue
-        successors = _exec_one(state, code, domains, valid, unsupported)
+        successors = _exec_one(state, code, domains, valid, unsupported,
+                               wrap_symbolic=wrap_symbolic)
         if not successors:
             continue
         work.extend(successors)
