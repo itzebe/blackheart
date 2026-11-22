@@ -129,32 +129,38 @@ class ProtocolTarget(Target, PureState):
         if target is None:
             return
         snapshot = copy.deepcopy(state)
-        if not target.step(state[contract], func, actor, params):
-            state.clear()
-            state.update(snapshot)
-            return  # the caller reverted; neither calls nor links fire
         model = target.op_model(func)
         fired: set[tuple[str, str, str, str]] = set()
-        for call in (model.calls if model else ()):
+
+        def on_call(call, caller_state: dict) -> bool:
             try:
                 if call.condition is not None and not _eval(
-                        call.condition, state[contract], actor, params):
-                    continue
+                        call.condition, caller_state, actor, params):
+                    return True
                 callee_name = self._receiver_contract(contract, call.receiver)
                 callee = self.targets.get(callee_name)
                 callee_model = callee.op_model(call.op) if callee else None
                 if callee is None or callee_model is None:
-                    continue
-                args = [_eval(arg, state[contract], actor, params) for arg in call.args]
+                    return True
+                args = [_eval(arg, caller_state, actor, params) for arg in call.args]
                 callee_params = {name: value for name, value in
                                  zip(callee_model.params, args)}
                 if not callee.step(state[callee_name], call.op, actor, callee_params):
-                    state.clear()
-                    state.update(snapshot)
-                    return  # a reverting external call reverts the caller too
+                    return False
+                if call.assign_to and callee_model.return_expr is not None:
+                    caller_state[call.assign_to] = _eval(
+                        callee_model.return_expr, state[callee_name], actor,
+                        callee_params)
                 fired.add((contract, func, callee_name, call.op))
+                return True
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                continue
+                return True
+
+        if not target.apply_ordered(state[contract], model, actor, params,
+                                    on_call=on_call):
+            state.clear()
+            state.update(snapshot)
+            return  # the caller or an external call reverted
         for link in self.links:
             if link.caller != contract or link.caller_op != func:
                 continue

@@ -288,6 +288,7 @@ class _Call:
     op: str
     args: tuple[tuple, ...] = ()
     condition: Optional[tuple] = None
+    assign_to: str = ""
 
 
 @dataclass
@@ -299,6 +300,12 @@ class OpModel:
     guards: tuple[tuple, ...] = ()
     effects: tuple[_Effect, ...] = ()
     calls: tuple[_Call, ...] = ()
+    #: Local effects and calls in source order. ``effects`` and ``calls`` stay
+    #: available for callers that only need one kind; protocol execution uses
+    #: this list so a write after a call is not silently moved before it.
+    ordered: tuple[_Effect | _Call, ...] = ()
+    return_expr: Optional[tuple] = None
+    return_text: str = ""
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
 
@@ -316,6 +323,9 @@ _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
     r"^([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_CALL_ASSIGN_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
@@ -468,7 +478,7 @@ def _parse_statements(text: str) -> list[tuple]:
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
-                  unmodelled: list[str],
+                  ordered: list[_Effect | _Call], unmodelled: list[str],
                   *, allow_guard: bool = True) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
@@ -496,7 +506,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             guards.append(cond)
             guard_text.append(f"require({cond_text.strip()})")
         else:
-            effects.append(_Effect("require", "", None, cond, condition))
+            effect = _Effect("require", "", None, cond, condition)
+            effects.append(effect)
+            ordered.append(effect)
         return True
     m = _IF_REVERT_RE.match(stmt)
     if m:
@@ -509,7 +521,24 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             guards.append(("not", cond))
             guard_text.append(f"if ({m.group(1).strip()}) revert")
         else:
-            effects.append(_Effect("require", "", None, ("not", cond), condition))
+            effect = _Effect("require", "", None, ("not", cond), condition)
+            effects.append(effect)
+            ordered.append(effect)
+        return True
+    m = _CALL_ASSIGN_RE.match(stmt)
+    if m:
+        assign_to, receiver, op, args_text = m.groups()
+        if receiver in _IGNORED_CALL_RECEIVERS:
+            unmodelled.append(stmt)
+            return False
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(receiver, op, args, condition, assign_to)
+        calls.append(call)
+        ordered.append(call)
         return True
     m = _PUSH_RE.match(stmt)
     if m:
@@ -519,7 +548,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
-        effects.append(_Effect("push", target, None, value, condition))
+        effect = _Effect("push", target, None, value, condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     m = _CALL_STMT_RE.match(stmt)
     if m:
@@ -532,7 +563,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
-        calls.append(_Call(receiver, op, args, condition))
+        call = _Call(receiver, op, args, condition)
+        calls.append(call)
+        ordered.append(call)
         return True
     m = _DELETE_RE.match(stmt)
     if m:
@@ -542,14 +575,18 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
-        effects.append(_Effect("assign", target, index, ("num", 0), condition))
+        effect = _Effect("assign", target, index, ("num", 0), condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     m = _UNARY_RE.match(stmt)
     if m:
         target = m.group(2) or m.group(3)
         op = m.group(1) or m.group(4)
         kind = "add" if op == "++" else "sub"
-        effects.append(_Effect(kind, target, None, ("num", 1), condition))
+        effect = _Effect(kind, target, None, ("num", 1), condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     m = _ASSIGN_RE.match(stmt)
     if m:
@@ -562,7 +599,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return False
         kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
                 "/=": "div", "%=": "mod"}[op]
-        effects.append(_Effect(kind, target, index, value, condition))
+        effect = _Effect(kind, target, index, value, condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     unmodelled.append(stmt)
     return False
@@ -571,14 +610,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
 def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
-                 unmodelled: list[str],
+                 ordered: list[_Effect | _Call], unmodelled: list[str],
                  *, allow_guards: bool = True) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
         if item[0] == "simple":
             if _parse_simple(item[1], condition, guards, guard_text, effects,
-                             calls, unmodelled, allow_guard=allow_guards and not wrote):
+                             calls, ordered, unmodelled,
+                             allow_guard=allow_guards and not wrote):
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
@@ -589,10 +629,11 @@ def _parse_block(text: str, condition: Optional[tuple],
             continue
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         if _parse_block(then, combined, guards, guard_text, effects, calls,
-                        unmodelled, allow_guards=False):
+                        ordered, unmodelled, allow_guards=False):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
-                                      effects, calls, unmodelled, allow_guards=False):
+                                      effects, calls, ordered, unmodelled,
+                                      allow_guards=False):
             wrote = True
     return wrote
 
@@ -636,6 +677,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     guard_text: list[str] = []
     effects: list[_Effect] = []
     calls: list[_Call] = []
+    ordered: list[_Effect | _Call] = []
     unmodelled: list[str] = []
 
     body = func.body
@@ -651,7 +693,19 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
-    _parse_block(func.body, None, guards, guard_text, effects, calls, unmodelled)
+    _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
+                 unmodelled)
+
+    return_text = ""
+    return_expr = None
+    returns = [item[1].strip() for item in _parse_statements(func.body)
+               if item[0] == "simple" and item[1].strip().startswith("return ")]
+    if len(returns) == 1:
+        try:
+            return_expr = parse_expression(returns[0][len("return "):].strip())
+            return_text = returns[0][len("return "):].strip()
+        except ValueError:
+            return_expr = None
 
     return OpModel(
         name=func.name,
@@ -661,6 +715,9 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
         guards=tuple(guards),
         effects=tuple(effects),
         calls=tuple(calls),
+        ordered=tuple(ordered),
+        return_expr=return_expr,
+        return_text=return_text,
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
     )
@@ -755,30 +812,46 @@ class SynthesizedTarget(Target, PureState):
             snap[key] = dict(sorted(value.items())) if isinstance(value, dict) else value
         return snap
 
-    def step(self, state: dict, op_name: str, actor: str,
-             params: dict[str, Any]) -> bool:
-        """Apply one operation; return whether it completed without reverting."""
-        model = self._op_models.get(op_name)
+    def apply_ordered(self, state: dict, model: Optional[OpModel], actor: str,
+                      params: dict[str, Any], *,
+                      on_call: Optional[Any] = None) -> bool:
+        """Apply guards and source-ordered effects, delegating calls to ``on_call``.
+
+        ``on_call(call, caller_state)`` returns whether the external call
+        succeeded. With no handler a call is skipped: a single-contract model
+        must not pretend another contract's state moved. Local effects after a
+        skipped call still apply, and the report names the recorded call.
+        """
         if model is None or not model.modelled:
-            return False  # unmodelled operations do not move state
+            return False
         for guard in model.guards:
             try:
                 if not _eval(guard, state, actor, params):
-                    return False  # the call reverts
+                    return False
             except (ValueError, TypeError, KeyError):
                 return False
         candidate = copy.deepcopy(state)
-        for effect in model.effects:
+        items = model.ordered or (tuple(model.effects) + tuple(model.calls))
+        for item in items:
+            if isinstance(item, _Call):
+                if on_call is not None and not on_call(item, candidate):
+                    return False
+                continue
             try:
-                if effect.condition is not None and not _eval(
-                        effect.condition, candidate, actor, params):
+                if item.condition is not None and not _eval(
+                        item.condition, candidate, actor, params):
                     continue
-                self._apply(candidate, effect, actor, params)
+                self._apply(candidate, item, actor, params)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                return False  # the whole call reverts; no effect is half-applied
+                return False
         state.clear()
         state.update(candidate)
         return True
+
+    def step(self, state: dict, op_name: str, actor: str,
+             params: dict[str, Any]) -> bool:
+        """Apply one operation; return whether it completed without reverting."""
+        return self.apply_ordered(state, self._op_models.get(op_name), actor, params)
 
     def _apply(self, state: dict, effect: _Effect, actor: str, params: dict) -> None:
         value = _eval(effect.value, state, actor, params)
@@ -925,6 +998,25 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
     return specs
 
 
+def _authorization_invariants(owner_var: str,
+                              scalars: tuple[str, ...]) -> list[InvariantSpec]:
+    """The owner slot is a trust root: an unprivileged call must not move it.
+
+    The reset state uses :data:`OWNER_SENTINEL`, which is deliberately not an
+    actor. An unguarded write to the owner slot is therefore a real violation,
+    while an ``onlyOwner`` path stays unreachable for the unprivileged actors
+    the model explores.
+    """
+    if owner_var not in scalars:
+        return []
+    return [InvariantSpec(
+        f"authorization:{owner_var}",
+        f"{owner_var} only changes through an authorized operation",
+        lambda state: state.get(owner_var) == OWNER_SENTINEL,
+        severity_if_broken="high",
+    )]
+
+
 def _make_conservation(mapping: str, total: str):
     def predicate(state: dict) -> bool:
         return sum(state.get(mapping, {}).values()) == state.get(total, 0)
@@ -945,6 +1037,7 @@ def synthesize(contract: ContractSurface, *,
         models.append(interpret(func, owner_var))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    invariants.extend(_authorization_invariants(owner_var, scalars))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars)
 

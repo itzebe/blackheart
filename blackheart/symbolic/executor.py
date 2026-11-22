@@ -439,6 +439,10 @@ def from_op_models(
         if not getattr(model, "modelled", True):
             unsupported.append(f"{model.name}: unmodelled statement(s)")
             continue
+        if getattr(model, "calls", ()):
+            unsupported.append(f"{model.name}: external call(s) are not modelled "
+                              "symbolically")
+            continue
         try:
             guards = tuple(_convert(g) for g in model.guards)
             effects = []

@@ -101,8 +101,13 @@ the same scan, nested `if/else if/else`, and source-ordered `require`/`revert`
 on failure). Statement-level external calls are recorded on the operation and
 executed by `closure protocol`, which resolves the receiver through its declared
 type; a single-contract step does not pretend a cross-contract effect happened.
-Still unmodelled: arrays of structs, mapping-to-struct field writes, calls whose
-return value is used, virtual dispatch, inline assembly and unbounded loops.
+Calls execute in source order, so an argument reads the caller state at the call
+site, and a single unconditional callee return value can be assigned in the
+caller. Still unmodelled: arrays of structs, mapping-to-struct field writes,
+multi-return or conditional returns, cross-contract reads, virtual dispatch,
+inline assembly and unbounded loops. The synthesized target also derives an
+`authorization:<owner>` invariant, so an unguarded write to the owner slot is a
+violation even when no conservation pair exists.
 
 ## Symbolic reachability (`--symbolic`)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.discovery.certify import certify_exhaustive
 from blackheart.ingest.vyper_synth import synthesize_vyper, vyper_to_surface
 
@@ -45,10 +46,14 @@ def test_the_surface_is_translated_without_guessing():
 def test_the_unguarded_setter_reaches_the_owner_only_drain():
     target, report = synthesize_vyper(VULNERABLE, name="Vault")
     assert "set_owner" in report.modelled_ops
-    cert = certify_exhaustive(target, max_depth=4)
-    assert cert.proven
-    actions = [step.action for step in cert.witness]
-    assert "set_owner" in actions and "drain" in actions
+    cert = certify(target, CertifyConfig(max_depth=4, price_findings=False))
+    assert cert.broke
+    assert any(v["invariant_id"] == "authorization:owner"
+               for v in cert.violations)
+    sequences = [[step["action"] for step in v["minimal_sequence"]]
+                 for v in cert.violations]
+    assert any("set_owner" in actions and "drain" in actions
+               for actions in sequences)
 
 
 def test_the_guarded_setter_keeps_the_drain_unreachable():

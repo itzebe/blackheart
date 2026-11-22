@@ -54,6 +54,7 @@ class FunctionSurface:
     params: tuple[str, ...]
     body: str
     line: int
+    returns: tuple[str, ...] = ()
 
     @property
     def state_changing(self) -> bool:
@@ -237,6 +238,8 @@ def _scan_functions(
         if brace == -1 or (semi != -1 and semi < brace):
             continue  # abstract/interface declaration, no body
         header = stripped[header_start:brace]
+        returns_match = re.search(r"\breturns\s*\(([^)]*)\)", header)
+        returns = _split_params(returns_match.group(1)) if returns_match else ()
         visibility, mutability, modifiers = _parse_header(header)
         close = _match_brace(stripped, brace)
         yield FunctionSurface(
@@ -249,6 +252,7 @@ def _scan_functions(
             params=params,
             body=stripped[brace + 1:close],
             line=line_of(stripped, body_start + m.start()),
+            returns=returns,
         )
 
 
