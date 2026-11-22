@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .expr import Bin, Const, Expr, Neg, Not, Var, eval_expr
 
@@ -218,9 +218,34 @@ def solve(
     domains: dict[str, tuple[int, int]],
     *,
     max_candidates: int = 4096,
+    backend: Optional[Callable[..., SolveResult]] = None,
+    trust_backend_unsat: bool = False,
 ) -> SolveResult:
-    """Decide a conjunction over bounded integer variables, three-valued."""
+    """Decide a conjunction over bounded integer variables, three-valued.
+
+    ``backend`` is the SMT seam: an external solver may be injected. Its ``SAT``
+    is never trusted on its own -- the assignment is re-evaluated against every
+    constraint and the declared domain, and a bad witness is ignored. Its
+    ``UNSAT`` is ignored unless ``trust_backend_unsat=True``, because this module's
+    contract is that ``UNSAT`` is only reported when the built-in interval analysis
+    proves it. A future proof-carrying SMT can set the flag.
+    """
     constraints = list(constraints)
+    if backend is not None:
+        try:
+            proposal = backend(constraints, domains)
+        except Exception:  # noqa: BLE001 -- a backend failure falls back to the built-in
+            proposal = None
+        if proposal is not None and proposal.status == "SAT":
+            assignment = dict(proposal.assignment or {})
+            in_domain = all(domains[n][0] <= v <= domains[n][1]
+                            for n, v in assignment.items() if n in domains)
+            if in_domain and _satisfies(constraints, assignment):
+                return SolveResult("SAT", assignment=assignment,
+                                   reason="external backend: " + (proposal.reason or "verified witness"))
+        elif proposal is not None and proposal.status == "UNSAT" and trust_backend_unsat:
+            return SolveResult("UNSAT",
+                               reason="external backend: " + (proposal.reason or "unsat"))
     bounds: dict[str, tuple[float, float]] = {
         name: (float(lo), float(hi)) for name, (lo, hi) in domains.items()
     }
