@@ -112,3 +112,43 @@ def test_a_reverting_external_call_reverts_the_caller_too():
     protocol.step(state, "Caller.go", "attacker", {"a": 0})
     assert state["Caller"]["touched"] == 0
     assert state["Callee"]["x"] == 0
+
+
+def test_a_call_argument_reads_the_caller_state_at_the_call_site():
+    source = """
+    contract Callee {
+        uint256 public y;
+        function bump(uint256 a) external { y += a; }
+    }
+    contract Caller {
+        uint256 public x;
+        Callee public callee;
+        function go() external { x = 5; callee.bump(x); x = 0; }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source, "External.sol")}
+    protocol, _ = build_protocol(surfaces)
+    state = protocol.reset()
+    protocol.step(state, "Caller.go", "attacker", {})
+    assert state["Callee"]["y"] == 5
+    assert state["Caller"]["x"] == 0
+
+
+def test_a_call_return_value_is_assigned_in_the_caller():
+    source = """
+    contract Oracle {
+        uint256 public answer;
+        function get() external view returns (uint256) { return answer + 7; }
+    }
+    contract Consumer {
+        uint256 public seen;
+        Oracle public oracle;
+        function read() external { seen = oracle.get(); }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source, "Return.sol")}
+    protocol, report = build_protocol(surfaces)
+    assert report.contracts["Consumer"].external_calls == ("read->oracle.get",)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert state["Consumer"]["seen"] == 7

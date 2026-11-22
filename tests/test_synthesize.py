@@ -70,9 +70,13 @@ def _certify(src: str, depth: int = 3):
 def test_vulnerable_contract_is_broken_within_depth_three():
     _, _, cert = _certify(VULNERABLE)
     assert cert.broke, cert.verdict_line()
-    sequence = cert.violations[0]["minimal_sequence"]
-    actions = [step["action"] for step in sequence]
-    assert "setOwner" in actions and "rescue" in actions
+    first = cert.violations[0]
+    assert first["invariant_id"] == "authorization:owner"
+    assert [step["action"] for step in first["minimal_sequence"]] == ["setOwner"]
+    conservation = [v for v in cert.violations
+                    if v["invariant_id"].startswith("conservation:")]
+    assert any("rescue" in [step["action"] for step in v["minimal_sequence"]]
+               for v in conservation)
 
 
 def test_guarded_twin_is_clean_to_the_same_depth():
@@ -374,3 +378,36 @@ def test_inherited_functions_and_state_are_in_the_derived_model():
     state = target.reset()
     target.step(state, "inherited", "attacker", {"a": 4})
     assert state["total"] == 4
+
+
+def test_an_unguarded_owner_write_breaks_the_authorization_invariant():
+    from blackheart.discovery.certify import certify_exhaustive
+
+    source = """
+    contract Vault {
+        address public owner;
+        function takeover() external { owner = msg.sender; }
+    }
+    """
+    contracts = {c.name: c for c in _contracts(source)}
+    target, report = synthesize(contracts["Vault"])
+    assert "authorization:owner" in report.invariants
+    cert = certify_exhaustive(target, max_depth=1)
+    assert cert.proven
+
+
+def test_an_only_owner_write_is_unreachable_for_an_unprivileged_actor():
+    from blackheart.discovery.certify import certify_exhaustive
+
+    source = """
+    contract Vault {
+        address public owner;
+        modifier onlyOwner() { require(msg.sender == owner); _; }
+        function takeover() external onlyOwner { owner = msg.sender; }
+    }
+    """
+    contracts = {c.name: c for c in _contracts(source)}
+    target, report = synthesize(contracts["Vault"])
+    assert "authorization:owner" in report.invariants
+    cert = certify_exhaustive(target, max_depth=1)
+    assert not cert.proven

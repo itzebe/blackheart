@@ -245,11 +245,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   assignment and compound assignment, unary inc/dec, `delete`, mapping and
   struct-field writes, arrays with `push`/`length`, nested `if/else if/else`,
   `require`/`if-revert` in source order, inherited functions/state,
-  literal-bound loops and statement-level external calls; anything else is
-  marked unmodelled and not simulated) and runs the certifier on it — scoped to
-  unprivileged actors only, so a guarded function is unreachable until an
-  unguarded one takes the owner slot. A protocol composition applies recorded
-  external calls; a single-contract step does not. `blackheart/ingest/runner.py` runs
+  literal-bound loops, statement-level external calls in source order, and a
+  single unconditional call return value; anything else is marked unmodelled
+  and not simulated) and runs the certifier on it — scoped to unprivileged
+  actors only, so a guarded function is unreachable until an unguarded one takes
+  the owner slot. It derives conservation and `authorization:<owner>`
+  invariants. A protocol composition applies recorded external calls in source
+  order, rolls the caller back when a callee reverts, and assigns a single
+  unconditional return value; a single-contract step does not. `blackheart/ingest/runner.py` runs
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
 - **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,

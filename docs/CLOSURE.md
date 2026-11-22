@@ -105,10 +105,10 @@ blackheart closure review --prompt review.md
 
 | Area | What it does | What it still lacks |
 |---|---|---|
-| Solidity semantics | Compound assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, source-ordered `require`/revert, mapping and struct-field writes, arrays with `push`/`length`, inherited functions/state, literal-bound loops, and statement-level external calls applied by a protocol composition, with atomic rollback; symbolic execution splits conditional effects into true/false paths | A general Solidity interpreter: arrays of structs, mapping-to-struct field writes, external-call return values, virtual dispatch, inline assembly and unbounded loops stay unmodelled, conditional paths are capped at 256 branches per operation, and unmodelled statements do not move state |
+| Solidity semantics | Compound assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, source-ordered `require`/revert, mapping and struct-field writes, arrays with `push`/`length`, inherited functions/state, literal-bound loops, statement-level external calls in source order, and a single unconditional callee return value assigned in the caller, with atomic rollback; symbolic execution splits conditional effects into true/false paths | A general Solidity interpreter: arrays of structs, mapping-to-struct field writes, multi-return or conditional return values, cross-contract reads, virtual dispatch, inline assembly and unbounded loops stay unmodelled, conditional paths are capped at 256 branches per operation, and unmodelled statements do not move state |
 | Compilation | Real `solc`/`forge` compile of verified source; runtime compared after metadata stripping | Compiler and imports must be available; a metadata match is not semantic equivalence |
 | Source PoC | Foundry test importing the real source and asserting conservation, authorization, solvency or a bounded field; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags | Four invariant forms only, on one contract surface; args/helpers must be supplied; the proxy has no admin semantics |
-| Protocol composition | Multiple contracts, namespaced state, explicit links, unambiguous inferred links, and statement-level external calls executed against the receiver's synthesized model | The default inference is source-regex; `--compiler-callgraph` uses Slither when installed, but virtual dispatch across interfaces outside the supplied set and inline assembly still stay unresolved. External calls are applied after the caller's local effects, not interleaved |
+| Protocol composition | Multiple contracts, namespaced state, explicit links, unambiguous inferred links, and statement-level external calls executed in source order against the receiver's synthesized model; a reverting callee rolls back the caller, and a single unconditional return value can be assigned in the caller | The default inference is source-regex; `--compiler-callgraph` uses Slither when installed, but virtual dispatch across interfaces outside the supplied set and inline assembly still stay unresolved. Cross-contract reads, multi-return/conditional returns and reentrancy are not modelled |
 | Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the generated test is only as good as the renderable witness |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
@@ -122,8 +122,9 @@ blackheart closure review --prompt review.md
 
 - A general Solidity semantics engine: the subset is wider (nested `else if`,
   path-sensitive conditional symbolic effects, struct fields, arrays with a
-  concrete length, inheritance and statement-level external calls), but arrays
-  of structs, external-call return values, virtual dispatch, inline assembly
+  concrete length, inheritance, source-ordered external calls and a single
+  unconditional call return value), but arrays of structs, multi-return or
+  conditional returns, cross-contract reads, virtual dispatch, inline assembly
   and general unbounded control flow are still unmodelled.
 - Fully automatic protocol setup: constructor args and helper wiring are still
   supplied; the plan blocks rather than inventing them.

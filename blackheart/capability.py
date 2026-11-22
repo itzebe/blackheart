@@ -89,17 +89,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         "model-synthesis-from-source",
         "partial",
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
-        "derives conservation invariants, and runs the certifier on it.",
+        "derives conservation and owner-authorization invariants, and runs the "
+        "certifier on it.",
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
         "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "
         "increment/decrement, `delete`, nested `if/else if/else`, struct-field "
         "flattening, arrays with `push`/`length`, inherited functions and state, "
-        "statement-level external calls (applied by a protocol composition), and "
-        "source-ordered `require`/`revert` with atomic rollback. It is still a "
-        "subset: arrays of structs, mapping-to-struct field writes, external-call "
-        "return values, virtual dispatch, inline assembly, unbounded loops and "
-        "interleaved cross-contract effects are unmodelled; an unmodelled "
-        "operation does not move state.",
+        "source-ordered `require`/`revert` with atomic rollback, statement-level "
+        "external calls, and a single unconditional return expression used to "
+        "assign a call result in a protocol composition. It is still a subset: "
+        "arrays of structs, mapping-to-struct field writes, multi-return or "
+        "conditional return values, virtual dispatch, inline assembly, unbounded "
+        "loops and cross-contract reads are unmodelled; an unmodelled operation "
+        "does not move state.",
     ),
     Capability(
         "source-symbolic-reachability",
@@ -215,13 +217,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Namespaces several synthesized contracts into one ProtocolTarget and applies "
         "explicit caller->callee links, or source-inferred links with `--infer`, using the "
-        "same actor and shared parameters, so a state change in one contract can trigger "
-        "another's modelled state change.",
+        "same actor and shared parameters. Statement-level external calls run in source "
+        "order, a reverting callee reverts the caller, and a single unconditional callee "
+        "return value can be assigned in the caller.",
         "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
-        "Inference is source-regex, not a compiler call graph: virtual dispatch, interfaces "
-        "outside the supplied set and inline assembly are unresolved, and ambiguous receivers "
-        "are reported rather than guessed. A missing callee parameter becomes zero, and each "
-        "contract keeps its own unmodelled surface.",
+        "Inference is source-regex unless `--compiler-callgraph` is supplied: virtual "
+        "dispatch, interfaces outside the supplied set and inline assembly are unresolved, "
+        "and ambiguous receivers are reported rather than guessed. Cross-contract reads, "
+        "multi-return/conditional returns and reentrancy are not modelled. A missing callee "
+        "parameter becomes zero, and each contract keeps its own unmodelled surface.",
     ),
     Capability(
         "guarded-control-automation",

@@ -265,3 +265,21 @@ def test_struct_fields_and_array_push_are_symbolically_executable():
                      domains={"a": (0, 5)}, max_depth=1)
     assert result.violations
     assert any(op.name == "capped" for op in ops)
+
+
+def test_external_calls_are_reported_unsupported_instead_of_silently_skipped():
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    source = """
+    contract Token { function mint(uint256 a) external { } }
+    contract Vault {
+        Token public token;
+        function deposit(uint256 a) external { token.mint(a); }
+    }
+    """
+    contracts = {c.name: c for c in scan_source(source, "Calls.sol")}
+    target, _ = synthesize(contracts["Vault"], registry=contracts)
+    ops, unsupported = from_op_models(target.op_models())
+    assert any("external call" in reason for reason in unsupported)
+    assert all(op.name != "deposit" for op in ops)
