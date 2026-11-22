@@ -9,6 +9,7 @@ from blackheart.ingest.verified import (
     resolve_proxy,
     strip_metadata,
 )
+from blackheart.verified_source import attest
 from blackheart.watch.source import SourceBundle
 
 VULNERABLE = """
@@ -37,8 +38,10 @@ contract Vault {
 class FakeClient:
     def __init__(self, bundles):
         self.bundles = bundles
+        self.fetches = 0
 
     def fetch(self, chain_id, address):
+        self.fetches += 1
         bundle = self.bundles.get(address.lower())
         if bundle is not None:
             return bundle
@@ -166,3 +169,13 @@ def test_runtime_code_without_a_recompiler_is_not_bound():
     result = build_verified_model(1, address, client=client, runtime_code=b"\x01")
     assert not result.source_bound
     assert result.binding["runtime"]["status"] == "NO_RECOMPILE"
+
+
+def test_a_prefetched_attestation_is_reused_without_another_fetch():
+    address = "0x7777777777777777777777777777777777777777"
+    client = FakeClient({address.lower(): _bundle(address, VULNERABLE)})
+    att = attest(1, address, client=client)
+    assert client.fetches == 1
+    result = build_verified_model(1, address, client=client, attestation=att)
+    assert result.status == "CERTIFIED"
+    assert client.fetches == 1

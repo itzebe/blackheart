@@ -154,6 +154,20 @@ CAPABILITIES: tuple[Capability, ...] = (
         "one, and an EIP-1967/EIP-1167 proxy is resolved to its implementation address.",
     ),
     Capability(
+        "verified-source-to-finding",
+        "partial",
+        "Runs the whole loop in one command: attest, synthesise, certify, price, "
+        "independently re-run in a fresh model against an optional guarded control, "
+        "and write an evidence-backed finding. CONFIRMED only when the verifier's "
+        "disposition is INDEPENDENTLY_VERIFIED and scope/authorization are established; "
+        "otherwise STRONGLY_SUPPORTED with the missing check named.",
+        "`blackheart.pipeline`, `blackheart pipeline`; tests/test_pipeline.py",
+        "The reproduction is model-level, not a Foundry PoC; the statement subset and "
+        "certifier depth bound what can be found. A guarded control and explicit scope "
+        "are required for CONFIRMED, and severity is unrated because the program policy "
+        "decides it.",
+    ),
+    Capability(
         "bytecode-symbolic-execution",
         "partial",
         "Bounded symbolic execution over runtime bytecode: forks on a symbolic JUMPI, "
