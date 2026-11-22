@@ -59,6 +59,28 @@ def swap(pool: Pool, direction: str, amount_in: int) -> tuple[int, Pool]:
                                           pool.reserve_y + amount_in)
 
 
+def multi_hop(pools: list[Pool], directions: list[str],
+              amount_in: int) -> tuple[int, tuple[Pool, ...]]:
+    """Swap through several pools in order; return the output and the new pools."""
+    if len(pools) != len(directions):
+        raise ValueError("pools and directions must have the same length")
+    if not pools:
+        return amount_in, ()
+    amount = amount_in
+    after: list[Pool] = []
+    for pool, direction in zip(pools, directions):
+        amount, pool_after = swap(pool, direction, amount)
+        after.append(pool_after)
+    return amount, tuple(after)
+
+
+def gas_cost(gas_units: int, gas_price_wei: int) -> int:
+    """Gas cost in the profit's own unit; the caller converts the native price."""
+    if gas_units < 0 or gas_price_wei < 0:
+        raise ValueError("gas units and price must not be negative")
+    return gas_units * gas_price_wei
+
+
 @dataclass(frozen=True)
 class SandwichResult:
     direction: str
@@ -69,6 +91,13 @@ class SandwichResult:
     victim_out_with: int
     victim_loss: int
     profitable: bool
+    gas_units: int = 0
+    gas_price_wei: int = 0
+    net_profit: int = 0
+
+    @property
+    def net_profitable(self) -> bool:
+        return self.net_profit > 0 and self.victim_loss > 0
 
     def to_dict(self) -> dict:
         return {
@@ -80,10 +109,15 @@ class SandwichResult:
             "victim_out_with": self.victim_out_with,
             "victim_loss": self.victim_loss,
             "profitable": self.profitable,
+            "gas_units": self.gas_units,
+            "gas_price_wei": self.gas_price_wei,
+            "net_profit": self.net_profit,
+            "net_profitable": self.net_profitable,
         }
 
 
-def sandwich(pool: Pool, direction: str, victim_in: int, attacker_in: int) -> SandwichResult:
+def sandwich(pool: Pool, direction: str, victim_in: int, attacker_in: int,
+             *, gas_units: int = 0, gas_price_wei: int = 0) -> SandwichResult:
     """Front-run, let the victim trade, then unwind -- and account both sides.
 
     The attacker trades in the victim's direction first, so the victim executes
@@ -111,4 +145,7 @@ def sandwich(pool: Pool, direction: str, victim_in: int, attacker_in: int) -> Sa
         victim_out_with=victim_out_with,
         victim_loss=loss,
         profitable=profit > 0 and loss > 0,
+        gas_units=gas_units,
+        gas_price_wei=gas_price_wei,
+        net_profit=profit - gas_cost(gas_units, gas_price_wei),
     )

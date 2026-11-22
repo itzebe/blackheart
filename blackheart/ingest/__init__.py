@@ -52,6 +52,13 @@ from .vyper import (
     strip_vyper_noise,
     vyper_as_dict,
 )
+from .storage_layout import (
+    LayoutChange,
+    LayoutDiff,
+    StorageEntry,
+    diff_layouts,
+    parse_layout,
+)
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 from .solidity import (
     ContractSurface,

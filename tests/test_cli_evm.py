@@ -69,3 +69,73 @@ def test_verified_model_models_a_decompiled_surface(tmp_path, capsys):
     assert rc == 1
     assert payload["status"] == "UNMODELLED"
     assert payload["binding"]["source"] == "decompiled"
+
+
+def test_symbolic_evm_writes_a_runnable_poc_from_the_witness(tmp_path, capsys):
+    code = _write(tmp_path, "window.hex", _window().hex())
+    out = tmp_path / "Witness.t.sol"
+    rc = main(["symbolic-evm", code, "--input", "cd0=0..1000",
+               "--poc-out", str(out)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["poc"] and payload["poc"]["calldata"].startswith("0x")
+    text = out.read_text()
+    assert "vm.etch" in text and "assertFalse" in text
+
+
+def test_symbolic_evm_wrap_flag_reaches_an_overflow_witness(tmp_path, capsys):
+    from blackheart.symbolic.evm import MASK
+
+    code = bytes([0x7F]) + MASK.to_bytes(32, "big") + bytes([
+        0x60, 0x00, 0x35, 0x01, 0x60, 0x00, 0x14,
+        0x60, 0x2C, 0x57, 0x00, 0x5B,
+        0x60, 0x00, 0x60, 0x00, 0xFD,
+    ])
+    path = _write(tmp_path, "overflow.hex", code.hex())
+    out = tmp_path / "Overflow.t.sol"
+    rc = main(["symbolic-evm", path, "--input", "cd0=0..10", "--wrap",
+               "--poc-out", str(out)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["poc"] is not None
+    assert payload["poc"]["calldata"].endswith("01")
+
+
+def test_layout_diff_accepts_an_append_and_rejects_an_insert(tmp_path, capsys):
+    before = _write(tmp_path, "before.json", json.dumps({
+        "storage": [
+            {"label": "a", "slot": 0, "offset": 0, "type": "uint256"},
+            {"label": "b", "slot": 1, "offset": 0, "type": "uint256"},
+        ]}))
+    appended = _write(tmp_path, "appended.json", json.dumps({
+        "storage": [
+            {"label": "a", "slot": 0, "offset": 0, "type": "uint256"},
+            {"label": "b", "slot": 1, "offset": 0, "type": "uint256"},
+            {"label": "c", "slot": 2, "offset": 0, "type": "uint256"},
+        ]}))
+    inserted = _write(tmp_path, "inserted.json", json.dumps({
+        "storage": [
+            {"label": "c", "slot": 0, "offset": 0, "type": "uint256"},
+            {"label": "a", "slot": 1, "offset": 0, "type": "uint256"},
+            {"label": "b", "slot": 2, "offset": 0, "type": "uint256"},
+        ]}))
+    assert main(["layout", "diff", before, appended]) == 0
+    assert json.loads(capsys.readouterr().out)["compatible"] is True
+    assert main(["layout", "diff", before, inserted]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["compatible"] is False
+    assert payload["counts"]["moved"] == 2
+
+
+def test_evm_diff_writes_a_poc_from_the_first_divergence(tmp_path, capsys):
+    vulnerable = _write(tmp_path, "v.hex", _window().hex())
+    guarded = _write(tmp_path, "g.hex", _guarded().hex())
+    out = tmp_path / "Divergence.t.sol"
+    rc = main(["evm-diff", vulnerable, guarded, "--words", "751",
+               "--poc-out", str(out)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["poc"] is not None
+    text = out.read_text()
+    assert text.count("vm.etch") == 2
+    assert "the guarded twin did not diverge" in text

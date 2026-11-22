@@ -14,8 +14,12 @@ stops rather than guesses.
 - **`SHA3` is computed** when the offset, size and memory words are concrete --
   which is what a mapping slot needs. Symbolic memory or a symbolic offset is
   reported as `unsupported`.
-- **Symbolic arithmetic is still unbounded.** An overflow-dependent bug is out of
-  scope; the limitation is printed, not hidden.
+- **Symbolic ADD/SUB can wrap, on request.** `--wrap` forks a symbolic ADD into
+  the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
+  (`a+b >= 2**256`, result `a+b-2**256`); SUB forks on underflow the same way.
+  Each fork doubles the paths at that operation, so it is opt-in. Symbolic MUL,
+  EXP, division and bitwise operations are still unbounded; that limit is
+  printed, not hidden.
 - **Linear pruning**: `blackheart/symbolic/linear.py` proves a conjunction of
   linear inequalities UNSAT and tightens variable bounds. The solver consults it
   before enumerating, so an infeasible branch does not consume the path budget.
@@ -24,9 +28,36 @@ stops rather than guesses.
   records the inputs that revert. `run_bytecode(..., collect_pcs=True)` is the
   trace it reads; the trace is off by default.
 
-CLI: `blackheart symbolic-evm CODE --input cd0=0..1000`,
+CLI: `blackheart symbolic-evm CODE --input cd0=0..1000 [--wrap] [--poc-out PoC.t.sol]`,
 `blackheart evm-diff VULN GUARDED --words 751`,
 `blackheart evm-fuzz CODE --iterations 500`.
+
+## Witness to PoC
+
+`blackheart/symbolic/poc.py` turns a solver witness into a Foundry test. The test
+etches the supplied runtime bytecode at a fixed address with `vm.etch`, calls it
+with the witness calldata, and asserts the recorded terminal outcome
+(`assertFalse(ok)` for a revert, `assertTrue(ok)` otherwise). A differential
+divergence becomes a two-twin test that asserts the revert status or return value
+differs. It is a reproduction harness, not a finding: it does not compile or run
+itself, and a non-revert witness proves reachability, not impact.
+
+```
+blackheart symbolic-evm CODE.hex --input cd0=0..1000 --poc-out Witness.t.sol
+blackheart evm-diff VULN.hex GUARDED.hex --words 751 --poc-out Divergence.t.sol
+forge test --match-contract Blackheart
+```
+
+## Storage-layout diff
+
+`blackheart/ingest/storage_layout.py` reads a solc `storageLayout` JSON and
+compares two of them. An **appended** variable is compatible; a **moved**,
+**removed** or **type-changed** variable is not, because every slot below the
+change now means something else. Equal runtime bytecode cannot show this.
+
+```
+blackheart layout diff old-layout.json new-layout.json   # exit 1 on a break
+```
 
 ## Deployment to model
 
@@ -57,16 +88,20 @@ CLI: `blackheart verified-model 1 0x0 --decompiled decompiled.txt`.
 
 ## Venue economics
 
-`blackheart/venues/amm.py` prices a constant-product swap with basis-point fees
-and accounts a sandwich exactly: attacker profit in the input asset and victim
-loss in the output asset. One pool, no order book, no multi-hop routing, no gas.
-`profitable` requires both a positive profit and a positive victim loss, so a
-fee-only loss is never called a sandwich.
+`blackheart/venues/amm.py` prices a constant-product swap with basis-point fees,
+chains a multi-hop path, and accounts a sandwich exactly: attacker profit in the
+input asset and victim loss in the output asset. `sandwich(..., gas_units=,
+gas_price_wei=)` reports `net_profit` beside the gross `attacker_profit`, so a
+gas bill that exceeds the extraction is visible instead of assumed away.
+`profitable` is the gross ordering effect; `net_profitable` is the one after gas.
+Each hop is one pool: there is no order book, no MEV bundle, and no automatic
+conversion between the profit asset and the gas asset.
 
 ## What is still absent
 
-- Symbolic 256-bit wrapping and symbolic `SHA3`.
+- Symbolic MUL/EXP wrapping and symbolic `SHA3`.
 - External calls, symbolic memory offsets and symbolic storage keys.
 - A recompiler shipped in-engine (the caller supplies one).
 - The semantics of a closed body.
-- Order-book and multi-venue simulation.
+- Order-book, multi-venue and MEV-bundle simulation.
+- A PoC that compiles and runs itself (the caller runs `forge test`).
