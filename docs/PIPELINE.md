@@ -39,6 +39,29 @@ Without `--control-address` the result can reach `REPRODUCED` but **not**
 unestablished and the same downgrade applies. That is deliberate: a reproduced
 model violation is not an authorized, controlled vulnerability.
 
+
+## Source-only mode: no deployment, no hand-written hypothesis
+
+```bash
+blackheart pipeline --source ./src --contract Vault --max-depth 4 \
+  --control-source ./fixed --control-contract VaultGuarded \
+  --poc --no-finding
+```
+
+`--source` scans a local `.sol` file or tree, synthesises the executable model,
+lets the bounded-exhaustive certifier enumerate **every** declared invariant,
+prices each witness, selects the strongest one, re-runs it in a fresh model, and
+optionally runs a source-level Foundry PoC. There is no attestation and no
+deployment claim: `source_bound` is false and the finding says the model is
+local.
+
+`--control-source/--control-contract` supplies a guarded twin from source; the
+verifier then records control integrity without a second deployment. A local run
+still cannot establish on-chain scope or authorization, so the strongest honest
+status is `REPRODUCED` unless `--in-scope --authorized` are also supplied. That
+is not a missing feature: an unauthorized local reproduction must not be upgraded
+to an authorized vulnerability.
+
 ## Statuses and exit codes
 
 | Status | Meaning | Exit |

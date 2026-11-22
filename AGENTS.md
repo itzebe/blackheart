@@ -309,7 +309,15 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   fixed and open gaps. Read it before claiming coverage; `tests/test_capability.py`
   keeps it from being quietly softened.
 - **Close-the-loop pipeline** lives in `blackheart/pipeline.py` and is driven by
-  `blackheart pipeline`. It composes the verified-source attestation, source
+  `blackheart pipeline`. It has two entry points: `run_pipeline` for a verified
+  deployment and `run_source_pipeline` for a local `.sol` tree. The source-only
+  path needs no address and no hand-written hypothesis: the certifier enumerates
+  every declared invariant, the value engine ranks the witnesses, a fresh model
+  re-runs the selected one, an optional guarded source contract supplies the
+  control, and `--poc` can render and run a Foundry test. It never claims a
+  deployment binding, and scope/authorization remain operator declarations.
+  Acceptance bars: `tests/test_pipeline.py`, `tests/test_pipeline_source.py`.
+  It composes the verified-source attestation, source
   synthesis, bounded-exhaustive certifier, value engine, independent verifier,
   evidence store and findings repository into one operation. A finding is
   `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`

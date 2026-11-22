@@ -33,6 +33,7 @@ from typing import Any, Iterator, Optional
 from .evidence import EvidenceStore
 from .findings import FindingRecord, FindingRepository, FindingVerdict
 from .ingest.solidity import scan_source
+from .ingest.synthesize import synthesize
 from .ingest.verified import (
     VerifiedModel,
     best_contract,
@@ -75,9 +76,15 @@ class PipelineStage:
 class PipelineConfig:
     """Inputs and budgets for one close-the-loop run."""
 
-    chain_id: int
-    address: str
+    chain_id: int = 0
+    address: str = ""
+    #: A local source file or tree. When set, the pipeline runs source-only:
+    #: no attestation, no deployment claim, and no human-authored hypothesis.
+    source_path: str = ""
+    contract_name: str = ""
     control_address: str = ""
+    control_source: str = ""
+    control_contract: str = ""
     max_depth: int = 4
     #: Identity the compatibility record is bound to. Empty repository/commit
     #: default to the Sourcify source identity, which the result prints.
@@ -117,6 +124,10 @@ class PipelineConfig:
         return {
             "chain_id": self.chain_id,
             "address": self.address.lower(),
+            "source_path": self.source_path,
+            "contract": self.contract_name,
+            "control_source": self.control_source,
+            "control_contract": self.control_contract,
             "control_address": self.control_address.lower(),
             "max_depth": self.max_depth,
             "repository": self.repository,
@@ -349,14 +360,20 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         exploitability="reproduced in the executable source model",
         consequences=consequences,
         repro_environment=(
-            f"verified source model at chain {config.chain_id}, address {config.address.lower()}; "
+            (f"local source model at {config.source_path}; "
+             if config.source_path else
+             f"verified source model at chain {config.chain_id}, "
+             f"address {config.address.lower()}; ")
             + ("source-level Foundry PoC: " + str(poc.get("status", ""))
                if poc else "Python statement-subset model (no Foundry PoC was run)")
         ),
         repro_steps=_sequence_text(steps),
         repro_commands=[
-            f"blackheart pipeline --chain-id {config.chain_id} --address {config.address.lower()} "
-            f"--max-depth {config.max_depth}"
+            (f"blackheart pipeline --source {config.source_path} "
+             f"--contract {config.contract_name} --max-depth {config.max_depth}"
+             if config.source_path else
+             f"blackheart pipeline --chain-id {config.chain_id} "
+             f"--address {config.address.lower()} --max-depth {config.max_depth}")
         ],
         expected_behavior=f"{invariant_id} holds for every unprivileged sequence",
         observed_behavior=certificate.get("reason", "") or "the certifier found a violating witness",
@@ -384,7 +401,8 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
             "Severity is unrated: the program's official policy decides it."
         ),
         integrity_impact="value accounting or state invariant violated",
-        affected_scope=f"{contract} at {config.address.lower()}",
+        affected_scope=(f"{contract} in {config.source_path}" if config.source_path
+                        else f"{contract} at {config.address.lower()}"),
         exploit_prerequisites=["verified source", "reachable unprivileged operation"],
         severity_justification="not assigned; eligibility and severity come from the program policy",
         recommended_fix=f"restore {invariant_id}; add a regression test for the witness sequence",
@@ -656,6 +674,343 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
            {"finding_id": record.finding_id, "status": record.status,
             "evidence_ids": evidence_ids})
 
+    if config.write_report:
+        report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(repo.export_markdown(record), encoding="utf-8")
+        result.report_path = str(report_path)
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Source-only pipeline
+# --------------------------------------------------------------------------- #
+
+def _read_source_files(path: str) -> dict[str, str]:
+    """Read a local Solidity file or tree, using the same hygiene as ingest."""
+    from .control import load_source_tree
+
+    root = Path(path).expanduser()
+    if root.is_file():
+        return {root.name: root.read_text(encoding="utf-8", errors="replace")}
+    return load_source_tree(root)
+
+
+def _source_contracts(files: dict[str, str]):
+    return tuple(
+        contract for name, text in sorted(files.items())
+        for contract in scan_source(text, name)
+    )
+
+
+def _pick_contract(contracts, name: str = ""):
+    if name:
+        return next((c for c in contracts if c.name == name), None)
+    return best_contract(contracts)
+
+
+def _source_identity(files: dict[str, str], contract, path: str) -> ExecutionTarget:
+    digest = hashlib.sha256(
+        json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return ExecutionTarget(
+        name=f"ingest:{contract.name}",
+        repository=f"local:{Path(path).expanduser().resolve()}",
+        commit=digest,
+    )
+
+
+def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
+    """Pick the violation with the strongest priced consequence, deterministically."""
+    best = None
+    for violation in cert.violations:
+        steps = [AttackStep(**step) for step in violation.get("minimal_sequence", [])]
+        if not steps:
+            continue
+        try:
+            priced = analyse(
+                target, steps, invariant_id=violation.get("invariant_id", "")).to_dict()
+        except Exception as exc:  # noqa: BLE001 -- pricing is not a gate
+            priced = {"error": f"{type(exc).__name__}: {exc}"}
+        score = (
+            1 if priced.get("financial_impact_established") else 0,
+            1 if str(violation.get("invariant_id", "")).startswith("authorization:") else 0,
+            int(priced.get("attacker_profit", 0) or 0),
+            int(priced.get("victim_loss", 0) or 0),
+            int(priced.get("value_created", 0) or 0),
+            len(steps),
+        )
+        candidate = (score, violation, steps, priced)
+        if best is None or candidate[0] > best[0]:
+            best = candidate
+    if best is None:
+        return {}, [], {}
+    return best[1], best[2], best[3]
+
+
+def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
+    """Run the whole loop on local source, with no human-authored hypothesis.
+
+    This is the source-only counterpart of :func:`run_pipeline`. It scans the
+    supplied tree, builds the executable model, lets the bounded-exhaustive
+    certifier find every violating invariant, prices each witness, selects the
+    strongest one, re-runs it in a fresh model, optionally runs a source-level
+    Foundry PoC, and records the result. It never claims a deployment binding:
+    ``source_bound`` is false and the finding says the model is local.
+    """
+    from .assurance.certify import CertifyConfig, certify
+    from .toolchain.enforce import CompatibilityError, self_test_authority
+
+    result = PipelineResult(
+        address=f"local:{config.contract_name or Path(config.source_path).name}",
+        chain_id=0)
+    files = _read_source_files(config.source_path)
+    if not files:
+        result.status = "UNMODELLED"
+        result.reasons = [f"no Solidity source found at {config.source_path!r}"]
+        _stage(result, "model", "UNMODELLED", result.reasons[0])
+        return result
+
+    contracts = _source_contracts(files)
+    contract = _pick_contract(contracts, config.contract_name)
+    if contract is None:
+        result.status = "UNMODELLED"
+        result.reasons = [
+            (f"contract {config.contract_name!r} was not found in the source"
+             if config.contract_name else "no contract surface recovered from the source")]
+        _stage(result, "model", "UNMODELLED", result.reasons[0])
+        return result
+    registry = {c.name: c for c in contracts}
+    identity = _source_identity(files, contract, config.source_path)
+    result.target = identity.name
+    result.identity = identity.to_dict()
+
+    try:
+        if config.compatibility is not None:
+            with _guard(config.compatibility, identity):
+                target, report = synthesize(contract, registry=registry)
+        else:
+            # A local source model is a repository fixture execution. It is
+            # gated by the same record as every other fixture, not exempted.
+            with self_test_authority("source-pipeline"):
+                target, report = synthesize(contract, registry=registry)
+    except CompatibilityError as exc:
+        result.status = "BLOCKED"
+        result.reasons = [str(exc)]
+        _stage(result, "model", "BLOCKED", str(exc))
+        return result
+    except Exception as exc:  # noqa: BLE001
+        result.status = "ERROR"
+        result.reasons = [f"{type(exc).__name__}: {exc}"]
+        _stage(result, "model", "ERROR", result.reasons[0])
+        return result
+
+    result.model = {
+        "status": "CERTIFIED" if report.modelled_ops else "UNMODELLED",
+        "contract": contract.name,
+        "source_bound": False,
+        "binding": {"source": "local", "path": config.source_path,
+                    "repository": identity.repository, "commit": identity.commit},
+        "report": report.__dict__,
+        "reasons": [],
+    }
+    _stage(result, "model", result.model["status"],
+           f"{contract.name}: {len(report.modelled_ops)} modelled, "
+           f"{len(report.unmodelled_ops)} unmodelled", result.model)
+    if not report.modelled_ops:
+        result.status = "UNMODELLED"
+        result.reasons = ["no externally callable function could be modelled"]
+        return result
+
+    try:
+        cert = certify(target, CertifyConfig(max_depth=config.max_depth,
+                                             price_findings=False))
+    except CompatibilityError as exc:
+        result.status = "BLOCKED"
+        result.reasons = [str(exc)]
+        _stage(result, "certify", "BLOCKED", str(exc))
+        return result
+    except Exception as exc:  # noqa: BLE001
+        result.status = "ERROR"
+        result.reasons = [f"{type(exc).__name__}: {exc}"]
+        _stage(result, "certify", "ERROR", result.reasons[0])
+        return result
+
+    if not cert.broke:
+        result.status = "NO_VIOLATION"
+        result.reasons = [f"no violation within depth {config.max_depth} over the "
+                          "modelled source surface; this is a bound, not proof of safety"]
+        _stage(result, "certify", "NO_VIOLATION", result.reasons[0])
+        return result
+
+    violation, steps, economic = _best_violation(cert, target)
+    invariant_id = str(violation.get("invariant_id", ""))
+    if not invariant_id or not steps:
+        result.status = "ERROR"
+        result.reasons = ["the certifier returned a proof without a usable witness"]
+        _stage(result, "certify", "ERROR", result.reasons[0])
+        return result
+    result.invariant_id = invariant_id
+    result.certificate = violation
+    result.economic = economic
+    _stage(result, "certify", "CERTIFIED",
+           f"{invariant_id}: {len(steps)} step(s); selected from "
+           f"{len(cert.violations)} violation(s)", violation)
+    _stage(result, "price",
+           "PRICED" if economic.get("financial_impact_established") else "NO_IMPACT",
+           (f"attacker profit {economic.get('attacker_profit', 0)}, "
+            f"victim loss {economic.get('victim_loss', 0)}, "
+            f"value created {economic.get('value_created', 0)}")
+           if economic.get("financial_impact_established") else
+           "state changed but no tracked value movement", economic)
+
+    # Optional guarded control from a second source tree/contract.
+    control_factory = None
+    control_reason = ""
+    if config.control_source:
+        control_files = _read_source_files(config.control_source)
+        control_contracts = _source_contracts(control_files)
+        control_contract = _pick_contract(control_contracts, config.control_contract)
+        if control_contract is None:
+            control_reason = "the control source has no matching contract"
+        else:
+            try:
+                control_target, _ = synthesize(
+                    control_contract, registry={c.name: c for c in control_contracts})
+            except Exception as exc:  # noqa: BLE001
+                control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
+            else:
+                if invariant_id in {i.inv_id for i in control_target.invariants()}:
+                    control_factory = control_target.fresh_instance
+                else:
+                    control_reason = (f"control does not declare {invariant_id}; "
+                                      "it cannot discriminate this violation")
+    if control_reason:
+        result.reasons.append(control_reason)
+
+    # Source-level Foundry PoC.
+    if config.run_poc:
+        candidate = render_source_poc(
+            files, contract.name, report.path, steps, invariant_id,
+            constructor_args=config.constructor_args, proxy=config.proxy,
+        )
+        if not candidate.rendered:
+            result.poc = candidate.to_dict()
+            _stage(result, "poc", candidate.status, candidate.reason,
+                   candidate.to_dict())
+        else:
+            try:
+                with self_test_authority("source-pipeline-poc"):
+                    outcome = execute_source_poc(
+                        candidate, compatibility=config.compatibility,
+                        target_component=identity.name,
+                        repository=identity.repository, commit=identity.commit,
+                        timeout=config.poc_timeout,
+                        runner=getattr(config, "poc_runner", None),
+                    )
+                result.poc = outcome.as_dict()
+                _stage(result, "poc", outcome.status, outcome.detail,
+                       outcome.as_dict())
+            except CompatibilityError as exc:
+                result.poc = {"status": "BLOCKED", "detail": str(exc)}
+                _stage(result, "poc", "BLOCKED", str(exc))
+            except Exception as exc:  # noqa: BLE001
+                result.poc = {"status": "ERROR",
+                              "detail": f"{type(exc).__name__}: {exc}"}
+                _stage(result, "poc", "ERROR", result.poc["detail"])
+    else:
+        _stage(result, "poc", "SKIPPED", "run_poc is disabled")
+
+    verifier = IndependentSequenceVerifier(
+        target.fresh_instance,
+        VerifyConfig(
+            control_factory=control_factory,
+            in_scope=config.in_scope,
+            scope_reference=config.scope_reference,
+            authorization_gate_passed=config.authorization_gate_passed,
+        ),
+    )
+    violation_obj = Violation(
+        invariant_id=invariant_id, sequence=steps, minimal_sequence=steps,
+        seed=0, actor_roles=sorted({s.actor for s in steps}),
+        observed=(violation.get("trace") or [{}])[-1].get("state", {}),
+        reachable_by_attacker=bool(violation.get("reachable_by_attacker", True)),
+    )
+    try:
+        if config.compatibility is not None:
+            with _guard(config.compatibility, identity):
+                verified = verifier.verify(violation_obj, preconditions_satisfiable=True)
+        else:
+            with self_test_authority("source-pipeline-verify"):
+                verified = verifier.verify(violation_obj, preconditions_satisfiable=True)
+        result.verification = verified.to_dict()
+        _stage(result, "verify", verified.disposition,
+               "; ".join(verified.reasons) or verified.disposition,
+               verified.to_dict())
+    except Exception as exc:  # noqa: BLE001
+        result.verification = {"disposition": "VERIFY_ERROR",
+                               "reasons": [f"{type(exc).__name__}: {exc}"]}
+        _stage(result, "verify", "ERROR", result.verification["reasons"][0])
+        result.status = "CERTIFIED_LEAD"
+        return result
+
+    disposition = result.verification.get("disposition", "")
+    if disposition == "INDEPENDENTLY_VERIFIED":
+        result.status = "VERIFIED"
+    elif disposition == "REPRODUCED":
+        result.status = "REPRODUCED"
+    else:
+        result.status = "CERTIFIED_LEAD"
+        result.reasons.extend(result.verification.get("reasons", []))
+        _stage(result, "finding", "SKIPPED",
+               f"verifier disposition {disposition}: no finding written")
+        return result
+
+    store = EvidenceStore(config.evidence_root)
+    evidence = store.put_json(
+        {
+            "pipeline": result.to_dict(),
+            "source": {"path": config.source_path, "files": sorted(files),
+                       "identity": identity.to_dict()},
+            "certificate": violation,
+            "poc": result.poc,
+            "economic": result.economic,
+            "verification": result.verification,
+        },
+        kind="source-reproduction",
+        description=f"{invariant_id} in {contract.name} from {config.source_path}",
+        command=(f"blackheart pipeline --source {config.source_path} "
+                 f"--contract {contract.name}"),
+        metadata={"source": config.source_path, "contract": contract.name,
+                  "invariant_id": invariant_id},
+    )
+    evidence_ids = [evidence.evidence_id]
+    _stage(result, "evidence", "STORED", evidence.evidence_id,
+           {"evidence_id": evidence.evidence_id, "sha256": evidence.sha256})
+
+    if not config.write_finding:
+        _stage(result, "finding", "SKIPPED", "write_finding is disabled")
+        return result
+
+    model = VerifiedModel(
+        status="CERTIFIED", attestation={},
+        binding={"source": "local", "path": config.source_path,
+                 "repository": identity.repository, "commit": identity.commit},
+        contract=contract.name, report=report, certificate=violation,
+        target=target, source_bound=False,
+    )
+    record = _make_record(config, model, steps, invariant_id, violation,
+                          result.economic, result.verification, evidence_ids, identity,
+                          poc=result.poc)
+    if not (disposition == "INDEPENDENTLY_VERIFIED" and record.confirm()):
+        record.status = FindingVerdict.STRONGLY_SUPPORTED.value
+    repo = FindingRepository(config.findings_root)
+    repo.save(record)
+    result.finding_id = record.finding_id
+    result.finding_status = record.status
+    _stage(result, "finding", record.status,
+           f"{record.finding_id} recorded as {record.status}",
+           {"finding_id": record.finding_id, "status": record.status,
+            "evidence_ids": evidence_ids})
     if config.write_report:
         report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
         report_path.parent.mkdir(parents=True, exist_ok=True)

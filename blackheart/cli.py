@@ -5738,8 +5738,14 @@ def cmd_verified_model(args: argparse.Namespace) -> int:
 
 
 def cmd_pipeline(args: argparse.Namespace) -> int:
-    """Close the loop: verified deployment -> model -> price -> verify -> finding."""
-    from .pipeline import PipelineConfig, run_pipeline
+    """Close the loop: verified deployment -> model -> price -> verify -> finding.
+
+    ``--source`` runs the same loop on a local tree with no attestation: the
+    certifier supplies the hypothesis, the value engine prices it, a fresh model
+    independently re-runs it, and an optional Foundry PoC proves it. A local run
+    never claims a deployment binding.
+    """
+    from .pipeline import PipelineConfig, run_pipeline, run_source_pipeline
     from .toolchain.enforce import load_record
 
     record = None
@@ -5757,9 +5763,18 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     except (ValueError, TypeError) as exc:
         print(f"invalid --constructor-args: {exc}", file=sys.stderr)
         return 2
+    if not getattr(args, "source", ""):
+        if args.chain_id is None or not args.address:
+            print("pipeline needs either --source PATH or --chain-id and --address",
+                  file=sys.stderr)
+            return 2
     config = PipelineConfig(
-        chain_id=args.chain_id,
-        address=args.address,
+        chain_id=args.chain_id or 0,
+        address=args.address or "",
+        source_path=getattr(args, "source", "") or "",
+        contract_name=getattr(args, "contract", "") or "",
+        control_source=getattr(args, "control_source", "") or "",
+        control_contract=getattr(args, "control_contract", "") or "",
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         repository=args.repository,
@@ -5782,15 +5797,18 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
     )
-    result = run_pipeline(config)
+    result = (run_source_pipeline(config) if config.source_path
+              else run_pipeline(config))
     payload = result.to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print(f"pipeline chain={result.chain_id} address={result.address} "
-              f"status={result.status}")
+        where = (f"source={config.source_path} contract={config.contract_name or result.target}"
+                 if config.source_path else
+                 f"chain={result.chain_id} address={result.address}")
+        print(f"pipeline {where} status={result.status}")
         for stage in result.stages:
             print(f"  {stage.stage:9} {stage.status:18} {stage.summary}")
         print(result.verdict_line())
@@ -7867,8 +7885,17 @@ def build_parser() -> argparse.ArgumentParser:
         "pipeline",
         help="close the loop: verified source -> model -> price -> verify -> finding",
     )
-    pl.add_argument("--chain-id", type=int, required=True)
-    pl.add_argument("--address", required=True)
+    pl.add_argument("--source", default="",
+                    help="a local .sol file or tree; runs the source-only loop with "
+                         "no attestation and no deployment claim")
+    pl.add_argument("--contract", default="",
+                    help="with --source, the contract to model (default: best surface)")
+    pl.add_argument("--control-source", default="",
+                    help="with --source, a guarded source tree/file for the control")
+    pl.add_argument("--control-contract", default="",
+                    help="with --control-source, the guarded contract to use")
+    pl.add_argument("--chain-id", type=int, default=None)
+    pl.add_argument("--address", default="")
     pl.add_argument("--control-address", default="",
                     help="guarded twin deployment; without it a finding stays "
                          "STRONGLY_SUPPORTED, never CONFIRMED")
