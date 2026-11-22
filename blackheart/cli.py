@@ -29,6 +29,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Optional
 
+from . import __version__
 from .authz import authorize_active_testing
 from .campaign import Campaign
 from .chains import generate_chains
@@ -1598,6 +1599,137 @@ def cmd_watch_selftest(args: argparse.Namespace) -> int:
     return 0 if state == "PASS" else 2
 
 
+def cmd_version(args: argparse.Namespace) -> int:
+    """The installed version, interpreter and package root."""
+    import platform
+
+    payload = {
+        "name": "blackheart",
+        "version": __version__,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "executable": sys.executable,
+        "root": str(Path(__file__).resolve().parent.parent),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"blackheart {payload['version']} (python {payload['python']}, {payload['platform']})")
+    return 0
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    """A compact product summary: counts, capability headline and paths."""
+    import platform
+
+    from .capability import CAPABILITIES, as_dict
+    from .invariants import TARGET_SPECS
+    from .objectives import _OBJECTIVE_CATALOG
+
+    parser = build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    caps = as_dict()
+    counts = {status: sum(1 for c in CAPABILITIES if c.status == status)
+              for status in ("yes", "partial", "no")}
+    payload = {
+        "name": "blackheart",
+        "version": __version__,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "root": str(Path(__file__).resolve().parent.parent),
+        "commands": len(sub.choices),
+        "objective_categories": len(_OBJECTIVE_CATALOG),
+        "executable_targets": len(TARGET_SPECS),
+        "capabilities": {"total": len(CAPABILITIES), **counts},
+        "can_find_payable_bug_unaided": caps["can_find_payable_bug_unaided"],
+        "paths": {
+            "findings": str(Path.cwd() / "research/private/findings"),
+            "evidence": str(Path.cwd() / "research/private/evidence"),
+            "reports": str(Path.cwd() / "research/private/reports"),
+        },
+        "docs": {
+            name: (
+                str(path) if path.is_file()
+                else f"https://github.com/itzebe/blackheart/blob/main/docs/{path.name}"
+            )
+            for name, path in (
+                ("quickstart", Path(__file__).resolve().parent.parent / "docs/QUICKSTART.md"),
+                ("capabilities", Path(__file__).resolve().parent.parent / "docs/CAPABILITIES.md"),
+                ("doctrine", Path(__file__).resolve().parent.parent / "docs/DOCTRINE.md"),
+            )
+        },
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"BLACKHEART {payload['version']}  (python {payload['python']})")
+        print(f"root: {payload['root']}")
+        print(f"{payload['commands']} commands | {payload['objective_categories']} objective "
+              f"categories | {payload['executable_targets']} executable targets")
+        print(f"capabilities: {counts['yes']} yes, {counts['partial']} partial, {counts['no']} no")
+        print("Can it find a payable bug unaided? "
+              f"{'Yes' if payload['can_find_payable_bug_unaided'] else 'No'}")
+        print(f"findings: {payload['paths']['findings']}")
+        print("next: blackheart guide | blackheart doctor | blackheart demo")
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Scaffold a workspace whose authorization record fails closed."""
+    from .product import scaffold
+
+    result = scaffold(args.dir, force=args.force)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"workspace: {result['root']}")
+        if result["created"]:
+            print("created: " + ", ".join(result["created"]))
+        if result["kept"]:
+            print("kept (use --force to replace): " + ", ".join(result["kept"]))
+        print("next:")
+        for step in result["next"]:
+            print(f"  - {step}")
+    return 0
+
+
+@_fixture_command
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Run the offline reference pipeline: fuzz -> finding -> SARIF -> baseline."""
+    from .product import run_demo
+
+    result = run_demo(args.dir, runs=args.runs, steps=args.steps)
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+    elif result.get("ok"):
+        print(f"demo: {result['root']}")
+        print(f"  finding: {result['finding_id']} [{result['verdict']}]")
+        print(f"  sequence: {' -> '.join(result['sequence'])}")
+        print(f"  guarded twin failures: {result['guarded_failures']}")
+        print(f"  SARIF: {result['sarif']}")
+        print(f"  baseline: {result['baseline']} ({result['diff']})")
+    else:
+        print(f"demo failed: {result.get('reason')}", file=sys.stderr)
+        for error in result.get("errors") or []:
+            print(f"  - {error}", file=sys.stderr)
+    return 0 if result.get("ok") else 1
+
+
+def cmd_guide(args: argparse.Namespace) -> int:
+    """Grouped command list, so the large command surface is navigable."""
+    from .product import render_guide
+
+    parser = build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    helps = {
+        action.dest: (action.help or "")
+        for action in getattr(sub, "_choices_actions", [])
+        if getattr(action, "dest", None)
+    }
+    print(render_guide(helps))
+    return 0
+
+
 @_fixture_command
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Portability and health check: python, package, agents/skills, forge, registry."""
@@ -1752,13 +1884,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         checks.append(("toolchain registry present", False, f"{reg_path} (run: tools verify)"))
 
+    payload = [{"check": c, "ok": ok, "detail": d} for c, ok, d in checks]
     if args.out:
-        Path(args.out).write_text(
-            json.dumps([{"check": c, "ok": ok, "detail": d} for c, ok, d in checks], indent=2),
-            encoding="utf-8",
-        )
-    for name, ok, detail in checks:
-        print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     # Hard failures are things that make the *engine itself* unusable and cannot
     # be explained by a setup step. The discovery layout is created by install.sh /
     # `blackheart provision`, and forge/registry/fork source are post-install
@@ -1769,16 +1897,30 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
     pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
+    status = "unhealthy" if hard else ("setup_incomplete" if pending else "healthy")
+
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "status": status,
+            "hard": hard,
+            "pending": pending,
+            "checks": payload,
+        }, indent=2))
+    else:
+        for name, ok, detail in checks:
+            print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
+        if hard:
+            print(f"\nissues: {', '.join(hard)}")
+        elif pending:
+            # Never print a bare "healthy" when setup steps are still outstanding --
+            # that would falsely report a ready installation.
+            print(f"\nengine healthy; setup incomplete: {', '.join(pending)}")
+            print("run `blackheart provision` and `install.sh --core` to finish setup")
+        else:
+            print("\nhealthy")
+
     if hard:
-        print(f"\nissues: {', '.join(hard)}")
         return 1
-    if pending:
-        # Never print a bare "healthy" when setup steps are still outstanding --
-        # that would falsely report a ready installation.
-        print(f"\nengine healthy; setup incomplete: {', '.join(pending)}")
-        print("run `blackheart provision` and `install.sh --core` to finish setup")
-        return 0
-    print("\nhealthy")
     return 0
 
 
@@ -5596,6 +5738,7 @@ def cmd_verified_model(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     t = sub.add_parser("tools", help="toolchain registry")
@@ -6428,9 +6571,34 @@ def build_parser() -> argparse.ArgumentParser:
                     help="exit 1 when a new finding appears")
     bd.set_defaults(func=cmd_baseline)
 
+    vr = sub.add_parser("version", help="installed version, interpreter and package root")
+    vr.add_argument("--json", action="store_true")
+    vr.set_defaults(func=cmd_version)
+
+    inf = sub.add_parser("info", help="product summary: counts, capability headline and paths")
+    inf.add_argument("--json", action="store_true")
+    inf.set_defaults(func=cmd_info)
+
+    ini = sub.add_parser("init", help="scaffold a workspace (authorization fails closed)")
+    ini.add_argument("dir", nargs="?", default=".", help="workspace directory (default: .)")
+    ini.add_argument("--force", action="store_true", help="replace generated files")
+    ini.add_argument("--json", action="store_true")
+    ini.set_defaults(func=cmd_init)
+
+    dem = sub.add_parser("demo", help="offline reference pipeline: fuzz -> finding -> SARIF -> baseline")
+    dem.add_argument("--dir", default="research/private/demo", help="demo workspace")
+    dem.add_argument("--runs", type=int, default=300)
+    dem.add_argument("--steps", type=int, default=10)
+    dem.add_argument("--json", action="store_true")
+    dem.set_defaults(func=cmd_demo)
+
+    gui = sub.add_parser("guide", help="grouped command list")
+    gui.set_defaults(func=cmd_guide)
+
     dr = sub.add_parser("doctor", help="portability and health check")
     dr.add_argument("--registry", default=str(Path.home() / ".blackheart/tools/registry.json"))
     dr.add_argument("--out")
+    dr.add_argument("--json", action="store_true", help="print the checks as JSON")
     dr.set_defaults(func=cmd_doctor)
 
     # -- engine integration layer (Strix / Shannon / PentAGI) ------------- #

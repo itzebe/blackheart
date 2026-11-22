@@ -22,10 +22,30 @@ licence to act outside authorized scope. See `AGENTS.md` and
 
 ---
 
+## Start here
+
+```bash
+python3 -m pip install -e .
+blackheart version
+blackheart info
+blackheart guide
+blackheart doctor
+blackheart init ./engagement      # authorization template fails closed
+blackheart demo --dir ./engagement
+```
+
+`demo` proves the pipeline offline: stateful fuzz -> evidence gate -> finding ->
+SARIF -> baseline. No network, no Foundry, no provider key. The full first-run
+walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
+`docs/CAPABILITIES.md`.
+
+---
+
 ## What is actually implemented (and verified)
 
 | Capability | Where | Verified by |
 |---|---|---|
+| Product surface (`version`, `info`, `guide`, `init`, `demo`, `doctor --json`) | `blackheart/product.py`, `blackheart/cli.py` | `tests/test_product_cli.py` |
 | Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
 | Attacker mindset (the one question every mission answers; outcome + levers on every objective/hypothesis; role prompts) | `blackheart/mindset.py`, `blackheart mindset` | `tests/test_mindset.py` |
 | Operational doctrine (identity, 6-phase research lifecycle, attack surfaces, hypothesis shape, methods, validation, verdicts, review, prioritisation, responsibilities, security invariants) exposed to the orchestrator and carried by every role prompt | `blackheart/doctrine.py`, `blackheart doctrine` | `tests/test_doctrine.py` |
