@@ -210,11 +210,18 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Skills** live in `skills/` (Markdown + YAML frontmatter). **Agents** live in
   `agents/`. `blackheart provision` links both into `.openhands/{skills,agents}`
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
+- **Product surface**: `blackheart version` (and global `--version`),
+  `blackheart info`, `blackheart guide`, `blackheart init`, `blackheart demo`,
+  and `blackheart doctor --json`. `blackheart/product.py` holds the scaffold, the
+  offline demo and `COMMAND_GROUPS`; `tests/test_product_cli.py` fails if the
+  guide stops naming every command, if the authorization template stops failing
+  closed, or if the demo's guarded twin breaks. First-run walkthrough:
+  `docs/QUICKSTART.md`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `schedule`, `compat`.
-- **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
+- **Docs**: `README.md`, `docs/QUICKSTART.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
