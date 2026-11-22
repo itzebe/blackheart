@@ -126,6 +126,11 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: The fields a `bounty capture` file always carries. A capture is a bare snapshot,
+#: so these four together identify one without confusing it with a policy object.
+_SNAPSHOT_FIELDS = ("program", "source_url", "retrieved_at", "sha256")
+
+
 # --------------------------------------------------------------------------- #
 # Policy: an immutable, provenance-carrying snapshot
 # --------------------------------------------------------------------------- #
@@ -210,14 +215,110 @@ class ProgramPolicy:
     @classmethod
     def from_dict(cls, d: dict) -> "ProgramPolicy":
         data = dict(d)
-        data["snapshot"] = PolicySnapshot.from_dict(d.get("snapshot") or {})
+        raw = data.get("snapshot")
+        if raw is None:
+            # `bounty capture` writes a bare snapshot, so a capture can be passed
+            # straight to `bounty evaluate`. Recognise it by the fields a capture
+            # always carries rather than by the absence of a key, so a policy that
+            # simply forgot its snapshot is not silently read as one.
+            if all(data.get(k) for k in _SNAPSHOT_FIELDS):
+                raw = data
+        if not isinstance(raw, dict) or not raw:
+            raise ValueError(
+                "policy has no snapshot: pass the file written by "
+                "`blackheart bounty capture`, or a policy object with a 'snapshot' key"
+            )
+        try:
+            data["snapshot"] = PolicySnapshot.from_dict(raw)
+        except TypeError as exc:
+            raise ValueError(f"policy snapshot is incomplete: {exc}") from exc
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         return cls(**{k: v for k, v in data.items() if k in known})
 
 
 # --------------------------------------------------------------------------- #
-# The evaluation record
+# Finding intake: the repository's record and the report's model
 # --------------------------------------------------------------------------- #
+
+#: A findings-repository record keeps the ten mission sections (A–J); the bounty
+#: layer evaluates the report model. The verdicts map onto the report's
+#: classifications, and a verdict that is not a confirmation never becomes one.
+_RECORD_VERDICT_CLASSIFICATION = {
+    "CONFIRMED": "CONFIRMED",
+    "STRONGLY_SUPPORTED": "NEEDS_MORE_EVIDENCE",
+    "UNCONFIRMED": "NEEDS_MORE_EVIDENCE",
+    "NOT_REPRODUCIBLE": "NEEDS_MORE_EVIDENCE",
+    "INFORMATIONAL": "INFORMATIONAL",
+    "FALSE_POSITIVE": "FALSE_POSITIVE",
+    "OUT_OF_SCOPE": "OUT_OF_SCOPE",
+}
+
+
+def _as_list(value) -> list[str]:
+    """Coerce a record field to the list the report model expects."""
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    text = str(value or "").strip()
+    return [part.strip() for part in text.split(",") if part.strip()] if text else []
+
+
+def _joined(*parts) -> str:
+    return " — ".join(str(p).strip() for p in parts if str(p).strip())
+
+
+def is_finding_record(d: dict) -> bool:
+    """True for a findings-repository record rather than a report-model finding.
+
+    The record carries the A–J sections, so it names fields the report model does
+    not have. Detecting it lets `bounty evaluate` accept either shape instead of
+    rejecting the record with fifty-eight unknown fields.
+    """
+    return isinstance(d, dict) and "root_cause_location" in d
+
+
+def finding_payload_from_record(record: dict) -> dict:
+    """Translate a findings-repository record into the report model's fields.
+
+    Nothing is invented. A field the record does not carry stays empty, and a
+    verdict that is not `CONFIRMED` maps to `NEEDS_MORE_EVIDENCE`: passing through
+    this adapter must never promote a strong hypothesis to a confirmed finding.
+    """
+    verdict = str(record.get("status") or record.get("verdict") or "").strip().upper()
+    classification = _RECORD_VERDICT_CLASSIFICATION.get(verdict, "NEEDS_MORE_EVIDENCE")
+    severity = str(record.get("severity") or "").strip().lower()
+    economic = record.get("economic")
+    return {
+        "finding_id": str(record.get("finding_id") or ""),
+        "title": str(record.get("title") or ""),
+        "target": str(record.get("target") or ""),
+        "component": str(record.get("component") or ""),
+        "scope_reference": str(record.get("reporting_channel") or ""),
+        "classification": classification,
+        "severity": severity if severity in Severity.ORDER else "info",
+        "category": str(record.get("category") or ""),
+        "prerequisites": _as_list(record.get("attack_prerequisites")),
+        "root_cause": _joined(
+            record.get("root_cause_file"), record.get("root_cause_location"),
+            record.get("vulnerable_implementation"),
+        ),
+        "reproduction_steps": _as_list(record.get("repro_steps")),
+        "poc_path": str(record.get("poc_code") or ""),
+        "expected_behavior": str(record.get("expected_behavior") or ""),
+        "actual_behavior": str(record.get("observed_behavior") or ""),
+        "impact": str(record.get("consequences") or ""),
+        "commands": _as_list(record.get("repro_commands")),
+        "evidence_ids": _as_list(record.get("evidence_ids")),
+        "gates": [],
+        "limitations": _as_list(record.get("remaining_uncertainty")),
+        "verification_notes": str(record.get("verification_result") or ""),
+        "evidence_tags": [],
+        "economic": economic if isinstance(economic, dict) else None,
+        "created_at": str(record.get("discovery_date") or ""),
+        # The record names a reviewer but not the reviewer's model provenance, so
+        # this is UNRECORDED -- never read as an independent review.
+        "review_independence": "UNRECORDED",
+    }
+
 
 @dataclass
 class Evaluation:
