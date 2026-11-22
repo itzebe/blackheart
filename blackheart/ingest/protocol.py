@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
+from .callgraph import CallGraph, infer_calls
 from .solidity import ContractSurface
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 
@@ -41,6 +42,7 @@ class ProtocolReport:
     links: tuple[Link, ...] = ()
     unmodelled: dict[str, tuple[str, ...]] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
+    callgraph: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -48,6 +50,7 @@ class ProtocolReport:
             "links": [l.to_dict() for l in self.links],
             "unmodelled": {k: list(v) for k, v in self.unmodelled.items()},
             "notes": list(self.notes),
+            "callgraph": dict(self.callgraph),
         }
 
 
@@ -138,8 +141,9 @@ def build_protocol(
     *,
     links: tuple[Link, ...] = (),
     name: str = "protocol",
+    infer_links: bool = False,
 ) -> tuple[ProtocolTarget, ProtocolReport]:
-    """Synthesize each contract and compose them with explicit links."""
+    """Synthesize each contract and compose them with explicit and/or inferred links."""
     targets: dict[str, SynthesizedTarget] = {}
     reports: dict[str, SynthesisReport] = {}
     unmodelled: dict[str, tuple[str, ...]] = {}
@@ -149,12 +153,20 @@ def build_protocol(
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
     known = set(targets)
-    notes: list[str] = []
-    for link in links:
+    graph = infer_calls(contracts) if infer_links else CallGraph()
+    selected: list[Link] = list(links)
+    seen = {(l.caller, l.caller_op, l.callee, l.callee_op) for l in selected}
+    for edge in graph.edges:
+        key = (edge.caller, edge.caller_op, edge.callee, edge.callee_op)
+        if key not in seen:
+            seen.add(key)
+            selected.append(Link(*key))
+    notes: list[str] = list(graph.notes)
+    for link in selected:
         if link.caller not in known or link.callee not in known:
             notes.append(f"link {link.caller}.{link.caller_op} -> "
                          f"{link.callee}.{link.callee_op} names an unknown contract")
         elif not any(m.name == link.callee_op for m in targets[link.callee].op_models()):
             notes.append(f"link callee {link.callee}.{link.callee_op} is not modelled")
-    return ProtocolTarget(targets, tuple(links), name), ProtocolReport(
-        reports, tuple(links), unmodelled, tuple(notes))
+    return ProtocolTarget(targets, tuple(selected), name), ProtocolReport(
+        reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict())

@@ -223,6 +223,22 @@ PROVIDERS: list[ProviderSpec] = [
         verified_on="2026-11-11",
     ),
     ProviderSpec(
+        name="ollama",
+        base_url="http://localhost:11434/v1",
+        env_key="OLLAMA_API_KEY",
+        default_model="llama3.1",
+        model_env_key="BLACKHEART_OLLAMA_MODEL",
+        requires_key=False,
+        free_tier_note=(
+            "A locally hosted OpenAI-compatible server; no cloud account and no "
+            "per-token fee. Availability and model ids depend on the local install."
+        ),
+        data_terms_url="https://github.com/ollama/ollama",
+        verified_on="2026-11-22",
+        notes="Opt-in via BLACKHEART_PROVIDERS=ollama. Data stays on the host; a "
+              "distinct local model can serve as an independent reviewer.",
+    ),
+    ProviderSpec(
         name="llm7",
         base_url="https://api.llm7.io/v1",
         env_key="LLM7_API_KEY",

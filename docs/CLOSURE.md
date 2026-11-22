@@ -31,8 +31,19 @@ module and carries that module's verdict.
 # Compile verified source and bind it to the deployed runtime (needs solc/forge)
 blackheart pipeline --chain-id 1 --address 0x... --rpc https://... --block 19000000
 
-# Compose several contracts with explicit cross-contract links
+# Compose several contracts with explicit links, or infer unambiguous ones
 blackheart closure protocol --source ./src --link Vault.deposit=Token.mint --certify
+blackheart closure protocol --source ./src --infer --certify
+
+# Plan a deployment and check source/runtime equivalence
+blackheart closure deploy-plan --source ./src --contract Vault \
+  --constructor-args '["0x...",7]' --helper Token='[1000]' --proxy
+blackheart closure equivalence --source ./src --runtime runtime.hex --abi abi.json
+blackheart closure truth --address 0x... --rpc https://...
+
+# Fetch live V2 reserves and price a sandwich on the snapshot
+blackheart closure market --model live --rpc https://... --pair 0x...:30:Uniswap \
+  --victim 100000000000000000 --attacker 10000000000000000
 
 # Replay a witness against a fixed/patched control
 blackheart closure control --target-source ./vulnerable --control-source ./fixed \
@@ -74,6 +85,13 @@ blackheart closure corpus --path corpus.jsonl --pending '[{"target":"A"}]'
 blackheart closure corpus --path corpus.jsonl --export-shard shard.json
 blackheart closure corpus --path corpus.jsonl --merge-shard shard.json
 
+# Claim/complete work with an epoch-fenced lease
+blackheart closure corpus --path corpus.jsonl --queue-claim --worker w1 \
+  --keys '["a","b"]' --limit 1
+blackheart closure corpus --path corpus.jsonl --queue-complete a --worker w1 \
+  --epoch 1 --verdict DONE
+blackheart closure corpus --path corpus.jsonl --queue-recover --keys '["a"]'
+
 # Discover a control commit touching a path
 blackheart closure control --target-source ./src --repo https://github.com/owner/repo \
   --vulnerable-commit abc123 --path src/Vault.sol --steps witness.json \
@@ -87,31 +105,34 @@ blackheart closure review --prompt review.md
 
 | Area | What it does | What it still lacks |
 |---|---|---|
-| Solidity semantics | Fixed statement subset: assignment, `+=`/`-=`, mapping writes, `require`/if-revert, literal-bound loops | A general Solidity interpreter; unmodelled statements do not move state |
+| Solidity semantics | Compound assignment, unary inc/dec, `delete`, `if/else`, conditional `require`/revert, mapping writes and literal-bound loops, with atomic rollback | A general Solidity interpreter; structs, arrays, external calls and general control flow stay unmodelled, and unmodelled statements do not move state |
 | Compilation | Real `solc`/`forge` compile of verified source; runtime compared after metadata stripping | Compiler and imports must be available; a metadata match is not semantic equivalence |
-| Source PoC | Foundry test importing the real source and asserting a conservation invariant; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags | Only `conservation:<mapping>-<total>`; args/helpers must be supplied; the proxy has no admin semantics |
-| Protocol composition | Multiple contracts, namespaced state, explicit links | Links are declared, not inferred from external calls; a caller with no own-state change does not fire a link |
-| Foundry backend | Arbitrary source tree + caller-supplied test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the caller supplies the test and setup |
+| Source PoC | Foundry test importing the real source and asserting conservation, authorization, solvency or a bounded field; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags | Four invariant forms only, on one contract surface; args/helpers must be supplied; the proxy has no admin semantics |
+| Protocol composition | Multiple contracts, namespaced state, explicit links and unambiguous inferred links | Inference is source-regex, not a compiler call graph; virtual dispatch and unresolved receivers stay declared or reported |
+| Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the generated test is only as good as the renderable witness |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
-| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction with gas/priority/bribe/inclusion | Static depth, no queue position, latency, live reserves, cross-venue routing or bundle simulation |
+| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, and live V2 reserves with cross-pair quoting | Static order-book depth; no V3 ticks, queue position, latency or live bundle inclusion |
 | Policy planning | Three-valued class eligibility from a normalized policy | Does not fetch or verify the policy; unverified policy is advisory |
-| Reviewer | Direct use of a resolved distinct, probed model | Requires a separately authenticated provider; absent means `UNAVAILABLE`, never a fabricated review |
-| Corpus / parallel | Bounded thread pool, chained deduplicated store, resumable pending work, explicit invalidation, portable shard export/merge | Threads only; shards are offline files, not a cluster transport; the corpus stores results, it does not search |
+| Reviewer | Direct use of a resolved distinct, probed model, including a local Ollama provider | Requires a distinct local/remote model and a successful liveness probe; absent means `UNAVAILABLE`, never a fabricated review |
+| Corpus / parallel | Bounded thread pool, chained deduplicated store, resumable pending work, explicit invalidation, portable shard export/merge, and epoch-fenced worker leases | Leases are a shared-filesystem protocol, not a network service; the corpus stores results, it does not search |
 | Bytecode witness | Concrete EVM replay of halt and declared storage | One message call; not the source cause or a stateful multi-call sequence |
 
 ## Still missing after this round
 
-- A general Solidity semantics engine: the source model is still a fixed statement subset,
-  and the Foundry backend runs a test the caller supplies rather than deriving the test.
-- Automatic protocol setup (proxy admin, token deployments, multi-contract wiring) beyond
-  the supplied helper deployments.
-- Semantic source equivalence: a metadata-stripped bytecode match is not a proof that the
-  source and the deployment mean the same thing.
-- Inferred cross-contract call graphs; links remain declared.
-- Live MEV: reserves, queue position, latency, cross-venue routing and bundle simulation.
-- Distributed scheduling: the corpus shards are portable files, not a worker cluster.
-- A reviewer without an external provider: zero-provider mode cannot be independent.
+- A general Solidity semantics engine: the subset is wider, but structs, arrays,
+  external calls and general control flow are still unmodelled.
+- Fully automatic protocol setup: constructor args and helper wiring are still
+  supplied; the plan blocks rather than inventing them.
+- A semantic equivalence proof: ABI-selector evidence is stronger than a bytecode
+  hash, but it is not an AST or storage-layout proof.
+- A compiler-grade cross-contract call graph; inference is source-regex and only
+  resolves unambiguous receivers.
+- Live MEV realism: V2 reserves are real, but V3 ticks, queue position, latency,
+  cross-venue routing and live bundle inclusion are not modelled.
+- A network work queue: leases are shared-filesystem only.
+- A reviewer with no provider at all: zero-provider mode still cannot be
+  independent, though a local Ollama model can be.
 
 ## Statuses that must not be upgraded
 

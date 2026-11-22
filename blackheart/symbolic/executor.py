@@ -305,6 +305,9 @@ def from_op_models(
         if not getattr(model, "modelled", True):
             unsupported.append(f"{model.name}: unmodelled statement(s)")
             continue
+        if getattr(model, "has_conditional_effects", False):
+            unsupported.append(f"{model.name}: conditional effects need a path model")
+            continue
         try:
             guards = tuple(_convert(g) for g in model.guards)
             effects = []

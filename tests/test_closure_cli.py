@@ -101,3 +101,50 @@ def test_class_specific_mutation_is_selectable_from_the_cli(tmp_path):
     assert proc.returncode == 0, proc.stderr
     findings = json.loads(proc.stdout)["findings"]
     assert {f["mutation"] for f in findings} == {"owner-to-attacker", "zero-owner"}
+
+
+def test_protocol_infer_and_deploy_plan_are_cli_visible(tmp_path):
+    source = tmp_path / "Protocol.sol"
+    source.write_text("""
+contract Token { function mint(address to, uint amount) external {} }
+contract Vault {
+    constructor(uint seed) {}
+    function deposit(uint amount) external { token.mint(msg.sender, amount); }
+}
+""", encoding="utf-8")
+    proc = run("closure", "protocol", "--source", str(source), "--infer")
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["report"]["callgraph"]["edges"]
+    proc = run("closure", "deploy-plan", "--source", str(source), "--contract", "Vault")
+    assert proc.returncode == 0, proc.stderr
+    plan = json.loads(proc.stdout)
+    assert plan["status"] == "BLOCKED"
+    assert "seed" in plan["steps"][0]["reason"]
+
+
+def test_live_market_and_queue_are_cli_visible(tmp_path):
+    proc = run("closure", "market", "--model", "live")
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["status"] == "UNAVAILABLE"
+    queue = tmp_path / "queue.jsonl"
+    proc = run("closure", "corpus", "--path", str(tmp_path / "c.jsonl"),
+               "--queue", str(queue), "--queue-claim", "--worker", "w1",
+               "--keys", '["a","b"]', "--limit", "1")
+    assert proc.returncode == 0, proc.stderr
+    assert [l["key"] for l in json.loads(proc.stdout)["leases"]] == ["a"]
+
+
+def test_foundry_auto_is_gated_from_the_cli(tmp_path):
+    source = tmp_path / "Vault.sol"
+    source.write_text(
+        "contract Vault { mapping(address=>uint) public balance; uint public totalSupply;"
+        " function mint(uint amount) external { balance[msg.sender] += amount; } }",
+        encoding="utf-8")
+    proc = run("closure", "foundry", "--source", str(source), "--auto",
+               "--contract", "Vault", "--steps",
+               '[{"actor":"attacker","action":"mint","params":{"amount":1}}]',
+               "--invariant", "conservation:balance-totalSupply")
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["run"]["status"] == "BLOCKED"

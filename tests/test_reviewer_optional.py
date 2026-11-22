@@ -231,3 +231,15 @@ def test_reviewer_optional_guard_covers_the_ci_workflow():
     """The guard above must actually inspect the release workflow (non-vacuous)."""
     names = {p.name for p in _workflow_files()}
     assert "ci.yml" in names, f"expected ci.yml among {sorted(names)}"
+
+
+def test_a_local_ollama_provider_can_be_an_independent_reviewer(monkeypatch):
+    from blackheart.providers.registry import get_spec
+    from blackheart.providers.router import ModelRouter, resolve_reviewer_model
+    monkeypatch.setenv("BLACKHEART_PROVIDERS", "ollama")
+    router = ModelRouter.from_env()
+    assert "ollama" in router.available()
+    result = resolve_reviewer_model(router, primary="local", probe=False)
+    assert result.configured and result.provider == "ollama"
+    assert result.model == get_spec("ollama").default_model
+    assert not result.available  # configured is not verified without a probe

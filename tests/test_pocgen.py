@@ -33,12 +33,25 @@ def test_a_conservation_witness_renders_a_real_contract_call():
     assert "require(observed != target.totalSupply()" in candidate.solidity
 
 
-def test_an_invariant_without_a_public_getter_assertion_is_unsupported():
+def test_an_invariant_without_a_renderable_assertion_is_unsupported():
     candidate = render_source_poc({"Vault.sol": SOURCE}, "Vault", "Vault.sol",
-                                  STEPS, "authorization:owner")
+                                  STEPS, "invariant:opaque")
     assert candidate.status == "UNSUPPORTED"
     assert not candidate.rendered
     assert "conservation" in candidate.reason
+
+
+def test_authorization_solvency_and_bounded_assertions_render():
+    auth = render_source_poc({"Vault.sol": SOURCE}, "Vault", "Vault.sol",
+                             STEPS, "authorization:owner")
+    assert auth.rendered and "address initialOwner = target.owner();" in auth.solidity
+    assert "target.owner() != initialOwner" in auth.solidity
+    solvency = render_source_poc({"Vault.sol": SOURCE}, "Vault", "Vault.sol",
+                                 STEPS, "solvency:balance-totalSupply")
+    assert solvency.rendered and "target.balance() < target.totalSupply()" in solvency.solidity
+    bounded = render_source_poc({"Vault.sol": SOURCE}, "Vault", "Vault.sol",
+                                STEPS, "bounded:totalSupply-100")
+    assert bounded.rendered and "target.totalSupply() > 100" in bounded.solidity
 
 
 def test_a_rendered_candidate_runs_under_the_gate():

@@ -229,10 +229,13 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
 
 @dataclass(frozen=True)
 class _Effect:
-    kind: str                      # assign | add | sub
+    kind: str                      # assign | add | sub | mul | div | mod | require
     target: str
     index: Optional[tuple]
     value: tuple
+    #: A branch condition. ``None`` means the effect always applies after the
+    #: operation's top-level guards; otherwise it applies only when true.
+    condition: Optional[tuple] = None
 
 
 @dataclass
@@ -246,8 +249,16 @@ class OpModel:
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
 
+    @property
+    def has_conditional_effects(self) -> bool:
+        return any(effect.condition is not None for effect in self.effects)
 
-_ASSIGN_RE = re.compile(r"^([A-Za-z_]\w*)\s*(\[[^\]]+\])?\s*(\+=|-=|=)\s*(.+)$", re.S)
+
+_ASSIGN_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*(\[[^\]]+\])?\s*(\+=|-=|\*=|/=|%=|=)\s*(.+)$", re.S)
+_UNARY_RE = re.compile(
+    r"^(?:(\+\+|--)\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*(\+\+|--))$")
+_DELETE_RE = re.compile(r"^delete\s+([A-Za-z_]\w*)\s*(\[[^\]]+\])?$")
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 
@@ -262,6 +273,171 @@ def _first_arg(text: str) -> str:
         elif c == "," and depth == 0:
             return text[:i]
     return text
+
+
+def _match_paren(text: str, start: int) -> int:
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text) - 1
+
+
+def _match_brace(text: str, start: int) -> int:
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text) - 1
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _parse_statements(text: str) -> list[tuple]:
+    """Split a block into simple statements and ``if``/``else`` constructs."""
+    out: list[tuple] = []
+    i, n = 0, len(text)
+    while i < n:
+        i = _skip_ws(text, i)
+        if i >= n:
+            break
+        if text.startswith("if", i) and (i + 2 >= n or not (text[i + 2].isalnum() or text[i + 2] == "_")):
+            j = _skip_ws(text, i + 2)
+            if j < n and text[j] == "(":
+                close = _match_paren(text, j)
+                condition = text[j + 1:close]
+                k = _skip_ws(text, close + 1)
+                if k < n and text[k] == "{":
+                    end = _match_brace(text, k)
+                    then = text[k + 1:end]
+                    m = _skip_ws(text, end + 1)
+                    otherwise = ""
+                    if text.startswith("else", m):
+                        e = _skip_ws(text, m + 4)
+                        if e < n and text[e] == "{":
+                            eend = _match_brace(text, e)
+                            otherwise = text[e + 1:eend]
+                            i = eend + 1
+                        else:
+                            i = e + 1
+                    else:
+                        i = end + 1
+                    out.append(("if", condition, then, otherwise))
+                    continue
+        j, depth = i, 0
+        while j < n:
+            c = text[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == ";" and depth == 0:
+                break
+            j += 1
+        out.append(("simple", text[i:j]))
+        i = j + 1
+    return out
+
+
+def _parse_simple(stmt: str, condition: Optional[tuple],
+                  guards: list[tuple], guard_text: list[str],
+                  effects: list[_Effect], unmodelled: list[str]) -> None:
+    stmt = " ".join(stmt.split())
+    if not stmt or stmt.startswith(_IGNORED):
+        return
+    if "{" in stmt or "}" in stmt:
+        unmodelled.append(stmt)
+        return
+    m = _REQUIRE_RE.match(stmt)
+    if m:
+        cond_text = _first_arg(m.group(1))
+        try:
+            cond = parse_expression(cond_text)
+        except ValueError:
+            unmodelled.append(stmt)
+            return
+        if condition is None:
+            guards.append(cond)
+            guard_text.append(f"require({cond_text.strip()})")
+        else:
+            effects.append(_Effect("require", "", None, cond, condition))
+        return
+    m = _IF_REVERT_RE.match(stmt)
+    if m:
+        try:
+            cond = parse_expression(_first_arg(m.group(1)))
+        except ValueError:
+            unmodelled.append(stmt)
+            return
+        if condition is None:
+            guards.append(("not", cond))
+            guard_text.append(f"if ({m.group(1).strip()}) revert")
+        else:
+            effects.append(_Effect("require", "", None, ("not", cond), condition))
+        return
+    m = _DELETE_RE.match(stmt)
+    if m:
+        target, index_text = m.groups()
+        try:
+            index = parse_expression(index_text[1:-1]) if index_text else None
+        except ValueError:
+            unmodelled.append(stmt)
+            return
+        effects.append(_Effect("assign", target, index, ("num", 0), condition))
+        return
+    m = _UNARY_RE.match(stmt)
+    if m:
+        target = m.group(2) or m.group(3)
+        op = m.group(1) or m.group(4)
+        kind = "add" if op == "++" else "sub"
+        effects.append(_Effect(kind, target, None, ("num", 1), condition))
+        return
+    m = _ASSIGN_RE.match(stmt)
+    if m:
+        target, index_text, op, value_text = m.groups()
+        try:
+            value = parse_expression(value_text)
+            index = parse_expression(index_text[1:-1]) if index_text else None
+        except ValueError:
+            unmodelled.append(stmt)
+            return
+        kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
+                "/=": "div", "%=": "mod"}[op]
+        effects.append(_Effect(kind, target, index, value, condition))
+        return
+    unmodelled.append(stmt)
+
+
+def _parse_block(text: str, condition: Optional[tuple],
+                 guards: list[tuple], guard_text: list[str],
+                 effects: list[_Effect], unmodelled: list[str]) -> None:
+    for item in _parse_statements(text):
+        if item[0] == "simple":
+            _parse_simple(item[1], condition, guards, guard_text, effects, unmodelled)
+            continue
+        _kind, cond_text, then, otherwise = item
+        try:
+            cond = parse_expression(cond_text)
+        except ValueError:
+            unmodelled.append(f"if ({cond_text})")
+            continue
+        combined = cond if condition is None else ("bin", "&&", condition, cond)
+        _parse_block(then, combined, guards, guard_text, effects, unmodelled)
+        if otherwise:
+            _parse_block(otherwise, ("not", combined), guards, guard_text,
+                         effects, unmodelled)
 
 
 _LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
@@ -304,8 +480,9 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     effects: list[_Effect] = []
     unmodelled: list[str] = []
 
-    if "{" in func.body:
-        body, unrolled = _unroll(func.body)
+    body = func.body
+    if "{" in body:
+        body, unrolled = _unroll(body)
         if unrolled:
             func = replace(func, body=body)
 
@@ -316,37 +493,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
-    for raw in func.body.split(";"):
-        stmt = " ".join(raw.split())
-        if not stmt or stmt.startswith(_IGNORED):
-            continue
-        if "{" in stmt or "}" in stmt:
-            unmodelled.append(stmt)
-            continue
-        m = _REQUIRE_RE.match(stmt)
-        if m:
-            cond = _first_arg(m.group(1))
-            guards.append(parse_expression(cond))
-            guard_text.append(f"require({cond.strip()})")
-            continue
-        m = _IF_REVERT_RE.match(stmt)
-        if m:
-            guards.append(("not", parse_expression(_first_arg(m.group(1)))))
-            guard_text.append(f"if ({m.group(1).strip()}) revert")
-            continue
-        m = _ASSIGN_RE.match(stmt)
-        if m:
-            target, index_text, op, value_text = m.groups()
-            try:
-                value = parse_expression(value_text)
-                index = parse_expression(index_text[1:-1]) if index_text else None
-            except ValueError:
-                unmodelled.append(stmt)
-                continue
-            kind = {"=": "assign", "+=": "add", "-=": "sub"}[op]
-            effects.append(_Effect(kind, target, index, value))
-            continue
-        unmodelled.append(stmt)
+    _parse_block(func.body, None, guards, guard_text, effects, unmodelled)
 
     return OpModel(
         name=func.name,
@@ -455,14 +602,24 @@ class SynthesizedTarget(Target, PureState):
                     return  # the call reverts
             except (ValueError, TypeError, KeyError):
                 return
+        candidate = copy.deepcopy(state)
         for effect in model.effects:
             try:
-                self._apply(state, effect, actor, params)
-            except (ValueError, TypeError, KeyError):
-                return  # revert mid-way: the model does not half-apply
+                if effect.condition is not None and not _eval(
+                        effect.condition, candidate, actor, params):
+                    continue
+                self._apply(candidate, effect, actor, params)
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                return  # the whole call reverts; no effect is half-applied
+        state.clear()
+        state.update(candidate)
 
     def _apply(self, state: dict, effect: _Effect, actor: str, params: dict) -> None:
         value = _eval(effect.value, state, actor, params)
+        if effect.kind == "require":
+            if not value:
+                raise ValueError("require failed")
+            return
         if effect.index is not None:
             key = _eval(effect.index, state, actor, params)
             container = state.setdefault(effect.target, {})
@@ -473,10 +630,22 @@ class SynthesizedTarget(Target, PureState):
             result = value
         elif effect.kind == "add":
             result = current + value
-        else:
+        elif effect.kind == "sub":
             result = current - value
             if result < 0:
                 raise ValueError("underflow")
+        elif effect.kind == "mul":
+            result = current * value
+        elif effect.kind == "div":
+            if value == 0:
+                raise ValueError("division by zero")
+            result = current // value
+        elif effect.kind == "mod":
+            if value == 0:
+                raise ValueError("modulo by zero")
+            result = current % value
+        else:
+            raise ValueError(f"unknown effect kind {effect.kind!r}")
         if effect.index is not None:
             state[effect.target][key] = result
         else:
