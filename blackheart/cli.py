@@ -5775,6 +5775,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         contract_name=getattr(args, "contract", "") or "",
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
+        compiler=getattr(args, "compiler", "") or "",
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         control_address=args.control_address or "",
@@ -7898,6 +7899,8 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--compiler-ast", action="store_true",
                     help="with --source, compile locally and use solc's AST; falls back "
                          "to the lexer with the compiler's reason when unavailable")
+    pl.add_argument("--compiler", default="",
+                    help="with --compiler-ast, the compiler binary (forge, solc or a path)")
     pl.add_argument("--control-source", default="",
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",

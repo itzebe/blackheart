@@ -83,7 +83,7 @@ def find_compiler() -> Optional[tuple[str, str]]:
     for tool in ("forge", "solc"):
         found = resolve_tool(tool)
         if found is not None:
-            return tool, found.path
+            return tool, found.binary
     return None
 
 
