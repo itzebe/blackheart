@@ -70,3 +70,83 @@ nothing an unprivileged attacker does changes it.
 2. The frxUSD token and its `EIP3009Module` / `PermitModule` / `SignatureModule`
    (signature paths are a classic unprivileged surface).
 3. The v3 RWA and AMO contracts named in the docs but not yet enumerated.
+
+## Second pass — the three named items, all worked
+
+### 1. AMOs
+
+**Live addresses verified:** `AaveAMO` `0x66635DC1…` (verified, 0.8.6), `curve_amo`
+`0x72170Cdc…` (TransparentUpgradeableProxy), `convex_amo` `0x49ee7527…` (proxy),
+`cvx_locker_amo` `0x7038C406…` (`BasicCvxHolder`, 0.8.7). The proxy AMOs need their
+implementation read; `constants.ts` lists `curve_amo_impl` `0xC3204838…` and
+`convex_amo` impl `0x49f77ddd…` as candidates, unverified against live storage.
+
+**`BasicCvxHolder` read in full (4 061 bytes).** Every value-moving function
+(`lock`, `processExpiredLocks`, `processRewards`, `withdrawCvxCrv`, `withdrawTo`,
+`execute`) carries `require(msg.sender == operator, "!auth")` *inside the body*, so a
+modifier-only sweep flags them as open and they are not. The one function with no
+guard at all is `setApprovals()`, which only sets max allowances to three hard-coded
+Convex addresses — idempotent, no attacker-chosen target, no value moved.
+
+**Full-tree sweep, corrected for inline guards.** Parsed every state-changing
+`external`/`public` function across all 45 non-interface files in the AMO tree and
+dropped those with either a modifier or `msg.sender` in the first 400 bytes of the
+body. Fifteen remain, every one accounted for:
+
+| hit | why it is not a bug |
+|---|---|
+| `FraxPool.mint1t1FRAX`, `mintAlgorithmicFRAX`, `mintFractionalFRAX`, `redeem*`, `recollateralizeFRAX`, `buyBackFXS` | Frax v1 pool; permissionless mint/redeem *is* the design, gated by `notMintPaused`/`notRedeemPaused` |
+| `refreshCR`, `refreshDrift`, `refreshCollateralRatio` | recompute a stored value from an existing on-chain getter; deterministic, idempotent |
+| `TestDriftingReserves.mint`, `.refreshDrift` | test contract |
+| `FraxAMOMinter.syncDollarBalances` | see below |
+
+**`syncDollarBalances()` is public and writes the AMO value aggregates.** It loops
+over the governance-approved `amos_array`, calls each AMO's `dollarBalances()` view,
+and stores the totals. It is deterministic (the same block gives the same answer), it
+cannot add an AMO, and minting is separately gated, so calling it cannot create
+capacity. One integrity nit: `uint256(int256(frax_val_e18) + correction_offsets…)`
+wraps to a huge number if an AMO plus its governance-set offset goes negative. That
+corrupts the stored aggregate, not any cap check, and needs a governance-added AMO to
+report the negative value.
+
+### 2. frxUSD signature modules
+
+**Typehashes verified against the canonical EIP-3009 strings** (keccak computed with
+`blackheart.deployed.keccak256`):
+
+```
+MATCH  0x7c7c6cdb…  TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+MATCH  0xd099cc98…  ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+MATCH  0x158b0a9e…  CancelAuthorization(address authorizer,bytes32 nonce)
+```
+
+**Domain separator** is solmate's `computeDomainSeparator()` — includes
+`block.chainid` and `address(this)`. `SfrxUSD3` correctly overrides
+`DOMAIN_SEPARATOR()` to recompute it rather than use solmate's
+`INITIAL_DOMAIN_SEPARATOR`, which would have been baked with the *implementation*
+address at implementation-deploy time and broken every signature through the proxy.
+That override is the right call and is easy to get wrong.
+
+**Nonce handling** matches OZ: `__useNonce` returns `nonces[owner]++` inside the hash,
+so a failed verification reverts the increment with the rest of the transaction.
+`transferWithAuthorization` marks the nonce used *before* `__transfer` (CEI), and
+`receiveWithAuthorization` adds the `to == msg.sender` check that blocks front-running.
+`from = address(0)` underflows on `balanceOf[0] -= amount`; `from = address(this)`
+needs a signature the vault cannot produce.
+
+No defect found in this path.
+
+### 3. RWA contracts
+
+The RWAs page is **policy, not code**: it names FinresPBC (FIP-277) as the off-chain
+custodian and states that RWA partners must report custody, broker, banking and trust
+arrangements monthly. It contains **no contract addresses**. Whatever on-chain
+representation exists is reached through the AMO/stablecoin contracts already covered;
+there is no separate RWA contract set to enumerate from the documentation.
+
+## State after the second pass
+
+No finding. Three of the four planned areas are closed. The one genuinely unexplored
+surface is the **logic behind the two proxy AMOs** (`curve_amo`, `convex_amo`) and the
+**legacy `FraxPool`** if it still holds collateral — those are the only places where an
+external call with attacker-shaped input could still exist.
