@@ -408,6 +408,17 @@ For the reproducible clean-checkout procedure and the exact current
 passed/failed/skipped totals, see
 [research/mission04/FINAL_HANDOFF.md](research/mission04/FINAL_HANDOFF.md).
 
+## Project
+
+- **License:** Apache-2.0 (`LICENSE`, `NOTICE`).
+- **Contributing:** `CONTRIBUTING.md` — setup, tests, the non-negotiable rules,
+  and how to add a capability.
+- **Security:** `SECURITY.md` — how to report a vulnerability in BLACKHEART
+  privately, and the safe-harbour boundaries.
+- **Releases:** `docs/RELEASE.md` — versioning, the tagged workflow, and how to
+  verify a wheel.
+- **Changelog:** `CHANGELOG.md`.
+
 ## Safety
 
 BLACKHEART never runs destructive production testing, never broadcasts exploit

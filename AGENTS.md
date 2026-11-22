@@ -221,7 +221,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `schedule`, `compat`.
-- **Docs**: `README.md`, `docs/QUICKSTART.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
+- **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
+  metadata, a tag-triggered `.github/workflows/release.yml` that builds and
+  smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and
+  `docs/RELEASE.md`. Version lives in `blackheart/__init__.py` and must match
+  `pyproject.toml`. `CONTRIBUTING.md` and `SECURITY.md` are the public process.
+- **Docs**: `README.md`, `docs/QUICKSTART.md`, `docs/RELEASE.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
