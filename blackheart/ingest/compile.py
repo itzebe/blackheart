@@ -1,0 +1,216 @@
+"""Compile a Solidity project into artifacts, behind the compatibility gate.
+
+This is the front of the source-to-execution loop: a real compiler turns source
+into an ABI and bytecode the EVM adapters can deploy, instead of a lexer guessing
+a surface. It is fail-closed in the same way as :mod:`blackheart.ingest.runner`:
+a blocked run returns ``BLOCKED`` and **never invokes the compiler**, and a
+compiler that is absent is reported as blocked, not as a clean build.
+
+Statuses are the doctrine's: ``OK`` (artifacts produced), ``BLOCKED`` (the gate
+refused or no compiler is installed; nothing ran), ``INCOMPLETE`` (the compiler
+ran but produced nothing parseable).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from ..toolchain.enforce import CompatibilityRecord, ExecutionTarget, bind
+
+STATUSES = ("OK", "BLOCKED", "INCOMPLETE")
+
+
+@dataclass(frozen=True)
+class CompiledArtifact:
+    contract: str
+    abi: list[dict]
+    bytecode: str = ""
+    path: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "contract": self.contract,
+            "path": self.path,
+            "abi": list(self.abi),
+            "bytecode_len": len(self.bytecode),
+        }
+
+
+@dataclass
+class CompileOutcome:
+    tool: str
+    status: str
+    artifacts: dict[str, CompiledArtifact] = field(default_factory=dict)
+    reason: str = ""
+    output: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "OK"
+
+    def to_dict(self) -> dict:
+        return {
+            "tool": self.tool,
+            "status": self.status,
+            "reason": self.reason,
+            "artifacts": {k: v.to_dict() for k, v in self.artifacts.items()},
+        }
+
+
+# --------------------------------------------------------------------------- #
+# Tool discovery
+# --------------------------------------------------------------------------- #
+
+def find_compiler() -> Optional[tuple[str, str]]:
+    """Return ``(tool, path)`` for an installed compiler, or ``None``.
+
+    Uses the toolchain resolver, which searches the isolated install directories
+    and ``PATH`` explicitly -- a compiler found only by luck of the shell is not
+    found at all in the next process.
+    """
+    from ..engines.solidity.base import resolve_tool
+
+    for tool in ("forge", "solc"):
+        found = resolve_tool(tool)
+        if found is not None:
+            return tool, found.path
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Pure parsers (testable without a compiler)
+# --------------------------------------------------------------------------- #
+
+def _loads(text: str) -> Optional[Any]:
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
+    """Parse ``forge build --json`` output into artifacts, defensively.
+
+    Foundry has emitted this as a mapping of ``"src/Foo.sol:Foo"`` to an artifact
+    object; a future version may emit a list. Both shapes are handled, and a value
+    without an ``abi`` is skipped rather than treated as a contract.
+    """
+    out: dict[str, CompiledArtifact] = {}
+    items: list[tuple[str, Any]]
+    if isinstance(payload, dict):
+        items = list(payload.items())
+    elif isinstance(payload, list):
+        items = [(str(i), v) for i, v in enumerate(payload)]
+    else:
+        return out
+    for key, art in items:
+        if not isinstance(art, dict):
+            continue
+        abi = art.get("abi")
+        if abi is None:
+            continue
+        bytecode = art.get("bytecode")
+        if isinstance(bytecode, dict):
+            bytecode = bytecode.get("object", "")
+        name = art.get("contractName") or (key.split(":")[-1] if ":" in key else key)
+        out[str(name)] = CompiledArtifact(
+            contract=str(name),
+            abi=list(abi),
+            bytecode=str(bytecode or ""),
+            path=str(key),
+        )
+    return out
+
+
+def parse_solc_combined_json(payload: Any) -> dict[str, CompiledArtifact]:
+    """Parse ``solc --combined-json abi,bin`` output into artifacts."""
+    out: dict[str, CompiledArtifact] = {}
+    if not isinstance(payload, dict):
+        return out
+    contracts = payload.get("contracts") or {}
+    if not isinstance(contracts, dict):
+        return out
+    for key, art in contracts.items():
+        if not isinstance(art, dict):
+            continue
+        abi = art.get("abi")
+        if isinstance(abi, str):
+            abi = _loads(abi)
+        if not isinstance(abi, list):
+            continue
+        name = key.split(":")[-1]
+        out[name] = CompiledArtifact(
+            contract=name, abi=abi, bytecode=str(art.get("bin", "")), path=str(key)
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Compile
+# --------------------------------------------------------------------------- #
+
+def compile_project(
+    root: str | Path,
+    *,
+    compatibility: Optional[CompatibilityRecord],
+    target_component: str,
+    repository: str,
+    commit: str = "",
+    timeout: int = 600,
+) -> CompileOutcome:
+    """Compile ``root`` under the gate. Fail-closed: a block never invokes a tool."""
+    if compatibility is None:
+        return CompileOutcome("", "BLOCKED",
+                              reason="no compatibility record; nothing was compiled")
+    decision = bind(compatibility, ExecutionTarget(
+        name=target_component, repository=repository, commit=commit))
+    if decision.decision != "ADMIT":
+        return CompileOutcome("", "BLOCKED",
+                              reason="gate refused: " + "; ".join(decision.reasons))
+
+    compiler = find_compiler()
+    if compiler is None:
+        return CompileOutcome("", "BLOCKED",
+                              reason="no Solidity compiler (forge/solc) is installed on "
+                                     "this host; nothing was compiled")
+    tool, path = compiler
+    root = Path(root)
+
+    try:
+        if tool == "forge":
+            proc = subprocess.run([path, "build", "--json"], cwd=str(root),
+                                  capture_output=True, text=True, timeout=timeout)
+            artifacts = parse_forge_artifacts(_loads(proc.stdout or ""))
+        else:
+            files = sorted(str(p) for p in root.rglob("*.sol"))
+            if not files:
+                return CompileOutcome(tool, "INCOMPLETE", reason="no .sol files under root")
+            proc = subprocess.run([path, "--combined-json", "abi,bin", *files],
+                                  cwd=str(root), capture_output=True, text=True,
+                                  timeout=timeout)
+            artifacts = parse_solc_combined_json(_loads(proc.stdout or ""))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return CompileOutcome(tool, "INCOMPLETE", reason=f"could not complete: {exc}")
+
+    if not artifacts:
+        detail = (proc.stdout or proc.stderr or "")[:2000]
+        return CompileOutcome(tool, "INCOMPLETE",
+                              reason="the compiler produced no parseable artifacts "
+                                     "(a build failure is not a clean build)",
+                              output=detail)
+    return CompileOutcome(tool, "OK", artifacts=artifacts,
+                          reason=f"compiled {len(artifacts)} contract(s) with {tool}")
+
+
+def models_from_compiled(outcome: CompileOutcome) -> dict[str, Any]:
+    """A :class:`SystemModel` per compiled contract, read from its ABI."""
+    from ..solidity.abi import propose_model_from_abi
+
+    return {
+        name: propose_model_from_abi(art.abi, target_name=name)
+        for name, art in outcome.artifacts.items()
+    }

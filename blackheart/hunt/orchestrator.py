@@ -287,7 +287,7 @@ def _search(target: Any, cfg: HuntConfig) -> tuple[StageOutcome, dict]:
 
 def _certify(target: Any, cfg: HuntConfig,
              candidates: list[dict]) -> tuple[StageOutcome, list[dict]]:
-    from ..discovery.certify import certify_concolic, certify_path
+    from ..discovery.certify import certify_concolic, certify_numeric, certify_path
 
     proven: list[dict] = []
     seen: set[tuple] = set()
@@ -301,6 +301,15 @@ def _certify(target: Any, cfg: HuntConfig,
             # Try to turn the near-miss into a proof by in-domain input mutation.
             cert = certify_concolic(target, steps, invariant_id=inv,
                                     max_rounds=cfg.concolic_rounds)
+        if not cert.proven:
+            # Last resort: a numeric-window ladder (fractions/ratios of the
+            # declared maximum), which reaches windows boundary values miss.
+            cert = certify_numeric(
+                target,
+                max_depth=max(cfg.certify_depth + 1, len(steps)),
+                max_states=50_000,
+                seed_path=steps,
+            )
         if not cert.proven:
             continue
         key = (inv, tuple((s.actor, s.action, tuple(sorted(s.params.items(), key=str)))

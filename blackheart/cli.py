@@ -2265,6 +2265,29 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         print(text)
         return 1 if rust_report.errors else 0
 
+    if language == "vyper":
+        from .ingest import evaluate_vyper, scan_vyper, vyper_as_dict
+        from .ingest.vyper import render_vyper_markdown
+
+        root = Path(args.path).expanduser()
+        files = [root] if root.is_file() else sorted(root.rglob("*.vy"))
+        pairs = []
+        for path in files:
+            report = scan_vyper(path.read_text(encoding="utf-8", errors="replace"), str(path))
+            pairs.append((report, evaluate_vyper(report)))
+        payload = {"surfaces": [vyper_as_dict(r, f) for r, f in pairs]}
+        text = "\n\n".join(render_vyper_markdown(r, f) for r, f in pairs) \
+            or f"no .vy files found under {args.path!r}"
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 1 if any(r.errors for r, _ in pairs) else 0
+
     if language == "unknown":
         from .ingest import language_census
 
@@ -2305,6 +2328,42 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         payload["synthesis"] = synthesis_as_dict(results)
         text = text + "\n" + render_synthesis(results)
 
+    compile_status = "OK"
+    if getattr(args, "compile", False):
+        from .ingest.compile import compile_project, models_from_compiled
+        from .toolchain.enforce import load_record
+
+        if not getattr(args, "compatibility", None):
+            print(
+                "ingest --compile needs --compatibility RECORD: the build is an engine "
+                "execution and must declare the stack it was verified against "
+                "(docs/SECURITY_TOOL_COMPATIBILITY.md, section E)",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            record = load_record(args.compatibility)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"could not load compatibility record: {exc}", file=sys.stderr)
+            return 2
+        outcome = compile_project(
+            args.path,
+            compatibility=record,
+            target_component=getattr(args, "target_component", "") or Path(args.path).resolve().name,
+            repository=getattr(args, "repository", "") or "",
+            commit=getattr(args, "commit", "") or "",
+        )
+        compile_status = outcome.status
+        payload["compile"] = outcome.to_dict()
+        lines = [f"## Compile ({outcome.tool or 'no tool'})", "",
+                 f"- status: {outcome.status}", f"- {outcome.reason}"]
+        if outcome.ok:
+            for name in sorted(outcome.artifacts):
+                lines.append(f"- artifact: {name}")
+            for name, model in models_from_compiled(outcome).items():
+                lines.append(f"- model {name}: {len(model.operations)} operation(s)")
+        text = text + "\n" + "\n".join(lines) + "\n"
+
     if args.json:
         text = json.dumps(payload, indent=2)
 
@@ -2314,6 +2373,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         (out / ("surface.json" if args.json else "surface.md")).write_text(text + "\n", encoding="utf-8")
 
     print(text)
+    # A compile that was blocked or did not finish is not a success.
+    if compile_status in ("BLOCKED", "INCOMPLETE"):
+        return 2
     # A flag is a lead, so finding leads is success. Ingest errors are not.
     return 1 if report.errors else 0
 
@@ -5371,13 +5433,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
-    ing.add_argument("--language", choices=["auto", "solidity", "rust"], default="auto",
+    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper"],
+                     default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
     ing.add_argument("--depth", type=int, default=3,
                      help="certifier depth for --synthesize (default 3)")
+    ing.add_argument("--compile", action="store_true",
+                     help="compile with forge/solc and emit the ABI-derived model "
+                          "(requires --compatibility)")
+    ing.add_argument("--compatibility", metavar="RECORD",
+                     help="compatibility record (JSON path) required for --compile")
+    ing.add_argument("--target-component", default="",
+                     help="component name for the compatibility binding (default: path name)")
+    ing.add_argument("--repository", default="",
+                     help="repository the compatibility record is bound to")
+    ing.add_argument("--commit", default="",
+                     help="commit the compatibility record is bound to")
     ing.set_defaults(func=cmd_ingest)
 
     itg = sub.add_parser(

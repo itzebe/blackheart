@@ -439,3 +439,159 @@ def _mutate(path: list[AttackStep], index: int, param: str, value: Any) -> list[
     out = copy.deepcopy(path)
     out[index].params[param] = value
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Certifier 3: numeric-window search
+# --------------------------------------------------------------------------- #
+
+def _ladder_values(domain: list[Any], state_values: tuple[int, ...] = ()) -> list[int]:
+    """Candidate integers for a numeric parameter, ordered for window discovery.
+
+    Boundary analysis (``_boundary_values``) probes the extremes. Many real bugs
+    live *between* the extremes -- debt pushed past a borrow LTV but kept under a
+    liquidation threshold, a fee that bites only at a fraction of the balance --
+    and a uniform sampler reaches such a window rarely. This ladder adds the
+    ratios and geometric steps that bracket those windows, plus thresholds read
+    from the target's own snapshot (e.g. a stored limit). It stays domain-bounded:
+    a value above the sample maximum is never proposed, because the contract does
+    not accept it.
+    """
+    numeric = [v for v in domain if isinstance(v, int) and not isinstance(v, bool)]
+    if not numeric:
+        return []
+    lo, hi = min(numeric), max(numeric)
+    values: set[int] = {0, 1, lo, lo + 1, hi - 1, hi}
+    for d in (2, 3, 4, 5, 8, 10):
+        if hi > 0:
+            values.add(hi // d)
+            values.add(hi - hi // d)
+    p = 1
+    while p <= hi:
+        values.add(p)
+        p *= 2
+    for v in state_values:
+        if isinstance(v, int) and not isinstance(v, bool):
+            values.update((v, v - 1, v + 1, v // 2))
+    return sorted({v for v in values if 0 <= v <= hi})
+
+
+def _ladder_param_sets(op, state_values: tuple[int, ...] = (), *, cap: int = 64) -> list[dict[str, Any]]:
+    domain = getattr(op, "param_domain", {}) or {}
+    if not domain:
+        return [{}]
+    keys = list(domain)
+    value_lists = [_ladder_values(domain[k], state_values) or list(domain[k]) for k in keys]
+    combos = list(itertools.product(*value_lists))
+    if len(combos) > cap:
+        # Deterministic, evenly spaced sample that keeps both extremes.
+        step = len(combos) / cap
+        combos = [combos[min(len(combos) - 1, int(i * step))] for i in range(cap)]
+    return [dict(zip(keys, combo)) for combo in combos]
+
+
+def _vary_path_ladder(target: SequenceTarget, path: list[AttackStep],
+                      invariant_id: str) -> Certificate:
+    """Try ladder values on a concrete near-miss path, one parameter at a time."""
+    name = getattr(target, "name", "target")
+    base = certify_path(target, path, invariant_id=invariant_id)
+    if base.proven:
+        return base
+    ops = {op.name: op for op in target.ops()}
+    tried = 0
+    for i, step in enumerate(path):
+        op = ops.get(step.action)
+        domain = getattr(op, "param_domain", {}) or {}
+        for pname, pval in list(step.params.items()):
+            for cand in _ladder_values(domain.get(pname, [pval])):
+                if cand == pval:
+                    continue
+                tried += 1
+                cert = certify_path(target, _mutate(path, i, pname, cand),
+                                    invariant_id=invariant_id)
+                if cert.proven:
+                    cert.explored = tried
+                    cert.reason = (f"certified after ladder-mutating step {i} "
+                                   f"{step.action}.{pname}={pval}->{cand}")
+                    return cert
+    return Certificate(name, invariant_id, proven=False, explored=tried,
+                       reason="the seed path and its ladder variants did not violate")
+
+
+def certify_numeric(
+    target: SequenceTarget,
+    *,
+    max_depth: int = 4,
+    max_states: int = 200_000,
+    seed_path: Optional[list[AttackStep]] = None,
+) -> Certificate:
+    """Certify by searching a richer numeric parameter space than boundary values.
+
+    This is not an SMT solver: the target's ``step`` is opaque Python, so there is
+    no formula to solve. It is a deterministic, domain-bounded *numeric ladder* --
+    extremes, fractions and geometric steps of the declared maximum, and
+    thresholds read from the target's own snapshot -- over structural paths up to
+    ``max_depth``. It exists because numeric-window bugs (borrow past LTV, fee at a
+    fraction of balance) sit where boundary-value analysis and uniform sampling do
+    not look. When it finds nothing it returns the bound it exhausted, never a
+    claim of safety.
+    """
+    name = getattr(target, "name", "target")
+    if seed_path:
+        cert = _vary_path_ladder(target, seed_path, "")
+        if cert.proven:
+            return cert
+
+    ops = target.ops()
+    invs = _invariants(target)
+    bound = {"max_depth": max_depth, "max_states": max_states,
+             "parameters": "numeric ladder (extremes, ratios, geometric, snapshot thresholds)"}
+
+    visited: set[str] = set()
+    explored = 0
+    start = target.reset()
+    stack: list[tuple[Any, list[AttackStep]]] = [(start, [])]
+    visited.add(_state_key(target, start))
+
+    while stack:
+        state, path = stack.pop()
+        if len(path) >= max_depth:
+            continue
+        snap = _snapshot(target, state)
+        state_values = tuple(v for v in snap.values()
+                             if isinstance(v, int) and not isinstance(v, bool))
+        for op in ops:
+            for actor in getattr(op, "actors", []) or []:
+                for params in _ladder_param_sets(op, state_values):
+                    explored += 1
+                    if explored > max_states:
+                        return Certificate(name, "", proven=False, exhausted=False,
+                                           bound=bound, explored=explored,
+                                           reason=f"state budget {max_states} reached before exhaustion")
+                    new_state = _deepcopy_state(state)
+                    target.step(new_state, op.name, actor, dict(params))
+                    bad = violated(new_state, invs)
+                    step = AttackStep(index=len(path), actor=actor, action=op.name,
+                                      params=dict(params), target_contract=name)
+                    if bad:
+                        inv = bad[0]
+                        witness = _prefix_minimize(target, path + [step], inv)
+                        _, trace_again, _ = _first_violating_step(target, witness)
+                        repro = any(inv in w.violated for w in trace_again)
+                        return Certificate(
+                            name, inv, proven=repro, witness=witness,
+                            trace=trace_again, reproducible=repro,
+                            exhausted=False, bound=bound, explored=explored,
+                            reason="found by numeric-ladder search and reproduced"
+                                   if repro else "found but did not reproduce",
+                        )
+                    key = _state_key(target, new_state)
+                    if key not in visited:
+                        visited.add(key)
+                        stack.append((new_state, path + [step]))
+
+    return Certificate(
+        name, "", proven=False, exhausted=True, bound=bound, explored=explored,
+        reason=(f"no invariant broke within depth {max_depth} over the numeric "
+                f"ladder; this is a bounded result, not a proof of safety"),
+    )
