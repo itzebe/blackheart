@@ -1648,9 +1648,15 @@ def cmd_info(args: argparse.Namespace) -> int:
             "reports": str(Path.cwd() / "research/private/reports"),
         },
         "docs": {
-            "quickstart": str(Path(__file__).resolve().parent.parent / "docs/QUICKSTART.md"),
-            "capabilities": str(Path(__file__).resolve().parent.parent / "docs/CAPABILITIES.md"),
-            "doctrine": str(Path(__file__).resolve().parent.parent / "docs/DOCTRINE.md"),
+            name: (
+                str(path) if path.is_file()
+                else f"https://github.com/itzebe/blackheart/blob/main/docs/{path.name}"
+            )
+            for name, path in (
+                ("quickstart", Path(__file__).resolve().parent.parent / "docs/QUICKSTART.md"),
+                ("capabilities", Path(__file__).resolve().parent.parent / "docs/CAPABILITIES.md"),
+                ("doctrine", Path(__file__).resolve().parent.parent / "docs/DOCTRINE.md"),
+            )
         },
     }
     if args.json:
