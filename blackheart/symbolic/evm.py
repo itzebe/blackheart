@@ -29,6 +29,12 @@ from typing import Any, Iterable, Optional
 from ..deployed import keccak256
 from .expr import Bin, Const, Expr, Not, Var, and_, eq, gt, lt, ne, not_, or_
 from .solver import solve
+from .smt import current_backend, current_trust_unsat
+
+
+def _solve(constraints, domains):
+    return solve(constraints, domains, backend=current_backend(),
+                 trust_backend_unsat=current_trust_unsat())
 
 ATTACKER = 0xA11CE
 SELF = 0xC0DE
@@ -117,6 +123,7 @@ class EvmExploration:
     domains: dict[str, tuple[int, int]]
     truncated: bool = False
     unsupported: list[str] = field(default_factory=list)
+    solver: str = "builtin"
 
     @property
     def reverted_paths(self) -> list[EvmPath]:
@@ -129,6 +136,7 @@ class EvmExploration:
             "truncated": self.truncated,
             "unsupported": list(self.unsupported),
             "domains": {k: list(v) for k, v in self.domains.items()},
+            "solver": self.solver,
         }
 
 
@@ -154,7 +162,7 @@ def _wrap_add(state: EvmPath, left: Expr, right: Expr,
         else:
             branch.constraints.append(lt(total, Const(MASK + 1)))
             branch.stack.append(total)
-        if solve(branch.constraints, domains).status == "UNSAT":
+        if _solve(branch.constraints, domains).status == "UNSAT":
             continue
         branch.pc = pc + 1
         out.append(branch)
@@ -177,7 +185,7 @@ def _wrap_sub(state: EvmPath, left: Expr, right: Expr,
         else:
             branch.constraints.append(gt(diff, Const(-1)))
             branch.stack.append(diff)
-        if solve(branch.constraints, domains).status == "UNSAT":
+        if _solve(branch.constraints, domains).status == "UNSAT":
             continue
         branch.pc = pc + 1
         out.append(branch)
@@ -494,7 +502,7 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         for taken in (True, False):
             branch = state.clone()
             branch.constraints.append(ne(cond, Const(0)) if taken else eq(cond, Const(0)))
-            if solve(branch.constraints, domains).status == "UNSAT":
+            if _solve(branch.constraints, domains).status == "UNSAT":
                 continue
             branch.pc = c if taken else pc + 1
             out.append(branch)
@@ -601,6 +609,7 @@ def explore(
             continue
         work.extend(successors)
     return EvmExploration(paths=paths, domains=domains, truncated=truncated,
+                          solver="z3" if current_backend() is not None else "builtin",
                           unsupported=sorted(unsupported))
 
 
@@ -621,7 +630,7 @@ def find_witness(
         if reverted is not None and path.reverted != reverted:
             continue
         constraints = list(path.constraints) + list(extra)
-        result = solve(constraints, exploration.domains)
+        result = _solve(constraints, exploration.domains)
         if not result.sat:
             continue
         witness = dict(result.assignment)

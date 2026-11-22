@@ -74,6 +74,7 @@ class SymbolicResult:
     unsupported: list[str] = field(default_factory=list)
     exhausted: bool = True
     bound: dict = field(default_factory=dict)
+    solver: str = "builtin"
 
     def to_dict(self) -> dict:
         return {
@@ -81,6 +82,7 @@ class SymbolicResult:
             "paths": self.paths, "pruned": self.pruned, "unknown": self.unknown,
             "unsupported": list(self.unsupported),
             "exhausted": self.exhausted, "bound": dict(self.bound),
+            "solver": self.solver,
         }
 
 
@@ -95,6 +97,7 @@ class ReachabilityResult:
     unsupported: list[str] = field(default_factory=list)
     exhausted: bool = True
     bound: dict = field(default_factory=dict)
+    solver: str = "builtin"
 
     def to_dict(self) -> dict:
         return {
@@ -102,6 +105,7 @@ class ReachabilityResult:
             "paths": self.paths, "pruned": self.pruned, "unknown": self.unknown,
             "unsupported": list(self.unsupported),
             "exhausted": self.exhausted, "bound": dict(self.bound),
+            "solver": self.solver,
         }
 
 
@@ -126,7 +130,10 @@ def _decide(constraints: list[Expr], domains: dict[str, tuple[int, int]]) -> Sol
             if truth:
                 return SolveResult("SAT", reason="every constraint is constant true")
             return SolveResult("UNSAT", reason="a constant constraint is false")
-    return solve(constraints, domains)
+    from .smt import current_backend, current_trust_unsat
+
+    return solve(constraints, domains, backend=current_backend(),
+                 trust_backend_unsat=current_trust_unsat())
 
 
 def _resolve(expr: Expr, state: dict[str, Expr], actor: str) -> Expr:
@@ -336,7 +343,9 @@ def execute(
 ) -> SymbolicResult:
     """Explore symbolic paths up to ``max_depth``; a SAT witness is a violation."""
     ops = list(ops)
-    result = SymbolicResult(bound={"max_depth": max_depth, "max_paths": max_paths})
+    from .smt import current_backend
+    result = SymbolicResult(bound={"max_depth": max_depth, "max_paths": max_paths},
+                            solver="z3" if current_backend() is not None else "builtin")
     state_names = _state_vars(ops, invariant) - set(domains)
     state: dict[str, Expr] = {
         name: Const((initial or {}).get(name, 0)) for name in sorted(state_names)
@@ -538,7 +547,9 @@ def reachable_operations(
             unsupported.append(f"{op.name}: parameter values could not be enumerated")
         variants.extend(expanded)
 
+    from .smt import current_backend
     result = ReachabilityResult(
+        solver="z3" if current_backend() is not None else "builtin",
         unsupported=unsupported,
         bound={"max_depth": max_depth, "max_paths": max_paths},
     )
