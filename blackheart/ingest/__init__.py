@@ -21,6 +21,15 @@ Public surface:
 
 from __future__ import annotations
 
+from .compile import (
+    CompileOutcome,
+    CompiledArtifact,
+    compile_project,
+    find_compiler,
+    models_from_compiled,
+    parse_forge_artifacts,
+    parse_solc_combined_json,
+)
 from .flags import RULES, CandidateFlag, Rule, evaluate
 from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
 from .runner import (
@@ -33,6 +42,16 @@ from .runner import (
 )
 from .rust import RustFunction, RustModule, RustSurfaceReport, ingest_rust, strip_rust_noise
 from .rust_flags import RUST_RULES, RustRule, evaluate_rust
+from .vyper import (
+    VyperFlag,
+    VyperFunction,
+    VyperSurfaceReport,
+    evaluate_vyper,
+    render_vyper_markdown,
+    scan_vyper,
+    strip_vyper_noise,
+    vyper_as_dict,
+)
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 from .solidity import (
     ContractSurface,
@@ -55,31 +74,31 @@ def detect_language(path: str) -> str:
 
     root = Path(path).expanduser()
     if root.is_file():
-        return {"rs": "rust", "sol": "solidity"}.get(root.suffix.lstrip("."), "unknown")
+        return {"rs": "rust", "sol": "solidity", "vy": "vyper"}.get(
+            root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
-    rust = sol = 0
+    counts = {"rust": 0, "solidity": 0, "vyper": 0}
     if (root / "Cargo.toml").is_file():
-        rust += 100
+        counts["rust"] += 100
     for candidate in root.rglob("*"):
         if any(part in skip for part in candidate.parts):
             continue
-        if candidate.suffix == ".rs":
-            rust += 1
-        elif candidate.suffix == ".sol":
-            sol += 1
-    if rust == sol == 0:
+        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper"}.get(candidate.suffix)
+        if language:
+            counts[language] += 1
+    present = {k: v for k, v in counts.items() if v > 0}
+    if not present:
         return "unknown"
-    if rust > sol:
-        return "rust"
-    if sol > rust:
-        return "solidity"
-    return "unknown"
+    # A unique maximum is a decision; a tie is reported as unknown, not guessed.
+    best = max(present.values())
+    winners = [k for k, v in present.items() if v == best]
+    return winners[0] if len(winners) == 1 else "unknown"
 
 
-_SCANNABLE = {".sol": "solidity", ".rs": "rust"}
+_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper"}
 _UNREAD_SKIP = {
     "target", "vendor", "node_modules", ".git", "lib", "out", "cache",
     "benches", "tests", "test", "examples", "mocks", "mock",

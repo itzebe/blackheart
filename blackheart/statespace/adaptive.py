@@ -65,12 +65,14 @@ def _boundary_values(domain: list[Any]) -> list[Any]:
     numeric = [v for v in domain if isinstance(v, int) and not isinstance(v, bool)]
     if not numeric:
         return list(domain[:1]) if domain else [None]
-    lo, hi = min(numeric), max(numeric)
-    vals = [lo, hi]
+    vals: list[Any] = []
+    for value in numeric:
+        if value not in vals:
+            vals.append(value)
     for c in (1, 2):
         if c not in vals:
             vals.append(c)
-    return vals
+    return vals[:6]
 
 
 def _assignments(op: Any, *, cap: int = 6) -> list[dict[str, Any]]:

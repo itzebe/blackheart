@@ -149,6 +149,10 @@ class World:
         self.accounts: dict[int, Account] = dict(accounts or {})
         #: Monotonic per-run counter so ``CREATE`` addresses are deterministic.
         self._create_nonce = 0
+        #: EIP-1153 transient storage. It is per-transaction, so it is cleared at
+        #: the start of every top-level message and is deliberately absent from
+        #: ``snapshot``/``restore``/``diff`` (which describe persistent state).
+        self.transient: dict[int, dict[int, int]] = {}
 
     def account(self, address: int) -> Account:
         acct = self.accounts.get(address)
@@ -162,6 +166,15 @@ class World:
 
     def set_storage(self, address: int, key: int, value: int) -> None:
         self.account(address).storage[key] = value & _MASK
+
+    def get_transient(self, address: int, key: int) -> int:
+        return self.transient.get(address, {}).get(key, 0)
+
+    def set_transient(self, address: int, key: int, value: int) -> None:
+        self.transient.setdefault(address, {})[key] = value & _MASK
+
+    def clear_transient(self) -> None:
+        self.transient.clear()
 
     def snapshot(self) -> dict[int, dict[str, Any]]:
         return {
@@ -334,6 +347,8 @@ class Machine:
     ) -> TxResult:
         """A top-level transaction. Reverting unwinds every write it made."""
         before = self.world.snapshot()
+        # EIP-1153: transient storage lives for exactly one transaction.
+        self.world.clear_transient()
         self.env["origin"] = caller
         self.trace = []
         result = self._call(
@@ -798,6 +813,12 @@ class _Frame:
                 self._push(self.m.world.account(self.storage_address).balance)
             elif op == 0x48:
                 self._push(self.m.env["basefee"])
+            elif op == 0x49:  # BLOBHASH(index) -- EIP-4844
+                idx = self._pop()
+                blobs = self.m.env.get("blobhashes") or []
+                self._push(blobs[idx] if isinstance(blobs, (list, tuple)) and 0 <= idx < len(blobs) else 0)
+            elif op == 0x4A:  # BLOBBASEFEE -- EIP-7516
+                self._push(self.m.env.get("blobbasefee", 0))
             elif op == 0x50:
                 self._pop()
             elif op == 0x51:
@@ -828,6 +849,19 @@ class _Frame:
                 self._push(max(0, self.gas - self._gas_used))
             elif op == 0x5B:
                 pass
+            elif op == 0x5C:  # TLOAD(key) -- EIP-1153 transient storage
+                self._push(self.m.world.get_transient(self.storage_address, self._pop()))
+            elif op == 0x5D:  # TSTORE(key, value) -- EIP-1153
+                if self.static:
+                    raise _Halt(STATIC_VIOLATION, "TSTORE in a static frame")
+                key, value = self._pop(), self._pop()
+                self.m.world.set_transient(self.storage_address, key, value)
+            elif op == 0x5E:  # MCOPY(dest, src, size) -- EIP-5656
+                dest, src, size = self._pop(), self._pop(), self._pop()
+                if size:
+                    data = self._mem_read(src, size)
+                    self._charge(3 + 3 * ((size + 31) // 32))
+                    self._mem_write(dest, data)
             elif op == 0xF0:  # CREATE(value, offset, size)
                 self._op_create(salt=None)
             elif op == 0xF5:  # CREATE2(value, offset, size, salt)
