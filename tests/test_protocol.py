@@ -92,3 +92,23 @@ def test_a_statement_level_external_call_moves_the_receiver_state():
     state = protocol.reset()
     protocol.step(state, "Caller.go", "attacker", {"a": 7})
     assert state["Callee"]["x"] == 7
+
+
+def test_a_reverting_external_call_reverts_the_caller_too():
+    source = """
+    contract Callee {
+        uint256 public x;
+        function bump(uint256 a) external { require(a > 0); x += a; }
+    }
+    contract Caller {
+        uint256 public touched;
+        Callee public callee;
+        function go(uint256 a) external { touched = 1; callee.bump(a); }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source, "External.sol")}
+    protocol, _ = build_protocol(surfaces)
+    state = protocol.reset()
+    protocol.step(state, "Caller.go", "attacker", {"a": 0})
+    assert state["Caller"]["touched"] == 0
+    assert state["Callee"]["x"] == 0
