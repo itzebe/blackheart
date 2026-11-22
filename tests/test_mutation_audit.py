@@ -45,3 +45,33 @@ def test_an_insensitive_invariant_survives_and_is_reported_weak():
     assert audit.weak
     assert not audit.trustworthy
     assert "weak evidence" in audit.weak[0].reason
+
+
+class OwnerBox:
+    name = "owner-box"
+
+    def reset(self):
+        return {"owner": 0, "x": 0}
+
+    def ops(self):
+        return [OpSpec("touch", ["attacker"], {})]
+
+    def invariants(self):
+        return [InvariantSpec("owner-zero", "owner stays zero", lambda s: s["owner"] == 0)]
+
+    def snapshot(self, state):
+        return dict(state)
+
+    def step(self, state, op_name, actor, params):
+        return None
+
+
+def test_class_specific_mutations_are_selected_and_catch_their_class():
+    from blackheart.assurance.mutation import mutations_for
+    names = {m.name for m in mutations_for(["access-control"])}
+    assert names == {"owner-to-attacker", "zero-owner"}
+    audit = audit_mutations(OwnerBox(), classes=["access-control"])
+    statuses = {f.mutation: f.status for f in audit.findings}
+    assert statuses["owner-to-attacker"] == "CAUGHT"
+    assert statuses["zero-owner"] == "SURVIVED"
+    assert all(m.classes == ("access-control",) for m in mutations_for(["access-control"]))

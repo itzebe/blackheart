@@ -187,13 +187,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Renders the certifier's witness as a Foundry test that imports the verified source, "
         "calls the contract through its ABI and asserts a conservation invariant through "
-        "public getters; runs it behind the compatibility gate and reports PASS/FAIL/BLOCKED/"
-        "INCOMPLETE.",
+        "public getters; supports supplied constructor arguments, helper deployments, a "
+        "minimal delegatecall proxy, a deployed-address target and fork flags; runs it behind "
+        "the compatibility gate and reports PASS/FAIL/BLOCKED/INCOMPLETE.",
         "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
-        "tests/test_pocgen.py",
-        "Only `conservation:<mapping>-<total>` invariants have a generated assertion, the "
-        "constructor is assumed argument-free, and a PASS is a reproduction, not a priced "
-        "finding. A compile failure is INCOMPLETE, never a proof.",
+        "tests/test_pocgen.py, tests/test_foundry_backend.py",
+        "Only `conservation:<mapping>-<total>` invariants have a generated assertion; "
+        "constructor arguments and helpers must be supplied, never inferred; the proxy has no "
+        "admin/upgrade semantics; and a PASS is a reproduction, not a priced finding. A "
+        "compile failure is INCOMPLETE, never a proof.",
     ),
     Capability(
         "multi-contract-composition",
@@ -208,33 +210,39 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "guarded-control-automation",
         "partial",
-        "Builds a control model from a verified address or a shallow-fetched pinned commit, "
-        "replays the exact witness on both models, and distinguishes CONTROL_CLEAN, "
-        "CONTROL_ALSO_VULNERABLE and NO_VIOLATION.",
+        "Builds a control model from a verified address, a shallow-fetched pinned commit, or "
+        "an automatically discovered descendant commit touching named paths; replays the exact "
+        "witness on both models and distinguishes CONTROL_CLEAN, CONTROL_ALSO_VULNERABLE and "
+        "NO_VIOLATION.",
         "`blackheart.control`, `blackheart closure control`; tests/test_control.py",
-        "The control is operator-selected; there is no automatic patch discovery. The "
-        "comparison is model-level unless the same witness is also run as a PoC.",
+        "Discovery is bounded to a commit depth and only finds a later commit touching the "
+        "named paths; it does not prove the commit is the security fix. The comparison is "
+        "model-level unless the same witness is also run as a PoC.",
     ),
     Capability(
         "invariant-mutation-audit",
         "partial",
         "Mutates the target's state after each operation and re-certifies the mutant, "
         "reporting CAUGHT (the invariant noticed) or SURVIVED (the clean result is weak "
-        "evidence).",
-        "`blackheart.assurance.mutation`, `blackheart pipeline --mutation-audit`; "
-        "tests/test_mutation_audit.py",
-        "Default mutations are generic numeric changes. A survivor is a warning about the "
-        "invariant, not a vulnerability; the audit does not prove the original target safe.",
+        "evidence); class-specific families cover accounting, arithmetic, access-control, "
+        "oracle, governance and reentrancy fields.",
+        "`blackheart.assurance.mutation`, `blackheart pipeline --mutation-audit`, "
+        "`blackheart closure mutate --class`; tests/test_mutation_audit.py",
+        "Operators are still state mutations, not guard removal or source edits. A survivor "
+        "is a warning about the invariant, not a vulnerability; the audit does not prove the "
+        "original target safe.",
     ),
     Capability(
         "market-ordering-economics",
         "partial",
-        "Prices a constant-product swap and a front-run/back-run sandwich with integer "
-        "arithmetic, victim loss, gas and builder bribe, plus a liquidation-bonus model, so "
-        "a gross gain is not mistaken for a net profit.",
+        "Prices a constant-product swap and sandwich, a static order-book sandwich, a "
+        "utilisation-driven lending curve, a best-venue quote and a builder-bundle auction "
+        "with gas, priority fee, bribe and inclusion probability, so a gross gain is not "
+        "mistaken for a net profit.",
         "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
-        "Constant-product only: no order book, lending curve, live reserves or cross-venue "
-        "routing. A profitable model is not a live opportunity.",
+        "Order-book depth is static and does not model queue position or latency; the "
+        "lending curve is not a live oracle; there are no live reserves, cross-venue "
+        "routing or bundle simulation. A profitable model is not a live opportunity.",
     ),
     Capability(
         "policy-aware-planning",
@@ -250,12 +258,13 @@ CAPABILITIES: tuple[Capability, ...] = (
         "bounded-parallel-corpus",
         "yes",
         "Runs independent tasks in a bounded thread pool with per-task error capture and "
-        "input-order results, and keeps a deduplicated, hash-chained corpus keyed by input.",
+        "input-order results; keeps a deduplicated, hash-chained corpus with resumable "
+        "pending work, explicit invalidation and portable shard export/merge.",
         "`blackheart.parallel`, `blackheart.corpus`, `blackheart closure corpus`; "
         "tests/test_parallel_corpus.py",
-        "Threads only: no distributed workers, and the corpus is a store of results, not a "
-        "search strategy. A duplicate input returns the prior verdict, so a stale result "
-        "must be invalidated by the caller.",
+        "Threads only: no distributed scheduler or worker leases; shards are offline files, "
+        "not a cluster transport. The corpus is a store of results, not a search strategy, "
+        "and a stale result must be invalidated explicitly.",
     ),
     Capability(
         "independent-reviewer-use",
@@ -430,12 +439,38 @@ CAPABILITIES: tuple[Capability, ...] = (
         "A bug whose semantics live in the closed body is still invisible.",
     ),
     Capability(
+        "foundry-execution-backend",
+        "yes",
+        "Writes an arbitrary source tree and a caller-supplied Foundry test, compiles and "
+        "runs it with the real toolchain behind the compatibility gate, and reports "
+        "PASS/FAIL/BLOCKED/INCOMPLETE with optional fork URL and block.",
+        "`blackheart.ingest.foundry`, `blackheart.symbolic.poc_runner`; "
+        "tests/test_foundry_backend.py, tests/test_poc_runner.py",
+        "It is a test runner, not a semantics engine: the caller must supply the test and "
+        "the project setup. A PASS proves that test, not the protocol's safety.",
+    ),
+    Capability(
+        "fork-stateful-poc",
+        "partial",
+        "A generated source PoC can target a deployed address and run with `--fork-url` and "
+        "`--fork-block`, so the sequence executes against real chain state instead of a "
+        "locally deployed copy.",
+        "`blackheart.pocgen`, `blackheart.symbolic.poc_runner`, `blackheart pipeline --rpc "
+        "--poc`; tests/test_pocgen.py",
+        "The fork is read-only unless Foundry impersonates accounts; the generated test still "
+        "only covers a conservation invariant and a single contract surface. A fork RPC is "
+        "an external dependency.",
+    ),
+    Capability(
         "economic-simulation-of-external-venues",
         "partial",
         "A constant-product AMM venue prices a trade, a multi-hop path and a sandwich, "
-        "with a gas charge; no order book.",
-        "`blackheart.venues.amm`; tests/test_venues_amm.py",
-        "Order-book and multi-venue bundle profitability cannot be tested.",
+        "with a gas charge; the closure market model adds a static order book, a lending "
+        "curve, a best-venue quote and a builder-bundle auction.",
+        "`blackheart.venues.amm`, `blackheart.value.market`; tests/test_venues_amm.py, "
+        "tests/test_market.py",
+        "Order-book depth is static, so queue position and latency are not tested; live "
+        "reserves and cross-venue routing are not fetched.",
     ),
 )
 

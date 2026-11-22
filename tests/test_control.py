@@ -93,3 +93,51 @@ def test_load_source_tree_reads_solidity_only(tmp_path):
     (tmp_path / "A.sol").write_text("contract A {}", encoding="utf-8")
     (tmp_path / "README.md").write_text("no", encoding="utf-8")
     assert list(load_source_tree(tmp_path)) == ["A.sol"]
+
+
+def test_control_discovery_picks_the_first_descendant_touching_the_path(tmp_path):
+    from blackheart.control import discover_control_commit
+    seen = []
+
+    def runner(cmd, **kwargs):
+        import subprocess
+        seen.append(cmd)
+        if cmd[1] == "clone":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "cat-file" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "log" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "old\nvuln\nfix\n", "")
+        if "merge-base" in cmd:
+            candidate = cmd[-1]
+            return subprocess.CompletedProcess(cmd, 0 if candidate == "fix" else 1, "", "")
+        if "checkout" in cmd:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "Vault.sol").write_text(
+                "contract Vault { function f() external {} }", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    dest = tmp_path / "control"
+    source = discover_control_commit(
+        "https://example.invalid/repo.git", "vuln", dest,
+        paths=("src/Vault.sol",), runner=runner)
+    assert source.status == "FETCHED"
+    assert source.commit == "fix"
+    assert "Vault.sol" in source.files
+    assert any("--" in cmd for cmd in seen)
+
+
+def test_control_discovery_never_returns_the_vulnerable_commit(tmp_path):
+    from blackheart.control import discover_control_commit
+
+    def runner(cmd, **kwargs):
+        import subprocess
+        if "log" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "vuln\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    source = discover_control_commit("https://example.invalid/repo.git", "vuln",
+                                     tmp_path / "control2", runner=runner)
+    assert source.status == "FETCH_FAILED"
+    assert source.commit == "vuln"

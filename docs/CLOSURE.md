@@ -47,10 +47,19 @@ blackheart closure mutate --source ./src --contract Vault
 # Plan from the program's own policy (allowed / excluded / unknown)
 blackheart closure plan --policy policy.md --program example --profile profile.json
 
+# Run a caller-supplied Foundry test against an arbitrary source tree
+blackheart closure foundry --source ./src --test ./test/Exploit.t.sol \
+  --test-name test_exploit --compatibility record.json --repository owner/repo \
+  --fork-url https://... --fork-block 19000000
+
 # Render and run a source-level Foundry PoC
 blackheart closure poc --source ./src --contract Vault --steps witness.json \
   --invariant conservation:balance-totalSupply --compatibility record.json \
   --repository owner/repo
+# ... with constructor args, a helper deployment and a fork target
+blackheart closure poc --source ./src --contract Vault --steps witness.json \
+  --invariant conservation:balance-totalSupply --constructor-args '[7]' \
+  --deployed-address 0x... --fork-url https://... --fork-block 19000000
 
 # Price an ordering attack
 blackheart closure market --pool-in 1000000000000000000 \
@@ -60,6 +69,15 @@ blackheart closure market --pool-in 1000000000000000000 \
 # Durable, deduplicated corpus
 blackheart closure corpus --path corpus.jsonl --add '{"target":"A"}' --verdict PASS
 blackheart closure corpus --path corpus.jsonl --verify
+blackheart closure corpus --path corpus.jsonl --invalidate '{"target":"A"}' --reason stale
+blackheart closure corpus --path corpus.jsonl --pending '[{"target":"A"}]'
+blackheart closure corpus --path corpus.jsonl --export-shard shard.json
+blackheart closure corpus --path corpus.jsonl --merge-shard shard.json
+
+# Discover a control commit touching a path
+blackheart closure control --target-source ./src --repo https://github.com/owner/repo \
+  --vulnerable-commit abc123 --path src/Vault.sol --steps witness.json \
+  --compatibility record.json --repository owner/repo
 
 # Use a verified independent reviewer when one is configured
 blackheart closure review --prompt review.md
@@ -71,15 +89,29 @@ blackheart closure review --prompt review.md
 |---|---|---|
 | Solidity semantics | Fixed statement subset: assignment, `+=`/`-=`, mapping writes, `require`/if-revert, literal-bound loops | A general Solidity interpreter; unmodelled statements do not move state |
 | Compilation | Real `solc`/`forge` compile of verified source; runtime compared after metadata stripping | Compiler and imports must be available; a metadata match is not semantic equivalence |
-| Source PoC | Foundry test importing the real source and asserting a conservation invariant | Only `conservation:<mapping>-<total>`; constructor arguments are not inferred |
+| Source PoC | Foundry test importing the real source and asserting a conservation invariant; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags | Only `conservation:<mapping>-<total>`; args/helpers must be supplied; the proxy has no admin semantics |
 | Protocol composition | Multiple contracts, namespaced state, explicit links | Links are declared, not inferred from external calls; a caller with no own-state change does not fire a link |
-| Control | Verified address or pinned shallow-fetched commit; model replay | No automatic patch discovery; model-level unless also run as a PoC |
-| Mutation audit | Generic numeric mutations, CAUGHT/SURVIVED | Mutations are not class-specific; a survivor warns about the oracle, not a bug |
-| Market | Constant-product sandwich with fees, gas, bribe; liquidation bonus | No order book, lending curve, live reserves or cross-venue routing |
+| Foundry backend | Arbitrary source tree + caller-supplied test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the caller supplies the test and setup |
+| Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
+| Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
+| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction with gas/priority/bribe/inclusion | Static depth, no queue position, latency, live reserves, cross-venue routing or bundle simulation |
 | Policy planning | Three-valued class eligibility from a normalized policy | Does not fetch or verify the policy; unverified policy is advisory |
 | Reviewer | Direct use of a resolved distinct, probed model | Requires a separately authenticated provider; absent means `UNAVAILABLE`, never a fabricated review |
-| Corpus / parallel | Bounded thread pool, chained deduplicated store | Threads only; the corpus stores results, it does not search |
+| Corpus / parallel | Bounded thread pool, chained deduplicated store, resumable pending work, explicit invalidation, portable shard export/merge | Threads only; shards are offline files, not a cluster transport; the corpus stores results, it does not search |
 | Bytecode witness | Concrete EVM replay of halt and declared storage | One message call; not the source cause or a stateful multi-call sequence |
+
+## Still missing after this round
+
+- A general Solidity semantics engine: the source model is still a fixed statement subset,
+  and the Foundry backend runs a test the caller supplies rather than deriving the test.
+- Automatic protocol setup (proxy admin, token deployments, multi-contract wiring) beyond
+  the supplied helper deployments.
+- Semantic source equivalence: a metadata-stripped bytecode match is not a proof that the
+  source and the deployment mean the same thing.
+- Inferred cross-contract call graphs; links remain declared.
+- Live MEV: reserves, queue position, latency, cross-venue routing and bundle simulation.
+- Distributed scheduling: the corpus shards are portable files, not a worker cluster.
+- A reviewer without an external provider: zero-provider mode cannot be independent.
 
 ## Statuses that must not be upgraded
 

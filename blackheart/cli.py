@@ -5748,6 +5748,14 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         except (OSError, ValueError, TypeError) as exc:
             print(f"could not load compatibility record: {exc}", file=sys.stderr)
             return 2
+    try:
+        constructor_args = (json.loads(args.constructor_args)
+                            if getattr(args, "constructor_args", "") else [])
+        if not isinstance(constructor_args, list):
+            raise ValueError("--constructor-args must be a JSON list")
+    except (ValueError, TypeError) as exc:
+        print(f"invalid --constructor-args: {exc}", file=sys.stderr)
+        return 2
     config = PipelineConfig(
         chain_id=args.chain_id,
         address=args.address,
@@ -5769,6 +5777,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         block=getattr(args, "block", None),
         run_poc=getattr(args, "poc", False),
         run_mutation_audit=getattr(args, "mutation_audit", False),
+        mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
+        constructor_args=constructor_args,
+        proxy=getattr(args, "proxy", False),
     )
     result = run_pipeline(config)
     payload = result.to_dict()
@@ -5857,10 +5868,25 @@ def cmd_closure(args: argparse.Namespace) -> int:
             return _closure_payload(args, payload)
 
         if kind == "control":
-            from .control import build_control, compare_sequence
+            from .control import build_control, compare_sequence, discover_control_commit
             _tf, target_surfaces = _closure_sources(args.target_source)
-            control = build_control(_closure_sources(args.control_source)[0],
-                                    contract_name=args.contract)
+            control_files = {}
+            discovered = None
+            if args.control_source:
+                control_files = _closure_sources(args.control_source)[0]
+            elif args.repo and args.vulnerable_commit:
+                dest = Path(args.control_dest) / args.vulnerable_commit[:12]
+                discovered = discover_control_commit(
+                    args.repo, args.vulnerable_commit, dest,
+                    paths=tuple(args.path or ()), depth=args.depth)
+                if discovered.status != "FETCHED":
+                    return _closure_payload(args, {"control_source": discovered.to_dict(),
+                                                   "differential": {"status": "BLOCKED",
+                                                                    "reason": discovered.reason}})
+                control_files = discovered.files
+            else:
+                raise ValueError("supply --control-source or --repo with --vulnerable-commit")
+            control = build_control(control_files, contract_name=args.contract)
             chosen = (target_surfaces.get(args.contract) if args.contract
                       else next(iter(target_surfaces.values()), None))
             if chosen is None:
@@ -5870,8 +5896,11 @@ def cmd_closure(args: argparse.Namespace) -> int:
             result = compare_sequence(target, control, _closure_steps(args.steps),
                                       compatibility=_closure_record(args.compatibility),
                                       repository=args.repository, commit=args.commit)
-            return _closure_payload(args, {"control": control.to_dict(),
-                                           "differential": result.to_dict()})
+            payload = {"control": control.to_dict(),
+                       "differential": result.to_dict()}
+            if discovered is not None:
+                payload["control_source"] = discovered.to_dict()
+            return _closure_payload(args, payload)
 
         if kind == "bytecode":
             from .bytecode import verify_runtime_hex
@@ -5893,7 +5922,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
             if chosen is None:
                 raise SystemExit("contract not found")
             target, _ = synthesize(chosen)
-            audit = audit_mutations(target, max_depth=args.max_depth)
+            audit = audit_mutations(target, classes=tuple(args.mutation_class or ()),
+                                    max_depth=args.max_depth)
             return _closure_payload(args, audit.to_dict())
 
         if kind == "plan":
@@ -5909,6 +5939,16 @@ def cmd_closure(args: argparse.Namespace) -> int:
         if kind == "corpus":
             from .corpus import CorpusStore
             store = CorpusStore(args.path)
+            if args.invalidate:
+                entry = store.invalidate(json.loads(args.invalidate),
+                                         reason=args.reason or "operator invalidated")
+                return _closure_payload(args, entry.to_dict())
+            if args.pending:
+                return _closure_payload(args, {"pending": store.pending(json.loads(args.pending))})
+            if args.export_shard:
+                return _closure_payload(args, store.export_shard(args.export_shard))
+            if args.merge_shard:
+                return _closure_payload(args, store.merge_shard(args.merge_shard))
             if args.add:
                 entry = store.add(json.loads(args.add), verdict=args.verdict,
                                   result=json.loads(args.result) if args.result else None)
@@ -5932,20 +5972,63 @@ def cmd_closure(args: argparse.Namespace) -> int:
             chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
             if chosen is None:
                 raise SystemExit("contract not found")
-            candidate = render_source_poc(files, chosen.name, chosen.path,
-                                          _closure_steps(args.steps), args.invariant)
+            helpers = []
+            for item in args.helper or []:
+                name, _, raw = item.partition("=")
+                helpers.append((name, json.loads(raw or "[]")))
+            candidate = render_source_poc(
+                files, chosen.name, chosen.path, _closure_steps(args.steps),
+                args.invariant,
+                constructor_args=json.loads(args.constructor_args)
+                if args.constructor_args else None,
+                deployed_address=args.deployed_address,
+                proxy=args.proxy, helper_deployments=tuple(helpers))
             outcome = execute_source_poc(
                 candidate, compatibility=_closure_record(args.compatibility),
                 target_component=f"ingest:{chosen.name}", repository=args.repository,
-                commit=args.commit)
+                commit=args.commit, fork_url=args.fork_url,
+                fork_block=args.fork_block)
             return _closure_payload(args, {"candidate": candidate.to_dict(),
                                            "run": outcome.as_dict()})
 
+        if kind == "foundry":
+            from .ingest.foundry import run_foundry_test
+            files, _surfaces = _closure_sources(args.source)
+            test_source = Path(args.test).read_text(encoding="utf-8")
+            result = run_foundry_test(
+                files, test_source, compatibility=_closure_record(args.compatibility),
+                target_component=(args.target_component
+                                  or Path(args.source).stem or "source"),
+                repository=args.repository, commit=args.commit,
+                test_name=args.test_name, fork_url=args.fork_url,
+                fork_block=args.fork_block)
+            return _closure_payload(args, result.to_dict())
+
         if kind == "market":
-            from .value.market import ConstantProductPool, simulate_sandwich
-            pool = ConstantProductPool(args.pool_in, args.pool_out, args.fee_bps)
-            result = simulate_sandwich(pool, victim_amount_in=args.victim,
-                                       attacker_amount_in=args.attacker)
+            from .value.market import (
+                BundleAuction, ConstantProductPool, LendingCurve, Level, OrderBook,
+                simulate_orderbook_sandwich, simulate_sandwich,
+            )
+            if args.model == "cp":
+                if not args.pool_in or not args.pool_out or not args.victim:
+                    raise ValueError("--model cp needs --pool-in, --pool-out and --victim")
+                pool = ConstantProductPool(args.pool_in, args.pool_out, args.fee_bps)
+                result = simulate_sandwich(pool, victim_amount_in=args.victim,
+                                           attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "orderbook":
+                asks = [Level(int(p), int(s)) for p, s in json.loads(args.asks or "[]")]
+                bids = [Level(int(p), int(s)) for p, s in json.loads(args.bids or "[]")]
+                result = simulate_orderbook_sandwich(
+                    OrderBook(asks, bids), victim_amount_in=args.victim,
+                    attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "lending":
+                result = LendingCurve(args.total_supply, args.total_borrow,
+                                      args.base_rate_bps, args.slope_bps)
+                return _closure_payload(args, result.to_dict())
+            result = BundleAuction(args.gross, args.gas, args.priority_fee,
+                                   args.bribe, args.inclusion_bps)
             return _closure_payload(args, result.to_dict())
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"closure {kind} failed: {exc}", file=sys.stderr)
@@ -7683,7 +7766,13 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--rpc", default="", help="RPC endpoint; fetch the deployed runtime and bind the source to it")
     pl.add_argument("--block", type=int, default=None)
     pl.add_argument("--poc", action="store_true", help="render and run a source-level Foundry PoC")
+    pl.add_argument("--constructor-args", default="",
+                    help="JSON list of source PoC constructor arguments")
+    pl.add_argument("--proxy", action="store_true",
+                    help="deploy the source PoC behind a minimal delegatecall proxy")
     pl.add_argument("--mutation-audit", action="store_true", help="mutation-test the invariant set")
+    pl.add_argument("--mutation-class", action="append", default=[],
+                    help="class-specific mutation family (repeatable)")
     pl.set_defaults(func=cmd_pipeline)
 
     cl = sub.add_parser(
@@ -7704,7 +7793,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     cc = csub.add_parser("control", help="compare a witness against a fetched/patched control")
     cc.add_argument("--target-source", required=True)
-    cc.add_argument("--control-source", required=True)
+    cc.add_argument("--control-source", default="")
+    cc.add_argument("--repo", default="", help="repository URL for automatic control discovery")
+    cc.add_argument("--vulnerable-commit", default="")
+    cc.add_argument("--path", action="append", default=[],
+                    help="source path touched by the fix (repeatable)")
+    cc.add_argument("--control-dest", default="research/private/controls")
+    cc.add_argument("--depth", type=int, default=200)
     cc.add_argument("--contract", default="")
     cc.add_argument("--steps", required=True, help="JSON list of witness steps")
     cc.add_argument("--compatibility", default="")
@@ -7725,6 +7820,8 @@ def build_parser() -> argparse.ArgumentParser:
     cm = csub.add_parser("mutate", help="audit invariant strength by mutation")
     cm.add_argument("--source", required=True)
     cm.add_argument("--contract", default="")
+    cm.add_argument("--class", action="append", dest="mutation_class", default=[],
+                    help="class-specific mutation family (repeatable)")
     cm.add_argument("--max-depth", type=int, default=2)
     cm.add_argument("--out")
     cm.set_defaults(func=cmd_closure)
@@ -7743,6 +7840,11 @@ def build_parser() -> argparse.ArgumentParser:
     ccor.add_argument("--verdict", default="")
     ccor.add_argument("--result", help="JSON result payload")
     ccor.add_argument("--verify", action="store_true")
+    ccor.add_argument("--invalidate", help="JSON input payload to invalidate")
+    ccor.add_argument("--reason", default="")
+    ccor.add_argument("--pending", help="JSON list of inputs; print the unseen subset")
+    ccor.add_argument("--export-shard", default="")
+    ccor.add_argument("--merge-shard", default="")
     ccor.add_argument("--out")
     ccor.set_defaults(func=cmd_closure)
 
@@ -7761,15 +7863,47 @@ def build_parser() -> argparse.ArgumentParser:
     cpoc.add_argument("--compatibility", default="")
     cpoc.add_argument("--repository", default="")
     cpoc.add_argument("--commit", default="")
+    cpoc.add_argument("--constructor-args", default="", help="JSON list")
+    cpoc.add_argument("--deployed-address", default="", help="target an existing address on a fork")
+    cpoc.add_argument("--proxy", action="store_true")
+    cpoc.add_argument("--helper", action="append", default=[],
+                      help="NAME=JSON_ARGS helper deployment (repeatable)")
+    cpoc.add_argument("--fork-url", default="")
+    cpoc.add_argument("--fork-block", type=int, default=None)
     cpoc.add_argument("--out")
     cpoc.set_defaults(func=cmd_closure)
 
-    cmk = csub.add_parser("market", help="sandwich / AMM ordering economics")
-    cmk.add_argument("--pool-in", type=int, required=True)
-    cmk.add_argument("--pool-out", type=int, required=True)
+    cf = csub.add_parser("foundry", help="run a caller-supplied Foundry test against source")
+    cf.add_argument("--source", required=True)
+    cf.add_argument("--test", required=True, help="Foundry test source file")
+    cf.add_argument("--test-name", default="test_witness")
+    cf.add_argument("--target-component", default="")
+    cf.add_argument("--compatibility", default="")
+    cf.add_argument("--repository", default="")
+    cf.add_argument("--commit", default="")
+    cf.add_argument("--fork-url", default="")
+    cf.add_argument("--fork-block", type=int, default=None)
+    cf.add_argument("--out")
+    cf.set_defaults(func=cmd_closure)
+
+    cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
+    cmk.add_argument("--model", choices=["cp", "orderbook", "lending", "bundle"], default="cp")
+    cmk.add_argument("--pool-in", type=int, default=0)
+    cmk.add_argument("--pool-out", type=int, default=0)
     cmk.add_argument("--fee-bps", type=int, default=30)
-    cmk.add_argument("--victim", type=int, required=True)
-    cmk.add_argument("--attacker", type=int, required=True)
+    cmk.add_argument("--victim", type=int, default=0)
+    cmk.add_argument("--attacker", type=int, default=0)
+    cmk.add_argument("--asks", default="", help="JSON [[price,size],...]")
+    cmk.add_argument("--bids", default="", help="JSON [[price,size],...]")
+    cmk.add_argument("--total-supply", type=int, default=0)
+    cmk.add_argument("--total-borrow", type=int, default=0)
+    cmk.add_argument("--base-rate-bps", type=int, default=0)
+    cmk.add_argument("--slope-bps", type=int, default=8000)
+    cmk.add_argument("--gross", type=int, default=0)
+    cmk.add_argument("--gas", type=int, default=0)
+    cmk.add_argument("--priority-fee", type=int, default=0)
+    cmk.add_argument("--bribe", type=int, default=0)
+    cmk.add_argument("--inclusion-bps", type=int, default=10000)
     cmk.add_argument("--out")
     cmk.set_defaults(func=cmd_closure)
 

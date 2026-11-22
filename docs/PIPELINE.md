@@ -83,9 +83,12 @@ It does **not** prove:
 - `--rpc URL [--block N]` fetches the deployed runtime and attempts a real
   solc/forge recompilation; `source_bound` is reported honestly.
 - `--poc` renders and runs a source-level Foundry test for a conservation
-  invariant. `INCOMPLETE` is not a failed reproduction.
-- `--mutation-audit` asks whether the invariant set would catch a mutation. A
-  `SURVIVED` mutation is weak-oracle evidence, not a bug.
+  invariant. With `--rpc`, the test targets the deployed address on a fork. It
+  accepts `--constructor-args` and `--proxy`. `INCOMPLETE` is not a failed
+  reproduction.
+- `--mutation-audit` asks whether the invariant set would catch a mutation;
+  `--mutation-class` selects class-specific families. A `SURVIVED` mutation is
+  weak-oracle evidence, not a bug.
 
 The full additive surface (protocol composition, pinned-commit controls,
 concrete-EVM witness replay, market economics, policy planning, corpus and
