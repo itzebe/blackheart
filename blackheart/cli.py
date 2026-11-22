@@ -4361,13 +4361,35 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         PolicySnapshot,
         ProgramPolicy,
         evaluate,
+        finding_payload_from_record,
         gate_candidate,
+        is_finding_record,
         prepare_submission,
         reevaluate,
         sha256_text,
     )
     from .integrity import resolve_key
     from .models import Finding
+
+    def load_policy(path: str) -> ProgramPolicy:
+        try:
+            return ProgramPolicy.from_dict(json.loads(Path(path).read_text()))
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            raise SystemExit(f"bounty: cannot read policy {path}: {exc}")
+
+    def load_finding(path: str) -> Finding:
+        try:
+            raw = json.loads(Path(path).read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"bounty: cannot read finding {path}: {exc}")
+        # The findings repository and the report model keep different schemas; a
+        # record exported by `blackheart findings` is translated rather than
+        # rejected, so a recorded investigation can be evaluated without hand-editing.
+        payload = finding_payload_from_record(raw) if is_finding_record(raw) else raw
+        try:
+            return Finding.from_dict(payload)
+        except ValueError as exc:
+            raise SystemExit(f"bounty: cannot read finding {path}: {exc}")
 
     key = resolve_key(key_path=getattr(args, "key_path", None))
     ledger = BountyLedger(args.dir, "evaluations", key=key)
@@ -4398,8 +4420,8 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         return 0 if ok else 1
 
     if sub == "evaluate":
-        policy = ProgramPolicy.from_dict(json.loads(Path(args.policy).read_text()))
-        finding = Finding.from_dict(json.loads(Path(args.finding).read_text()))
+        policy = load_policy(args.policy)
+        finding = load_finding(args.finding)
         if args.reevaluate:
             ev = reevaluate(finding, policy, ledger)
         else:
@@ -4413,8 +4435,8 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         return 0
 
     if sub == "prepare-submission":
-        policy = ProgramPolicy.from_dict(json.loads(Path(args.policy).read_text()))
-        finding = Finding.from_dict(json.loads(Path(args.finding).read_text()))
+        policy = load_policy(args.policy)
+        finding = load_finding(args.finding)
         ev = evaluate(finding, policy)
         print(json.dumps(prepare_submission(finding, ev), indent=2, default=str))
         return 0
