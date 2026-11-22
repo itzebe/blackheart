@@ -139,3 +139,55 @@ def test_evm_diff_writes_a_poc_from_the_first_divergence(tmp_path, capsys):
     text = out.read_text()
     assert text.count("vm.etch") == 2
     assert "the guarded twin did not diverge" in text
+
+
+def test_layout_extract_pulls_a_contract_from_build_info_for_diffing(tmp_path, capsys):
+    def build_info(*labels):
+        return {"output": {"contracts": {"src/C.sol": {"C": {"storageLayout": {
+            "storage": [{"label": label, "slot": slot, "offset": 0, "type": "uint256"}
+                        for slot, label in enumerate(labels)]}}}}}}
+
+    before = _write(tmp_path, "before-build.json", json.dumps(build_info("a", "b")))
+    after = _write(tmp_path, "after-build.json", json.dumps(build_info("c", "a", "b")))
+    old_layout, new_layout = str(tmp_path / "old.json"), str(tmp_path / "new.json")
+    assert main(["layout", "extract", before, "--contract", "C", "-o", old_layout]) == 0
+    assert main(["layout", "extract", after, "--contract", "C", "-o", new_layout]) == 0
+    capsys.readouterr()
+    assert main(["layout", "diff", old_layout, new_layout]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["counts"]["moved"] == 2
+
+
+def test_evm_diff_minimizes_the_divergent_calldata_and_the_poc(tmp_path, capsys):
+    vulnerable = _write(tmp_path, "v.hex", _window().hex())
+    guarded = _write(tmp_path, "g.hex", _guarded().hex())
+    out = tmp_path / "Divergence.t.sol"
+    rc = main(["evm-diff", vulnerable, guarded, "--words", "751,0,0",
+               "--minimize", "--poc-out", str(out)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    minimized = payload["minimization"]["minimized"]
+    value = int(minimized, 16)
+    assert len(bytes.fromhex(minimized[2:])) == 32
+    assert 750 <= value <= 751
+    assert payload["poc"]["calldata"] == minimized
+
+
+def test_symbolic_evm_minimizes_the_witness_and_uses_it_in_the_poc(tmp_path, capsys):
+    code = _write(tmp_path, "window.hex", _window().hex())
+    out = tmp_path / "Witness.t.sol"
+    rc = main(["symbolic-evm", code, "--input", "cd0=0..1000",
+               "--minimize", "--poc-out", str(out)])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["minimization"]["minimized"] == payload["minimized_calldata"]
+    assert payload["poc"]["calldata"] == payload["minimized_calldata"]
+
+
+def test_poc_run_without_a_record_is_blocked(tmp_path, capsys):
+    poc = _write(tmp_path, "Poc.t.sol",
+                 "contract BlackheartWitnessTest { function test_witness() public {} }")
+    rc = main(["poc", "run", poc, "--target-component", "t", "--repository", "r"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 2
+    assert payload["status"] == "BLOCKED"

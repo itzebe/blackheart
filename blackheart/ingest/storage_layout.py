@@ -119,6 +119,39 @@ def parse_layout(payload: Any) -> tuple[StorageEntry, ...]:
     return tuple(entries)
 
 
+def layouts_from_build_info(payload: Any) -> dict[str, tuple[StorageEntry, ...]]:
+    """Extract every ``storageLayout`` from a Foundry build-info or solc JSON.
+
+    Foundry nests artifacts under ``output.contracts``; solc's combined JSON puts
+    them at ``contracts``. Both are accepted. A contract with no layout is
+    skipped rather than reported as empty, because "not compiled with
+    ``storageLayout``" is not the same as "uses no storage".
+    """
+    if isinstance(payload, (str, bytes)):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict):
+        raise ValueError("build info must be a JSON object")
+    if isinstance(payload.get("storageLayout"), dict):
+        name = payload.get("contractName") or "artifact"
+        return {name: parse_layout(payload["storageLayout"])}
+    output = payload.get("output", payload)
+    contracts = output.get("contracts", {}) if isinstance(output, dict) else {}
+    if not isinstance(contracts, dict):
+        raise ValueError("build info has no 'contracts' object")
+
+    layouts: dict[str, tuple[StorageEntry, ...]] = {}
+    for source, by_name in contracts.items():
+        if not isinstance(by_name, dict):
+            continue
+        for name, artifact in by_name.items():
+            if not isinstance(artifact, dict):
+                continue
+            layout = artifact.get("storageLayout")
+            if isinstance(layout, dict):
+                layouts[f"{source}:{name}"] = parse_layout(layout)
+    return layouts
+
+
 def diff_layouts(before: Iterable[StorageEntry],
                  after: Iterable[StorageEntry]) -> LayoutDiff:
     """Report every position or type change; additions alone stay compatible."""
