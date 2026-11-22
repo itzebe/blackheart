@@ -150,8 +150,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart.ingest.verified.build_verified_model`; tests/test_verified_pipeline.py",
         "It models the source surface, not the compiled bytecode; the statement subset "
         "is the same one `ingest --synthesize` interprets, and a negative names its bound. "
-        "A recompilation is compared to the deployed runtime only when the caller supplies "
-        "one, and an EIP-1967/EIP-1167 proxy is resolved to its implementation address.",
+        "When runtime code is supplied, a real solc/forge recompilation is attempted by "
+        "default; without a compiler the binding is RECOMPILE_FAILED and source_bound stays "
+        "false, never assumed. An EIP-1967/EIP-1167 proxy is resolved to its implementation.",
     ),
     Capability(
         "verified-source-to-finding",
@@ -162,10 +163,119 @@ CAPABILITIES: tuple[Capability, ...] = (
         "disposition is INDEPENDENTLY_VERIFIED and scope/authorization are established; "
         "otherwise STRONGLY_SUPPORTED with the missing check named.",
         "`blackheart.pipeline`, `blackheart pipeline`; tests/test_pipeline.py",
-        "The reproduction is model-level, not a Foundry PoC; the statement subset and "
-        "certifier depth bound what can be found. A guarded control and explicit scope "
+        "The reproduction is model-level by default, not a Foundry PoC; the statement subset "
+        "and certifier depth bound what can be found. A guarded control and explicit scope "
         "are required for CONFIRMED, and severity is unrated because the program policy "
-        "decides it.",
+        "decides it. Source-level PoC and mutation audit are opt-in, and a PoC that cannot "
+        "be rendered is reported rather than invented.",
+    ),
+    Capability(
+        "source-to-runtime-binding",
+        "partial",
+        "Writes verified Sourcify files into a temporary Foundry/solc project, compiles "
+        "them, and compares the selected runtime bytecode with the deployed runtime after "
+        "stripping solc metadata. `build_verified_model` attempts this by default whenever "
+        "runtime code is supplied.",
+        "`blackheart.ingest.solc`, `build_verified_model`; tests/test_solc.py, "
+        "tests/test_verified_pipeline.py",
+        "It requires a compiler on the host and resolvable imports; a missing compiler is "
+        "RECOMPILE_FAILED, never source_bound. The source is still the explorer's verified "
+        "bundle, and a metadata-only match is not a proof of semantic equivalence.",
+    ),
+    Capability(
+        "source-level-foundry-poc",
+        "partial",
+        "Renders the certifier's witness as a Foundry test that imports the verified source, "
+        "calls the contract through its ABI and asserts a conservation invariant through "
+        "public getters; runs it behind the compatibility gate and reports PASS/FAIL/BLOCKED/"
+        "INCOMPLETE.",
+        "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
+        "tests/test_pocgen.py",
+        "Only `conservation:<mapping>-<total>` invariants have a generated assertion, the "
+        "constructor is assumed argument-free, and a PASS is a reproduction, not a priced "
+        "finding. A compile failure is INCOMPLETE, never a proof.",
+    ),
+    Capability(
+        "multi-contract-composition",
+        "partial",
+        "Namespaces several synthesized contracts into one ProtocolTarget and applies "
+        "explicit caller->callee links with the same actor and shared parameters, so a "
+        "state change in one contract can trigger another's modelled state change.",
+        "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
+        "Links are declared by the operator, not inferred from external calls. A missing "
+        "callee parameter becomes zero, and each contract keeps its own unmodelled surface.",
+    ),
+    Capability(
+        "guarded-control-automation",
+        "partial",
+        "Builds a control model from a verified address or a shallow-fetched pinned commit, "
+        "replays the exact witness on both models, and distinguishes CONTROL_CLEAN, "
+        "CONTROL_ALSO_VULNERABLE and NO_VIOLATION.",
+        "`blackheart.control`, `blackheart closure control`; tests/test_control.py",
+        "The control is operator-selected; there is no automatic patch discovery. The "
+        "comparison is model-level unless the same witness is also run as a PoC.",
+    ),
+    Capability(
+        "invariant-mutation-audit",
+        "partial",
+        "Mutates the target's state after each operation and re-certifies the mutant, "
+        "reporting CAUGHT (the invariant noticed) or SURVIVED (the clean result is weak "
+        "evidence).",
+        "`blackheart.assurance.mutation`, `blackheart pipeline --mutation-audit`; "
+        "tests/test_mutation_audit.py",
+        "Default mutations are generic numeric changes. A survivor is a warning about the "
+        "invariant, not a vulnerability; the audit does not prove the original target safe.",
+    ),
+    Capability(
+        "market-ordering-economics",
+        "partial",
+        "Prices a constant-product swap and a front-run/back-run sandwich with integer "
+        "arithmetic, victim loss, gas and builder bribe, plus a liquidation-bonus model, so "
+        "a gross gain is not mistaken for a net profit.",
+        "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
+        "Constant-product only: no order book, lending curve, live reserves or cross-venue "
+        "routing. A profitable model is not a live opportunity.",
+    ),
+    Capability(
+        "policy-aware-planning",
+        "partial",
+        "Filters the objective catalog through a normalized program policy, keeping "
+        "allowed, explicitly excluded and unknown classes separate; an unverified policy "
+        "is advisory only.",
+        "`blackheart.planning`, `blackheart closure plan`; tests/test_planning.py",
+        "The policy must be normalized and its provenance supplied; the planner does not "
+        "fetch or verify the policy itself, and an unknown class is never silently allowed.",
+    ),
+    Capability(
+        "bounded-parallel-corpus",
+        "yes",
+        "Runs independent tasks in a bounded thread pool with per-task error capture and "
+        "input-order results, and keeps a deduplicated, hash-chained corpus keyed by input.",
+        "`blackheart.parallel`, `blackheart.corpus`, `blackheart closure corpus`; "
+        "tests/test_parallel_corpus.py",
+        "Threads only: no distributed workers, and the corpus is a store of results, not a "
+        "search strategy. A duplicate input returns the prior verdict, so a stale result "
+        "must be invalidated by the caller.",
+    ),
+    Capability(
+        "independent-reviewer-use",
+        "partial",
+        "Asks the resolved distinct, verified reviewer provider directly and records "
+        "INDEPENDENT / UNAVAILABLE / ERROR; an absent reviewer is never replaced by the "
+        "primary model.",
+        "`blackheart.reviewer`, `blackheart closure review`; tests/test_reviewer_use.py",
+        "Requires a separately authenticated, probed provider serving different weights. "
+        "With none configured the answer is UNAVAILABLE, and same-model review must be "
+        "requested and recorded as SAME_MODEL.",
+    ),
+    Capability(
+        "bytecode-witness-replay",
+        "yes",
+        "Replays a symbolic witness on the concrete EVM and compares the halt status and "
+        "declared storage slots, returning VERIFIED / DIVERGED / INCOMPLETE.",
+        "`blackheart.bytecode`, `blackheart closure bytecode`; tests/test_bytecode_witness.py",
+        "It proves reachability of the recorded terminal outcome on one message call, not "
+        "the source-level cause or a multi-call stateful sequence.",
     ),
     Capability(
         "bytecode-symbolic-execution",

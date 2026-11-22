@@ -55,7 +55,7 @@ def _bundle(address, source):
 
 def _run(tmp_path: Path, *, control: bool = True, clean: bool = False,
          in_scope: bool = True, authorized: bool = True, repository: str = "blackheart",
-         compatibility=None):
+         compatibility=None, mutation_audit: bool = False):
     client = FakeClient({
         ADDRESS.lower(): _bundle(ADDRESS, CLEAN if clean else VULNERABLE),
         CONTROL.lower(): _bundle(CONTROL, CLEAN),
@@ -71,6 +71,7 @@ def _run(tmp_path: Path, *, control: bool = True, clean: bool = False,
         in_scope=True if in_scope else None,
         authorization_gate_passed=True if authorized else None,
         compatibility=compatibility,
+        run_mutation_audit=mutation_audit,
     )
     with authorized_execution(self_test_record(),
                               ExecutionTarget(name="ingest:Vault", repository="blackheart"),
@@ -200,3 +201,12 @@ def test_no_authority_blocks_before_the_model(tmp_path):
     assert result.status == "BLOCKED"
     assert result.model is None
     assert not (tmp_path / "findings").exists()
+
+
+def test_the_optional_mutation_audit_is_a_stage_not_a_finding_upgrade(tmp_path):
+    result = _run(tmp_path, mutation_audit=True)
+    stage = next(s for s in result.stages if s.stage == "mutate")
+    assert stage.status in ("TRUSTWORTHY", "WEAK")
+    assert result.mutation
+    # The audit informs the invariant, it does not change the verdict by itself.
+    assert result.status == "VERIFIED"

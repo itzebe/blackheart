@@ -5765,6 +5765,10 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         authorization_gate_passed=True if args.authorized else None,
         scope_reference=args.scope_reference or "",
         compatibility=record,
+        rpc=getattr(args, "rpc", "") or "",
+        block=getattr(args, "block", None),
+        run_poc=getattr(args, "poc", False),
+        run_mutation_audit=getattr(args, "mutation_audit", False),
     )
     result = run_pipeline(config)
     payload = result.to_dict()
@@ -5787,6 +5791,167 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         "CERTIFIED_LEAD": 1, "ERROR": 1,
         "BLOCKED": 2, "NOT_VERIFIED": 3, "UNMODELLED": 3,
     }.get(result.status, 1)
+
+
+def _closure_record(path: str):
+    from .toolchain.enforce import load_record
+    if not path:
+        return None
+    try:
+        return load_record(path)
+    except (OSError, ValueError, TypeError) as exc:
+        raise SystemExit(f"could not load compatibility record: {exc}")
+
+
+def _closure_sources(path: str):
+    from .control import load_source_tree
+    from .ingest.solidity import scan_source
+    from pathlib import Path as _Path
+    root = _Path(path)
+    files = load_source_tree(root) if root.is_dir() else {root.name: root.read_text(encoding="utf-8")}
+    surfaces = {}
+    for name, text in files.items():
+        for contract in scan_source(text, name):
+            surfaces[contract.name] = contract
+    return files, surfaces
+
+
+def _closure_steps(path: str):
+    from .models import AttackStep
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, list):
+        raise SystemExit("steps JSON must be a list")
+    return [AttackStep(index=i, actor=str(s.get("actor", "attacker")),
+                       action=str(s["action"]), params=dict(s.get("params") or {}),
+                       target_contract=str(s.get("target_contract", "")))
+            for i, s in enumerate(payload)]
+
+
+def _closure_payload(args, payload: dict) -> int:
+    if getattr(args, "out", ""):
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_closure(args: argparse.Namespace) -> int:
+    """The additive closure surface: protocol, control, bytecode, mutation, plan, corpus, review, poc, market."""
+    kind = args.closure_cmd
+    try:
+        if kind == "protocol":
+            from .ingest.protocol import Link, build_protocol
+            from .discovery.certify import certify_exhaustive
+            _files, surfaces = _closure_sources(args.source)
+            links = []
+            for text in args.link or []:
+                left, right = text.split("=", 1)
+                caller, cop = left.split(".", 1)
+                callee, eop = right.split(".", 1)
+                links.append(Link(caller, cop, callee, eop))
+            target, report = build_protocol(surfaces, links=tuple(links),
+                                            name=args.name)
+            payload = {"target": target.to_dict(), "report": report.to_dict()}
+            if args.certify:
+                cert = certify_exhaustive(target, max_depth=args.max_depth)
+                payload["certificate"] = cert.to_dict()
+            return _closure_payload(args, payload)
+
+        if kind == "control":
+            from .control import build_control, compare_sequence
+            _tf, target_surfaces = _closure_sources(args.target_source)
+            control = build_control(_closure_sources(args.control_source)[0],
+                                    contract_name=args.contract)
+            chosen = (target_surfaces.get(args.contract) if args.contract
+                      else next(iter(target_surfaces.values()), None))
+            if chosen is None:
+                raise SystemExit("target contract not found")
+            from .ingest.synthesize import synthesize
+            target, _ = synthesize(chosen)
+            result = compare_sequence(target, control, _closure_steps(args.steps),
+                                      compatibility=_closure_record(args.compatibility),
+                                      repository=args.repository, commit=args.commit)
+            return _closure_payload(args, {"control": control.to_dict(),
+                                           "differential": result.to_dict()})
+
+        if kind == "bytecode":
+            from .bytecode import verify_runtime_hex
+            text = Path(args.runtime).read_text(encoding="utf-8").strip()
+            witness = json.loads(Path(args.witness).read_text(encoding="utf-8"))
+            storage = {}
+            for item in args.storage or []:
+                key, value = item.split("=", 1)
+                storage[int(key, 0)] = int(value, 0)
+            result = verify_runtime_hex(text, witness, expect_revert=args.expect_revert,
+                                        expected_storage=storage or None)
+            return _closure_payload(args, result.to_dict())
+
+        if kind == "mutate":
+            from .assurance.mutation import audit_mutations
+            from .ingest.synthesize import synthesize
+            _files, surfaces = _closure_sources(args.source)
+            chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
+            if chosen is None:
+                raise SystemExit("contract not found")
+            target, _ = synthesize(chosen)
+            audit = audit_mutations(target, max_depth=args.max_depth)
+            return _closure_payload(args, audit.to_dict())
+
+        if kind == "plan":
+            from .planning import plan_from_policy
+            from .objectives import TargetProfile
+            from .program_intel.normalize import PolicyNormalizer
+            policy = PolicyNormalizer().normalize(
+                Path(args.policy).read_text(encoding="utf-8"),
+                program=args.program, source_url=args.source_url)
+            profile = TargetProfile(**json.loads(Path(args.profile).read_text(encoding="utf-8")))
+            return _closure_payload(args, plan_from_policy(policy, profile).to_dict())
+
+        if kind == "corpus":
+            from .corpus import CorpusStore
+            store = CorpusStore(args.path)
+            if args.add:
+                entry = store.add(json.loads(args.add), verdict=args.verdict,
+                                  result=json.loads(args.result) if args.result else None)
+                return _closure_payload(args, entry.to_dict())
+            if args.verify:
+                return _closure_payload(args, store.verify_integrity())
+            return _closure_payload(args, {"entries": [e.to_dict() for e in store.all()]})
+
+        if kind == "review":
+            from .providers.router import build_router
+            from .reviewer import independent_review
+            prompt = Path(args.prompt).read_text(encoding="utf-8")
+            router = build_router()
+            outcome = independent_review(router, prompt, primary=args.primary,
+                                         probe=not args.no_probe)
+            return _closure_payload(args, outcome.to_dict())
+
+        if kind == "poc":
+            from .pocgen import execute_source_poc, render_source_poc
+            files, surfaces = _closure_sources(args.source)
+            chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
+            if chosen is None:
+                raise SystemExit("contract not found")
+            candidate = render_source_poc(files, chosen.name, chosen.path,
+                                          _closure_steps(args.steps), args.invariant)
+            outcome = execute_source_poc(
+                candidate, compatibility=_closure_record(args.compatibility),
+                target_component=f"ingest:{chosen.name}", repository=args.repository,
+                commit=args.commit)
+            return _closure_payload(args, {"candidate": candidate.to_dict(),
+                                           "run": outcome.as_dict()})
+
+        if kind == "market":
+            from .value.market import ConstantProductPool, simulate_sandwich
+            pool = ConstantProductPool(args.pool_in, args.pool_out, args.fee_bps)
+            result = simulate_sandwich(pool, victim_amount_in=args.victim,
+                                       attacker_amount_in=args.attacker)
+            return _closure_payload(args, result.to_dict())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"closure {kind} failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"unknown closure command {kind!r}", file=sys.stderr)
+    return 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -7515,7 +7680,98 @@ def build_parser() -> argparse.ArgumentParser:
                     help="language-aware compatibility record (JSON) bound to this target")
     pl.add_argument("--json", action="store_true")
     pl.add_argument("--out")
+    pl.add_argument("--rpc", default="", help="RPC endpoint; fetch the deployed runtime and bind the source to it")
+    pl.add_argument("--block", type=int, default=None)
+    pl.add_argument("--poc", action="store_true", help="render and run a source-level Foundry PoC")
+    pl.add_argument("--mutation-audit", action="store_true", help="mutation-test the invariant set")
     pl.set_defaults(func=cmd_pipeline)
+
+    cl = sub.add_parser(
+        "closure",
+        help="the closure surface: protocol, control, bytecode, mutation, plan, corpus, review, poc, market",
+    )
+    csub = cl.add_subparsers(dest="closure_cmd", required=True)
+
+    cp = csub.add_parser("protocol", help="compose several contracts into one target")
+    cp.add_argument("--source", required=True, help="source directory or one .sol file")
+    cp.add_argument("--link", action="append", default=[],
+                    help="CALLER.OP=CALLEE.OP (repeatable)")
+    cp.add_argument("--name", default="protocol")
+    cp.add_argument("--certify", action="store_true")
+    cp.add_argument("--max-depth", type=int, default=2)
+    cp.add_argument("--out")
+    cp.set_defaults(func=cmd_closure)
+
+    cc = csub.add_parser("control", help="compare a witness against a fetched/patched control")
+    cc.add_argument("--target-source", required=True)
+    cc.add_argument("--control-source", required=True)
+    cc.add_argument("--contract", default="")
+    cc.add_argument("--steps", required=True, help="JSON list of witness steps")
+    cc.add_argument("--compatibility", default="")
+    cc.add_argument("--repository", default="")
+    cc.add_argument("--commit", default="")
+    cc.add_argument("--out")
+    cc.set_defaults(func=cmd_closure)
+
+    cb = csub.add_parser("bytecode", help="replay a symbolic witness on runtime bytecode")
+    cb.add_argument("--runtime", required=True, help="file containing hex runtime code")
+    cb.add_argument("--witness", required=True, help="JSON witness")
+    cb.add_argument("--expect-revert", action="store_true", default=None)
+    cb.add_argument("--storage", action="append", default=[],
+                    help="slot=value (repeatable)")
+    cb.add_argument("--out")
+    cb.set_defaults(func=cmd_closure)
+
+    cm = csub.add_parser("mutate", help="audit invariant strength by mutation")
+    cm.add_argument("--source", required=True)
+    cm.add_argument("--contract", default="")
+    cm.add_argument("--max-depth", type=int, default=2)
+    cm.add_argument("--out")
+    cm.set_defaults(func=cmd_closure)
+
+    cplan = csub.add_parser("plan", help="filter objectives through a program policy")
+    cplan.add_argument("--policy", required=True, help="policy text file")
+    cplan.add_argument("--program", required=True)
+    cplan.add_argument("--source-url", default="")
+    cplan.add_argument("--profile", required=True, help="JSON TargetProfile")
+    cplan.add_argument("--out")
+    cplan.set_defaults(func=cmd_closure)
+
+    ccor = csub.add_parser("corpus", help="durable deduplicated research corpus")
+    ccor.add_argument("--path", required=True)
+    ccor.add_argument("--add", help="JSON input payload to add")
+    ccor.add_argument("--verdict", default="")
+    ccor.add_argument("--result", help="JSON result payload")
+    ccor.add_argument("--verify", action="store_true")
+    ccor.add_argument("--out")
+    ccor.set_defaults(func=cmd_closure)
+
+    crev = csub.add_parser("review", help="use a verified independent reviewer model")
+    crev.add_argument("--prompt", required=True, help="prompt file")
+    crev.add_argument("--primary", default="")
+    crev.add_argument("--no-probe", action="store_true")
+    crev.add_argument("--out")
+    crev.set_defaults(func=cmd_closure)
+
+    cpoc = csub.add_parser("poc", help="render and run a source-level Foundry PoC")
+    cpoc.add_argument("--source", required=True)
+    cpoc.add_argument("--contract", default="")
+    cpoc.add_argument("--steps", required=True, help="JSON list of witness steps")
+    cpoc.add_argument("--invariant", required=True)
+    cpoc.add_argument("--compatibility", default="")
+    cpoc.add_argument("--repository", default="")
+    cpoc.add_argument("--commit", default="")
+    cpoc.add_argument("--out")
+    cpoc.set_defaults(func=cmd_closure)
+
+    cmk = csub.add_parser("market", help="sandwich / AMM ordering economics")
+    cmk.add_argument("--pool-in", type=int, required=True)
+    cmk.add_argument("--pool-out", type=int, required=True)
+    cmk.add_argument("--fee-bps", type=int, default=30)
+    cmk.add_argument("--victim", type=int, required=True)
+    cmk.add_argument("--attacker", type=int, required=True)
+    cmk.add_argument("--out")
+    cmk.set_defaults(func=cmd_closure)
 
     return p
 

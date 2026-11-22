@@ -163,12 +163,13 @@ def test_a_mismatching_recompilation_is_reported_not_hidden():
     assert any("does not reproduce" in reason for reason in result.reasons)
 
 
-def test_runtime_code_without_a_recompiler_is_not_bound():
+def test_runtime_code_without_a_compiler_is_not_bound():
     address = "0x6666666666666666666666666666666666666666"
     client = FakeClient({address.lower(): _bundle(address, VULNERABLE)})
     result = build_verified_model(1, address, client=client, runtime_code=b"\x01")
     assert not result.source_bound
-    assert result.binding["runtime"]["status"] == "NO_RECOMPILE"
+    assert result.binding["runtime"]["status"] == "RECOMPILE_FAILED"
+    assert result.binding["runtime"]["detail"]
 
 
 def test_a_prefetched_attestation_is_reused_without_another_fetch():
