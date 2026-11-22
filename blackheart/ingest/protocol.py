@@ -15,6 +15,7 @@ its own sub-state.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -127,7 +128,10 @@ class ProtocolTarget(Target, PureState):
         target = self.targets.get(contract)
         if target is None:
             return
+        snapshot = copy.deepcopy(state)
         if not target.step(state[contract], func, actor, params):
+            state.clear()
+            state.update(snapshot)
             return  # the caller reverted; neither calls nor links fire
         model = target.op_model(func)
         fired: set[tuple[str, str, str, str]] = set()
@@ -144,7 +148,10 @@ class ProtocolTarget(Target, PureState):
                 args = [_eval(arg, state[contract], actor, params) for arg in call.args]
                 callee_params = {name: value for name, value in
                                  zip(callee_model.params, args)}
-                callee.step(state[callee_name], call.op, actor, callee_params)
+                if not callee.step(state[callee_name], call.op, actor, callee_params):
+                    state.clear()
+                    state.update(snapshot)
+                    return  # a reverting external call reverts the caller too
                 fired.add((contract, func, callee_name, call.op))
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 continue
@@ -156,8 +163,12 @@ class ProtocolTarget(Target, PureState):
             callee = self.targets.get(link.callee)
             if callee is None:
                 continue
-            callee.step(state[link.callee], link.callee_op, actor,
-                        self._callee_params(link.callee, link.callee_op, actor, params))
+            if not callee.step(state[link.callee], link.callee_op, actor,
+                               self._callee_params(link.callee, link.callee_op,
+                                                   actor, params)):
+                state.clear()
+                state.update(snapshot)
+                return
 
     def to_dict(self) -> dict:
         return {"name": self.name, "contracts": sorted(self.targets),
