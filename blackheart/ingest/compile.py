@@ -30,6 +30,7 @@ class CompiledArtifact:
     abi: list[dict]
     bytecode: str = ""
     path: str = ""
+    runtime_bytecode: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -37,6 +38,7 @@ class CompiledArtifact:
             "path": self.path,
             "abi": list(self.abi),
             "bytecode_len": len(self.bytecode),
+            "runtime_bytecode_len": len(self.runtime_bytecode),
         }
 
 
@@ -116,12 +118,16 @@ def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
         bytecode = art.get("bytecode")
         if isinstance(bytecode, dict):
             bytecode = bytecode.get("object", "")
+        deployed = art.get("deployedBytecode")
+        if isinstance(deployed, dict):
+            deployed = deployed.get("object", "")
         name = art.get("contractName") or (key.split(":")[-1] if ":" in key else key)
         out[str(name)] = CompiledArtifact(
             contract=str(name),
             abi=list(abi),
             bytecode=str(bytecode or ""),
             path=str(key),
+            runtime_bytecode=str(deployed or ""),
         )
     return out
 
@@ -144,7 +150,8 @@ def parse_solc_combined_json(payload: Any) -> dict[str, CompiledArtifact]:
             continue
         name = key.split(":")[-1]
         out[name] = CompiledArtifact(
-            contract=name, abi=abi, bytecode=str(art.get("bin", "")), path=str(key)
+            contract=name, abi=abi, bytecode=str(art.get("bin", "")),
+            path=str(key), runtime_bytecode=str(art.get("bin-runtime", "")),
         )
     return out
 

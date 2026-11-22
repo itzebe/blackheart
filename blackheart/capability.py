@@ -91,10 +91,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
         "derives conservation invariants, and runs the certifier on it.",
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
-        "Only a fixed statement subset is interpreted (assignment, +=/-=, mapping "
-        "writes, require/if-revert). A literal-bound `for` loop is unrolled up to 8 "
-        "iterations; a loop that reads its index or has a non-literal bound stays "
-        "unmodelled, and unmodelled operations do not move state.",
+        "The subset now includes compound assignment (`*=`, `/=`, `%=`), unary "
+        "increment/decrement, `delete`, `if/else` branches and conditional "
+        "`require`/`revert`, with atomic rollback. It is still a subset: structs, "
+        "arrays, external calls and general control flow are unmodelled, and an "
+        "unmodelled operation does not move state.",
     ),
     Capability(
         "source-symbolic-reachability",
@@ -150,8 +151,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart.ingest.verified.build_verified_model`; tests/test_verified_pipeline.py",
         "It models the source surface, not the compiled bytecode; the statement subset "
         "is the same one `ingest --synthesize` interprets, and a negative names its bound. "
-        "A recompilation is compared to the deployed runtime only when the caller supplies "
-        "one, and an EIP-1967/EIP-1167 proxy is resolved to its implementation address.",
+        "When runtime code is supplied, a real solc/forge recompilation is attempted by "
+        "default; without a compiler the binding is RECOMPILE_FAILED and source_bound stays "
+        "false, never assumed. An EIP-1967/EIP-1167 proxy is resolved to its implementation.",
     ),
     Capability(
         "verified-source-to-finding",
@@ -162,10 +164,128 @@ CAPABILITIES: tuple[Capability, ...] = (
         "disposition is INDEPENDENTLY_VERIFIED and scope/authorization are established; "
         "otherwise STRONGLY_SUPPORTED with the missing check named.",
         "`blackheart.pipeline`, `blackheart pipeline`; tests/test_pipeline.py",
-        "The reproduction is model-level, not a Foundry PoC; the statement subset and "
-        "certifier depth bound what can be found. A guarded control and explicit scope "
+        "The reproduction is model-level by default, not a Foundry PoC; the statement subset "
+        "and certifier depth bound what can be found. A guarded control and explicit scope "
         "are required for CONFIRMED, and severity is unrated because the program policy "
-        "decides it.",
+        "decides it. Source-level PoC and mutation audit are opt-in, and a PoC that cannot "
+        "be rendered is reported rather than invented.",
+    ),
+    Capability(
+        "source-to-runtime-binding",
+        "partial",
+        "Writes verified Sourcify files into a temporary Foundry/solc project, compiles "
+        "them, and compares the selected runtime bytecode with the deployed runtime after "
+        "stripping solc metadata. `build_verified_model` attempts this by default whenever "
+        "runtime code is supplied.",
+        "`blackheart.ingest.solc`, `build_verified_model`; tests/test_solc.py, "
+        "tests/test_verified_pipeline.py",
+        "It requires a compiler on the host and resolvable imports; a missing compiler is "
+        "RECOMPILE_FAILED, never source_bound. The source is still the explorer's verified "
+        "bundle, and a metadata-only match is not a proof of semantic equivalence.",
+    ),
+    Capability(
+        "source-level-foundry-poc",
+        "partial",
+        "Renders the certifier's witness as a Foundry test that imports the verified source, "
+        "calls the contract through its ABI and asserts a conservation invariant through "
+        "public getters; supports supplied constructor arguments, helper deployments, a "
+        "minimal delegatecall proxy, a deployed-address target and fork flags; runs it behind "
+        "the compatibility gate and reports PASS/FAIL/BLOCKED/INCOMPLETE.",
+        "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
+        "tests/test_pocgen.py, tests/test_foundry_backend.py",
+        "Only `conservation:<mapping>-<total>` invariants have a generated assertion; "
+        "constructor arguments and helpers must be supplied, never inferred; the proxy has no "
+        "admin/upgrade semantics; and a PASS is a reproduction, not a priced finding. A "
+        "compile failure is INCOMPLETE, never a proof.",
+    ),
+    Capability(
+        "multi-contract-composition",
+        "partial",
+        "Namespaces several synthesized contracts into one ProtocolTarget and applies "
+        "explicit caller->callee links with the same actor and shared parameters, so a "
+        "state change in one contract can trigger another's modelled state change.",
+        "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
+        "Links are declared by the operator, not inferred from external calls. A missing "
+        "callee parameter becomes zero, and each contract keeps its own unmodelled surface.",
+    ),
+    Capability(
+        "guarded-control-automation",
+        "partial",
+        "Builds a control model from a verified address, a shallow-fetched pinned commit, or "
+        "an automatically discovered descendant commit touching named paths; replays the exact "
+        "witness on both models and distinguishes CONTROL_CLEAN, CONTROL_ALSO_VULNERABLE and "
+        "NO_VIOLATION.",
+        "`blackheart.control`, `blackheart closure control`; tests/test_control.py",
+        "Discovery is bounded to a commit depth and only finds a later commit touching the "
+        "named paths; it does not prove the commit is the security fix. The comparison is "
+        "model-level unless the same witness is also run as a PoC.",
+    ),
+    Capability(
+        "invariant-mutation-audit",
+        "partial",
+        "Mutates the target's state after each operation and re-certifies the mutant, "
+        "reporting CAUGHT (the invariant noticed) or SURVIVED (the clean result is weak "
+        "evidence); class-specific families cover accounting, arithmetic, access-control, "
+        "oracle, governance and reentrancy fields.",
+        "`blackheart.assurance.mutation`, `blackheart pipeline --mutation-audit`, "
+        "`blackheart closure mutate --class`; tests/test_mutation_audit.py",
+        "Operators are still state mutations, not guard removal or source edits. A survivor "
+        "is a warning about the invariant, not a vulnerability; the audit does not prove the "
+        "original target safe.",
+    ),
+    Capability(
+        "market-ordering-economics",
+        "partial",
+        "Prices a constant-product swap and sandwich, a static order-book sandwich, a "
+        "utilisation-driven lending curve, a best-venue quote and a builder-bundle auction "
+        "with gas, priority fee, bribe and inclusion probability, so a gross gain is not "
+        "mistaken for a net profit.",
+        "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
+        "Order-book depth is static and does not model queue position or latency; the "
+        "lending curve is not a live oracle; there are no live reserves, cross-venue "
+        "routing or bundle simulation. A profitable model is not a live opportunity.",
+    ),
+    Capability(
+        "policy-aware-planning",
+        "partial",
+        "Filters the objective catalog through a normalized program policy, keeping "
+        "allowed, explicitly excluded and unknown classes separate; an unverified policy "
+        "is advisory only.",
+        "`blackheart.planning`, `blackheart closure plan`; tests/test_planning.py",
+        "The policy must be normalized and its provenance supplied; the planner does not "
+        "fetch or verify the policy itself, and an unknown class is never silently allowed.",
+    ),
+    Capability(
+        "bounded-parallel-corpus",
+        "yes",
+        "Runs independent tasks in a bounded thread pool with per-task error capture and "
+        "input-order results; keeps a deduplicated, hash-chained corpus with resumable "
+        "pending work, explicit invalidation and portable shard export/merge.",
+        "`blackheart.parallel`, `blackheart.corpus`, `blackheart closure corpus`; "
+        "tests/test_parallel_corpus.py",
+        "Threads only: no distributed scheduler or worker leases; shards are offline files, "
+        "not a cluster transport. The corpus is a store of results, not a search strategy, "
+        "and a stale result must be invalidated explicitly.",
+    ),
+    Capability(
+        "independent-reviewer-use",
+        "partial",
+        "Asks the resolved distinct, verified reviewer provider directly and records "
+        "INDEPENDENT / UNAVAILABLE / ERROR; an absent reviewer is never replaced by the "
+        "primary model.",
+        "`blackheart.reviewer`, `blackheart closure review`; tests/test_reviewer_use.py",
+        "Requires a separately authenticated, probed provider serving different weights. "
+        "With none configured the answer is UNAVAILABLE, and same-model review must be "
+        "requested and recorded as SAME_MODEL.",
+    ),
+    Capability(
+        "bytecode-witness-replay",
+        "yes",
+        "Replays a symbolic witness on the concrete EVM and compares the halt status and "
+        "declared storage slots, returning VERIFIED / DIVERGED / INCOMPLETE.",
+        "`blackheart.bytecode`, `blackheart closure bytecode`; tests/test_bytecode_witness.py",
+        "It proves reachability of the recorded terminal outcome on one message call, not "
+        "the source-level cause or a multi-call stateful sequence.",
     ),
     Capability(
         "bytecode-symbolic-execution",
@@ -320,12 +440,116 @@ CAPABILITIES: tuple[Capability, ...] = (
         "A bug whose semantics live in the closed body is still invisible.",
     ),
     Capability(
+        "foundry-execution-backend",
+        "yes",
+        "Writes an arbitrary source tree and a caller-supplied Foundry test, compiles and "
+        "runs it with the real toolchain behind the compatibility gate, and reports "
+        "PASS/FAIL/BLOCKED/INCOMPLETE with optional fork URL and block.",
+        "`blackheart.ingest.foundry`, `blackheart.symbolic.poc_runner`; "
+        "tests/test_foundry_backend.py, tests/test_poc_runner.py",
+        "It is a test runner, not a semantics engine: the caller must supply the test and "
+        "the project setup, or use `--auto` to generate one from a renderable witness. A "
+        "PASS proves that test, not the protocol's safety.",
+    ),
+    Capability(
+        "fork-stateful-poc",
+        "partial",
+        "A generated source PoC can target a deployed address and run with `--fork-url` and "
+        "`--fork-block`, so the sequence executes against real chain state instead of a "
+        "locally deployed copy.",
+        "`blackheart.pocgen`, `blackheart.symbolic.poc_runner`, `blackheart pipeline --rpc "
+        "--poc`; tests/test_pocgen.py",
+        "The fork is read-only unless Foundry impersonates accounts; the generated test covers "
+        "conservation, authorization, solvency or a bounded field on one contract surface. A "
+        "fork RPC is an external dependency.",
+    ),
+    Capability(
         "economic-simulation-of-external-venues",
         "partial",
         "A constant-product AMM venue prices a trade, a multi-hop path and a sandwich, "
-        "with a gas charge; no order book.",
-        "`blackheart.venues.amm`; tests/test_venues_amm.py",
-        "Order-book and multi-venue bundle profitability cannot be tested.",
+        "with a gas charge; the closure market model adds a static order book, a lending "
+        "curve, a best-venue quote and a builder-bundle auction.",
+        "`blackheart.venues.amm`, `blackheart.value.market`; tests/test_venues_amm.py, "
+        "tests/test_market.py",
+        "Order-book depth is static, so queue position and latency are not tested. "
+        "Uniswap-V2 reserves can now be fetched read-only and compared across pairs; V3, "
+        "cross-venue routing and live bundle inclusion are not modelled.",
+    ),
+
+    Capability(
+        "cross-contract-callgraph-inference",
+        "partial",
+        "Infers caller -> callee edges from explicit receiver types and from a "
+        "receiver function name that only one known contract exposes; ambiguous "
+        "receivers are reported unresolved.",
+        "`blackheart.ingest.callgraph`, `closure protocol --infer`; tests/test_callgraph.py",
+        "It is a source-regex inference, not a compiler call graph: virtual dispatch, "
+        "interfaces outside the supplied set and inline assembly are not resolved.",
+    ),
+    Capability(
+        "deployment-planning",
+        "partial",
+        "Reads constructor signatures, plans a target, helpers and a minimal proxy, "
+        "and blocks with the missing argument names instead of defaulting them.",
+        "`blackheart.ingest.deploy`, `closure deploy-plan`; tests/test_deploy_plan.py",
+        "Constructor arguments and helper wiring are still supplied by the operator; "
+        "no automatic dependency graph or proxy-admin setup is inferred.",
+    ),
+    Capability(
+        "semantic-equivalence-checks",
+        "partial",
+        "Adds ABI-selector evidence to a metadata-stripped runtime match: source "
+        "selectors missing from the deployed dispatcher are reported.",
+        "`blackheart.ingest.equivalence`, `closure equivalence`; tests/test_equivalence.py",
+        "PUSH4 scanning is a heuristic; there is no AST, storage-layout or semantic "
+        "equivalence proof, and extra deployed selectors are reported, not failed.",
+    ),
+    Capability(
+        "live-market-data",
+        "partial",
+        "Fetches Uniswap-V2 reserves with a read-only eth_call, quotes several pairs, "
+        "picks the best and runs the deterministic sandwich on the live snapshot.",
+        "`blackheart.value.live`, `closure market --model live`; tests/test_live_market.py",
+        "Only the V2 getReserves shape is decoded; V3 ticks, queue position, latency "
+        "and live bundle inclusion are not modelled.",
+    ),
+    Capability(
+        "distributed-lease-queue",
+        "yes",
+        "A hash-chained work queue with worker leases, monotonic epochs, stale-lease "
+        "recovery and dead-lettering, usable across processes on one shared volume.",
+        "`blackheart.distributed`, `closure corpus --queue-claim`; tests/test_distributed_queue.py",
+        "It is a shared-filesystem protocol, not a network service: workers on different "
+        "volumes do not share a queue.",
+    ),
+    Capability(
+        "local-reviewer-model",
+        "yes",
+        "An optional local Ollama OpenAI-compatible provider can serve as a reviewer "
+        "without a cloud account; it still passes the distinct-model and liveness gates.",
+        "`blackheart.providers.registry`, `blackheart.providers.router`; "
+        "tests/test_reviewer_optional.py",
+        "It requires a local Ollama install and a model distinct from the primary; a "
+        "missing or unverified local model is never reported as independent.",
+    ),
+    Capability(
+        "multi-invariant-source-poc",
+        "partial",
+        "Renders and runs source-level PoCs for conservation, authorization, solvency "
+        "and bounded-field invariants, with constructor args, helpers, proxy and fork.",
+        "`blackheart.pocgen`, `closure foundry --auto`; tests/test_pocgen.py, "
+        "tests/test_foundry_backend.py",
+        "Only four invariant forms are rendered, on a single contract surface; a "
+        "non-renderable invariant is UNSUPPORTED, never guessed.",
+    ),
+    Capability(
+        "deployment-truth-join",
+        "partial",
+        "Joins chain facts, proxy implementation and verified source into one record "
+        "with SOURCE_VERIFIED / IMPLEMENTATION_VERIFIED / BYTECODE_ONLY / UNVERIFIED.",
+        "`blackheart.ingest.truth`, `closure truth`; tests/test_deployment_truth.py",
+        "Verified source is still the explorer's claim, not a semantic equivalence "
+        "proof; a closed implementation remains opaque.",
     ),
 )
 
@@ -509,13 +733,13 @@ def render_markdown() -> str:
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
         "classes, search state machines, read real source, synthesise a model for a common "
-        "statement subset with bounded loop unrolling, bind a recompilation to deployed "
-        "runtime, recover a closed component's surface, reason symbolically over bytecode "
-        "within a bound (including opt-in ADD/SUB overflow), render a witness as a Foundry "
-        "PoC, diff a storage layout, price a multi-hop AMM sandwich net of gas, and run "
-        "Foundry behind the gate when present. It cannot compile or run arbitrary Solidity "
-        "itself, model arbitrary statements or symbolic MUL/EXP, or read the semantics of a "
-        "closed body."
+        "statement subset (branches, compound assignment, bounded loops), bind a "
+        "recompilation to deployed runtime, recover a closed component's surface, reason "
+        "symbolically over bytecode within a bound, render and run a Foundry PoC, diff a "
+        "storage layout, price a sandwich net of gas, fetch live V2 reserves, plan a "
+        "deployment, infer unambiguous call links and lease work across workers. It cannot "
+        "model arbitrary statements or symbolic MUL/EXP, prove semantic equivalence, or read "
+        "the semantics of a closed body, so a human still owns the final judgement."
     )
     lines.append("")
     lines.append("## Capabilities")
