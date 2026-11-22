@@ -118,10 +118,44 @@ class ProposalResult:
         }
 
 
+def grounding_lines(grounding: Iterable[dict]) -> list[str]:
+    """Render proved facts and concrete witnesses as prompt lines."""
+    lines: list[str] = []
+    for item in grounding:
+        if isinstance(item, dict):
+            fact = str(item.get("fact", "")).strip()
+            source = str(item.get("source", "")).strip()
+            evidence = str(item.get("evidence", "")).strip()
+        else:
+            fact, source, evidence = str(item).strip(), "", ""
+        if not fact:
+            continue
+        line = f"- {fact}"
+        if source:
+            line += f" [{source}]"
+        if evidence:
+            line += f" evidence: {evidence}"
+        lines.append(line)
+    return lines
+
+
+def grounding_from_witness(witness: dict, *, target: str = "") -> dict:
+    """Turn a solver witness into a fact the prompt can carry."""
+    assignment = {k: v for k, v in witness.items() if not k.startswith("_")}
+    rendered = ", ".join(f"{k}={v}" for k, v in sorted(assignment.items())) or "(none)"
+    halt = witness.get("_halt", "reached")
+    return {
+        "fact": f"symbolic execution reached {halt} with input {rendered}",
+        "source": "symbolic-evm" + (f":{target}" if target else ""),
+        "evidence": f"pc={witness.get('_pc', '?')}",
+    }
+
+
 def build_prompt(
     threat_model: ThreatModel,
     *,
     source_excerpts: Iterable[str] = (),
+    grounding: Iterable[dict] = (),
     max_hypotheses: int = 8,
 ) -> str:
     """Build the proposal prompt from the threat model, not from a template."""
@@ -154,6 +188,14 @@ def build_prompt(
         f"Propose at most {max_hypotheses} hypotheses. Each must name a component and "
         "entry point from the list above and an invariant it violates.",
     ]
+    facts = grounding_lines(grounding)
+    if facts:
+        lines += [
+            "",
+            "VERIFIED GROUNDING (proved by an engine on this target; a proposal that "
+            "contradicts one is ungrounded):",
+            *facts,
+        ]
     excerpts = [e for e in source_excerpts if e]
     if excerpts:
         joined = "\n\n".join(excerpts)[:MAX_EXCERPT_CHARS]
@@ -201,6 +243,7 @@ def propose(
     provider: Any = None,
     model: str = "",
     source_excerpts: Iterable[str] = (),
+    grounding: Iterable[dict] = (),
     max_hypotheses: int = 8,
     timeout: int = 60,
 ) -> ProposalResult:
@@ -215,7 +258,7 @@ def propose(
             error="no provider configured; the deterministic generator remains the default",
         )
     prompt = build_prompt(threat_model, source_excerpts=source_excerpts,
-                          max_hypotheses=max_hypotheses)
+                          grounding=grounding, max_hypotheses=max_hypotheses)
     response = provider.complete(prompt, model=model, system=SYSTEM_PROMPT,
                                  json_schema=PROPOSAL_SCHEMA, timeout=timeout)
     if not response.ok:

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 from .expr import Bin, Const, Expr, Neg, Not, Var, eval_expr
+from .linear import linear_unsat
 
 INF = float("inf")
 
@@ -260,6 +261,14 @@ def solve(
     for name, (lo, hi) in bounds.items():
         if lo > hi:
             return SolveResult("UNSAT", reason=f"no value for {name!r} satisfies the constraints")
+
+    try:
+        proof = linear_unsat(constraints, domains)
+    except Exception:  # noqa: BLE001 -- a malformed constraint must not hide the solver
+        proof = None
+    if proof is True:
+        return SolveResult("UNSAT",
+                           reason="linear feasibility: the system has no real solution")
 
     names = [n for n in bounds if n in {v.name for e in constraints for v in _vars(e)}]
     names = names or list(bounds)

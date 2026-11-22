@@ -7,10 +7,13 @@ feasible and, if so, for a concrete input.
 
 Two limits are deliberate and stated rather than hidden:
 
-* it models **unbounded integers**, not 256-bit wrapping, so a witness is exact
-  for the explored range but an overflow-dependent bug is out of scope;
-* it stops at any opcode it cannot model (``SHA3``, external calls, symbolic
-  memory offsets, ...). A path that stops is reported as ``unsupported`` -- never
+* **constant** arithmetic follows the EVM exactly, including 256-bit wrapping,
+  ``SIGNEXTEND``, ``BYTE``, ``ADDMOD``/``MULMOD`` and ``EXP``; **symbolic**
+  arithmetic is still modelled over unbounded integers, so an overflow-dependent
+  bug is out of scope. ``SHA3`` is computed when its offset, size and memory are
+  all concrete -- which is what a mapping slot needs -- and halts otherwise;
+* it stops at any opcode it cannot model (external calls, symbolic memory
+  offsets, ...). A path that stops is reported as ``unsupported`` -- never
   silently treated as safe.
 
 The useful question it answers is narrow and real: *is there an input that
@@ -23,11 +26,13 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
+from ..deployed import keccak256
 from .expr import Bin, Const, Expr, Not, Var, and_, eq, gt, lt, ne, not_, or_
 from .solver import solve
 
 ATTACKER = 0xA11CE
 SELF = 0xC0DE
+MASK = (1 << 256) - 1
 
 
 def _const(value: Expr) -> Optional[int]:
@@ -179,11 +184,105 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
             state.pc = pc + 1
         return [state]
 
+    def _unsupported_op(name: str) -> None:
+        _halt(state, f"unsupported:0x{op:02x}")
+        unsupported.add(name)
+
+    if op in (0x08, 0x09):  # ADDMOD / MULMOD: a, b, n from the top
+        a, b, n = pop(), pop(), pop()
+        ca, cb, cn = (_const(v) if v is not None else None for v in (a, b, n))
+        if ca is None or cb is None or cn is None:
+            _unsupported_op(f"0x{op:02x}(symbolic)")
+            return [state]
+        if cn == 0:
+            push(Const(0))
+        elif op == 0x08:
+            push(Const((ca + cb) % cn))
+        else:
+            push(Const((ca * cb) % cn))
+        state.pc = pc + 1
+        return [state]
+
+    if op == 0x0A:  # EXP
+        base, exponent = pop(), pop()
+        cb, ce = (_const(v) if v is not None else None for v in (base, exponent))
+        if cb is None or ce is None:
+            _unsupported_op("0x0a(symbolic)")
+            return [state]
+        push(Const(pow(cb, ce, MASK + 1)))
+        state.pc = pc + 1
+        return [state]
+
+    if op == 0x0B:  # SIGNEXTEND
+        byte_index, value = pop(), pop()
+        bi, cv = (_const(v) if v is not None else None for v in (byte_index, value))
+        if bi is None or cv is None:
+            _unsupported_op("0x0b(symbolic)")
+            return [state]
+        if bi >= 32:
+            push(Const(cv & MASK))
+        else:
+            bit = bi * 8 + 7
+            low = cv & ((1 << (bit + 1)) - 1)
+            push(Const((low | (~((1 << (bit + 1)) - 1))) & MASK if low & (1 << bit) else low))
+        state.pc = pc + 1
+        return [state]
+
+    if op == 0x1A:  # BYTE
+        index, value = pop(), pop()
+        ci, cv = (_const(v) if v is not None else None for v in (index, value))
+        if ci is None or cv is None:
+            _unsupported_op("0x1a(symbolic)")
+            return [state]
+        push(Const(0 if ci >= 32 else (cv >> (248 - 8 * ci)) & 0xFF))
+        state.pc = pc + 1
+        return [state]
+
+    if op in (0x1B, 0x1C, 0x1D):  # SHL / SHR / SAR
+        shift, value = pop(), pop()
+        cs, cv = (_const(v) if v is not None else None for v in (shift, value))
+        if cs is None or cv is None:
+            _unsupported_op(f"0x{op:02x}(symbolic)")
+            return [state]
+        if cs >= 256:
+            if op == 0x1D and cv >> 255:
+                push(Const(MASK))
+            else:
+                push(Const(0))
+        elif op == 0x1B:
+            push(Const((cv << cs) & MASK))
+        elif op == 0x1C:
+            push(Const(cv >> cs))
+        else:
+            signed = cv - (1 << 256) if cv >> 255 else cv
+            push(Const((signed >> cs) & MASK))
+        state.pc = pc + 1
+        return [state]
+
+    if op == 0x20:  # SHA3/Keccak-256 of concrete memory
+        offset, size = pop(), pop()
+        off, length = (_const(v) if v is not None else None for v in (offset, size))
+        if off is None or length is None or length > 4096:
+            _unsupported_op("sha3(symbolic)")
+            return [state]
+        data = bytearray()
+        for i in range(off, off + length):
+            word = state.memory.get(i // 32, Const(0))
+            c = _const(word)
+            if c is None:
+                _unsupported_op("sha3(symbolic memory)")
+                return [state]
+            data.append((c >> (8 * (31 - i % 32))) & 0xFF)
+        push(Const(int.from_bytes(keccak256(bytes(data)), "big")))
+        state.pc = pc + 1
+        return [state]
+
     # Arithmetic / comparison: EVM pops a (top), then b, and computes a op b.
+    # Constant results wrap at 256 bits exactly as the EVM does.
     binary = {
-        0x01: ("+", lambda a, b: a + b),
-        0x02: ("*", lambda a, b: a * b),
-        0x03: ("-", lambda a, b: a - b),
+        0x01: ("+", lambda a, b: (a + b) & MASK),
+        0x02: ("*", lambda a, b: (a * b) & MASK),
+        0x03: ("-", lambda a, b: (a - b) & MASK),
         0x04: ("/", lambda a, b: 0 if b == 0 else a // b),
         0x06: ("%", lambda a, b: 0 if b == 0 else a % b),
         0x10: ("<", lambda a, b: 1 if a < b else 0),
