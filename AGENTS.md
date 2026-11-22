@@ -220,6 +220,19 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   unguarded one takes the owner slot. `blackheart/ingest/runner.py` runs
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
+- **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,
+  `blackheart/evm_fuzz.py`, `blackheart/ingest/verified.py` and
+  `blackheart/venues/amm.py`, driven by `symbolic-evm`, `evm-diff`, `evm-fuzz` and
+  `verified-model`. The symbolic EVM wraps constants at 256 bits, folds shifts /
+  `SIGNEXTEND` / `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of concrete memory,
+  and prunes with the linear solver; symbolic arithmetic stays unbounded. A
+  verified source is rebound to the deployed runtime (metadata stripped, proxy
+  resolved) only when the caller supplies a recompiler; a decompiler's surface is
+  parsed with every body unmodelled; the AMM prices a constant-product sandwich.
+  Honest limits: `docs/EVM_DEPTH.md`; acceptance bars:
+  `tests/test_symbolic_evm.py`, `tests/test_evm_fuzz.py`,
+  `tests/test_verified_pipeline.py`, `tests/test_decompiled_ingest.py`,
+  `tests/test_venues_amm.py`, `tests/test_cli_evm.py`.
 - **Two environments are ingested, not one.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
   `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it).

@@ -46,9 +46,12 @@ def test_the_hard_gaps_stay_named_and_no_gap_is_dressed_up():
     # cannot do: a status upgrade may not quietly drop the remaining gap.
     assert by_name["deployment-truth"].status == "partial"
     assert "verified source" in by_name["deployment-truth"].limitation
-    # The two gaps that are still entirely absent must not be dressed up.
-    assert by_name["closed-source-components"].status == "no"
-    assert by_name["economic-simulation-of-external-venues"].status == "no"
+    # The decompiler recovers a closed surface and the AMM prices one venue, so
+    # both are "partial" -- and each limitation must still name what is missing.
+    assert by_name["closed-source-components"].status == "partial"
+    assert "semantics" in by_name["closed-source-components"].limitation
+    assert by_name["economic-simulation-of-external-venues"].status == "partial"
+    assert "order-book" in by_name["economic-simulation-of-external-venues"].limitation.lower()
 
 
 def test_new_environments_are_claimed_with_their_limits():

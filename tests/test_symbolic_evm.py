@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from blackheart.deployed import keccak256
 from blackheart.evmworld import Account, World, execute_message
-from blackheart.symbolic.evm import explore, find_witness
+from blackheart.symbolic.evm import MASK, explore, find_witness
 from blackheart.symbolic.expr import Const, Var, gt, le
 
 
@@ -77,9 +78,47 @@ def test_the_witness_reproduces_on_the_concrete_interpreter():
 
 
 def test_an_unsupported_opcode_is_reported_not_treated_as_safe():
-    result = explore(bytes([0x20]))  # SHA3
-    assert "0x20" in result.unsupported
+    result = explore(bytes([0x20]))  # SHA3 with no concrete offset/size
+    assert any("0x20" in item or "sha3" in item for item in result.unsupported)
     assert result.paths and result.paths[0].halt.startswith("unsupported")
+
+
+def _final(code: bytes) -> Const:
+    result = explore(code)
+    assert result.paths and result.paths[0].halt == "stop"
+    return result.paths[0].stack[-1]
+
+
+def test_constant_arithmetic_wraps_at_256_bits():
+    code = bytes([0x7F]) + b"\xff" * 32 + bytes([0x60, 0x01, 0x01, 0x00])
+    assert _final(code) == Const(0)
+    # 0 - 1 wraps to 2^256 - 1
+    assert _final(bytes([0x60, 0x01, 0x60, 0x00, 0x03, 0x00])) == Const(MASK)
+
+
+def test_shifts_byte_signextend_and_modular_ops_fold():
+    assert _final(bytes([0x60, 0x01, 0x60, 0x04, 0x1B, 0x00])) == Const(16)      # 1 << 4
+    assert _final(bytes([0x60, 0x20, 0x60, 0x03, 0x1C, 0x00])) == Const(4)      # 32 >> 3
+    assert _final(bytes([0x61, 0x12, 0x34, 0x60, 0x1F, 0x1A, 0x00])) == Const(0x34)  # BYTE 31
+    assert _final(bytes([0x60, 0xFF, 0x60, 0x00, 0x0B, 0x00])) == Const(MASK)   # SIGNEXTEND
+    assert _final(bytes([0x60, 0x05, 0x60, 0x07, 0x60, 0x0A, 0x08, 0x00])) == Const(2)  # ADDMOD
+    assert _final(bytes([0x60, 0x03, 0x60, 0x02, 0x0A, 0x00])) == Const(8)      # 2 ** 3
+
+
+def test_sha3_of_concrete_memory_matches_keccak():
+    empty = _final(bytes([0x60, 0x00, 0x60, 0x00, 0x20, 0x00]))
+    assert empty == Const(int.from_bytes(keccak256(b""), "big"))
+    # MSTORE 42 at offset 0, then SHA3(0, 32)
+    code = bytes([0x60, 0x2A, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0x20, 0x00])
+    expected = int.from_bytes(keccak256((42).to_bytes(32, "big")), "big")
+    assert _final(code) == Const(expected)
+
+
+def test_sha3_with_symbolic_memory_is_reported_not_guessed():
+    # MSTORE calldata word, then SHA3(0, 32)
+    code = bytes([0x60, 0x00, 0x35, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0x20, 0x00])
+    result = explore(code, inputs={"cd0": (0, 10)})
+    assert "sha3(symbolic memory)" in result.unsupported
 
 
 def test_constant_bitwise_and_folds_and_symbolic_masks_are_refused():

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
@@ -264,12 +264,50 @@ def _first_arg(text: str) -> str:
     return text
 
 
+_LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
+_LOOP_VAR_RE = re.compile(r"for\s*\(\s*(?:uint\d*|int\d*)?\s*([A-Za-z_]\w*)\s*=")
+_BOUND_RE = re.compile(r"<\s*(\d+)")
+MAX_UNROLL = 8
+
+
+def _unroll(body: str) -> tuple[str, bool]:
+    """Unroll one bounded, loop-variable-free ``for`` loop, or leave it alone.
+
+    A loop is only unrolled when its bound is a literal within ``MAX_UNROLL`` and
+    its body never reads the index. Anything else is left for ``interpret`` to
+    mark unmodelled -- a half-unrolled loop would be a wrong model, not a partial
+    one.
+    """
+    match = _LOOP_RE.search(body)
+    if not match:
+        return body, False
+    header, inner = match.group(2), match.group(3)
+    variable = _LOOP_VAR_RE.search(f"for ({header})")
+    if not variable:
+        return body, False
+    if re.search(rf"\b{re.escape(variable.group(1))}\b", inner):
+        return body, False
+    bound = _BOUND_RE.search(header)
+    if not bound:
+        return body, False
+    count = int(bound.group(1))
+    if count < 0 or count > MAX_UNROLL:
+        return body, False
+    repeated = " ".join([inner.strip()] * count)
+    return body[:match.start()] + repeated + body[match.end():], True
+
+
 def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
     effects: list[_Effect] = []
     unmodelled: list[str] = []
+
+    if "{" in func.body:
+        body, unrolled = _unroll(func.body)
+        if unrolled:
+            func = replace(func, body=body)
 
     for mod in func.modifiers:
         if mod.startswith("only"):
