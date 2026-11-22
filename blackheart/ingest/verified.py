@@ -158,6 +158,16 @@ def _best_contract(contracts: tuple[ContractSurface, ...]) -> Optional[ContractS
         sum(1 for f in c.functions if f.externally_callable), len(c.state_vars), c.name))
 
 
+def source_files(attestation: Attestation) -> dict[str, str]:
+    """The Solidity files in an attestation, without re-fetching it."""
+    return _solidity_files(attestation)
+
+
+def best_contract(contracts: tuple[ContractSurface, ...]) -> Optional[ContractSurface]:
+    """The contract a model is built from: most external surface, then state, then name."""
+    return _best_contract(contracts)
+
+
 def _bind_source(
     files: dict[str, str],
     compiler: str,
@@ -183,6 +193,7 @@ def build_verified_model(
     runtime_code: Optional[bytes] = None,
     recompile: Optional[Callable[[dict[str, str], str], bytes]] = None,
     storage: Optional[dict[int, int]] = None,
+    attestation: Optional[Attestation] = None,
 ) -> VerifiedModel:
     """Attest, model and certify one deployed address. Never raises for a gap.
 
@@ -190,8 +201,11 @@ def build_verified_model(
     rebuilt and compared with the deployed runtime; only a match sets
     ``source_bound``. A mismatch does not silently discard the model -- it keeps
     the model and says the source is not the deployed code.
+
+    ``attestation`` lets a caller that already attested the address reuse the
+    read-only result, so a gated pipeline does not fetch the same source twice.
     """
-    att = attest(chain_id, address, client=client)
+    att = attestation or attest(chain_id, address, client=client)
     binding = _binding(att)
     if runtime_code is not None:
         implementation = resolve_proxy(runtime_code, storage or {})
