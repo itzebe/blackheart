@@ -301,6 +301,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   capability carries its evidence and its limitation, and the diagnosis keeps both
   fixed and open gaps. Read it before claiming coverage; `tests/test_capability.py`
   keeps it from being quietly softened.
+- **Close-the-loop pipeline** lives in `blackheart/pipeline.py` and is driven by
+  `blackheart pipeline`. It composes the verified-source attestation, source
+  synthesis, bounded-exhaustive certifier, value engine, independent verifier,
+  evidence store and findings repository into one operation. A finding is
+  `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
+  **and** the caller established scope/authorization; otherwise it is
+  `STRONGLY_SUPPORTED`. The reproduction is model-level, not a Foundry PoC, and
+  the result says so. Acceptance bar: `tests/test_pipeline.py`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new

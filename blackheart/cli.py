@@ -5736,6 +5736,59 @@ def cmd_verified_model(args: argparse.Namespace) -> int:
     return 0 if result.status == "CERTIFIED" else 1
 
 
+def cmd_pipeline(args: argparse.Namespace) -> int:
+    """Close the loop: verified deployment -> model -> price -> verify -> finding."""
+    from .pipeline import PipelineConfig, run_pipeline
+    from .toolchain.enforce import load_record
+
+    record = None
+    if args.compatibility:
+        try:
+            record = load_record(args.compatibility)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"could not load compatibility record: {exc}", file=sys.stderr)
+            return 2
+    config = PipelineConfig(
+        chain_id=args.chain_id,
+        address=args.address,
+        control_address=args.control_address or "",
+        max_depth=args.max_depth,
+        repository=args.repository,
+        commit=args.commit,
+        findings_root=args.findings,
+        evidence_root=args.evidence,
+        reports_root=args.reports,
+        write_finding=not args.no_finding,
+        write_report=args.report,
+        reviewer=args.reviewer,
+        in_scope=True if args.in_scope else None,
+        authorization_gate_passed=True if args.authorized else None,
+        scope_reference=args.scope_reference or "",
+        compatibility=record,
+    )
+    result = run_pipeline(config)
+    payload = result.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"pipeline chain={result.chain_id} address={result.address} "
+              f"status={result.status}")
+        for stage in result.stages:
+            print(f"  {stage.stage:9} {stage.status:18} {stage.summary}")
+        print(result.verdict_line())
+        if result.finding_id:
+            print(f"  finding: {result.finding_id} ({result.finding_status})")
+        if result.report_path:
+            print(f"  report: {result.report_path}")
+    return {
+        "VERIFIED": 0, "REPRODUCED": 0, "NO_VIOLATION": 0,
+        "CERTIFIED_LEAD": 1, "ERROR": 1,
+        "BLOCKED": 2, "NOT_VERIFIED": 3, "UNMODELLED": 3,
+    }.get(result.status, 1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -7428,6 +7481,41 @@ def build_parser() -> argparse.ArgumentParser:
     vm.add_argument("--name", default="Decompiled")
     vm.add_argument("--max-depth", type=int, default=4)
     vm.set_defaults(func=cmd_verified_model)
+
+    pl = sub.add_parser(
+        "pipeline",
+        help="close the loop: verified source -> model -> price -> verify -> finding",
+    )
+    pl.add_argument("--chain-id", type=int, required=True)
+    pl.add_argument("--address", required=True)
+    pl.add_argument("--control-address", default="",
+                    help="guarded twin deployment; without it a finding stays "
+                         "STRONGLY_SUPPORTED, never CONFIRMED")
+    pl.add_argument("--max-depth", type=int, default=4,
+                    help="bounded-exhaustive certifier depth over the source model")
+    pl.add_argument("--repository", default="",
+                    help="identity the compatibility record is bound to "
+                         "(default: sourcify:<chain>:<address>)")
+    pl.add_argument("--commit", default="",
+                    help="identity the compatibility record is bound to "
+                         "(default: the verified source fingerprint)")
+    pl.add_argument("--findings", default="research/private/findings")
+    pl.add_argument("--evidence", default="research/private/evidence")
+    pl.add_argument("--reports", default="research/private/reports")
+    pl.add_argument("--no-finding", action="store_true",
+                    help="run the loop but do not write a findings record")
+    pl.add_argument("--report", action="store_true", help="also render a Markdown report")
+    pl.add_argument("--reviewer", default="deterministic-verifier")
+    pl.add_argument("--in-scope", action="store_true",
+                    help="the target asset is within an authorized program scope")
+    pl.add_argument("--authorized", action="store_true",
+                    help="active testing was authorized by the scope gate")
+    pl.add_argument("--scope-reference", default="")
+    pl.add_argument("--compatibility", metavar="RECORD",
+                    help="language-aware compatibility record (JSON) bound to this target")
+    pl.add_argument("--json", action="store_true")
+    pl.add_argument("--out")
+    pl.set_defaults(func=cmd_pipeline)
 
     return p
 

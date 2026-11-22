@@ -7,6 +7,15 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `blackheart pipeline`: one command from a verified deployment to a priced,
+  independently re-run finding. It composes attestation, source synthesis,
+  bounded-exhaustive certification, the value engine, independent verification,
+  the evidence store and the findings repository. A finding is `CONFIRMED` only
+  when a guarded control holds and scope/authorization are established;
+  otherwise it is `STRONGLY_SUPPORTED`, with the missing check named.
+  `tests/test_pipeline.py` pins every path.
+
+### Added
 
 - Distribution surface: Apache-2.0 license, NOTICE, package metadata, a clean
   wheel/sdist build, a tagged release workflow with checksums, and a verified
