@@ -435,3 +435,65 @@ not hold on any funded pair today:
 Both are *standing* conditions, not historical ones, so the honest next step is a
 watch, not a re-read: alarm when any pair's aggregate LTV crosses 0.909, or when
 sfrxUSD/sUSDe trades >5 % below book while a 95 % pair holds idle liquidity.
+
+## Third pass: pushing seam 1 to a payable bug — and hitting the arithmetic wall
+
+Seam 1 is a *self-liquidation write-off*. The live `liquidate` has no
+`msg.sender != _borrower` check and no delay after borrowing, so the sequence is
+open in code:
+
+1. post C collateral, borrow `D = maxLTV · C`;
+2. wait until interest pushes LTV past `maxLTV`, so `_isSolvent` fails;
+3. call `liquidate` on yourself with `_sharesToLiquidate` chosen so
+   `L·(1 + cleanLiquidationFee) ≥ C`;
+4. the take-all branch fires: you receive `C·(1 − protocolLiquidationFee)` back and
+   **the rest of your debt is written off** against `totalAsset`.
+
+P&L per cycle, with `L = C/(1 + cleanFee)`:
+
+```
+P&L = D − C/(1 + cleanFee) − protocolFee·C
+```
+
+So the attack is profitable iff
+
+```
+maxLTV  >  1/(1 + cleanLiquidationFee) + protocolLiquidationFee
+```
+
+That inequality is the whole finding, and it is checkable on every pair. Swept
+across all 50 pairs with live fee parameters, **no pair satisfies it**:
+
+| pair | maxLTV | cleanFee | protocolFee | break-even LTV | margin |
+|---|---|---|---|---|---|
+| ffrxUSD(sUSDe)-59 | 95.00 % | 4.5 % | 1.0 % | 96.69 % | **−1.69 pt** |
+| ffrxUSD(scrvdUSD)-61 | 95.00 % | 4.5 % | 1.0 % | 96.69 % | −1.69 pt |
+| ffrxUSD(sfrxUSD)-69 | 95.00 % | 1.0 % | 0.5 % | 99.51 % | −4.51 pt |
+| fAUSD(sFRAX)-52 | 90.00 % | 5.0 % | 0.5 % | 95.74 % | −5.74 pt |
+| ffrxUSD(sfrxETH)-58 | 75.00 % | 10.0 % | 2.0 % | 92.91 % | −17.91 pt |
+
+The closest pair is 1.69 percentage points short, and the gap is closed by the
+*protocol fee*: at `D = 0.95C` the attacker repays `0.9569C` and then hands back
+another 1 % of `C`, which is more than the debt they escape. On the sfrxETH pairs
+the margin is 17.9 points because `maxLTV` is 75 %.
+
+Could a borrower drift past the break-even instead of borrowing into it? On the
+sUSDe pair that means surviving from 95 % LTV to 96.69 % while insolvent. From
+95 % the position is liquidatable by anyone, and a dirty liquidation there pays
+`1.04 × 0.99 − 1 = +2.96 %`, so it is taken long before 96.69 %. The drift path is
+guarded by the liquidator's own incentive, not by the borrower's patience.
+
+**Unit note, because it nearly produced a false finding:** `FEE_PRECISION` is
+`1e5`, so `protocolLiquidationFee = 500` is **0.5 %**, not 5 %. Reading it as 5 %
+makes `dirty` liquidations look unprofitable and invents a second "finding". The
+sweep for pairs where `(1 + dirtyFee)·(1 − protocolFee) < 1` returns **zero**; the
+thinnest is sfrxUSD at `1.009 × 0.995 = +0.4 %`.
+
+### Result
+
+Seam 1 cannot be made payable on this deployment. The gate is a single inequality
+and every pair sits on the safe side of it, the nearest by 1.69 points. The
+mechanism would become payable the moment a pair is configured with
+`maxLTV > 1/(1 + cleanFee) + protocolFee` — a governance change, not an attacker
+capability. That inequality, not the prose, is the thing to carry to the next
+target: it is the general form of "can a borrower be paid to default".

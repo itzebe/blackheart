@@ -1,3 +1,3 @@
-9d428579e30ababf9c8c40a13dea5047e9080044ba373f5ea84736158c5ed6d1  research/frax-01/SCREEN.md
+3f3ea4ce73357a7e364c31ebf1979dbd6047a101ed3009a0919ea86303a39c7a  research/frax-01/SCREEN.md
 67662b210af5403bfc1b3981e7c530c3416d7705c089396f7bc533ccb795c1d9  research/frax-01/evidence/E-FRAX-01-01-policy.txt
 3f289821e5029a49e9f6e7a2058140143aa9ccbf1dbe162ce40214dc6cb8e6cc  research/frax-01/evidence/frax-bug-bounty.html
