@@ -46,17 +46,25 @@ from ..models import AttackStep
 
 # Parameter values worth trying for a value-like parameter, in priority order.
 def _param_values(domain: list[Any]) -> list[Any]:
-    """Boundary + canonical values for a parameter's declared domain."""
+    """Declared values first, then canonical small values, bounded.
+
+    Collapsing a declared domain to ``{min, max, 1, 2}`` discards every interior
+    value the author declared -- including the numeric window a bug lives in. The
+    declared values are kept, in order, up to the same small cap, so the search
+    still bounds its branching.
+    """
     numeric = [v for v in domain if isinstance(v, int) and not isinstance(v, bool)]
     if not numeric:
         return list(domain[:1]) if domain else [None]
-    lo, hi = min(numeric), max(numeric)
-    vals = [lo, hi]
+    vals: list[Any] = []
+    for value in numeric:
+        if value not in vals:
+            vals.append(value)
     # Small canonical values matter for rounding / inflation shapes.
     for c in (1, 2):
         if c not in vals:
             vals.append(c)
-    return vals
+    return vals[:6]
 
 
 def _param_assignments(op, *, cap: int = 6) -> list[dict[str, Any]]:

@@ -488,6 +488,49 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 
+## Research-depth additions (keep these wired, not decorative)
+
+- **Compiler-accurate ABI model** (`blackheart/solidity/abi.py`) and fail-closed
+  project compilation (`blackheart/ingest/compile.py`). `ingest --compile` requires
+  a `--compatibility RECORD`; no record exits 2, a missing tool is `BLOCKED`, never
+  a silent empty model. Acceptance bars: `tests/test_solidity_abi.py`,
+  `tests/test_ingest_compile.py`.
+- **Verified-source attestation** (`blackheart/verified_source.py`, Sourcify v2)
+  and **cached deployment reads** (`blackheart/deployment_fetch.py`). The cache is
+  keyed by `(chain, address, block)`, an unchanged address is never re-fetched, and
+  an unreachable RPC is `RPC_UNAVAILABLE`, never a clean read. Read-only; no
+  transaction path exists. Acceptance bars: `tests/test_verified_source.py`,
+  `tests/test_deployment_fetch.py`.
+- **Grounded hypothesis proposer** (`blackheart/hypothesis/llm.py`). A provider may
+  propose, but a proposal is dropped unless every required field is present and its
+  component/asset appears in the threat model; no provider is `NO_PROVIDER`, never
+  an empty success. It is a lead, not a finding. Acceptance bar:
+  `tests/test_hypothesis_llm.py`.
+- **Bounded symbolic execution** (`blackheart/symbolic/`). It reasons over the same
+  declarative `OpModel` the ingest synthesiser builds — not EVM bytecode; Halmos
+  remains the bytecode engine. The solver is three-valued: `SAT` only with a
+  verified witness, `UNSAT` only when interval propagation empties a domain,
+  `UNKNOWN` otherwise. Acceptance bar: `tests/test_symbolic.py`.
+- **Turn-level plans** (`blackheart/exploit/synthesis.py`). A witness becomes
+  actor-grouped turns with before/after state, changes, value deltas, and the
+  universal value ledger; a reverted step is recorded, never dropped. Acceptance
+  bar: `tests/test_exploit_synthesis.py`.
+- **Vyper ingestion** (`blackheart/ingest/vyper.py`, `ingest --language vyper`). A
+  third environment: decorator-aware function/state recovery and category-linked
+  leads (missing `@nonreentrant`, raw call, unguarded privileged write, payable
+  without a guard, ownerless init). `detect_language` reports a mixed tree as
+  `unknown`, never a guess. Acceptance bar: `tests/test_ingest_vyper.py`.
+- **Declared parameter domains are honoured, not collapsed**
+  (`discovery/search.py::_param_values`, `statespace/adaptive.py::_boundary_values`).
+  Reducing a domain to `{min, max, 1, 2}` stepped over numeric windows the author
+  declared. The declared values are kept first, bounded to the same cap, so
+  branching does not grow. The corpus carries the class as a holdout:
+  `H28-liquidation-window` (`tests/test_corpus_window.py`).
+- **EVM opcode coverage** now includes EIP-1153 `TLOAD`/`TSTORE` (transient storage
+  cleared per transaction, absent from persistent snapshots), EIP-4844 `BLOBHASH`
+  and EIP-7516 `BLOBBASEFEE` (`blackheart/evmworld.py`; acceptance bar
+  `tests/test_evmworld_opcodes.py`).
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an
