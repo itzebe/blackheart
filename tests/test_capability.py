@@ -149,9 +149,22 @@ def test_the_closure_depth_is_claimed_with_its_remaining_blind_spot():
                  "multi-invariant-source-poc", "deployment-truth-join"):
         assert by_name[name].status == "partial", name
         assert by_name[name].limitation, name
-    assert "not a compiler call graph" in by_name[
+    assert "default is source-regex" in by_name[
         "cross-contract-callgraph-inference"].limitation
     assert "V3" in by_name["live-market-data"].limitation
     for name in ("distributed-lease-queue", "local-reviewer-model"):
         assert by_name[name].status == "yes", name
         assert by_name[name].limitation, name
+
+
+def test_capability_claims_do_not_go_stale_after_a_feature_lands():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert "Only `conservation" not in by_name["source-level-foundry-poc"].limitation
+    assert "not inferred from external calls" not in by_name[
+        "multi-contract-composition"].limitation
+    assert "no live reserves" not in by_name["market-ordering-economics"].limitation
+    assert "no distributed scheduler or worker leases" not in by_name[
+        "bounded-parallel-corpus"].limitation
+    assert "there is no order book" not in by_name["amm-venue-simulation"].limitation
+    assert "Conditional effects are split" in by_name[
+        "source-symbolic-reachability"].what_it_does

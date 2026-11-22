@@ -124,7 +124,7 @@ def compile_sources(
             if resolved is None:
                 return SourceCompile("NO_COMPILER", reason=(
                     f"the requested compiler {requested!r} could not be resolved"))
-            tool, path = requested, resolved.path
+            tool, path = requested, resolved.binary
     else:
         found = find_compiler()
         if found is None:
@@ -139,7 +139,8 @@ def compile_sources(
             cmd = [path, "build", "--json"]
         else:
             sol_files = sorted(str(p) for p in src.rglob("*.sol"))
-            cmd = [path, "--combined-json", "abi,bin,bin-runtime",
+            cmd = [path, "--combined-json",
+                   "abi,bin,bin-runtime,storage-layout,ast",
                    "--allow-paths", str(root), *sol_files]
         try:
             proc = invoke(cmd, cwd=str(root), capture_output=True, text=True,

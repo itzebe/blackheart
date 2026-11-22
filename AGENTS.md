@@ -241,11 +241,15 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   taxonomy and the rules cannot drift. Test/snapshot/script trees are excluded by
   default. **A flag is a lead, never a finding** — the guarded twin must not fire,
   and `tests/test_ingest.py` pins that. `ingest --synthesize` builds a `Target`
-  from a contract's own functions (a fixed statement subset: assignment,
-  `+=`/`-=`, mapping writes, `require`/`if-revert`; anything else is marked
-  unmodelled and not simulated) and runs the certifier on it — scoped to
+  from a contract's own functions (a source-ordered statement subset:
+  assignment and compound assignment, unary inc/dec, `delete`, mapping and
+  struct-field writes, arrays with `push`/`length`, nested `if/else if/else`,
+  `require`/`if-revert` in source order, inherited functions/state,
+  literal-bound loops and statement-level external calls; anything else is
+  marked unmodelled and not simulated) and runs the certifier on it — scoped to
   unprivileged actors only, so a guarded function is unreachable until an
-  unguarded one takes the owner slot. `blackheart/ingest/runner.py` runs
+  unguarded one takes the owner slot. A protocol composition applies recorded
+  external calls; a single-contract step does not. `blackheart/ingest/runner.py` runs
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
 - **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,
@@ -574,10 +578,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   synthesiser builds into symbolic operations, models mapping reads and writes
   with concrete keys (`balances[msg.sender]` becomes `balances[attacker]`), keeps
   numeric parameters symbolic and enumerates a finite address-like domain, and
-  walks breadth-first for the shortest verified witness per operation. A symbolic
-  mapping key is `unsupported`, never half-applied; a path budget that runs out
-  is `exhausted: false`, not a clean result. Acceptance bar:
-  `tests/test_symbolic.py`, `tests/test_synthesize.py`.
+  walks breadth-first for the shortest verified witness per operation. A
+  conditional effect is split into true/false paths at the point it occurs (with
+  a 256-branch cap per operation), so a branch-gated write is explored rather
+  than refused. A symbolic mapping key is `unsupported`, never half-applied; a
+  path budget that runs out is `exhausted: false`, not a clean result. Acceptance
+  bar: `tests/test_symbolic.py`, `tests/test_synthesize.py`.
 - **Bounded symbolic execution** (`blackheart/symbolic/`). It reasons over the same
   declarative `OpModel` the ingest synthesiser builds — not EVM bytecode; Halmos
   remains the bytecode engine. The solver is three-valued: `SAT` only with a

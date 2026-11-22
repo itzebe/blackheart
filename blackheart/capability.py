@@ -91,23 +91,33 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
         "derives conservation invariants, and runs the certifier on it.",
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
-        "The subset now includes compound assignment (`*=`, `/=`, `%=`), unary "
-        "increment/decrement, `delete`, `if/else` branches and conditional "
-        "`require`/`revert`, with atomic rollback. It is still a subset: structs, "
-        "arrays, external calls and general control flow are unmodelled, and an "
-        "unmodelled operation does not move state.",
+        "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "
+        "increment/decrement, `delete`, nested `if/else if/else`, struct-field "
+        "flattening, arrays with `push`/`length`, inherited functions and state, "
+        "statement-level external calls (applied by a protocol composition), and "
+        "source-ordered `require`/`revert` with atomic rollback. It is still a "
+        "subset: arrays of structs, mapping-to-struct field writes, external-call "
+        "return values, virtual dispatch, inline assembly, unbounded loops and "
+        "interleaved cross-contract effects are unmodelled; an unmodelled "
+        "operation does not move state.",
     ),
     Capability(
         "source-symbolic-reachability",
         "partial",
         "`ingest --synthesize --symbolic` converts the same OpModel into symbolic "
         "operations -- including mapping reads and writes -- and asks, breadth-first, "
-        "which operations an unprivileged actor can reach and with what input.",
+        "which operations an unprivileged actor can reach and with what input. "
+        "Conditional effects are split into true/false paths at the point they occur, "
+        "and struct fields, array pushes and `.length` are carried into the symbolic "
+        "state when the length is concrete, so a branch-gated write is explored "
+        "rather than refused.",
         "`blackheart ingest <path> --synthesize --symbolic`; tests/test_symbolic.py, "
         "tests/test_synthesize.py",
         "The solver decides a bounded integer fragment; an address-like parameter is "
-        "enumerated from its declared finite domain, and a symbolic mapping key is "
-        "reported unsupported. A path budget that runs out is not a clean result.",
+        "enumerated from its declared finite domain, a symbolic mapping key or a "
+        "symbolic array length is reported unsupported, nested member/index bases are "
+        "not modelled, and conditional effects are capped at 256 branches per "
+        "operation. A path budget that runs out is not a clean result.",
     ),
     Capability(
         "sarif-interchange",
@@ -187,26 +197,31 @@ CAPABILITIES: tuple[Capability, ...] = (
         "source-level-foundry-poc",
         "partial",
         "Renders the certifier's witness as a Foundry test that imports the verified source, "
-        "calls the contract through its ABI and asserts a conservation invariant through "
-        "public getters; supports supplied constructor arguments, helper deployments, a "
-        "minimal delegatecall proxy, a deployed-address target and fork flags; runs it behind "
-        "the compatibility gate and reports PASS/FAIL/BLOCKED/INCOMPLETE.",
+        "calls the contract through its ABI and asserts a conservation, authorization, "
+        "solvency or bounded-field invariant through public getters; supports supplied "
+        "constructor arguments, helper deployments, a minimal delegatecall proxy, a "
+        "deployed-address target and fork flags; runs it behind the compatibility gate and "
+        "reports PASS/FAIL/BLOCKED/INCOMPLETE.",
         "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
         "tests/test_pocgen.py, tests/test_foundry_backend.py",
-        "Only `conservation:<mapping>-<total>` invariants have a generated assertion; "
-        "constructor arguments and helpers must be supplied, never inferred; the proxy has no "
-        "admin/upgrade semantics; and a PASS is a reproduction, not a priced finding. A "
-        "compile failure is INCOMPLETE, never a proof.",
+        "Only four invariant forms have a generated assertion; constructor arguments and "
+        "helpers must be supplied, never inferred; the proxy has no admin/upgrade semantics; "
+        "the conservation assertion still names two accounts rather than every holder; and a "
+        "PASS is a reproduction, not a priced finding. A compile failure is INCOMPLETE, never "
+        "a proof.",
     ),
     Capability(
         "multi-contract-composition",
         "partial",
         "Namespaces several synthesized contracts into one ProtocolTarget and applies "
-        "explicit caller->callee links with the same actor and shared parameters, so a "
-        "state change in one contract can trigger another's modelled state change.",
+        "explicit caller->callee links, or source-inferred links with `--infer`, using the "
+        "same actor and shared parameters, so a state change in one contract can trigger "
+        "another's modelled state change.",
         "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
-        "Links are declared by the operator, not inferred from external calls. A missing "
-        "callee parameter becomes zero, and each contract keeps its own unmodelled surface.",
+        "Inference is source-regex, not a compiler call graph: virtual dispatch, interfaces "
+        "outside the supplied set and inline assembly are unresolved, and ambiguous receivers "
+        "are reported rather than guessed. A missing callee parameter becomes zero, and each "
+        "contract keeps its own unmodelled surface.",
     ),
     Capability(
         "guarded-control-automation",
@@ -238,12 +253,13 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Prices a constant-product swap and sandwich, a static order-book sandwich, a "
         "utilisation-driven lending curve, a best-venue quote and a builder-bundle auction "
-        "with gas, priority fee, bribe and inclusion probability, so a gross gain is not "
-        "mistaken for a net profit.",
+        "with gas, priority fee, bribe and inclusion probability; the live V2 path reads "
+        "real reserves read-only, so a gross gain is not mistaken for a net profit.",
         "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
         "Order-book depth is static and does not model queue position or latency; the "
-        "lending curve is not a live oracle; there are no live reserves, cross-venue "
-        "routing or bundle simulation. A profitable model is not a live opportunity.",
+        "lending curve is not a live oracle; live data is Uniswap-V2 reserves only, with no "
+        "V3 ticks, cross-venue routing or live bundle inclusion. A profitable model is not a "
+        "live opportunity.",
     ),
     Capability(
         "policy-aware-planning",
@@ -260,12 +276,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         "yes",
         "Runs independent tasks in a bounded thread pool with per-task error capture and "
         "input-order results; keeps a deduplicated, hash-chained corpus with resumable "
-        "pending work, explicit invalidation and portable shard export/merge.",
+        "pending work, explicit invalidation, portable shard export/merge and an epoch-fenced "
+        "lease queue for shared-filesystem workers.",
         "`blackheart.parallel`, `blackheart.corpus`, `blackheart closure corpus`; "
         "tests/test_parallel_corpus.py",
-        "Threads only: no distributed scheduler or worker leases; shards are offline files, "
-        "not a cluster transport. The corpus is a store of results, not a search strategy, "
-        "and a stale result must be invalidated explicitly.",
+        "The lease queue is a shared-filesystem protocol, not a network service: workers on "
+        "different volumes do not share a queue, and shards are offline files. The corpus is "
+        "a store of results, not a search strategy, and a stale result must be invalidated "
+        "explicitly.",
     ),
     Capability(
         "independent-reviewer-use",
@@ -428,8 +446,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "sandwich accounting of attacker profit and victim loss, and a gas charge "
         "against the gross profit.",
         "`blackheart.venues.amm`; tests/test_venues_amm.py",
-        "Each hop is one constant-product pool; there is no order book, no MEV bundle "
-        "and no automatic conversion between the profit asset and the gas asset.",
+        "Each hop is one constant-product pool; this AMM model has no order book or MEV "
+        "bundle (a separate static order-book model exists but is not routed through the "
+        "AMM), and it does not automatically convert the profit asset into the gas asset.",
     ),
     Capability(
         "closed-source-components",
@@ -481,10 +500,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Infers caller -> callee edges from explicit receiver types and from a "
         "receiver function name that only one known contract exposes; ambiguous "
-        "receivers are reported unresolved.",
-        "`blackheart.ingest.callgraph`, `closure protocol --infer`; tests/test_callgraph.py",
-        "It is a source-regex inference, not a compiler call graph: virtual dispatch, "
-        "interfaces outside the supplied set and inline assembly are not resolved.",
+        "receivers are reported unresolved. `--compiler-callgraph` replaces the "
+        "regex pass with Slither's compiler call graph when Slither is installed.",
+        "`blackheart.ingest.callgraph`, `closure protocol --infer --compiler-callgraph`; "
+        "tests/test_callgraph.py",
+        "The default is source-regex inference. The compiler path needs Slither and "
+        "still does not resolve virtual dispatch across interfaces outside the "
+        "supplied set or inline assembly; an unavailable dot file is a named gap, "
+        "never a guessed edge.",
     ),
     Capability(
         "deployment-planning",
@@ -498,11 +521,16 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "semantic-equivalence-checks",
         "partial",
-        "Adds ABI-selector evidence to a metadata-stripped runtime match: source "
-        "selectors missing from the deployed dispatcher are reported.",
-        "`blackheart.ingest.equivalence`, `closure equivalence`; tests/test_equivalence.py",
-        "PUSH4 scanning is a heuristic; there is no AST, storage-layout or semantic "
-        "equivalence proof, and extra deployed selectors are reported, not failed.",
+        "Adds ABI-selector evidence to a metadata-stripped runtime match, and can "
+        "compare the compiled storage layout and a canonical AST fingerprint against "
+        "a supplied expected layout/AST: source selectors missing from the deployed "
+        "dispatcher, moved storage slots and a changed semantic AST are reported.",
+        "`blackheart.ingest.equivalence`, `closure equivalence --storage-layout --ast`; "
+        "tests/test_equivalence.py",
+        "PUSH4 scanning is a heuristic. Layout and AST checks compare against an "
+        "expected artifact, not the deployed bytecode, so they do not prove that the "
+        "deployment's semantics equal the source; extra deployed selectors are "
+        "reported, not failed.",
     ),
     Capability(
         "live-market-data",
@@ -699,17 +727,21 @@ def as_dict() -> dict:
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 25 bug classes, "
             "searches state machines, ingests real source, synthesises an executable model "
-            "for a common statement subset (with bounded loop unrolling), certifies a model "
-            "built from a verified deployment, binds a recompilation to the deployed runtime, "
-            "recovers a closed component's surface, reasons symbolically over runtime "
-            "bytecode within a bound (constant wrapping, opt-in 256-bit ADD/SUB overflow, "
-            "SHA3 of concrete memory, linear pruning), renders a witness as a Foundry PoC, "
-            "diffs a storage layout, prices a multi-hop constant-product sandwich net of "
-            "gas, and runs Foundry behind the compatibility gate when the tool is present. "
-            "It still cannot compile or execute arbitrary Solidity itself, cannot model "
-            "arbitrary statements or symbolic MUL/EXP, and cannot read the semantics of a "
-            "closed body. A payable bug therefore still needs a human hypothesis and a real "
-            "reproduction."
+            "for a common statement subset (branches, struct fields, arrays, inheritance, "
+            "source-ordered requires, bounded loop unrolling, statement-level external "
+            "calls), certifies a model built from a verified deployment, binds a "
+            "recompilation to the deployed runtime, recovers a closed component's surface, "
+            "reasons symbolically over source and runtime bytecode within a bound "
+            "(path-sensitive conditional effects, constant wrapping, opt-in 256-bit ADD/SUB "
+            "overflow, SHA3 of concrete memory, linear pruning), renders and runs a Foundry "
+            "PoC, diffs a storage layout, prices a multi-hop constant-product sandwich net "
+            "of gas, reads live V2 reserves, plans a deployment, infers unambiguous call "
+            "links (optionally from Slither's compiler graph) and leases work across "
+            "workers. It still cannot compile or execute arbitrary Solidity itself, "
+            "cannot model arbitrary statements, arrays of structs, external-call return "
+            "values, virtual dispatch, symbolic MUL/EXP or a symbolic array length, and "
+            "cannot read the semantics of a closed body. A payable bug therefore still "
+            "needs a human hypothesis and a real reproduction."
         ),
         "capabilities": [
             {
@@ -733,13 +765,16 @@ def render_markdown() -> str:
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
         "classes, search state machines, read real source, synthesise a model for a common "
-        "statement subset (branches, compound assignment, bounded loops), bind a "
-        "recompilation to deployed runtime, recover a closed component's surface, reason "
-        "symbolically over bytecode within a bound, render and run a Foundry PoC, diff a "
-        "storage layout, price a sandwich net of gas, fetch live V2 reserves, plan a "
-        "deployment, infer unambiguous call links and lease work across workers. It cannot "
-        "model arbitrary statements or symbolic MUL/EXP, prove semantic equivalence, or read "
-        "the semantics of a closed body, so a human still owns the final judgement."
+        "statement subset (branches, struct fields, arrays, inheritance, source-ordered "
+        "requires, bounded loops, statement-level external calls), bind a recompilation "
+        "to deployed runtime, recover a closed component's surface, reason symbolically "
+        "over bytecode within a bound, render and run a Foundry PoC, diff a storage "
+        "layout, compare an AST fingerprint, price a sandwich net of gas, fetch live V2 "
+        "reserves, plan a deployment, infer unambiguous call links and lease work across "
+        "workers. It cannot model arbitrary statements, arrays of structs, external-call "
+        "return values, virtual dispatch or symbolic MUL/EXP, prove deployed semantic "
+        "equivalence, or read the semantics of a closed body, so a human still owns the "
+        "final judgement."
     )
     lines.append("")
     lines.append("## Capabilities")

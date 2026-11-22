@@ -41,8 +41,10 @@ from .solver import SolveResult, solve
 class SymOp:
     name: str
     guards: tuple[Expr, ...] = ()
-    #: ``(kind, target, value)`` or ``(kind, target, value, index)`` with kind in
-    #: ``assign | add | sub``; a mapping write names its index expression.
+    #: ``(kind, target, value)``, ``(kind, target, value, index)`` or
+    #: ``(kind, target, value, index, condition)`` with kind in
+    #: ``assign | add | sub | mul | div | mod | require``. A mapping write names
+    #: its index expression; a condition makes the effect path-dependent.
     effects: tuple[tuple, ...] = ()
     actors: tuple[str, ...] = ("attacker", "victim")
     params: tuple[str, ...] = ()
@@ -141,23 +143,124 @@ def _mapping_key(expr: Expr, state: dict[str, Expr], actor: str) -> int | str:
     raise UnsupportedEffect(f"symbolic mapping key {key!r}")
 
 
+class PathRevert(Exception):
+    """A symbolic ``require`` is provably false on this path."""
+
+
+def _effect_condition(effect: tuple) -> Optional[Expr]:
+    return effect[4] if len(effect) > 4 else None
+
+
+def _apply_effect(state: dict[str, Expr], effect: tuple, actor: str) -> dict[str, Expr]:
+    kind, target, value = effect[0], effect[1], effect[2]
+    index = effect[3] if len(effect) > 3 else None
+    v = _resolve(value, state, actor)
+    if kind == "require":
+        if isinstance(v, Const):
+            if not v.value:
+                raise PathRevert()
+            return state
+        raise UnsupportedEffect("symbolic require needs a path split")
+    if kind == "push":
+        length_key = f"{target}.__len__"
+        length = _resolve(Var(length_key), state, actor)
+        if not isinstance(length, Const) or not isinstance(length.value, int):
+            raise UnsupportedEffect("symbolic array push needs a concrete length")
+        new = dict(state)
+        new[f"{target}[{length.value}]"] = v
+        new[length_key] = Const(length.value + 1)
+        return new
+    if index is None:
+        target_key = target
+    else:
+        target_key = f"{target}[{_mapping_key(index, state, actor)}]"
+    new = dict(state)
+    if kind == "assign":
+        new[target_key] = v
+    elif kind == "add":
+        new[target_key] = Bin("+", new.get(target_key, Const(0)), v)
+    elif kind == "sub":
+        new[target_key] = Bin("-", new.get(target_key, Const(0)), v)
+    elif kind == "mul":
+        new[target_key] = Bin("*", new.get(target_key, Const(0)), v)
+    elif kind == "div":
+        new[target_key] = Bin("/", new.get(target_key, Const(0)), v)
+    elif kind == "mod":
+        new[target_key] = Bin("%", new.get(target_key, Const(0)), v)
+    else:
+        raise UnsupportedEffect(f"effect kind {kind!r} is not modelled")
+    return new
+
+
 def _apply(state: dict[str, Expr], op: SymOp, actor: str) -> dict[str, Expr]:
+    """Apply an unconditional operation; a conditional one needs ``_apply_paths``."""
     new = dict(state)
     for effect in op.effects:
-        kind, target, value = effect[0], effect[1], effect[2]
-        index = effect[3] if len(effect) > 3 else None
-        v = _resolve(value, new, actor)
-        if index is None:
-            target_key = target
-        else:
-            target_key = f"{target}[{_mapping_key(index, new, actor)}]"
-        if kind == "assign":
-            new[target_key] = v
-        elif kind == "add":
-            new[target_key] = Bin("+", new.get(target_key, Const(0)), v)
-        elif kind == "sub":
-            new[target_key] = Bin("-", new.get(target_key, Const(0)), v)
+        if _effect_condition(effect) is not None:
+            raise UnsupportedEffect("conditional effect needs a path split")
+        new = _apply_effect(new, effect, actor)
     return new
+
+
+def _apply_paths(
+    state: dict[str, Expr],
+    op: SymOp,
+    actor: str,
+    constraints: list[Expr],
+    domains: dict[str, tuple[int, int]],
+    *,
+    max_branches: int = 256,
+) -> list[tuple[dict[str, Expr], list[Expr]]]:
+    """Apply an operation's effects in order, splitting on every condition.
+
+    A condition is decided against the state *at that point in the statement
+    sequence*, not the operation's entry state. A path whose condition is
+    unsatisfiable is dropped; an unknown condition keeps both branches. A
+    symbolic ``require`` splits into a continuing path and a reverting path,
+    and the reverting path is not returned.
+    """
+    results: list[tuple[dict[str, Expr], list[Expr]]] = []
+
+    def rec(i: int, st: dict[str, Expr], cons: list[Expr]) -> None:
+        if len(results) >= max_branches:
+            raise UnsupportedEffect("conditional effect branch budget exceeded")
+        if i >= len(op.effects):
+            results.append((st, cons))
+            return
+        effect = op.effects[i]
+        condition = _effect_condition(effect)
+        if condition is None:
+            branches = [(True, None)]
+        else:
+            c = _resolve(condition, st, actor)
+            branches = [(True, c), (False, not_(c))]
+        for applies, guard in branches:
+            branch = cons if guard is None else cons + [guard]
+            if guard is not None and _decide(branch, domains).status == "UNSAT":
+                continue
+            if not applies:
+                rec(i + 1, st, branch)
+                continue
+            if effect[0] == "require":
+                value = _resolve(effect[2], st, actor)
+                if isinstance(value, Const):
+                    if value.value:
+                        rec(i + 1, st, branch)
+                    continue
+                for truth, guard_value in ((True, value), (False, not_(value))):
+                    decided = _decide(branch + [guard_value], domains)
+                    if decided.status == "UNSAT":
+                        continue
+                    if truth:
+                        rec(i + 1, st, branch + [guard_value])
+                continue
+            try:
+                rec(i + 1, _apply_effect(st, effect, actor), branch)
+            except PathRevert:
+                continue
+
+    rec(0, state, list(constraints))
+    return results
 
 
 def _op_vars(op: SymOp) -> set[str]:
@@ -168,6 +271,9 @@ def _op_vars(op: SymOp) -> set[str]:
         names |= free_vars(effect[2])
         if len(effect) > 3 and effect[3] is not None:
             names |= free_vars(effect[3])
+        condition = _effect_condition(effect)
+        if condition is not None:
+            names |= free_vars(condition)
     return names
 
 
@@ -178,6 +284,19 @@ def _state_vars(ops: Iterable[SymOp], invariant: Expr) -> set[str]:
     for op in ops:
         for effect in op.effects:
             target, value = effect[1], effect[2]
+            if effect[0] == "require":
+                names |= free_vars(value)
+                condition = _effect_condition(effect)
+                if condition is not None:
+                    names |= free_vars(condition)
+                continue
+            if effect[0] == "push":
+                names.add(f"{target}.__len__")
+                names |= free_vars(value)
+                condition = _effect_condition(effect)
+                if condition is not None:
+                    names |= free_vars(condition)
+                continue
             index = effect[3] if len(effect) > 3 else None
             if index is None:
                 names.add(target)
@@ -191,12 +310,16 @@ def _state_vars(ops: Iterable[SymOp], invariant: Expr) -> set[str]:
                 # unsupported until the key is concrete, and must not be
                 # initialised to 0.
             names |= free_vars(value)
+            condition = _effect_condition(effect)
+            if condition is not None:
+                names |= free_vars(condition)
     # A mapping name is not a scalar slot: an unwritten slot stays unknown
     # rather than being initialised to 0 and read as a real balance. A parameter
     # without a declared domain is not state either; leaving it unbound keeps the
     # verdict UNKNOWN instead of inventing a value for it.
     targets = {effect[1] for op in ops for effect in op.effects
-               if len(effect) <= 3 or effect[3] is None}
+               if effect[0] not in ("require", "push")
+               and (len(effect) <= 3 or effect[3] is None)}
     targets |= set(free_vars(invariant))
     params = {name for op in ops for name in op.params} - targets
     return names - mappings - params - {"sender"}
@@ -237,21 +360,23 @@ def execute(
                     result.pruned += 1
                 else:
                     try:
-                        new_state = _apply(current, op, actor)
+                        applied = _apply_paths(current, op, actor, taken, domains)
                     except UnsupportedEffect as exc:
                         if str(exc) not in result.unsupported:
                             result.unsupported.append(str(exc))
                     else:
-                        bad = not_(subst(invariant, new_state))
-                        check = _decide(taken + [bad], domains)
-                        if check.sat:
-                            result.violations.append(
-                                Violation(path + [f"{op.name}({actor})"], check.assignment,
-                                          "a concrete input reaches an invariant violation"))
-                        elif check.status == "UNKNOWN":
-                            result.unknown += 1
-                        if check.status != "SAT":
-                            walk(new_state, taken, path + [f"{op.name}({actor})"], depth + 1)
+                        for new_state, branch_constraints in applied:
+                            bad = not_(subst(invariant, new_state))
+                            check = _decide(branch_constraints + [bad], domains)
+                            if check.sat:
+                                result.violations.append(
+                                    Violation(path + [f"{op.name}({actor})"], check.assignment,
+                                              "a concrete input reaches an invariant violation"))
+                            elif check.status == "UNKNOWN":
+                                result.unknown += 1
+                            if check.status != "SAT":
+                                walk(new_state, branch_constraints,
+                                     path + [f"{op.name}({actor})"], depth + 1)
 
                 if guards:
                     failed = constraints + [not_(_and_all(guards))]
@@ -282,7 +407,16 @@ def _convert(node: tuple) -> Expr:
     if kind == "bin":
         return Bin(node[1], _convert(node[2]), _convert(node[3]))
     if kind == "index":
-        return Index(node[1], _convert(node[2]))
+        if not isinstance(node[1], tuple) or node[1][0] != "id":
+            raise ValueError(f"nested index base {node[1]!r} is not modelled")
+        return Index(node[1][1], _convert(node[2]))
+    if kind == "member":
+        base = node[1]
+        if not isinstance(base, tuple) or base[0] != "id":
+            raise ValueError(f"nested member base {base!r} is not modelled")
+        if node[2] == "length":
+            return Var(f"{base[1]}.__len__")
+        return Var(f"{base[1]}.{node[2]}")
     raise ValueError(f"unsupported expression node {node!r}")
 
 
@@ -305,19 +439,20 @@ def from_op_models(
         if not getattr(model, "modelled", True):
             unsupported.append(f"{model.name}: unmodelled statement(s)")
             continue
-        if getattr(model, "has_conditional_effects", False):
-            unsupported.append(f"{model.name}: conditional effects need a path model")
-            continue
         try:
             guards = tuple(_convert(g) for g in model.guards)
             effects = []
             for effect in model.effects:
                 value = _convert(effect.value)
-                if effect.index is None:
+                condition = (_convert(effect.condition)
+                             if effect.condition is not None else None)
+                index = _convert(effect.index) if effect.index is not None else None
+                if condition is None and index is None:
                     effects.append((effect.kind, effect.target, value))
+                elif condition is None:
+                    effects.append((effect.kind, effect.target, value, index))
                 else:
-                    effects.append((effect.kind, effect.target, value,
-                                    _convert(effect.index)))
+                    effects.append((effect.kind, effect.target, value, index, condition))
         except ValueError as exc:
             unsupported.append(f"{model.name}: {exc}")
             continue
@@ -340,10 +475,15 @@ def _specialize(op: SymOp, fixed: dict[str, Any]) -> tuple[SymOp, dict[str, Any]
     for effect in op.effects:
         kind, target, value = effect[0], effect[1], effect[2]
         index = effect[3] if len(effect) > 3 else None
-        if index is None:
+        condition = _effect_condition(effect)
+        if condition is None and index is None:
             effects.append((kind, target, subst(value, env)))
-        else:
+        elif condition is None:
             effects.append((kind, target, subst(value, env), subst(index, env)))
+        else:
+            effects.append((kind, target, subst(value, env),
+                            subst(index, env) if index is not None else None,
+                            subst(condition, env)))
     return replace(
         op,
         guards=tuple(subst(g, env) for g in op.guards),
@@ -445,12 +585,14 @@ def reachable_operations(
                             "assignment": dict(assignment),
                         }
                     try:
-                        new_state = _apply(current, op, actor)
+                        applied = _apply_paths(current, op, actor, taken, domains)
                     except UnsupportedEffect as exc:
                         if str(exc) not in result.unsupported:
                             result.unsupported.append(str(exc))
                     else:
-                        queue.append((new_state, taken, path + [step], assignment, depth + 1))
+                        for new_state, branch_constraints in applied:
+                            queue.append((new_state, branch_constraints,
+                                          path + [step], assignment, depth + 1))
 
                 if guards:
                     failed = constraints + [not_(_and_all(guards))]

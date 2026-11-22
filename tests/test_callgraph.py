@@ -63,3 +63,23 @@ def test_build_protocol_can_use_inferred_links():
         (l.caller, l.caller_op, l.callee, l.callee_op) for l in report.links}
     assert report.callgraph["edges"]
     assert "Vault.deposit" in {op.name for op in target.ops()}
+
+
+def test_slither_dot_graph_recovers_compiler_edges_and_drops_internal_calls():
+    from blackheart.ingest.callgraph import parse_slither_call_graph
+    dot = '''strict digraph {
+subgraph cluster_14_B {
+label = "B"
+"14_bump" [label="bump"]
+}subgraph cluster_30_A {
+label = "A"
+"30_go" [label="go"]
+}subgraph cluster_solidity {
+label = "[Solidity]"
+}
+"30_go" -> "14_bump"
+"30_go" -> "30_go"
+}'''
+    edges = parse_slither_call_graph(dot)
+    assert [(e.caller, e.caller_op, e.callee, e.callee_op, e.kind) for e in edges] == [
+        ("A", "go", "B", "bump", "compiler")]

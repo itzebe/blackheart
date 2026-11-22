@@ -25,6 +25,7 @@ INF = float("inf")
 
 #: The fragment this solver understands; anything else falls back to UNKNOWN.
 _FLIP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
+_NEGATE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 
 
 @dataclass
@@ -163,8 +164,8 @@ def _tighten(expr: Expr, bounds: dict[str, tuple[float, float]]) -> bool:
     if isinstance(expr, Bin) and expr.op == "&&":
         return _tighten(expr.left, bounds) and _tighten(expr.right, bounds)
     if isinstance(expr, Not) and isinstance(expr.operand, Bin) \
-            and expr.operand.op in _FLIP:
-        return _tighten(Bin(_FLIP[expr.operand.op], expr.operand.left,
+            and expr.operand.op in _NEGATE:
+        return _tighten(Bin(_NEGATE[expr.operand.op], expr.operand.left,
                             expr.operand.right), bounds)
     if not isinstance(expr, Bin) or expr.op not in _FLIP:
         return True
