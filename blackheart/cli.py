@@ -2389,6 +2389,37 @@ def _render_symbolic_reachability(items: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def cmd_dataflow(args: argparse.Namespace) -> int:
+    """Run SSA-lite whole-program taint/dataflow over local Solidity source."""
+    from .dataflow import analyse_source
+    from .pipeline import _read_source_files
+
+    files = _read_source_files(args.path)
+    if not files:
+        print(f"no Solidity source found at {args.path!r}", file=sys.stderr)
+        return 2
+    result = analyse_source(files, contract_name=args.contract)
+    payload = result.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    print(f"dataflow contracts={len(result.contracts)} functions={result.functions} "
+          f"ssa_nodes={result.ssa_nodes} flows={len(result.flows)} "
+          f"unprivileged={len(result.unprivileged)}")
+    for flow in result.flows[:args.limit]:
+        mark = "UNPRIVILEGED" if flow.unprivileged else "guarded"
+        print(f"  [{mark}] {flow.contract}.{flow.function}:{flow.line} "
+              f"{flow.source} -> {flow.sink} ({flow.sink_kind})")
+        if flow.guard:
+            print(f"      guard: {flow.guard}")
+    if result.unsupported:
+        print(f"  unsupported statements: {len(result.unsupported)} "
+              f"(first: {result.unsupported[0][:100]})")
+    return 0
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -2506,11 +2537,18 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                                 domains[name] = (lo, hi)
                             else:
                                 values[name] = tuple(vals)
-                    reach = reachable_operations(
-                        sym_ops, domains=domains, values=values,
-                        max_depth=getattr(args, "symbolic_depth", 0) or args.depth,
-                        max_paths=args.symbolic_paths,
-                    )
+                    import contextlib
+
+                    from .symbolic.smt import use_smt
+
+                    smt_context = (use_smt(True) if getattr(args, "smt", False)
+                                   else contextlib.nullcontext())
+                    with smt_context:
+                        reach = reachable_operations(
+                            sym_ops, domains=domains, values=values,
+                            max_depth=getattr(args, "symbolic_depth", 0) or args.depth,
+                            max_paths=args.symbolic_paths,
+                        )
                     symbolic.append({
                         "contract": contract.name,
                         **reach.to_dict(),
@@ -5564,9 +5602,15 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
         lo, _, hi = span.partition("..")
         inputs[name] = (int(lo, 0), int(hi, 0) if hi else int(lo, 0))
     code = _read_hex(args.code)
-    result = explore(code, inputs=inputs or None,
-                     max_paths=args.max_paths, max_steps=args.max_steps,
-                     wrap_symbolic=args.wrap)
+    import contextlib
+
+    from .symbolic.smt import use_smt
+
+    smt_context = use_smt(True) if getattr(args, "smt", False) else contextlib.nullcontext()
+    with smt_context:
+        result = explore(code, inputs=inputs or None,
+                         max_paths=args.max_paths, max_steps=args.max_steps,
+                         wrap_symbolic=args.wrap)
     payload = result.to_dict()
     payload["paths_detail"] = [p.to_dict() for p in result.paths[:args.limit]]
 
@@ -5723,6 +5767,29 @@ def cmd_evm_fuzz(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evm_exec(args: argparse.Namespace) -> int:
+    """Execute bytecode on anvil when available, otherwise the local EVM."""
+    from .execution import run_routed
+
+    calldata = bytes.fromhex(args.calldata[2:] if args.calldata.startswith("0x")
+                             else args.calldata) if args.calldata else b""
+    routed = run_routed(_read_hex(args.code), calldata, prefer=args.engine,
+                        address=int(args.address, 0), caller=int(args.caller, 0),
+                        value=int(args.value, 0))
+    payload = routed.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        result = routed.result
+        print(f"engine={routed.engine} requested={routed.requested}")
+        print(f"  reason: {routed.reason}")
+        print(f"  succeeded={result.get('succeeded')} halt={result.get('halt')}")
+        print(f"  return_data={result.get('return_data', '')[:74]}")
+    return 0 if routed.result.get("succeeded") else 1
+
+
 def cmd_verified_model(args: argparse.Namespace) -> int:
     """Attest a deployment, model its source, and certify it -- or model a surface."""
     from .ingest.verified import build_decompiled_model, build_verified_model
@@ -5799,6 +5866,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         run_poc=getattr(args, "poc", False),
         run_mutation_audit=getattr(args, "mutation_audit", False),
         mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
+        dataflow=getattr(args, "dataflow", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
     )
@@ -5821,6 +5889,33 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             print(f"  finding: {result.finding_id} ({result.finding_status})")
         if result.report_path:
             print(f"  report: {result.report_path}")
+
+    if getattr(args, "sarif", "") or getattr(args, "baseline", "") or getattr(args, "write_baseline", ""):
+        from .baseline import compare, create, dumps as baseline_dumps
+        from .findings import FindingRepository
+        from .findings.sarif import dumps as sarif_dumps, to_sarif, validate
+
+        records = FindingRepository(args.findings).all()
+        if getattr(args, "sarif", ""):
+            document = to_sarif(records)
+            errors = validate(document)
+            if errors:
+                print("SARIF validation failed: " + "; ".join(errors), file=sys.stderr)
+                return 2
+            Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.sarif).write_text(sarif_dumps(document), encoding="utf-8")
+            print(f"  SARIF: {args.sarif} ({len(records)} finding(s))")
+        if getattr(args, "write_baseline", ""):
+            Path(args.write_baseline).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.write_baseline).write_text(
+                baseline_dumps(create(records)), encoding="utf-8")
+            print(f"  baseline: {args.write_baseline} ({len(records)} finding(s))")
+        if getattr(args, "baseline", ""):
+            diff = compare(json.loads(Path(args.baseline).read_text(encoding="utf-8")), records)
+            print(f"  baseline diff: {len(diff.new)} new, {len(diff.resolved)} resolved, "
+                  f"{len(diff.changed)} changed, {len(diff.unchanged)} unchanged")
+            if diff.new and getattr(args, "fail_on_new", False):
+                return 1
     return {
         "VERIFIED": 0, "REPRODUCED": 0, "NO_VIOLATION": 0,
         "CERTIFIED_LEAD": 1, "ERROR": 1,
@@ -6336,6 +6431,17 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--json", action="store_true", help="emit the matrix as JSON")
     cap.set_defaults(func=cmd_capability)
 
+    dfl = sub.add_parser(
+        "dataflow",
+        help="SSA-lite whole-program taint/dataflow over Solidity source",
+    )
+    dfl.add_argument("path", help="a .sol file or a directory")
+    dfl.add_argument("--contract", default="", help="restrict to one contract")
+    dfl.add_argument("--limit", type=int, default=50, help="flows to print")
+    dfl.add_argument("--json", action="store_true")
+    dfl.add_argument("--out")
+    dfl.set_defaults(func=cmd_dataflow)
+
     ing = sub.add_parser(
         "ingest",
         help="scan a Solidity or Rust/Substrate tree into an attack surface and candidate leads",
@@ -6356,6 +6462,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="reachability depth (default: --depth)")
     ing.add_argument("--symbolic-paths", type=int, default=1000,
                      help="reachability path budget (default 1000)")
+    ing.add_argument("--smt", action="store_true",
+                     help="with --symbolic, use the optional Z3 backend when installed")
     ing.add_argument("--compile", action="store_true",
                      help="compile with forge/solc and emit the ABI-derived model "
                           "(requires --compatibility)")
@@ -7822,6 +7930,8 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--limit", type=int, default=32, help="paths to print in detail")
     sym.add_argument("--wrap", action="store_true",
                      help="fork symbolic ADD/SUB on 256-bit overflow/underflow")
+    sym.add_argument("--smt", action="store_true",
+                     help="use the optional Z3 backend for path conditions")
     sym.add_argument("--poc-out", help="write a Foundry test from the first witness")
     sym.add_argument("--minimize", action="store_true",
                      help="shrink the witness calldata while it still reproduces")
@@ -7875,6 +7985,19 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--iterations", type=int, default=500)
     ef.add_argument("--seed", type=int, default=0)
     ef.set_defaults(func=cmd_evm_fuzz)
+
+    ee = sub.add_parser("evm-exec",
+                        help="execute bytecode on anvil when available, else the local EVM")
+    ee.add_argument("code", help="hex runtime bytecode file")
+    ee.add_argument("--calldata", default="", help="hex calldata (default: empty)")
+    ee.add_argument("--engine", choices=["auto", "anvil", "local", "revm"],
+                    default="auto", help="execution engine (default: auto)")
+    ee.add_argument("--address", default="0xC0DE")
+    ee.add_argument("--caller", default="0xA11CE")
+    ee.add_argument("--value", default="0")
+    ee.add_argument("--json", action="store_true")
+    ee.add_argument("--out")
+    ee.set_defaults(func=cmd_evm_exec)
 
     vm = sub.add_parser("verified-model",
                         help="attest a deployment, model its source, certify it")
@@ -7940,6 +8063,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="language-aware compatibility record (JSON) bound to this target")
     pl.add_argument("--json", action="store_true")
     pl.add_argument("--out")
+    pl.add_argument("--sarif", default="",
+                    help="export the findings repository as SARIF 2.1.0")
+    pl.add_argument("--baseline", default="",
+                    help="compare the findings repository against a baseline JSON")
+    pl.add_argument("--write-baseline", default="",
+                    help="write the current findings repository as a baseline JSON")
+    pl.add_argument("--fail-on-new", action="store_true",
+                    help="with --baseline, exit 1 when the diff contains a new finding")
     pl.add_argument("--rpc", default="", help="RPC endpoint; fetch the deployed runtime and bind the source to it")
     pl.add_argument("--block", type=int, default=None)
     pl.add_argument("--poc", action="store_true", help="render and run a source-level Foundry PoC")
@@ -7950,6 +8081,8 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--mutation-audit", action="store_true", help="mutation-test the invariant set")
     pl.add_argument("--mutation-class", action="append", default=[],
                     help="class-specific mutation family (repeatable)")
+    pl.add_argument("--dataflow", action="store_true",
+                    help="with --source, add SSA-lite whole-program taint leads")
     pl.set_defaults(func=cmd_pipeline)
 
     cl = sub.add_parser(

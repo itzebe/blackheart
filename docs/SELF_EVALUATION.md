@@ -233,3 +233,27 @@ python3 -m blackheart testsparker --known-answer
 python3 -m blackheart coverage
 python3 -m blackheart assure oracles --target vulnerable
 ```
+
+---
+
+## 7. Delta after the 2026-11-22 improvement pass
+
+The ranked gaps above are the baseline; this section records what actually
+landed, and what remains.
+
+| Gap | Status after this pass | Evidence |
+|---|---|---|
+| No whole-program dataflow/taint | **Narrowed, not closed.** An SSA-lite def-use pass propagates parameters, `msg.sender`/`msg.value`, external-call returns and state through internal calls, merges branches with phi nodes, and reports source -> sink flows with a function path and line. | `blackheart dataflow`, `tests/test_dataflow.py` |
+| No SARIF output | **Closed for findings.** The repository exports SARIF 2.1.0 and `pipeline --sarif` writes it. | `blackheart findings sarif`, `tests/test_sarif.py` |
+| No baseline/incremental analysis | **Closed for findings.** Content-addressed new/resolved/changed/unchanged, with `pipeline --baseline --fail-on-new`. | `blackheart baseline`, `tests/test_baseline.py` |
+| Fuzzing fidelity is a local EVM subset | **Narrowed.** `blackheart evm-exec` routes a message to a real ephemeral anvil node when Foundry is installed, and labels the local fallback with its reason. The coverage fuzzer itself still runs on the local interpreter. | `tests/test_execution_route.py` |
+| No symbolic execution | **Narrowed.** The bounded symbolic layer can now discharge path conditions through optional Z3 (`--smt`); a SAT model is re-checked against the constraints and finite domains. The default remains the bounded solver, and Z3 is not a dependency. | `tests/test_smt.py` |
+| Witness traces are model-level only | **Narrowed.** A certified step maps to contract, function, source line and statement; unmapped steps are explicit. | `tests/test_witness.py`, `pipeline --source` |
+| Recall is measured on one positive case | **Open.** The known-answer denominator is still small. | `docs/DISCOVERY.md` |
+| Three MCP categories are prose-only | **Open.** A live consent/tenant/scope flow is still required. | `blackheart coverage` |
+
+Honest bottom line: the pass improves **finding recall, execution fidelity,
+symbolic depth, debugging traceability and CI usability**. It does not change the
+headline answer: `can_find_payable_bug_unaided` remains **false**, because the
+analysis is still a source-level approximation and a payable bug still needs a
+human hypothesis and a real reproduction.

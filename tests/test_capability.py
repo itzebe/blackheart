@@ -168,3 +168,17 @@ def test_capability_claims_do_not_go_stale_after_a_feature_lands():
     assert "there is no order book" not in by_name["amm-venue-simulation"].limitation
     assert "Conditional effects are split" in by_name[
         "source-symbolic-reachability"].what_it_does
+
+
+def test_the_new_analysis_and_execution_depth_is_claimed_honestly():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert by_name["whole-program-taint"].status == "partial"
+    assert "lead" in by_name["whole-program-taint"].limitation
+    assert by_name["real-evm-execution"].status == "partial"
+    assert "local fallback" in by_name["real-evm-execution"].limitation
+    assert by_name["smt-path-conditions"].status == "partial"
+    assert "optional" in by_name["smt-path-conditions"].limitation
+    assert by_name["witness-source-trace"].status == "yes"
+    assert "ambiguous" in by_name["witness-source-trace"].limitation
+    assert by_name["pipeline-ci-artifacts"].status == "yes"
+    assert "findings" in by_name["pipeline-ci-artifacts"].limitation

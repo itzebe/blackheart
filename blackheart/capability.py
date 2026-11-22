@@ -61,6 +61,66 @@ CAPABILITIES: tuple[Capability, ...] = (
         "path needs a compiler or a supplied AST; without either it falls back to the lexer and says so.",
     ),
     Capability(
+        "whole-program-taint",
+        "partial",
+        "Builds an SSA-lite def-use graph per function, merges branches with phi "
+        "nodes, and propagates attacker-controlled parameters, msg.sender/value, "
+        "external-call returns and state through internal calls to a fixpoint. "
+        "Reports source -> sink flows with a source line and function path; a "
+        "recognised authorization guard is recorded on the flow.",
+        "`python3 -m blackheart dataflow <path>`; tests/test_dataflow.py",
+        "It is a Solidity-only, source-level approximation over the scanner's "
+        "statement subset, "
+        "not a compiler IR: virtual dispatch, overloaded names, inline assembly and "
+        "arbitrary data structures are unresolved. A flow is a lead, never a finding.",
+    ),
+    Capability(
+        "real-evm-execution",
+        "partial",
+        "`blackheart evm-exec` runs one bytecode message on a real ephemeral anvil "
+        "node through `eth_call` when Foundry is installed, and otherwise on the "
+        "local `evmworld` interpreter. The engine, the request and the fallback "
+        "reason travel with the result; a local run is never labelled as a chain run.",
+        "`blackheart evm-exec`; tests/test_execution_route.py",
+        "anvil must be installed; `revm` is detected but has no stable command-line "
+        "contract here. The local fallback is a model, not a chain, and neither path "
+        "proves a multi-transaction protocol exploit.",
+    ),
+    Capability(
+        "smt-path-conditions",
+        "partial",
+        "Optional Z3 discharge of the symbolic path conditions: a SAT model is "
+        "re-evaluated against every constraint and declared domain, and UNSAT is "
+        "accepted only over those finite domains. The built-in bounded solver remains "
+        "the default; absence of Z3 is an explicit UNKNOWN, never a false clean.",
+        "`symbolic-evm --smt`, `ingest --symbolic --smt`; tests/test_smt.py",
+        "Z3 is optional and not a runtime dependency. Mapping indices, symbolic "
+        "division/modulo and non-integer values stay outside the translated fragment; "
+        "a bounded SMT proof is not a proof about unbounded EVM arithmetic.",
+    ),
+    Capability(
+        "witness-source-trace",
+        "yes",
+        "Maps a certified witness step to its contract, function, source line and "
+        "statement, and exposes the certifier's prefix-minimal witness through one "
+        "object. An unmapped step is reported as unmapped with its reason.",
+        "`blackheart.witness`, `pipeline --source`; tests/test_witness.py",
+        "The line is the first matching statement in the function body; overloads, "
+        "inherited implementations and generated source can make that ambiguous, and "
+        "the trace does not prove the witness executes on-chain.",
+    ),
+    Capability(
+        "pipeline-ci-artifacts",
+        "yes",
+        "`pipeline` can export the findings repository as SARIF 2.1.0, write a "
+        "content-addressed baseline, compare against one, and fail on a new finding, "
+        "so a CI job can gate on regressions instead of noise.",
+        "`pipeline --sarif --write-baseline --baseline --fail-on-new`; "
+        "tests/test_sarif.py, tests/test_baseline.py",
+        "It exports findings, not raw ingest or dataflow leads; a baseline identity "
+        "is the root-cause fingerprint, so a moved line is a new identity.",
+    ),
+    Capability(
         "candidate-weakness-flags",
         "yes",
         "Twelve rules map source shapes to objective categories with the exact line as evidence.",
@@ -775,7 +835,7 @@ def as_dict() -> dict:
     return {
         "can_find_payable_bug_unaided": False,
         "verdict": (
-            "Partially capable. BLACKHEART drives the methodology, models 25 bug classes, "
+            "Partially capable. BLACKHEART drives the methodology, models 27 of 30 objective categories, "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
             "source-ordered requires, bounded loop unrolling, statement-level external "
@@ -787,7 +847,9 @@ def as_dict() -> dict:
             "PoC, diffs a storage layout, prices a multi-hop constant-product sandwich net "
             "of gas, reads live V2 reserves, plans a deployment, infers unambiguous call "
             "links (optionally from Slither's compiler graph) and leases work across "
-            "workers. It still cannot compile or execute arbitrary Solidity itself, "
+            "workers, traces whole-program taint, routes bytecode to anvil with a "
+            "labelled local fallback, and discharges symbolic paths with optional Z3. "
+            "It still cannot compile or execute arbitrary Solidity itself, "
             "cannot model arbitrary statements, arrays of structs, multi-return or "
             "conditional external-call return values, virtual dispatch, symbolic MUL/EXP "
             "or a symbolic array length, and "
@@ -822,7 +884,9 @@ def render_markdown() -> str:
         "over bytecode within a bound, render and run a Foundry PoC, diff a storage "
         "layout, compare an AST fingerprint, price a sandwich net of gas, fetch live V2 "
         "reserves, plan a deployment, infer unambiguous call links and lease work across "
-        "workers. It cannot model arbitrary statements, arrays of structs, external-call "
+        "workers, traces whole-program taint, routes bytecode to anvil with a labelled "
+        "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
+        "statements, arrays of structs, external-call "
         "return values, virtual dispatch or symbolic MUL/EXP, prove deployed semantic "
         "equivalence, or read the semantics of a closed body, so a human still owns the "
         "final judgement."
