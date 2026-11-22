@@ -73,3 +73,32 @@ def test_duplicate_labels_are_rejected_rather_than_silently_collapsed():
     with pytest.raises(ValueError, match="duplicate storage label"):
         parse_layout([{"label": "a", "slot": 0, "offset": 0, "type": "uint256"},
                       {"label": "a", "slot": 1, "offset": 0, "type": "uint256"}])
+
+
+def test_layouts_from_build_info_reads_the_foundry_and_solc_shapes():
+    from blackheart.ingest.storage_layout import layouts_from_build_info
+
+    layout = {"storage": [{"label": "a", "slot": 0, "offset": 0, "type": "uint256"}]}
+    foundry = {"output": {"contracts": {"src/C.sol": {"C": {"storageLayout": layout},
+                                                      "I": {"abi": []}}}}}
+    solc = {"contracts": {"C.sol": {"C": {"storageLayout": layout}}}}
+    assert list(layouts_from_build_info(foundry)) == ["src/C.sol:C"]
+    assert list(layouts_from_build_info(solc)) == ["C.sol:C"]
+    assert layouts_from_build_info(foundry)["src/C.sol:C"][0].label == "a"
+
+
+def test_a_contract_without_a_layout_is_skipped_not_reported_empty():
+    from blackheart.ingest.storage_layout import layouts_from_build_info
+
+    payload = {"contracts": {"C.sol": {"C": {"abi": []}}}}
+    assert layouts_from_build_info(payload) == {}
+
+
+def test_a_single_foundry_artifact_is_accepted():
+    from blackheart.ingest.storage_layout import layouts_from_build_info
+
+    artifact = {"contractName": "Vault", "storageLayout": {
+        "storage": [{"label": "owner", "slot": 0, "offset": 0, "type": "address"}]}}
+    layouts = layouts_from_build_info(artifact)
+    assert list(layouts) == ["Vault"]
+    assert layouts["Vault"][0].label == "owner"

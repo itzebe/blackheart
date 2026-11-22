@@ -99,3 +99,11 @@ def test_the_new_depth_is_claimed_with_its_remaining_blind_spot():
     assert "does not fetch" in by_name["storage-layout-diff"].limitation
     assert by_name["symbolic-256-bit-arithmetic"].status == "partial"
     assert "MUL" in by_name["symbolic-256-bit-arithmetic"].limitation
+
+
+def test_the_new_execution_and_minimization_depth_is_claimed_honestly():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert by_name["witness-poc-execution"].status == "partial"
+    assert "forge" in by_name["witness-poc-execution"].limitation
+    assert by_name["calldata-minimization"].status == "yes"
+    assert "not a proven minimal" in by_name["calldata-minimization"].limitation

@@ -57,6 +57,7 @@ from .storage_layout import (
     LayoutDiff,
     StorageEntry,
     diff_layouts,
+    layouts_from_build_info,
     parse_layout,
 )
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
