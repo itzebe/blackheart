@@ -937,6 +937,78 @@ class GuardedIdorRegistry(IdorRegistry):
 # The corpus.
 # --------------------------------------------------------------------------- #
 
+# 13. Numeric window -- a liquidation that fires inside a parameter interval the
+#     boundary ladder alone can step over. The invariant is violated only for a
+#     borrow amount in (750, 800]; a search that samples {0, 1, 2, 100} never sees it.
+
+@dataclass
+class WindowLiqState:
+    cash: dict[str, int] = field(default_factory=dict)
+    debt: dict[str, int] = field(default_factory=dict)
+    collateral: dict[str, int] = field(default_factory=dict)
+    pool: dict[str, int] = field(default_factory=dict)
+
+
+class LiquidationWindow(_Snap, Target):
+    name = "liquidation-window-vulnerable"
+    ATTACKER, VICTIM = "attacker", "victim"
+    CAP = 800
+    LTV = 750
+
+    def reset(self) -> WindowLiqState:
+        return WindowLiqState(cash={self.ATTACKER: 0},
+                              debt={self.ATTACKER: 0},
+                              collateral={self.ATTACKER: 1000},
+                              pool={self.VICTIM: 1000})
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("borrow", [self.ATTACKER],
+                   {"amount": [700, 750, 751, 799, 800, 801, 1000]}, weight=5),
+            OpSpec("liquidate", [self.ATTACKER], {}, weight=5),
+        ]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec(
+            "window-not-liquidated",
+            "a position with debt at or below the 800 cap is never liquidated",
+            lambda st: st.collateral.get(self.ATTACKER, 0) == 1000
+            or st.debt.get(self.ATTACKER, 0) > self.CAP,
+            severity_if_broken="high")]
+
+    def _liquidate(self, st: WindowLiqState, threshold: int) -> None:
+        debt = st.debt.get(self.ATTACKER, 0)
+        collateral = st.collateral.get(self.ATTACKER, 0)
+        if debt > threshold and collateral > 0:
+            seize = min(collateral, debt)
+            bonus = seize // 10
+            st.collateral[self.ATTACKER] = collateral - seize
+            st.cash[self.ATTACKER] = st.cash.get(self.ATTACKER, 0) + bonus
+            st.pool[self.VICTIM] = max(0, st.pool.get(self.VICTIM, 0) - bonus)
+
+    def step(self, st: WindowLiqState, op: str, actor: str, params: dict[str, Any]) -> None:
+        if op == "borrow":
+            amount = int(params.get("amount", 0))
+            if amount <= 0 or st.debt.get(actor, 0) + amount > self.CAP:
+                return
+            st.debt[actor] = st.debt.get(actor, 0) + amount
+            st.cash[actor] = st.cash.get(actor, 0) + amount
+        elif op == "liquidate":
+            # Vulnerable: fires above the borrow LTV, not the liquidation cap.
+            self._liquidate(st, self.LTV)
+
+
+class GuardedLiquidationWindow(LiquidationWindow):
+    name = "liquidation-window-patched"
+
+    def step(self, st: WindowLiqState, op: str, actor: str, params: dict[str, Any]) -> None:
+        if op == "liquidate":
+            # Patched: only a position above the cap is liquidatable.
+            self._liquidate(st, self.CAP)
+        else:
+            super().step(st, op, actor, params)
+
+
 def corpus() -> list[HistoricalCase]:
     """The full corpus. Cases with models are benchmarkable; the rest are
     documented, traceable references kept for root-cause coverage and for the
@@ -1036,6 +1108,15 @@ def corpus() -> list[HistoricalCase]:
         advisory="liquidation-threshold class",
         repository="aave/aave-v3-core",
         vulnerable=WrongThresholdLiquidation, patched=CorrectThresholdLiquidation)
+    add(case_id="H28-liquidation-window", title="Liquidation fires inside a numeric window",
+        protocol="Leveraged lending class", root_cause="liquidation", year=2022, loss_usd=None,
+        invariant_statement="a position at or below the 800 debt cap is never liquidated",
+        attacker_outcome="seize a position the threshold does not permit",
+        reference="Compound/Aave liquidation-factor class; numeric boundary reasoning",
+        advisory="liquidation-threshold class (numeric window)",
+        repository="aave/aave-v3-core",
+        holdout=True,
+        vulnerable=LiquidationWindow, patched=GuardedLiquidationWindow)
     add(case_id="H17-arithmetic-underflow", title="Unchecked subtraction underflows a balance",
         protocol="BEC token class", root_cause="arithmetic", year=2018, loss_usd=None,
         invariant_statement="total supply never increases through a transfer",

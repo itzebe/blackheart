@@ -52,6 +52,13 @@ from .extract import (
     propose_model_from_files,
     validate_against_operations,
 )
+from .abi import (
+    AbiFunction,
+    operations_from_abi,
+    param_domain,
+    parse_abi,
+    propose_model_from_abi,
+)
 from .taxonomy import (
     infer_asset,
     infer_category,
@@ -78,4 +85,9 @@ __all__ = [
     "infer_guard_roles",
     "is_privileged",
     "is_sensitive",
+    "AbiFunction",
+    "parse_abi",
+    "param_domain",
+    "operations_from_abi",
+    "propose_model_from_abi",
 ]
