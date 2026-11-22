@@ -250,11 +250,14 @@ Live state of that pair, read on-chain: oracle `0x4355903f…`, low/high exchang
 1.064, collateral 4,338.6 sfrxETH against 3.42M debt, nothing paused,
 `cleanLiquidationFee` 10 %, `dirtyLiquidationFee` 9 %, `protocolLiquidationFee` 2 %.
 
-Observation, not a claim: three FPI pairs (`fFRAX(FPI)-10/12` and one unnumbered)
-report an oracle at `0x000000000000000000000000000000006a5d83fb` — sixteen leading
-zero bytes. That is either a vanity address or a dead pointer; if it is dead, those
-pairs cannot price solvency at all. They hold no meaningful TVL, so this is a note
-for later, not a finding.
+Correction: an earlier version of this note called the FPI pairs' oracle a
+"dead pointer" at `0x0000…6a5d83fb`. That was a decoding error. The legacy pairs
+return `exchangeRateInfo()` as **two** words — `(uint256 exchangeRate, uint256
+lastTimestamp)` — not the five-word V2 struct. `0x6a5d83fb` is the *exchange rate*
+(1 786 000 000, i.e. 1.786e-9 collateral per asset), not an address.
+`updateExchangeRate()` on those pairs returns normally, so there is no dead oracle.
+The lesson matches the earlier one: the return layout differs between builds, and a
+decode that assumes one layout produces confident nonsense.
 
 ## Correction: lead 3 was wrong, and the error matters
 
@@ -343,3 +346,92 @@ The honest read is that the code holding the money is the *older*, most-reviewed
 build, and the newest features are switched off on it. That is a bad use of time
 for a further pass. The next Frax surface worth opening is the newer, larger one:
 Frax v3 / frxUSD ($89.7M, new code) or sfrxETH v2, not another lap of Fraxlend.
+
+## Second pass: attack attempt, not a verification pass
+
+The first pass asked "does each check hold". This pass asked "where does money
+leave" and went after the funded pairs only. Every pair with borrows > $10k, with
+its oracle read from the verifier:
+
+| pair | borrowed | maxLTV | oracle | sources |
+|---|---|---|---|---|
+| ffrxUSD(sfrxETH)-58 | $3,422,751 | 75 % | SfrxEthUsdTripleOracle | chainlink + curve EMA + uniV3 TWAP + redstone + 4626 |
+| fFRAX(sfrxETH)-16 | $716,499 | 75 % | SfrxEthUsdTripleOracle | same |
+| WBTC/FRAX (V1) | $710,064 | 75 % | V1 two-word `exchangeRateInfo` | legacy |
+| fFRAX(FXB_20261231)-24 | $357,249 | 75 % | FxbOracleAdapter → ExponentialPriceOracle | deterministic |
+| ffrxUSD(sUSDe)-59 | $118,164 | **95 %** | SUSDeChainlinkOracle | chainlink, bounded by sUSDe `previewRedeem` |
+| ffrxUSD(WFRAX)-68 | $117,607 | 75 % | WFraxDualOracle | chainlink + redstone |
+| ffrxUSD(sfrxUSD)-69 | $114,851 | **95 %** | SfrxUsdPriceOracle | **single source**: `sfrxUSD.pricePerShare()` |
+| ffrxUSD(WBTC)-62 | $66,950 | 75 % | WrappedBitcoinDualOracle | chainlink + uniV3 TWAP |
+| fFRAX(wstETH)-28 | $34,529 | 75 % | WstEthTokenDualOracle | chainlink + uniV3 TWAP |
+
+### Seam 1 — the take-all liquidation branch (real, quantified)
+
+`liquidate` switches branch when `optimistic = L·(1 + cleanFee) > C`, i.e. at
+**LTV > C/(1.10·C) = 90.909 %**. In that branch the liquidator pays `L`, receives
+`C·(1 − protocolFee) = 0.98C`, and **the entire remaining debt is written off
+against `totalAsset`**.
+
+| quantity | value |
+|---|---|
+| minimum repayment that flips the branch | 0.909091 C |
+| liquidator receives | 0.980000 C |
+| liquidator gross bonus | **7.80 %** of what they pay |
+| lender recovery | 0.929091 C |
+| lender loss beyond the true shortfall (D − C) | **7.09 % of C** |
+
+At D = 1.05C the lender is owed 1.05C, recovers 0.929C, and 0.141C is written off.
+The branch is documented as cover for "a few hundred wei" of rounding drift
+(`cleanLiqFee` premium); in fact it fires for **any** position past 90.9 % LTV, and
+a liquidator can pick `_sharesToLiquidate` to land just past the threshold and
+maximise the write-off. The liquidator can be the borrower.
+
+What it needs: a position that is already insolvent at >90.9 % LTV. Measured today
+(pair-level, `totalBorrow · exchangeRate / totalCollateral`): the highest is
+**ffrxUSD(sUSDe)-59 at 84.53 %** against maxLTV 95 %. Nothing is in the band, and
+no borrower can enter it by choice — borrowing is capped at maxLTV and
+`removeCollateral` is post-checked, so the only route in is interest accrual or a
+collateral price fall.
+
+### Seam 2 — 95 % LTV against a book-value oracle (the live one)
+
+`ffrxUSD(sfrxUSD)-69` values collateral as `sfrxUSD.pricePerShare()` and nothing
+else: `priceLow = priceHigh = 1e36 / pps`. Consequences:
+
+- deviation is always 0, so the pair's only oracle defence
+  (`ExceedsMaxOracleDeviation`) **can never fire**;
+- the pair trusts book value with **95 % LTV** and $510,706 of idle frxUSD.
+
+The attack is the standard one against a book-value oracle: buy the collateral
+below book, post it at book, borrow 95 % of book, walk away. Profit is
+`0.95·book − market`, so it turns on above a **5.26 % discount**.
+
+Measured now: `pricePerShare` 1.2219129, DeFiLlama market 1.2220239 — the token
+trades **at book**, so the attack is closed by the market, not by the code.
+
+### What the oracles actually protect, and the one unmitigated path
+
+`SUSDeChainlinkOracle` is well built: it caps the Chainlink price at
+`upperOracleBound × previewRedeem(1e18)` and, when the market falls below
+`lowerOracleBound × previewRedeem`, it **deliberately returns
+`priceLow = 1e36/lowerVaultValue`, `priceHigh = 1e36/chainlinkPrice`** so the
+deviation gate trips and debt actions pause.
+
+But the pair itself only *emits* on bad data: `_updateExchangeRate` stores
+`_oneOracleBad` into a `WarnOracleData` event and then uses the prices regardless.
+For a single-source oracle (deviation 0) that is unmitigated. It does not bite here
+because `sfrxUSD.pricePerShare()` is read live and cannot go stale, and the sUSDe
+oracle bounds its own input.
+
+### Result of the attempt
+
+No payable exploit. Two seams, both quantified, both gated on conditions that do
+not hold on any funded pair today:
+
+1. take-all write-off — needs LTV > 90.9 %; highest live is 84.5 %;
+2. book-value oracle at 95 % LTV — needs a >5.26 % market discount on sfrxUSD;
+   it trades at book.
+
+Both are *standing* conditions, not historical ones, so the honest next step is a
+watch, not a re-read: alarm when any pair's aggregate LTV crosses 0.909, or when
+sfrxUSD/sUSDe trades >5 % below book while a 95 % pair holds idle liquidity.
