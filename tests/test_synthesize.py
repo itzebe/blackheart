@@ -54,6 +54,10 @@ def _contract(src: str):
     return scan_source(src, "Bank.sol")[0]
 
 
+def _contracts(src: str):
+    return scan_source(src, "Bank.sol")
+
+
 def _certify(src: str, depth: int = 3):
     target, report = synthesize(_contract(src))
     return target, report, certify(target, CertifyConfig(max_depth=depth, price_findings=False))
@@ -251,3 +255,122 @@ def test_a_conditional_require_reverts_the_whole_call_atomically():
     assert state["x"] == 0  # the branch's require failed; no half-applied write
     target.step(state, "guarded", "attacker", {"a": 2})
     assert state["x"] == 9
+
+
+ELSE_IF = """
+pragma solidity 0.8.20;
+contract ElseIf {
+    uint256 public total;
+    function choose(uint256 x) external {
+        if (x > 0) { total += 1; }
+        else if (x == 0) { total += 2; }
+    }
+}
+"""
+
+
+def test_else_if_is_modelled_instead_of_dropped():
+    target, report = synthesize(_contract(ELSE_IF))
+    assert report.modelled_ops == ("choose",)
+    model = target.op_models()[0]
+    assert model.modelled
+    assert model.has_conditional_effects
+    assert len(model.effects) == 2
+    state = target.reset()
+    target.step(state, "choose", "attacker", {"x": 0})
+    assert state["total"] == 2
+
+
+def test_cli_symbolic_handles_a_branch_gated_operation(tmp_path):
+    target = tmp_path / "ElseIf.sol"
+    target.write_text(ELSE_IF)
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--synthesize", "--symbolic", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    item = json.loads(proc.stdout)["symbolic_reachability"][0]
+    assert "choose" in item["reachable"]
+    assert item["unsupported"] == []
+
+
+SOURCE_ORDER = """
+pragma solidity 0.8.20;
+contract Ordered {
+    address public owner;
+    uint256 public x;
+    uint256 public y;
+    function guarded(uint256 a) external {
+        x = a;
+        require(x < 5);
+        y = 1;
+    }
+    function precondition() external {
+        require(msg.sender == owner);
+        x = 1;
+    }
+}
+"""
+
+
+def test_require_after_a_write_is_source_ordered_and_atomic():
+    target, _ = synthesize(_contract(SOURCE_ORDER))
+    state = target.reset()
+    target.step(state, "guarded", "attacker", {"a": 5})
+    assert state["x"] == 0 and state["y"] == 0
+    target.step(state, "guarded", "attacker", {"a": 4})
+    assert state["x"] == 4 and state["y"] == 1
+
+
+def test_a_leading_require_stays_a_reachability_guard():
+    target, _ = synthesize(_contract(SOURCE_ORDER))
+    model = next(m for m in target.op_models() if m.name == "precondition")
+    assert model.guard_text
+    assert all(e.kind != "require" for e in model.effects)
+
+
+SHAPES = """
+pragma solidity 0.8.20;
+contract Base {
+    uint256 public total;
+    function inherited(uint256 a) external { total += a; }
+}
+contract Shapes is Base {
+    struct Acct { uint256 bal; uint256 debt; }
+    Acct public acct;
+    uint256[] public arr;
+    function bump(uint256 a) external {
+        acct.bal += a;
+        arr.push(a);
+    }
+    function capped(uint256 a) external {
+        require(arr.length < 3);
+        arr.push(a);
+    }
+}
+"""
+
+
+def test_struct_fields_and_arrays_are_modelled():
+    contracts = {c.name: c for c in _contracts(SHAPES)}
+    target, report = synthesize(contracts["Shapes"], registry=contracts)
+    assert report.modelled_ops == ("inherited", "bump", "capped")
+    state = target.reset()
+    target.step(state, "bump", "attacker", {"a": 5})
+    assert state["acct.bal"] == 5
+    assert state["arr"] == {0: 5}
+    target.step(state, "capped", "attacker", {"a": 7})
+    target.step(state, "capped", "attacker", {"a": 8})
+    target.step(state, "capped", "attacker", {"a": 9})
+    assert state["arr"] == {0: 5, 1: 7, 2: 8}
+
+
+def test_inherited_functions_and_state_are_in_the_derived_model():
+    contracts = {c.name: c for c in _contracts(SHAPES)}
+    target, _ = synthesize(contracts["Shapes"], registry=contracts)
+    names = {model.name for model in target.op_models()}
+    assert {"inherited", "bump", "capped"} <= names
+    state = target.reset()
+    target.step(state, "inherited", "attacker", {"a": 4})
+    assert state["total"] == 4

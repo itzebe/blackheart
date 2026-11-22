@@ -17,14 +17,16 @@ signal, while an extra deployed selector is reported, not treated as a failure.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .solc import compile_sources
 from .verified import bind_runtime
 
-STATUSES = ("EQUIVALENT", "SELECTOR_MISMATCH", "BYTECODE_MISMATCH",
-            "INCOMPLETE", "NO_COMPILER")
+STATUSES = ("EQUIVALENT", "SELECTOR_MISMATCH", "LAYOUT_MISMATCH",
+            "AST_MISMATCH", "BYTECODE_MISMATCH", "INCOMPLETE", "NO_COMPILER")
 
 
 @dataclass
@@ -38,6 +40,10 @@ class EquivalenceReport:
     extra_in_deployment: list[str] = field(default_factory=list)
     compiler: str = ""
     artifact: str = ""
+    layout: dict = field(default_factory=dict)
+    ast_fingerprint: str = ""
+    layout_match: Optional[bool] = None
+    ast_match: Optional[bool] = None
 
     @property
     def equivalent(self) -> bool:
@@ -50,7 +56,9 @@ class EquivalenceReport:
                 "deployed_selectors": list(self.deployed_selectors),
                 "missing_in_deployment": list(self.missing_in_deployment),
                 "extra_in_deployment": list(self.extra_in_deployment),
-                "compiler": self.compiler, "artifact": self.artifact}
+                "compiler": self.compiler, "artifact": self.artifact,
+                "layout": dict(self.layout), "ast_fingerprint": self.ast_fingerprint,
+                "layout_match": self.layout_match, "ast_match": self.ast_match}
 
 
 def selector_from_signature(signature: str) -> str:
@@ -113,12 +121,55 @@ def _choose_artifact(artifacts: dict[str, Any], deployed: bytes):
     return best if best is not None else (None, b"")
 
 
+_AST_DROP = frozenset({
+    "src", "id", "documentation", "scope", "referencedDeclaration",
+    "typeIdentifier", "exportedSymbols",
+})
+
+
+def _canonical_ast(node: Any) -> Any:
+    """Drop compiler-local ids and source offsets, keep semantic fields."""
+    if isinstance(node, dict):
+        return {key: _canonical_ast(value) for key, value in sorted(node.items())
+                if key not in _AST_DROP}
+    if isinstance(node, list):
+        return [_canonical_ast(value) for value in node]
+    return node
+
+
+def ast_fingerprint(ast: dict) -> str:
+    """A stable semantic digest of a Solidity AST.
+
+    Compiler ids, source offsets and documentation are removed; node types,
+    names, operators, literals, visibility and type strings remain. The digest
+    is not an equivalence proof for arbitrary compiler versions, so callers
+    report it as evidence and never as a bytecode-level guarantee.
+    """
+    if not ast:
+        return ""
+    payload = json.dumps(_canonical_ast(ast), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def storage_signature(layout: dict) -> tuple[tuple[str, str, int, str], ...]:
+    """Stable ``(label, slot, offset, type)`` rows from a solc storage layout."""
+    rows = []
+    for item in (layout or {}).get("storage") or []:
+        if not isinstance(item, dict):
+            continue
+        rows.append((str(item.get("label", "")), str(item.get("slot", "")),
+                     int(item.get("offset", 0) or 0), str(item.get("type", ""))))
+    return tuple(sorted(rows))
+
+
 def check_equivalence(
     files: dict[str, str],
     deployed_runtime: bytes,
     *,
     compiler: str = "",
     expected_abi: Optional[list[dict]] = None,
+    expected_storage_layout: Optional[dict] = None,
+    expected_ast: Optional[dict | str] = None,
     runner: Any = None,
     timeout: int = 180,
 ) -> EquivalenceReport:
@@ -127,7 +178,12 @@ def check_equivalence(
         return EquivalenceReport("INCOMPLETE", "no source files")
     if not deployed_runtime:
         return EquivalenceReport("INCOMPLETE", "no deployed runtime was supplied")
-    outcome = compile_sources(files, compiler=compiler, timeout=timeout, runner=runner)
+    requested = compiler
+    if not requested and (expected_storage_layout is not None or expected_ast is not None):
+        from ..engines.solidity.base import resolve_tool
+        if resolve_tool("solc") is not None:
+            requested = "solc"
+    outcome = compile_sources(files, compiler=requested, timeout=timeout, runner=runner)
     if not outcome.ok:
         status = "NO_COMPILER" if outcome.status == "NO_COMPILER" else "INCOMPLETE"
         return EquivalenceReport(status, outcome.reason, compiler=outcome.tool)
@@ -142,6 +198,10 @@ def check_equivalence(
     deployed_selectors = selectors_in_bytecode(deployed_runtime)
     missing = sorted(source_selectors - deployed_selectors) if deployed_selectors else []
     extra = sorted(deployed_selectors - source_selectors) if source_selectors else []
+    layout = dict(artifact.storage_layout or {})
+    layout_match: Optional[bool] = None
+    ast_match: Optional[bool] = None
+    fingerprint = ast_fingerprint(artifact.ast or {})
     detail = binding.detail
     if not binding.bound:
         status = "BYTECODE_MISMATCH"
@@ -153,8 +213,29 @@ def check_equivalence(
         detail += "; source selectors are dispatched"
         if not deployed_selectors:
             detail += " (no PUSH4 selector was recovered; bytecode-only check)"
+    if expected_storage_layout is not None:
+        if not layout:
+            status = "INCOMPLETE"
+            detail += "; the compiler produced no storage layout to compare"
+        else:
+            layout_match = storage_signature(layout) == storage_signature(
+                expected_storage_layout)
+            if not layout_match:
+                status = "LAYOUT_MISMATCH"
+                detail += "; storage layout differs from the expected layout"
+    if expected_ast is not None:
+        if not fingerprint:
+            status = "INCOMPLETE"
+            detail += "; the compiler produced no AST to compare"
+        else:
+            wanted = expected_ast if isinstance(expected_ast, str) else ast_fingerprint(
+                expected_ast)
+            ast_match = fingerprint == wanted
+            if not ast_match:
+                status = "AST_MISMATCH"
+                detail += "; the AST fingerprint differs from the expected source"
     return EquivalenceReport(
         status, detail, binding.to_dict(), sorted(source_selectors),
         sorted(deployed_selectors), missing, extra, outcome.tool,
-        artifact.contract,
+        artifact.contract, layout, fingerprint, layout_match, ast_match,
     )

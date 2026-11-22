@@ -2482,9 +2482,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
         results = []
         symbolic: list[dict] = []
+        registry = {c.name: c for c in report.contracts}
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
-                target, srep = synthesize(contract)
+                target, srep = synthesize(contract, registry=registry)
                 if not target.ops():
                     continue
                 cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
@@ -5861,9 +5862,14 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 caller, cop = left.split(".", 1)
                 callee, eop = right.split(".", 1)
                 links.append(Link(caller, cop, callee, eop))
+            graph = None
+            if getattr(args, "compiler_callgraph", False):
+                from .ingest.callgraph import infer_calls_compiler
+                graph = infer_calls_compiler(args.source, surfaces)
             target, report = build_protocol(surfaces, links=tuple(links),
                                             name=args.name,
-                                            infer_links=getattr(args, "infer", False))
+                                            infer_links=getattr(args, "infer", False),
+                                            graph=graph)
             payload = {"target": target.to_dict(), "report": report.to_dict()}
             if args.certify:
                 cert = certify_exhaustive(target, max_depth=args.max_depth)
@@ -6046,8 +6052,14 @@ def cmd_closure(args: argparse.Namespace) -> int:
                                     .removeprefix("0x"))
             expected_abi = (json.loads(Path(args.abi).read_text(encoding="utf-8"))
                             if args.abi else None)
+            expected_layout = (json.loads(Path(args.storage_layout).read_text(
+                encoding="utf-8")) if args.storage_layout else None)
+            expected_ast = (json.loads(Path(args.ast).read_text(encoding="utf-8"))
+                            if args.ast else None)
             report = check_equivalence(files, runtime, compiler=args.compiler,
-                                       expected_abi=expected_abi)
+                                       expected_abi=expected_abi,
+                                       expected_storage_layout=expected_layout,
+                                       expected_ast=expected_ast)
             return _closure_payload(args, report.to_dict())
 
         if kind == "deploy-plan":
@@ -7909,6 +7921,8 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--name", default="protocol")
     cp.add_argument("--infer", action="store_true",
                     help="infer cross-contract links from source, resolving only uniquely")
+    cp.add_argument("--compiler-callgraph", action="store_true",
+                    help="use Slither's compiler call graph instead of source regex")
     cp.add_argument("--certify", action="store_true")
     cp.add_argument("--max-depth", type=int, default=2)
     cp.add_argument("--out")
@@ -8019,6 +8033,9 @@ def build_parser() -> argparse.ArgumentParser:
     ceq.add_argument("--runtime", required=True, help="file containing hex runtime code")
     ceq.add_argument("--compiler", default="")
     ceq.add_argument("--abi", default="", help="expected ABI JSON file")
+    ceq.add_argument("--storage-layout", default="",
+                     help="expected solc storage-layout JSON file")
+    ceq.add_argument("--ast", default="", help="expected solc AST JSON file")
     ceq.add_argument("--out")
     ceq.set_defaults(func=cmd_closure)
 

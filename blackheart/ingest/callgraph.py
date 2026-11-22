@@ -18,7 +18,10 @@ operator can still override it with an explicit ``Link``.
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
 
 from .solidity import ContractSurface
 
@@ -115,3 +118,85 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
         notes.append(f"{len(deployments)} deployment(s) recorded; constructors are not "
                      "modelled operations, so they are not links")
     return CallGraph(tuple(edges), tuple(deployments), tuple(unresolved), tuple(notes))
+
+
+def parse_slither_call_graph(dot: str) -> tuple[CallEdge, ...]:
+    """Read Slither's ``all_contracts.call-graph.dot`` into external call edges.
+
+    Slither's node ids are compiler ids (``30_go``), so the contract and function
+    names are recovered from the cluster labels and node labels. Edges inside one
+    contract are internal calls, not protocol links, and are dropped.
+    """
+    node_contract: dict[str, str] = {}
+    node_func: dict[str, str] = {}
+    current = ""
+    edges: list[CallEdge] = []
+    for line in dot.splitlines():
+        label = re.search(r'label\s*=\s*"([^"]+)"', line)
+        if label and not re.search(r'\[label\s*=', line):
+            current = label.group(1)
+        for match in re.finditer(r'"([^"]+)"\s*\[label\s*=\s*"([^"]+)"\]', line):
+            node_contract[match.group(1)] = current
+            node_func[match.group(1)] = match.group(2)
+        for match in re.finditer(r'"([^"]+)"\s*->\s*"([^"]+)"', line):
+            left, right = match.group(1), match.group(2)
+            caller, callee = node_contract.get(left, ""), node_contract.get(right, "")
+            caller_op, callee_op = node_func.get(left, ""), node_func.get(right, "")
+            if not all((caller, callee, caller_op, callee_op)) or caller == callee:
+                continue
+            edges.append(CallEdge(
+                caller, caller_op, callee, callee_op,
+                f"slither call-graph: {caller}.{caller_op} -> {callee}.{callee_op}",
+                kind="compiler",
+            ))
+    seen: set[tuple[str, str, str, str]] = set()
+    unique: list[CallEdge] = []
+    for edge in edges:
+        key = (edge.caller, edge.caller_op, edge.callee, edge.callee_op)
+        if key not in seen:
+            seen.add(key)
+            unique.append(edge)
+    return tuple(unique)
+
+
+def infer_calls_compiler(
+    root: str | Path,
+    contracts: dict[str, ContractSurface],
+    *,
+    runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+    timeout: int = 300,
+) -> CallGraph:
+    """Ask Slither for the compiler call graph, or say why it could not.
+
+    The fallback is never a guessed edge: an absent tool, a failed run or a
+    missing dot file returns an empty graph with a named note, and the caller can
+    still use the source-regex inference.
+    """
+    from ..engines.solidity.base import resolve_tool
+
+    found = resolve_tool("slither")
+    if found is None:
+        return CallGraph(notes=("slither is not installed; compiler call graph unavailable",))
+    root_path = Path(root)
+    invoke = runner or subprocess.run
+    try:
+        proc = invoke([found.binary, ".", "--print", "call-graph"],
+                      cwd=str(root_path), capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return CallGraph(notes=(f"slither call graph failed: {exc}",))
+    dot_path = root_path / "all_contracts.call-graph.dot"
+    if not dot_path.is_file():
+        reason = (proc.stderr or proc.stdout or "").strip().splitlines()[:2]
+        return CallGraph(notes=("slither produced no all_contracts.call-graph.dot",
+                                *reason))
+    edges = parse_slither_call_graph(dot_path.read_text(encoding="utf-8", errors="replace"))
+    known = {name: {f.name for f in surface.functions} for name, surface in contracts.items()}
+    kept = tuple(edge for edge in edges
+                 if edge.caller in known and edge.callee in known
+                 and edge.caller_op in known[edge.caller]
+                 and edge.callee_op in known[edge.callee])
+    notes = [f"compiler call graph: {len(kept)} external edge(s)"]
+    if len(kept) != len(edges):
+        notes.append(f"{len(edges) - len(kept)} edge(s) named a contract or function "
+                     "outside the supplied surfaces")
+    return CallGraph(kept, (), (), tuple(notes))

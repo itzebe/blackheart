@@ -70,3 +70,25 @@ def test_a_fresh_protocol_instance_has_independent_substates():
     fresh_state = fresh.reset()
     state["Token"]["totalSupply"] = 99
     assert fresh_state["Token"]["totalSupply"] == 0
+
+
+EXTERNAL = """
+contract Callee {
+    uint256 public x;
+    function bump(uint256 a) external { x += a; }
+}
+contract Caller {
+    Callee public callee;
+    function go(uint256 a) external { callee.bump(a); }
+}
+"""
+
+
+def test_a_statement_level_external_call_moves_the_receiver_state():
+    surfaces = {c.name: c for c in scan_source(EXTERNAL, "External.sol")}
+    protocol, report = build_protocol(surfaces)
+    assert report.contracts["Caller"].external_calls == ("go->callee.bump",)
+    assert report.contracts["Caller"].modelled_ops == ("go",)
+    state = protocol.reset()
+    protocol.step(state, "Caller.go", "attacker", {"a": 7})
+    assert state["Callee"]["x"] == 7

@@ -76,9 +76,12 @@ bounded-exhaustive certifier on it.
 
 Two rules keep it honest:
 
-- **Only what it can read.** A tiny interpreter handles assignment, `+=`/`-=`,
-  mapping writes, and `require` / `if ... revert` guards. An operation with
-  anything else is marked *unmodelled* and its effects are **not** simulated.
+- **Only what it can read.** A tiny interpreter handles assignment, compound
+  assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, mapping
+  writes, `require` / `if ... revert` guards and literal-bound loops. An
+  operation with anything else is marked *unmodelled* and its effects are
+  **not** simulated. `--symbolic` splits conditional effects into true/false
+  paths rather than refusing the operation.
 - **Only the unprivileged attacker.** Actors are `attacker` and `victim`; the
   owner slot is a sentinel. A guarded function is unreachable until an
   *unguarded* function lets an actor take the slot — the bug the search exists
@@ -90,6 +93,16 @@ certified clean to the same depth.
 
 A violation is a **lead about the source** under the modelled subset. A clean
 result over an unmodelled contract is meaningless, and the report says so.
+
+The modelled subset now includes struct fields (flattened to `obj.field`),
+arrays with `push` and `.length`, inherited functions/state from contracts in
+the same scan, nested `if/else if/else`, and source-ordered `require`/`revert`
+(a `require` after a write reads the written state and rolls the whole call back
+on failure). Statement-level external calls are recorded on the operation and
+executed by `closure protocol`, which resolves the receiver through its declared
+type; a single-contract step does not pretend a cross-contract effect happened.
+Still unmodelled: arrays of structs, mapping-to-struct field writes, calls whose
+return value is used, virtual dispatch, inline assembly and unbounded loops.
 
 ## Symbolic reachability (`--symbolic`)
 

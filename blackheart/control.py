@@ -82,9 +82,11 @@ def load_source_tree(root: str | Path) -> dict[str, str]:
     base = Path(root)
     if not base.exists():
         return {}
+    skip = ("/out/", "/lib/", "/cache/", "/node_modules/", "/.git/")
     return {
         str(path.relative_to(base)): path.read_text(encoding="utf-8", errors="replace")
         for path in sorted(base.rglob("*.sol"))
+        if path.is_file() and not any(part in f"/{path.as_posix()}/" for part in skip)
     }
 
 

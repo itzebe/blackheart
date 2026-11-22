@@ -21,7 +21,7 @@ from typing import Any
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .callgraph import CallGraph, infer_calls
 from .solidity import ContractSurface
-from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
+from .synthesize import SynthesisReport, SynthesizedTarget, _eval, synthesize
 
 
 @dataclass(frozen=True)
@@ -110,6 +110,16 @@ class ProtocolTarget(Target, PureState):
             return {}
         return {name: params.get(name, 0) for name in model.params}
 
+    def _receiver_contract(self, caller: str, receiver: str) -> str:
+        target = self.targets[caller]
+        state_types = dict(target.contract.state_types)
+        typ = state_types.get(receiver, "")
+        if typ in self.targets:
+            return typ
+        if receiver in self.targets:
+            return receiver
+        return ""
+
     def step(self, state: dict, op_name: str, actor: str, params: dict[str, Any]) -> None:
         if "." not in op_name:
             return
@@ -117,13 +127,31 @@ class ProtocolTarget(Target, PureState):
         target = self.targets.get(contract)
         if target is None:
             return
-        before = target.snapshot(state[contract])
-        target.step(state[contract], func, actor, params)
-        after = target.snapshot(state[contract])
-        if before == after:
-            return  # the caller reverted or made no change; do not fire the link
+        if not target.step(state[contract], func, actor, params):
+            return  # the caller reverted; neither calls nor links fire
+        model = target.op_model(func)
+        fired: set[tuple[str, str, str, str]] = set()
+        for call in (model.calls if model else ()):
+            try:
+                if call.condition is not None and not _eval(
+                        call.condition, state[contract], actor, params):
+                    continue
+                callee_name = self._receiver_contract(contract, call.receiver)
+                callee = self.targets.get(callee_name)
+                callee_model = callee.op_model(call.op) if callee else None
+                if callee is None or callee_model is None:
+                    continue
+                args = [_eval(arg, state[contract], actor, params) for arg in call.args]
+                callee_params = {name: value for name, value in
+                                 zip(callee_model.params, args)}
+                callee.step(state[callee_name], call.op, actor, callee_params)
+                fired.add((contract, func, callee_name, call.op))
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                continue
         for link in self.links:
             if link.caller != contract or link.caller_op != func:
+                continue
+            if (contract, func, link.callee, link.callee_op) in fired:
                 continue
             callee = self.targets.get(link.callee)
             if callee is None:
@@ -142,18 +170,20 @@ def build_protocol(
     links: tuple[Link, ...] = (),
     name: str = "protocol",
     infer_links: bool = False,
+    graph: CallGraph | None = None,
 ) -> tuple[ProtocolTarget, ProtocolReport]:
     """Synthesize each contract and compose them with explicit and/or inferred links."""
     targets: dict[str, SynthesizedTarget] = {}
     reports: dict[str, SynthesisReport] = {}
     unmodelled: dict[str, tuple[str, ...]] = {}
     for contract_name, surface in contracts.items():
-        target, report = synthesize(surface)
+        target, report = synthesize(surface, registry=contracts)
         targets[contract_name] = target
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
     known = set(targets)
-    graph = infer_calls(contracts) if infer_links else CallGraph()
+    if graph is None:
+        graph = infer_calls(contracts) if infer_links else CallGraph()
     selected: list[Link] = list(links)
     seen = {(l.caller, l.caller_op, l.callee, l.callee_op) for l in selected}
     for edge in graph.edges:
