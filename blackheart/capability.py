@@ -97,6 +97,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "unmodelled, and unmodelled operations do not move state.",
     ),
     Capability(
+        "source-symbolic-reachability",
+        "partial",
+        "`ingest --synthesize --symbolic` converts the same OpModel into symbolic "
+        "operations -- including mapping reads and writes -- and asks, breadth-first, "
+        "which operations an unprivileged actor can reach and with what input.",
+        "`blackheart ingest <path> --synthesize --symbolic`; tests/test_symbolic.py, "
+        "tests/test_synthesize.py",
+        "The solver decides a bounded integer fragment; an address-like parameter is "
+        "enumerated from its declared finite domain, and a symbolic mapping key is "
+        "reported unsupported. A path budget that runs out is not a clean result.",
+    ),
+    Capability(
         "deployment-truth",
         "partial",
         "Read-only deployed facts (chain id, block, runtime code, proxy slots, "

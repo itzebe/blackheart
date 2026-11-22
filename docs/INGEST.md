@@ -91,6 +91,35 @@ certified clean to the same depth.
 A violation is a **lead about the source** under the modelled subset. A clean
 result over an unmodelled contract is meaningless, and the report says so.
 
+## Symbolic reachability (`--symbolic`)
+
+```bash
+python3 -m blackheart ingest path/to/repo --synthesize --symbolic --json
+```
+
+With `--synthesize`, `--symbolic` asks a second question of the same model: not
+"can this sequence break an invariant?" but "which operations can an
+unprivileged actor reach, and with what input?". It converts the `OpModel`s into
+`blackheart.symbolic` operations and walks them breadth-first.
+
+- **Mapping reads and writes are modelled** when the key is concrete under the
+  current actor and state (`balances[msg.sender]` becomes `balances[attacker]`).
+  A symbolic key is reported `unsupported`; the operation is never half-applied.
+- **Numeric parameters stay symbolic** over their declared domain; an
+  address-like parameter is enumerated from its finite domain, because the
+  integer solver cannot reason about identities.
+- **A witness is a verified assignment** for the whole path. An `UNKNOWN` guard
+  is counted, never claimed; a path budget that runs out sets `exhausted: false`,
+  which is not a clean result.
+
+On the `Bank` fixture the pass reports `rescue` reachable only after
+`setOwner(attacker)` -- the same unguarded-owner-take the certifier finds. It is
+a **lead**, over the same subset the certifier uses: assignment, `+=`/`-=`,
+mapping writes and `require` / `if ... revert`.
+
+The output is additive: without `--symbolic`, the payload is unchanged.
+Acceptance bar: `tests/test_symbolic.py`, `tests/test_synthesize.py`.
+
 ## Gated execution (`blackheart.ingest.runner`)
 
 `run_foundry(project_dir, compatibility=..., target_component=..., repository=...)`
