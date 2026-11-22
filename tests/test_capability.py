@@ -101,6 +101,14 @@ def test_the_new_depth_is_claimed_with_its_remaining_blind_spot():
     assert "MUL" in by_name["symbolic-256-bit-arithmetic"].limitation
 
 
+def test_source_symbolic_reachability_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["source-symbolic-reachability"]
+    assert cap.status == "partial"
+    assert "symbolic mapping key" in cap.limitation
+    assert "budget" in cap.limitation
+
+
 def test_the_new_execution_and_minimization_depth_is_claimed_honestly():
     by_name = {c.name: c for c in capability.CAPABILITIES}
     assert by_name["witness-poc-execution"].status == "partial"

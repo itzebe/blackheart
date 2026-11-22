@@ -184,3 +184,31 @@ def test_a_loop_that_reads_its_index_stays_unmodelled():
     model = interpret(_loop_function(
         "for (uint i = 0; i < 3; i++) { balances[msg.sender] += i; }"), "owner")
     assert not model.modelled
+
+
+def test_cli_symbolic_reachability_finds_the_guarded_path(tmp_path):
+    target = tmp_path / "Bank.sol"
+    target.write_text(VULNERABLE)
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--synthesize", "--symbolic", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    item = payload["symbolic_reachability"][0]
+    assert "setOwner" in item["reachable"]
+    assert "rescue" in item["reachable"]
+    assert item["reachable"]["rescue"]["sequence"][0].startswith("setOwner")
+
+
+def test_symbolic_output_is_opt_in(tmp_path):
+    target = tmp_path / "Bank.sol"
+    target.write_text(VULNERABLE)
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--synthesize", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "symbolic_reachability" not in json.loads(proc.stdout)

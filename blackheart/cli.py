@@ -2226,6 +2226,27 @@ def cmd_capability(args: argparse.Namespace) -> int:
     return 0
 
 
+def _render_symbolic_reachability(items: list[dict]) -> str:
+    lines = ["## Symbolic reachability", ""]
+    for item in items:
+        lines.append(f"### {item['contract']}")
+        reachable = item.get("reachable") or {}
+        if reachable:
+            for name, info in reachable.items():
+                lines.append(f"- `{name}` by {info['actor']}: "
+                             + " -> ".join(info["sequence"]))
+        else:
+            lines.append("- no operation reached within the bound")
+        notes = (list(item.get("conversion_unsupported") or [])
+                 + list(item.get("unsupported") or []))
+        for note in notes:
+            lines.append(f"- not modelled: {note}")
+        if not item.get("exhausted", True):
+            lines.append("- the path budget was exhausted; this is not a clean result")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -2318,6 +2339,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         from .toolchain.enforce import self_test_authority
 
         results = []
+        symbolic: list[dict] = []
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
                 target, srep = synthesize(contract)
@@ -2325,8 +2347,37 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     continue
                 cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
                 results.append((srep, cert))
+                if getattr(args, "symbolic", False):
+                    from .symbolic.executor import from_op_models, reachable_operations
+
+                    sym_ops, sym_unsupported = from_op_models(target.op_models())
+                    domains: dict[str, tuple[int, int]] = {}
+                    values: dict[str, tuple] = {}
+                    for spec in target.ops():
+                        for name, vals in spec.param_domain.items():
+                            if vals and all(isinstance(v, int) for v in vals):
+                                lo, hi = min(vals), max(vals)
+                                if name in domains:
+                                    lo = min(lo, domains[name][0])
+                                    hi = max(hi, domains[name][1])
+                                domains[name] = (lo, hi)
+                            else:
+                                values[name] = tuple(vals)
+                    reach = reachable_operations(
+                        sym_ops, domains=domains, values=values,
+                        max_depth=getattr(args, "symbolic_depth", 0) or args.depth,
+                        max_paths=args.symbolic_paths,
+                    )
+                    symbolic.append({
+                        "contract": contract.name,
+                        **reach.to_dict(),
+                        "conversion_unsupported": sym_unsupported,
+                    })
         payload["synthesis"] = synthesis_as_dict(results)
         text = text + "\n" + render_synthesis(results)
+        if symbolic:
+            payload["symbolic_reachability"] = symbolic
+            text = text + "\n" + _render_symbolic_reachability(symbolic)
 
     compile_status = "OK"
     if getattr(args, "compile", False):
@@ -5634,6 +5685,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="build an executable model from each contract and certify it")
     ing.add_argument("--depth", type=int, default=3,
                      help="certifier depth for --synthesize (default 3)")
+    ing.add_argument("--symbolic", action="store_true",
+                     help="with --synthesize, ask symbolic reachability per operation")
+    ing.add_argument("--symbolic-depth", type=int, default=0,
+                     help="reachability depth (default: --depth)")
+    ing.add_argument("--symbolic-paths", type=int, default=1000,
+                     help="reachability path budget (default 1000)")
     ing.add_argument("--compile", action="store_true",
                      help="compile with forge/solc and emit the ABI-derived model "
                           "(requires --compatibility)")

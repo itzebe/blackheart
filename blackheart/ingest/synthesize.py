@@ -423,6 +423,10 @@ class SynthesizedTarget(Target, PureState):
                                 description="ingested contract function"))
         return specs
 
+    def op_models(self) -> tuple[OpModel, ...]:
+        """The interpreted operations, for a symbolic pass over the same model."""
+        return tuple(self._op_models.values())
+
     def invariants(self) -> list[InvariantSpec]:
         return list(self._invariants)
 
