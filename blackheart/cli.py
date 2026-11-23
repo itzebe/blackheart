@@ -769,6 +769,22 @@ def cmd_assure(args: argparse.Namespace) -> int:
                   f"victim_loss={acct.get('victim_loss', '?')}")
         return 0
 
+    if sub == "directed":
+        from .discovery.certify import certify_directed
+
+        cert = certify_directed(
+            target, max_depth=args.depth, max_states=args.max_sequences,
+            beam_width=args.beam, param_sets=args.param_sets)
+        payload = cert.to_dict()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"target={target.name} proven={cert.proven} explored={cert.explored} "
+              f"bound={cert.bound}")
+        print(cert.reason)
+        for step in cert.witness:
+            print(f"  {step.actor} {step.action} {step.params}")
+        return 0
+
     print(json.dumps({"error": f"unknown assure subcommand: {sub}"}, indent=2))
     return 2
 
@@ -1356,6 +1372,34 @@ def cmd_engines(args: argparse.Namespace) -> int:
 
     print(f"unknown engines subcommand {sub!r}", file=sys.stderr)
     return 2
+
+
+def cmd_deployment(args: argparse.Namespace) -> int:
+    """Bind a live deployment to a component and a compatibility record."""
+    from .ingest.deployment import bind_deployment, write_binding
+
+    binding = bind_deployment(
+        args.address, args.chain,
+        repository=args.repository, commit=args.commit,
+        rpc_url=args.rpc, component=args.component,
+        smoke_test=args.smoke_test, timeout=args.timeout,
+    )
+    if args.out:
+        write_binding(binding, args.out)
+    if args.json:
+        print(json.dumps(binding.to_dict(), indent=2))
+    else:
+        print(f"status       {binding.status}")
+        print(f"address      {binding.address}")
+        print(f"chain_id     {binding.chain_id}")
+        print(f"component    {binding.component or '-'}")
+        print(f"repository   {binding.repository}")
+        print(f"commit       {binding.commit}")
+        print(f"smoke_test   {binding.smoke_test}")
+        print(f"reason       {binding.reason}")
+        if binding.missing:
+            print("missing      " + ", ".join(binding.missing))
+    return 0 if binding.bound else 2
 
 
 def cmd_deployed(args: argparse.Namespace) -> int:
@@ -6487,19 +6531,53 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 proxy=args.proxy, helper_deployments=tuple(helpers))
             return _closure_payload(args, plan.to_dict())
 
+        if kind == "certify":
+            from .discovery.certify import certify_directed
+            from .ingest.protocol import build_protocol
+
+            files, surfaces = _closure_sources(args.source)
+            selected = dict(surfaces)
+            if args.contract:
+                chosen = surfaces.get(args.contract)
+                if chosen is None:
+                    raise ValueError(f"contract {args.contract!r} not found")
+                selected = {chosen.name: chosen}
+                if args.asset:
+                    if args.asset not in surfaces:
+                        raise ValueError(f"asset contract {args.asset!r} not found")
+                    selected[args.asset] = surfaces[args.asset]
+            protocol, report = build_protocol(selected, infer_links=True)
+            cert = certify_directed(
+                protocol, max_depth=args.depth, max_states=args.max_states,
+                beam_width=args.beam, param_sets=args.param_sets,
+                invariant_id=args.invariant)
+            return _closure_payload(args, {
+                "certificate": cert.to_dict(), "protocol": report.to_dict(),
+            })
+
         if kind == "foundry":
             from .ingest.foundry import run_foundry_test
             files, surfaces = _closure_sources(args.source)
             if getattr(args, "generate_invariant", False):
                 from .ingest.generated_invariant import (
-                    infer_asset, render_erc4626_invariant, run_generated_invariant,
+                    render_surface_invariant, run_generated_invariant,
                 )
                 chosen = (surfaces.get(args.contract) if args.contract
                           else next(iter(surfaces.values()), None))
                 if chosen is None:
                     raise ValueError("contract not found")
-                asset = args.asset or infer_asset(files, chosen.name)
-                generated = render_erc4626_invariant(files, chosen.name, asset)
+                # --test-name defaults to test_witness for --auto; a generated
+                # invariant must keep an invariant_ name so forge runs it as a
+                # fuzzed invariant rather than once as a unit test.
+                generated_test = (args.test_name
+                                  if args.test_name != "test_witness"
+                                  else "invariant_generated")
+                generated = render_surface_invariant(
+                    files, chosen.name, asset=args.asset,
+                    template=args.invariant_template,
+                    invariant_body=args.invariant_body,
+                    test_name=generated_test,
+                    invariant_name=args.invariant_name or generated_test)
                 outcome = run_generated_invariant(
                     generated, compatibility=_closure_record(args.compatibility),
                     target_component=(args.target_component or chosen.name),
@@ -6932,6 +7010,25 @@ def build_parser() -> argparse.ArgumentParser:
     dep.add_argument("--json", action="store_true")
     dep.set_defaults(func=cmd_deployed)
 
+    dp = sub.add_parser(
+        "deployment",
+        help="bind a live deployment to verified source and a compatibility record",
+    )
+    dps = dp.add_subparsers(dest="sub", required=True)
+    db = dps.add_parser("bind", help="resolve chain/source/component and emit a record")
+    db.add_argument("address")
+    db.add_argument("--chain", type=int, default=1)
+    db.add_argument("--repository", required=True)
+    db.add_argument("--commit", required=True)
+    db.add_argument("--rpc", default="")
+    db.add_argument("--component", default="")
+    db.add_argument("--smoke-test", choices=["auto", "passed", "failed", "not-run"],
+                    default="auto")
+    db.add_argument("--timeout", type=int, default=300)
+    db.add_argument("--out", default="")
+    db.add_argument("--json", action="store_true")
+    db.set_defaults(func=cmd_deployment)
+
     mon = sub.add_parser(
         "monitor",
         help="watch live UMA/Oval/Across contracts for post-audit code drift (read-only)",
@@ -7186,6 +7283,17 @@ def build_parser() -> argparse.ArgumentParser:
     ac.add_argument("--no-price", action="store_true", help="skip value pricing of hits")
     ac.add_argument("--out")
     ac.set_defaults(func=cmd_assure)
+    ad = asub.add_parser(
+        "directed",
+        help="directed beam search: value-moving paths first, with a recorded bound",
+    )
+    ad.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    ad.add_argument("--depth", type=int, default=4)
+    ad.add_argument("--max-states", dest="max_sequences", type=int, default=200000)
+    ad.add_argument("--beam", type=int, default=500)
+    ad.add_argument("--param-sets", type=int, default=32)
+    ad.add_argument("--out")
+    ad.set_defaults(func=cmd_assure)
     ap = asub.add_parser(
         "portfolio",
         help="run every strategy, union the counterexamples, report which covered what",
@@ -8927,6 +9035,20 @@ def build_parser() -> argparse.ArgumentParser:
     cdp.add_argument("--out")
     cdp.set_defaults(func=cmd_closure)
 
+    csr = csub.add_parser(
+        "certify",
+        help="directed certification of a composed source model (value-moving paths first)")
+    csr.add_argument("--source", required=True)
+    csr.add_argument("--contract", default="", help="target contract (default: all)")
+    csr.add_argument("--asset", default="", help="asset/token contract to compose")
+    csr.add_argument("--invariant", default="", help="only this invariant id")
+    csr.add_argument("--depth", type=int, default=4)
+    csr.add_argument("--max-states", type=int, default=200000)
+    csr.add_argument("--beam", type=int, default=500)
+    csr.add_argument("--param-sets", type=int, default=32)
+    csr.add_argument("--out")
+    csr.set_defaults(func=cmd_closure)
+
     cf = csub.add_parser("foundry", help="run a caller-supplied Foundry test against source")
     cf.add_argument("--source", required=True)
     cf.add_argument("--test", default="", help="Foundry test source file (or use --auto)")
@@ -8942,6 +9064,13 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--generate-invariant", action="store_true",
                     help="generate and run a real Foundry invariant test from source")
     cf.add_argument("--asset", default="", help="asset contract for --generate-invariant")
+    cf.add_argument("--invariant-template", default="",
+                    help="generated invariant: erc4626:nonzero-shares, "
+                         "authorization:owner-unchanged, or auto (default)")
+    cf.add_argument("--invariant-body", default="",
+                    help="generated invariant: a Solidity property for the handler test")
+    cf.add_argument("--invariant-name", default="",
+                    help="generated invariant function name (default invariant_generated)")
     cf.add_argument("--timeout", type=int, default=600)
     cf.add_argument("--contract", default="")
     cf.add_argument("--steps", default="[]", help="JSON witness steps for --auto")

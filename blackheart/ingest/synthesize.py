@@ -1082,7 +1082,7 @@ class SynthesizedTarget(Target, PureState):
                         if not self._apply_internal(candidate, item, actor, params,
                                                     ctx, on_call, on_view, stack):
                             return False
-                    elif on_call is not None and not on_call(item, candidate):
+                    elif on_call is not None and not on_call(item, candidate, ctx):
                         return False
                     continue
                 try:

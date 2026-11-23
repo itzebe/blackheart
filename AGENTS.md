@@ -360,6 +360,29 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   **and** the caller established scope/authorization; otherwise it is
   `STRONGLY_SUPPORTED`. The reproduction is model-level, not a Foundry PoC, and
   the result says so. Acceptance bar: `tests/test_pipeline.py`.
+- **Automatic deployment binding** lives in `blackheart/ingest/deployment.py` and
+  is driven by `blackheart deployment bind`. One command resolves a live RPC,
+  fetches the verified source, proves it is bound to the deployed runtime, recovers
+  the component surface, runs the native compiler as a smoke test and emits a
+  complete `CompatibilityRecord` (plus a loadable `.record.json`). It refuses a
+  missing repository/commit, an unbound source and an unknown component; a
+  verified source is not a semantic-equivalence proof. Acceptance bar:
+  `tests/test_deployment_binding.py`.
+- **Directed certification** lives in `blackheart/discovery/certify.py`
+  (`certify_directed`) and is driven by `blackheart closure certify` and
+  `blackheart assure directed`. It spends a bounded budget on value-moving paths:
+  the actor in `to`/`from`, the protocol contracts in `spender`/`target`, and the
+  maximum numeric corners, keeping the most active states in a beam. It records
+  `exhaustive: false`; a miss is never a proof of safety. On the ERC4626 pair it
+  finds the first-depositor path without the exhaustive budget. Acceptance bar:
+  `tests/test_directed_certification.py`.
+- **Generated invariants are not ERC4626-only** (`blackheart/ingest/
+  generated_invariant.py`). `render_surface_invariant` selects the ERC4626
+  non-zero-shares property, an explicit-owner unchanged property, or a
+  caller-supplied Solidity body, and fuzzes every state-changing function it can
+  model. An ambiguous surface is refused, and unsupported parameters are listed in
+  `GeneratedInvariant.skipped`. Acceptance bars:
+  `tests/test_generated_invariant.py`, `tests/test_generated_invariant_general.py`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
