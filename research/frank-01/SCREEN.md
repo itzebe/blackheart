@@ -72,3 +72,49 @@ the few with an on-chain Solidity scope and a real, live payout history.
 3. **Equity / FPS price**: `Equity.price()` and `calculateShares`/`calculateProceeds` are the
    curve FCS wraps; a manipulable equity price is the highest-value target.
 4. **Savings** and **StablecoinBridge**.
+
+---
+
+## Second pass — the high-paying paths, attacked directly
+
+Scope has **no "unprivileged only" clause**, so the target is what the program pays for:
+Critical (CHF 5 120–10 000) = unbacked ZCHF, collateral/reserve/equity drain, auction or
+equity manipulation. Both hubs (`mintingHubV1 0x7546762f…`, `mintingHubV2 0xDe12B620…`)
+and **FCS (`0xDb861830…`) are deployed**, so V1 + V2 + FPS2 are all in scope.
+
+### Audit map (known issues — must not re-report)
+
+`audits/V1` (Code4rena H-01…H-06, M-01…M-15, L-01…), `audits/V2` (ChainSecurity ×2, Blockbite),
+`audits/FPS2` (ChainSecurity, 20 findings incl. **#001 Shoot Enables Governance Takeover and
+Unlimited Minting**, **#002 Discount Computation Uses Incorrect totalSupply**, **#007 Binary
+Search Assumes Monotonicity of Effective Proceeds**, **#010 Redemption Discount Recovers
+Slower than Intended**, **#011 totalAssets Counts Unredeemable FPS1**, **#012 Very Large
+Redemptions Can Reach Negative Marginal Price**), `audits/amplifier`. Everything in those
+lists is out of scope by the program's own "known issues" exclusion.
+
+### What I attacked and what holds
+
+| path | verdict |
+|---|---|
+| **Reserve math** — `mintWithReserve`, `burnWithReserve`, `burnFromWithReserve`, `burnWithoutReserve`, `calculateAssignedReserve`, `calculateFreedAmount`, `coverLoss` | consistent; no path mints ZCHF beyond the collateral-backed `minted` |
+| **Challenge / Dutch auction** — `challenge`, `bid`, `_avertChallenge`, `_finishChallenge`, `_calculatePrice`, `expiredPurchasePrice`, `buyExpiredCollateral` | the bidder pays for exactly the collateral returned (`offer` from the clamped size); the reserve covers only the shortfall; challenger escrow always returned |
+| **Position** — `mint`, `repay`, `adjust`, `adjustPrice`, `_checkCollateral`, `_setPrice`, `forceSale`, `notifyChallenge*` | collateral invariant holds; below `minimumCollateral` the position must be fully repaid; price raises capped at 3× with a 3-day cooldown |
+| **Equity curve** — `price`, `invest`, `_calculateShares`, `calculateProceeds`, `_redeemFrom` | cubic curve consistent (`dC/dS = 3C/S`); `invest` and the `calculateShares` view both use pre-investment equity; the two 0.3 % fees make round trips lossy |
+| **FCS discount** — `discountPure`, `_findSharesForAssets`, `_redeem`, `_notifyInvestment`, `weightedRecentRedemptions` | `((S−p/2)/(S+R))^4 ≤ 1` always, so proceeds never exceed raw; deposits heal but cost 0.3 % |
+| **`shoot` / `wrap` / `unwrap` / `restructureCapTable`** | gated as documented (`isBinding`, FIFO holding duration, `equity < 1000`) |
+| **StablecoinBridge** — `mintTo`, `burn`, `burnAndSend`, `burnAndCredit`, `payoutCredit` | 1:1 against trusted, non-rebasing, non-fee CHF tokens; `minted` underflow reverts rather than over-minting |
+| **PositionRoller** — `roll`, `findRepaymentAmount` | supply-neutral: mint `repay` → source `burnWithReserve` consumes it → caller `burnFrom(repay)` |
+| **AbstractSavings** — `save`, `refresh`, `calculateInterest`, `withdraw` | interest = `(ticks Δ × saved)`, 3-day delay via weighted-average `ticks`; `ticks` accumulator in `AbstractLeadrate` cannot be inflated (uint64 bounds hold) |
+
+**No finding in the core.** The audited surface is sound and the un-audited modules
+(savings, bridge, roller) are sound too.
+
+### Remaining un-read surface
+
+- **CCIP cross-chain**: `CCIPAdmin`, `BridgedFrankencoin`, `BridgedSavings`, `BridgedLeadrate`,
+  `BridgedVotes`, `BridgeAccounting` — the least audited code, and the only place left where a
+  mint/burn accounting bug could produce unbacked ZCHF across chains.
+- The `UniswapAmplifier` / `CurveAmplifier` (audited by ChainSecurity, `audits/amplifier`).
+
+**Honest position: no payable finding yet.** The core is sound under direct attack; the next
+pass is the CCIP bridge accounting, which is the remaining place an unbacked-mint bug could hide.
