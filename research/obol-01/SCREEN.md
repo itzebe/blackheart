@@ -111,3 +111,12 @@ deposit/distribute/sweep/withdraw interleavings.
 **No new bug.** The whole in-scope Solidity surface — OVM, factory, ObolLidoSplit, OWR, OTR —
 has been read, and the OVM's central accounting invariant is now proven by a stateful test on
 top of the three audits (Zobront 2023, Nethermind 2025 V2+V3) and the `KNOWN_ISSUES.md`.
+
+## Sixth pass — proved the EIP-7002 fee accounting
+
+Path 3 (tooling on the newest logic). `research/obol-01/poc/OVMFeeFuzz.t.sol`: a constant-fee mock
+(the real EIP-7002/7251 fee is constant within a block) and a fuzz over
+`withdraw(pubKeys, amounts, maxFee, excessFeeRecipient)` with random `msg.value`, key count (1-20)
+and fee. Assertions: the OVM's ETH balance is **unchanged** by the call, and the refund equals
+**`msgValue - fee*n`** exactly. PASS at 3000 runs. The fee comes from `msg.value`, never the
+contract's own balance, so a withdrawal cannot spend principal or reward.
