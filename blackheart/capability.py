@@ -171,11 +171,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
         "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "
         "increment/decrement, `delete`, nested `if/else if/else`, struct-field "
-        "flattening, arrays with `push`/`length`, inherited functions and state, "
-        "source-ordered `require`/`revert` with atomic rollback, statement-level "
-        "external calls, and a single unconditional return expression used to "
-        "assign a call result in a protocol composition. It is still a subset: "
-        "arrays of structs, mapping-to-struct field writes, multi-return or "
+        "flattening, arrays with `push`/`length`, array-of-struct member writes "
+        "(`pools[i].amount += a`), inherited functions and state, source-ordered "
+        "`require`/`revert` with atomic rollback, statement-level external calls, "
+        "and a single unconditional return expression used to assign a call result "
+        "in a protocol composition. It is still a subset: multi-return or "
         "conditional return values, virtual dispatch, inline assembly, unbounded "
         "loops and cross-contract reads are unmodelled; an unmodelled operation "
         "does not move state.",
@@ -225,16 +225,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "yes",
         "Scans a Go / Cosmos SDK module into packages, types, message handlers, "
         "consensus entry points, cgo/FFI boundaries and build flavors. It follows a "
-        "handler's calls to the keeper that writes state (receiver fields, same-package "
-        "functions and a single concrete interface implementation), reports "
+        "handler's calls to the keeper that writes state (receiver fields, "
+        "same-package functions, package-qualified functions through the scanned "
+        "import table, and a single concrete interface implementation), reports "
         "public-build stubs (`//go:build !full`) as stubs, never as the implementation "
         "the full build runs, and maps message handlers to a Cosmos surface.",
         "`blackheart ingest <path> --language go`, `blackheart cosmos from-go <path>`; "
         "tests/test_golang_ingest.py, tests/test_golang_calls.py, tests/test_cosmos.py",
-        "It is a scanner, not a compiler: cross-package imports, embedded interfaces, "
-        "generics, method values and build expressions beyond `full`/`!full` are "
-        "unresolved. A delegated write into a `!full` stub is a coverage gap, never a "
-        "clean result, and a message surface is not a model of the handler's accounting.",
+        "It is a scanner, not a compiler: an import that cannot be matched to a scanned "
+        "package, an ambiguous cross-package method, embedded interfaces, generics, "
+        "method values and build expressions beyond `full`/`!full` are unresolved. A "
+        "delegated write into a `!full` stub is a coverage gap, never a clean result, "
+        "and a message surface is not a model of the handler's accounting.",
     ),
     Capability(
         "language-coverage-gate",
@@ -403,15 +405,17 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "market-ordering-economics",
         "partial",
-        "Prices a constant-product swap and sandwich, a static order-book sandwich, a "
-        "utilisation-driven lending curve, a best-venue quote and a builder-bundle auction "
-        "with gas, priority fee, bribe and inclusion probability; the live V2 path reads "
-        "real reserves read-only, so a gross gain is not mistaken for a net profit.",
+        "Prices a constant-product swap and sandwich, a single-tick-range Uniswap-V3 "
+        "exact-input swap and sandwich, a static order-book sandwich, a utilisation-driven "
+        "lending curve, a best-venue quote and a builder-bundle auction with gas, priority "
+        "fee, bribe and inclusion probability; the live V2 path reads real reserves "
+        "read-only, so a gross gain is not mistaken for a net profit.",
         "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
         "Order-book depth is static and does not model queue position or latency; the "
-        "lending curve is not a live oracle; live data is Uniswap-V2 reserves only, with no "
-        "V3 ticks, cross-venue routing or live bundle inclusion. A profitable model is not a "
-        "live opportunity.",
+        "lending curve is not a live oracle; live data is Uniswap-V2 reserves only. The V3 "
+        "model is exact inside one declared tick range and clamps at its boundary instead of "
+        "crossing a tick, so it is not a full V3 router. Cross-venue routing and live bundle "
+        "inclusion are not modelled. A profitable model is not a live opportunity.",
     ),
     Capability(
         "policy-aware-planning",
@@ -638,13 +642,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         "economic-simulation-of-external-venues",
         "partial",
         "A constant-product AMM venue prices a trade, a multi-hop path and a sandwich, "
-        "with a gas charge; the closure market model adds a static order book, a lending "
-        "curve, a best-venue quote and a builder-bundle auction.",
+        "with a gas charge; the closure market model adds a single-range Uniswap-V3 pool, "
+        "a static order book, a lending curve, a best-venue quote and a builder-bundle "
+        "auction.",
         "`blackheart.venues.amm`, `blackheart.value.market`; tests/test_venues_amm.py, "
         "tests/test_market.py",
         "Order-book depth is static, so queue position and latency are not tested. "
-        "Uniswap-V2 reserves can now be fetched read-only and compared across pairs; V3, "
-        "cross-venue routing and live bundle inclusion are not modelled.",
+        "Uniswap-V2 reserves can now be fetched read-only and compared across pairs; V3 is "
+        "a single-range model, and cross-tick routing and live bundle inclusion are not "
+        "modelled.",
     ),
 
     Capability(
@@ -924,7 +930,7 @@ def as_dict() -> dict:
             "workers, traces whole-program taint, routes bytecode to anvil with a "
             "labelled local fallback, and discharges symbolic paths with optional Z3. "
             "It still cannot compile or execute arbitrary Solidity itself, "
-            "cannot model arbitrary statements, arrays of structs, multi-return or "
+            "cannot model arbitrary statements, multi-return or "
             "conditional external-call return values, virtual dispatch, symbolic MUL/EXP "
             "or a symbolic array length, and "
             "cannot read the semantics of a closed body. A payable bug therefore still "
@@ -960,7 +966,7 @@ def render_markdown() -> str:
         "reserves, plan a deployment, infer unambiguous call links and lease work across "
         "workers, traces whole-program taint, routes bytecode to anvil with a labelled "
         "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
-        "statements, arrays of structs, external-call "
+        "statements, external-call "
         "return values, virtual dispatch or symbolic MUL/EXP, prove deployed semantic "
         "equivalence, or read the semantics of a closed body, so a human still owns the "
         "final judgement."

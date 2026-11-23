@@ -41,6 +41,12 @@ _TYPE = re.compile(
 )
 _IMPORT_BLOCK = re.compile(r"\bimport\s*\((.*?)\)", re.DOTALL)
 _IMPORT_LINE = re.compile(r'\bimport\s+(?:_\s+)?(?:[A-Za-z_]\w*\s+)?"([^"]+)"')
+_IMPORT_LINE_FULL = re.compile(
+    r'\bimport\s+(?:(?P<alias>[A-Za-z_]\w*|_|\.)\s+)?"(?P<path>[^"]+)"'
+)
+_IMPORT_SPEC = re.compile(
+    r'(?:(?P<alias>[A-Za-z_]\w*|_|\.)\s+)?"(?P<path>[^"]+)"'
+)
 _BUILD_GO = re.compile(r"^\s*//go:build\s+(.+?)\s*$", re.MULTILINE)
 _BUILD_OLD = re.compile(r"^\s*//\s*\+build\s+(.+?)\s*$", re.MULTILINE)
 _CALL = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(")
@@ -164,6 +170,25 @@ def _build_flavor(src: str) -> tuple[str, str]:
     return "tagged", expr
 
 
+def _parse_imports(raw: str) -> tuple[tuple[str, str], ...]:
+    """Return ``(alias, path)`` for every import, with Go's default alias.
+
+    This is a lexical pass, not module resolution: the caller matches the path
+    suffix against packages it actually scanned. A blank or dot import is
+    dropped: it does not introduce a package qualifier the call graph may use.
+    """
+    specs: set[tuple[str, str]] = set()
+    candidates = list(_IMPORT_LINE_FULL.finditer(raw))
+    for block in _IMPORT_BLOCK.findall(raw):
+        candidates.extend(_IMPORT_SPEC.finditer(block))
+    for match in candidates:
+        path = match.group("path")
+        alias = match.group("alias") or path.rsplit("/", 1)[-1]
+        if alias and alias not in ("_", "."):
+            specs.add((alias, path))
+    return tuple(sorted(specs))
+
+
 def _is_stub_body(body: str, stub_file: bool) -> bool:
     compact = " ".join(body.split())
     if "ErrNotImplemented" in compact or "not implemented" in compact.lower():
@@ -243,6 +268,9 @@ class GoPackage:
     files: tuple[str, ...] = ()
     functions: tuple[GoFunction, ...] = ()
     types: tuple[GoType, ...] = ()
+    #: ``(alias, import path)`` pairs from the package's files. The alias is
+    #: the default last path segment when the source does not name one.
+    imports: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -384,7 +412,8 @@ def _scan_file(path: Path, root: Path, errors: list[str]) -> tuple[
 
     pkg = GoPackage(name=package, path=str(path.parent.relative_to(root))
                     if path.parent.is_relative_to(root) else str(path.parent),
-                    files=(rel,), functions=functions, types=types)
+                    files=(rel,), functions=functions, types=types,
+                    imports=_parse_imports(raw))
     return pkg, boundaries, flavor, expression
 
 
@@ -441,6 +470,7 @@ def ingest_go(path: str | Path, *, include_tests: bool = False,
                 files=existing.files + pkg.files,
                 functions=existing.functions + pkg.functions,
                 types=existing.types + pkg.types,
+                imports=tuple(sorted(set(existing.imports + pkg.imports))),
             )
 
     return GoSurfaceReport(

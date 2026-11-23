@@ -180,3 +180,95 @@ def test_an_error_check_that_passes_authority_is_not_a_guard(tmp_path):
     grant = next(h for h in surface.handlers if h.name == "Grant")
     assert grant.guarded is False
     assert "delegates to Keeper.Grant" in grant.reason
+
+
+CROSS_PACKAGE = '''package amm
+
+import (
+    "context"
+
+    "example.com/chain/x/amm/keeper"
+)
+
+type msgServer struct{ keeper keeper.Keeper }
+
+func (s msgServer) Grant(ctx context.Context, msg *types.MsgGrant) (*types.MsgGrantResponse, error) {
+    if err := keeper.CheckAuthority(ctx, msg.Authority); err != nil {
+        return nil, err
+    }
+    return nil, s.keeper.Grant(ctx, msg)
+}
+'''
+
+CROSS_KEEPER = '''package keeper
+
+import "context"
+
+type Store struct{}
+
+func (s Store) Set(_ context.Context, _ string, _ int) {}
+
+type Keeper struct{ store Store }
+
+func (k Keeper) Grant(ctx context.Context, msg *types.MsgGrant) error {
+    k.store.Set(ctx, msg.Grantee, msg.Amount)
+    return nil
+}
+
+func CheckAuthority(_ context.Context, _ string) error { return nil }
+'''
+
+
+def test_cross_package_keeper_write_is_resolved(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/chain\n\ngo 1.23\n", encoding="utf-8")
+    msg = tmp_path / "x" / "amm" / "msg_server.go"
+    msg.parent.mkdir(parents=True)
+    msg.write_text(CROSS_PACKAGE, encoding="utf-8")
+    keeper = tmp_path / "x" / "amm" / "keeper" / "keeper.go"
+    keeper.parent.mkdir(parents=True)
+    keeper.write_text(CROSS_KEEPER, encoding="utf-8")
+
+    report = ingest_go(tmp_path)
+    graph = GoCallGraph(report)
+    handler = next(f for f in report.functions
+                   if f.name == "Grant" and f.receiver == "msgServer")
+    callees = graph.delegated_writes(handler)
+    assert [(c.package, c.receiver, c.name) for c in callees] == [
+        ("keeper", "Keeper", "Grant")
+    ]
+
+    package_call = next(e for e in graph.edges(handler)
+                        if e.expression == "keeper.CheckAuthority")
+    assert package_call.kind == "package"
+    assert package_call.callee is not None
+    assert package_call.callee.package == "keeper"
+
+    flags = evaluate_go(report)
+    # The cross-package CheckAuthority call is a real guard, so the delegated
+    # write is resolved but not flagged.
+    assert not any(f.rule == "go-delegated-write-without-guard" for f in flags)
+
+
+def test_cross_package_method_ambiguity_is_not_guessed(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/chain\n\ngo 1.23\n", encoding="utf-8")
+    msg = tmp_path / "x" / "amm" / "msg_server.go"
+    msg.parent.mkdir(parents=True)
+    msg.write_text(CROSS_PACKAGE.replace(
+        'type msgServer struct{ keeper keeper.Keeper }',
+        'type msgServer struct{ keeper Keeper }',
+    ).replace('"example.com/chain/x/amm/keeper"', '"example.com/chain/x/amm/keeper"'), encoding="utf-8")
+    for name in ("a", "b"):
+        other = tmp_path / "x" / name / "keeper.go"
+        other.parent.mkdir(parents=True)
+        other.write_text(
+            'package %s\n\nimport "context"\n\n'
+            'type Keeper struct{}\n\n'
+            'func (k Keeper) Grant(_ context.Context, _ *types.MsgGrant) error { return nil }\n'
+            % name, encoding="utf-8")
+    report = ingest_go(tmp_path)
+    graph = GoCallGraph(report)
+    handler = next(f for f in report.functions
+                   if f.name == "Grant" and f.receiver == "msgServer")
+    edge = next(e for e in graph.edges(handler) if e.expression == "s.keeper.Grant")
+    assert edge.callee is None
+    assert "candidates across packages" in edge.detail

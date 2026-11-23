@@ -15,7 +15,7 @@ unprofitable, never rounded up to a finding.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 BPS = 10_000
 
@@ -97,6 +97,144 @@ def simulate_sandwich(pool: ConstantProductPool, *,
         victim_out_with_frontrun=victim_with,
         gross_profit=received - attacker_amount_in,
         victim_loss=max(0, victim_without - victim_with),
+    )
+
+
+Q96 = 1 << 96
+
+
+@dataclass
+class V3Pool:
+    """A Uniswap-V3-style pool inside one tick range.
+
+    The model is exact integer arithmetic for the range it declares: it does not
+    cross a tick, so an input that reaches the boundary is clamped and reported
+    as ``crossed_boundary``. That is deliberately narrow -- a cross-tick result
+    without the tick bitmap would be an invented price, not a measured one.
+    """
+
+    sqrt_price_x96: int
+    liquidity: int
+    fee_pips: int = 3_000
+    sqrt_lower_x96: int = 1
+    sqrt_upper_x96: int = (1 << 160) - 1
+    #: Set by the last ``swap_in``; not part of the pool's identity.
+    last_crossed: bool = field(default=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.sqrt_price_x96 <= 0 or self.liquidity <= 0:
+            raise ValueError("a V3 pool needs a positive price and liquidity")
+        if not 0 <= self.fee_pips < 1_000_000:
+            raise ValueError("fee_pips must be in [0, 1_000_000)")
+        if not 0 < self.sqrt_lower_x96 <= self.sqrt_price_x96 <= self.sqrt_upper_x96:
+            raise ValueError("sqrt price must lie inside the declared tick range")
+
+    def copy(self) -> "V3Pool":
+        return V3Pool(self.sqrt_price_x96, self.liquidity, self.fee_pips,
+                      self.sqrt_lower_x96, self.sqrt_upper_x96)
+
+    def spot_price(self) -> float:
+        """Token1 per token0, from the Q96 square root price."""
+        return (self.sqrt_price_x96 / Q96) ** 2
+
+    def amount_out(self, direction: str, amount_in: int) -> tuple[int, int, bool]:
+        """Return ``(amount_out, next_sqrt_price_x96, crossed_boundary)``."""
+        if direction not in ("token0->token1", "token1->token0"):
+            raise ValueError("direction must be 'token0->token1' or 'token1->token0'")
+        if amount_in <= 0:
+            return 0, self.sqrt_price_x96, False
+        effective = amount_in * (1_000_000 - self.fee_pips) // 1_000_000
+        if effective <= 0:
+            return 0, self.sqrt_price_x96, False
+        crossed = False
+        if direction == "token0->token1":
+            # x = L*Q96/sqrtP; x' = x + amount0; sqrtP' = L*Q96/x'.
+            denominator = self.liquidity * Q96 + effective * self.sqrt_price_x96
+            next_sqrt = (self.liquidity * Q96 * self.sqrt_price_x96) // denominator
+            if next_sqrt < self.sqrt_lower_x96:
+                next_sqrt = self.sqrt_lower_x96
+                crossed = True
+            out = (self.liquidity * (self.sqrt_price_x96 - next_sqrt)) // Q96
+        else:
+            # y = L*sqrtP/Q96; y' = y + amount1; sqrtP' = sqrtP + amount1*Q96/L.
+            next_sqrt = self.sqrt_price_x96 + (effective * Q96) // self.liquidity
+            if next_sqrt > self.sqrt_upper_x96:
+                next_sqrt = self.sqrt_upper_x96
+                crossed = True
+            out = (self.liquidity * (next_sqrt - self.sqrt_price_x96) * Q96) // (
+                next_sqrt * self.sqrt_price_x96)
+        return max(0, out), next_sqrt, crossed
+
+    def swap_in(self, direction: str, amount_in: int) -> int:
+        out, next_sqrt, crossed = self.amount_out(direction, amount_in)
+        self.sqrt_price_x96 = next_sqrt
+        self.last_crossed = crossed
+        return out
+
+    def swap_out(self, direction: str, amount_out: int) -> int:
+        """Sell ``amount_out`` of the output token back, in the reverse direction."""
+        reverse = ("token1->token0" if direction == "token0->token1"
+                   else "token0->token1")
+        return self.swap_in(reverse, amount_out)
+
+
+@dataclass
+class V3SandwichResult:
+    direction: str
+    attacker_in: int
+    victim_in: int
+    attacker_profit: int
+    victim_out_without: int
+    victim_out_with: int
+    victim_loss: int
+    crossed_boundary: bool
+    profitable: bool
+
+    @property
+    def net_profitable(self) -> bool:
+        return self.profitable and self.victim_loss > 0
+
+    def to_dict(self) -> dict:
+        return {
+            "direction": self.direction,
+            "attacker_in": self.attacker_in,
+            "victim_in": self.victim_in,
+            "attacker_profit": self.attacker_profit,
+            "victim_out_without": self.victim_out_without,
+            "victim_out_with": self.victim_out_with,
+            "victim_loss": self.victim_loss,
+            "crossed_boundary": self.crossed_boundary,
+            "profitable": self.profitable,
+            "net_profitable": self.net_profitable,
+        }
+
+
+def simulate_v3_sandwich(pool: V3Pool, direction: str, *,
+                         victim_amount_in: int,
+                         attacker_amount_in: int) -> V3SandwichResult:
+    """Front-run, victim, back-run inside one V3 tick range."""
+    if victim_amount_in <= 0 or attacker_amount_in <= 0:
+        raise ValueError("victim_amount_in and attacker_amount_in must be positive")
+    baseline = pool.copy()
+    victim_without = baseline.swap_in(direction, victim_amount_in)
+
+    work = pool.copy()
+    acquired = work.swap_in(direction, attacker_amount_in)
+    crossed = work.last_crossed
+    victim_with = work.swap_in(direction, victim_amount_in)
+    crossed = crossed or work.last_crossed
+    returned = work.swap_out(direction, acquired)
+    crossed = crossed or work.last_crossed
+    return V3SandwichResult(
+        direction=direction,
+        attacker_in=attacker_amount_in,
+        victim_in=victim_amount_in,
+        attacker_profit=returned - attacker_amount_in,
+        victim_out_without=victim_without,
+        victim_out_with=victim_with,
+        victim_loss=max(0, victim_without - victim_with),
+        crossed_boundary=crossed,
+        profitable=returned > attacker_amount_in and victim_without > victim_with,
     )
 
 
