@@ -740,7 +740,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   adds ABI-selector evidence to a runtime match; `ingest/truth.py` joins chain
   facts, proxy and verified source; `value/live.py` fetches Uniswap-V2 reserves
   read-only; `value/live_v3.py` reconstructs a bounded live V3 tick-bitmap
-  snapshot and searches attacker sizes, marking a truncated window `INCOMPLETE`.
+  snapshot, searches attacker sizes, and prices gas/bribe/inclusion while marking
+  an unconvertible gas cost `unpriced`; `value/live_v3_fork.py` executes the
+  selected candidate on a pinned fork and reports `PASS`, `DIVERGED`, `FAIL`,
+  `BLOCKED` or `INCOMPLETE`, never upgrading a model to a finding.
   Source-level PoCs accept supplied constructor args, helper
   deployments, a minimal proxy, a deployed-address fork target and four invariant
   forms. Every capability is `partial` except the Foundry backend, bounded

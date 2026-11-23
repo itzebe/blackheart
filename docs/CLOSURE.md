@@ -109,6 +109,21 @@ blackheart closure market --model live-v3 --rpc https://... \
 # victim*10 and reports the best measured profit; a negative best is an
 # honest no-profit result, not a missing measurement.
 
+# Charge gas, a builder bribe and an inclusion probability, then execute the
+# selected candidate on a pinned Foundry fork. Gas is converted only when the
+# profit token is WETH or --native-price/--gas-cost supplies the conversion.
+blackheart closure market --model live-v3 --rpc https://... \
+  --pair 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640:USDC-WETH \
+  --block 26476300 --direction token1->token0 \
+  --victim 1000000000000000000 --max-words 24 --optimize \
+  --gas-units 250000 --gas-price-wei 1000000000 --bribe-bps 500 \
+  --inclusion-bps 9000 --fork-validate
+
+# --fork-validate renders a standalone Foundry test, funds the input token at
+# its balance mapping slot, runs the front-run/victim/back-run on the fork and
+# reports PASS (matched within --fork-tolerance-bps), DIVERGED, FAIL, BLOCKED
+# or INCOMPLETE. It never signs or broadcasts a transaction.
+
 # Durable, deduplicated corpus
 blackheart closure corpus --path corpus.jsonl --add '{"target":"A"}' --verdict PASS
 blackheart closure corpus --path corpus.jsonl --verify
@@ -144,7 +159,7 @@ blackheart closure review --prompt review.md
 | Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the generated test is only as good as the renderable witness |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
-| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, live V2 reserves with cross-pair quoting, exact single- or multi-range Uniswap-V3 swaps with tick crossing, and read-only live V3 `slot0`/`liquidity`/tick-bitmap reconstruction with a geometric attacker-size search | A V3 snapshot is bounded by the scanned bitmap window (`--max-words`, marked `INCOMPLETE` when the boundary word has initialized bits); gas, queue position, latency, competing searchers, cross-venue routing and live bundle inclusion are still not modelled |
+| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, live V2 reserves with cross-pair quoting, exact single- or multi-range Uniswap-V3 swaps with tick crossing, read-only live V3 `slot0`/`liquidity`/tick-bitmap reconstruction with a geometric attacker-size search, operator-supplied gas/bribe/inclusion economics, and a generated Foundry fork test that executes the candidate and compares measured attacker profit and victim loss | A V3 snapshot is bounded by the scanned bitmap window (`--max-words`, marked `INCOMPLETE` when the boundary word has initialized bits); gas and inclusion are inputs, not measurements, and an unconvertible gas cost is left `unpriced`; fork validation is one candidate at one pinned block. Queue position, latency, competing searchers, cross-venue routing and live bundle inclusion remain unmodelled |
 | Policy planning | Three-valued class eligibility from a normalized policy | Does not fetch or verify the policy; unverified policy is advisory |
 | Reviewer | Direct use of a resolved distinct, probed model, including a local Ollama provider | Requires a distinct local/remote model and a successful liveness probe; absent means `UNAVAILABLE`, never a fabricated review |
 | Corpus / parallel | Bounded thread pool, chained deduplicated store, resumable pending work, explicit invalidation, portable shard export/merge, and epoch-fenced worker leases | Leases are a shared-filesystem protocol, not a network service; the corpus stores results, it does not search |
