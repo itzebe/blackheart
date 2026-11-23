@@ -146,9 +146,14 @@ def test_the_closure_depth_is_claimed_with_its_remaining_blind_spot():
     by_name = {c.name: c for c in capability.CAPABILITIES}
     for name in ("cross-contract-callgraph-inference", "deployment-planning",
                  "semantic-equivalence-checks", "live-market-data",
-                 "multi-invariant-source-poc", "deployment-truth-join"):
+                 "multi-invariant-source-poc", "deployment-truth-join",
+                 "deployment-binding"):
         assert by_name[name].status == "partial", name
         assert by_name[name].limitation, name
+    assert "semantic equivalence" in by_name["deployment-binding"].limitation
+    assert "three shapes" in by_name["generated-invariant-tests"].limitation
+    assert "refused rather than fabricated" in by_name[
+        "multi-contract-composition"].what_it_does
     assert "default is source-regex" in by_name[
         "cross-contract-callgraph-inference"].limitation
     assert "V3" in by_name["live-market-data"].limitation
