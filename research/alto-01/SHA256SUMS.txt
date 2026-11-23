@@ -3,3 +3,4 @@ ab641598d6c6f110d437423b6a6ef2229f9e7a46d5730e5b35854c984d7b4ff5  research/alto-
 6112ba9bc1bda7ccb02aec42824965a5efefe40a1eaa33333ef9377ada73acf0  research/alto-01/SCREEN.md
 6153b535e3b9188067025006ab39ac7bb7d27a4788f42c8f0736e3aa49cfedcc  research/alto-01/SCREEN.md
 ea3569d30fc9f284f8c7e50ee038ccdfc6a300847338614137b20a8f5dbe773e  research/alto-01/SCREEN.md
+f0f6ba86c4217f0262ea4c44420290e8f2f8a5890f3d2fc60baa304ee2cab6af  research/alto-01/SCREEN.md

@@ -203,3 +203,51 @@ unlock and withdraws immediately after, diluting the holders who were exposed. I
 unlock is a discrete step rather than continuous per-second accrual, the attack is a
 sandwich. If it is continuous, the attacker only captures what they were exposed to.
 That is the first thing to read in `contracts/sdusd/`.
+
+## Fourth pass — deployed vs repo, and a scope contradiction
+
+The Fraxlend lesson is that the *deployed* build is what pays, not the repository. So
+every contract that holds money was diffed against `altomoney/v1` at `dev`.
+
+| contract | deployed | repo | functional diff |
+|---|---|---|---|
+| `SDUSD` impl `0xB2550004…` | 14 272 B | 14 272 B | **none** — SPDX, `@author`, `@custom:audit Pending` only |
+| `ProtocolFeeCollector` impl `0x363aC231…` | 26 144 B | 26 144 B | **none** — SPDX, `@author`, `@custom:audit Pending` only |
+| `AltoMintMarket` impl `0x4feA3925…` | 9 836 B | 9 836 B | **none** — SPDX, `@author` only |
+
+So the deployed code equals the audited code. No un-audited drift, no missing fix.
+
+### But: two deployed contracts still carry `@custom:audit Pending`
+
+`SDUSD` (holding 249 890 DUSD) and `ProtocolFeeCollector` both carry
+`/// @custom:audit Pending` in their verified mainnet source, while
+`SECURITY.md` says:
+
+> Contracts whose NatSpec carries `@custom:audit Pending` have not been reviewed yet;
+> **they are not deployed on mainnet and are outside the bug bounty scope.**
+
+Both statements cannot be true. The audit table credits the September 2026 Kiki review
+with covering `SDUSD`, `ProtocolFeeCollector` and `AltoMintMarket` at commit
+`2227312e`, and the deployed code matches `dev` — so the tag is almost certainly
+stale. **But a hunter reading the rules would conclude sDUSD and the fee collector are
+out of scope, and Alto could say so after a report.** This must be clarified with
+`security@altofoundation.org` before any sDUSD finding is submitted. It is a scope
+risk, not a vulnerability.
+
+### Where that leaves the hunt
+
+Everything with real money has now been read or diffed:
+
+| surface | money | verdict |
+|---|---|---|
+| Convex credit line | 1 500 000 DUSD | Safe-controlled; no unprivileged path |
+| sDUSD | 249 890 DUSD | reward release linear; seed + internal accounting block inflation; deployed == audited |
+| USMs | ~227 000 frxUSD | permissionless one capped at 0; fee/price rounding conservative |
+| DUSD Vault | 16 166 DUSD | Morpho-style; `deposit` bypasses `maxDeposit` (disclosed); public `skim` sends strays to the configured recipient |
+| borrow markets | ~15 500 DUSD | interest and fee-share math consistent |
+| mint markets | collateral only | debt ceiling, not deposits |
+| flash minter | 0 | Aave GHO pattern; repay enforced |
+| liquidation engine | — | arithmetic consistent, rounding conservative |
+| peg oracle / IRM | — | Curve EMA; max rate 800 %/yr cannot move LTV fast |
+
+No payable finding yet.
