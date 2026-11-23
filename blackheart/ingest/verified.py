@@ -184,6 +184,34 @@ def _bind_source(
     return bind_runtime(bytes(recompiled), bytes(runtime_code))
 
 
+def bind_verified_source(
+    attestation: Attestation,
+    runtime_code: bytes,
+    *,
+    recompile: Optional[Callable[[dict[str, str], str], bytes]] = None,
+    auto_recompile: bool = True,
+) -> RuntimeBinding:
+    """Bind one verified-source attestation to the deployed runtime.
+
+    This is the pure binding step, without scanning or synthesising a model. It
+    is used by the deployment-truth gate so a truth record can prove the source
+    reproduces the deployment without paying for a model build.
+    """
+    if not attestation.verified:
+        return RuntimeBinding("NOT_VERIFIED",
+                              "the source attestation is not verified")
+    files = _solidity_files(attestation)
+    if not files:
+        return RuntimeBinding("NO_SOURCE",
+                              "the verified bundle has no Solidity source")
+    if not runtime_code:
+        return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied")
+    if recompile is None and auto_recompile:
+        from .solc import default_recompiler
+        recompile = default_recompiler(bytes(runtime_code))
+    return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
+
+
 def build_verified_model(
     chain_id: int,
     address: str,

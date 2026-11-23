@@ -28,7 +28,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from .evidence import EvidenceStore
 from .findings import FindingRecord, FindingRepository, FindingVerdict
@@ -113,6 +113,11 @@ class PipelineConfig:
     #: false and the finding says so.
     rpc: str = ""
     block: Optional[int] = None
+    #: Test/injection seam: a runtime to bind and the recompiler that should
+    #: reproduce it. Production uses ``rpc``; this exists so a caller that
+    #: already fetched the runtime does not need a second network read.
+    runtime_code: Optional[bytes] = None
+    recompile: Optional[Callable[[dict[str, str], str], bytes]] = None
     #: Render and run the certificate as a source-level Foundry test. A PoC that
     #: cannot be rendered is reported, never invented.
     run_poc: bool = False
@@ -303,6 +308,7 @@ def _build(config: PipelineConfig, att: Attestation, identity: ExecutionTarget,
         return build_verified_model(
             config.chain_id, att.address, client=client, max_depth=config.max_depth,
             attestation=att, runtime_code=runtime_code,
+            recompile=config.recompile,
         )
 
 
@@ -334,6 +340,30 @@ def _sequence_text(steps: list[AttackStep]) -> list[str]:
         f"{s.actor}: {s.action}({', '.join(f'{k}={v}' for k, v in sorted(s.params.items()))})"
         for s in steps
     ]
+
+
+def _deployment_truth_payload(config: PipelineConfig, model: VerifiedModel) -> dict:
+    """The runtime-bound truth a deployed-address finding must carry."""
+    if not config.address:
+        return {}
+    binding = model.binding or {}
+    runtime = dict(binding.get("runtime") or {})
+    attestation = model.attestation or {}
+    bound = bool(model.source_bound)
+    return {
+        "status": "SOURCE_VERIFIED" if bound else "BYTECODE_ONLY",
+        "address": config.address.lower(),
+        "chain_id": config.chain_id,
+        "source_status": attestation.get("status", ""),
+        "source_compiler": attestation.get("compiler", ""),
+        "source_fingerprint": binding.get("source_fingerprint", ""),
+        "source_bound": bound,
+        "runtime_binding": runtime,
+        "limitations": [] if bound else [
+            "verified source was not recompiled and bound to the deployed runtime"
+        ],
+        "note": "verified source is not a semantic equivalence proof",
+    }
 
 
 def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[AttackStep],
@@ -439,6 +469,7 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         submission_status="not-submitted",
         review_independence=ReviewIndependence.UNRECORDED.value,
         authorizations=[config.scope_reference] if config.scope_reference else [],
+        deployment_truth=_deployment_truth_payload(config, model),
     )
 
 
@@ -463,7 +494,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
 
-    runtime_code: Optional[bytes] = None
+    runtime_code: Optional[bytes] = config.runtime_code
     if config.rpc:
         from .deployed import verify_contract
         deployment = verify_contract(config.address, config.rpc, at_block=config.block)

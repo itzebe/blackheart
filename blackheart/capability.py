@@ -278,11 +278,13 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Read-only deployed facts (chain id, block, runtime code, proxy slots, "
         "EIP-7702 designators, selectors) plus the verified source Sourcify publishes "
-        "for the address, bound by its fingerprint.",
-        "`python3 -m blackheart deployed <address>`; tests/test_deployed.py, "
-        "tests/test_deployed_selectors.py, tests/test_verified_pipeline.py",
-        "The fetched verified source is the explorer's claim, not a local "
-        "recompilation; a closed component's logic is still opaque.",
+        "for the address, bound by its fingerprint and recompiled against the runtime.",
+        "`python3 -m blackheart deployed <address>`, `blackheart closure truth`; "
+        "tests/test_deployed.py, tests/test_deployed_selectors.py, "
+        "tests/test_verified_pipeline.py, tests/test_deployment_truth.py",
+        "The verified source is the explorer's claim until a local recompilation "
+        "matches the runtime; a missing compiler or a closed implementation leaves "
+        "`source_bound` false.",
     ),
     Capability(
         "verified-source-to-model",
@@ -324,10 +326,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         "otherwise STRONGLY_SUPPORTED with the missing check named.",
         "`blackheart.pipeline`, `blackheart pipeline`; tests/test_pipeline.py",
         "The reproduction is model-level by default, not a Foundry PoC; the statement subset "
-        "and certifier depth bound what can be found. A guarded control and explicit scope "
-        "are required for CONFIRMED, and severity is unrated because the program policy "
-        "decides it. Source-level PoC and mutation audit are opt-in, and a PoC that cannot "
-        "be rendered is reported rather than invented.",
+        "and certifier depth bound what can be found. A guarded control, explicit scope and "
+        "a runtime-bound deployment truth record are required for CONFIRMED on an address "
+        "target; severity is unrated because the program policy decides it. Source-level PoC "
+        "and mutation audit are opt-in, and a PoC that cannot be rendered is reported rather "
+        "than invented.",
     ),
     Capability(
         "source-to-runtime-binding",
@@ -761,10 +764,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         "deployment-truth-join",
         "partial",
         "Joins chain facts, proxy implementation and verified source into one record "
-        "with SOURCE_VERIFIED / IMPLEMENTATION_VERIFIED / BYTECODE_ONLY / UNVERIFIED.",
-        "`blackheart.ingest.truth`, `closure truth`; tests/test_deployment_truth.py",
-        "Verified source is still the explorer's claim, not a semantic equivalence "
-        "proof; a closed implementation remains opaque.",
+        "with SOURCE_VERIFIED / IMPLEMENTATION_VERIFIED / BYTECODE_ONLY / UNVERIFIED, "
+        "carries the recompiled runtime binding and exposes a fail-closed gate that "
+        "requires EXACT or METADATA_ONLY. A finding whose target names a deployed "
+        "address cannot be CONFIRMED without that gate, and the bounty gate refuses a "
+        "`deployment_verified` claim without it.",
+        "`blackheart.ingest.truth`, `blackheart closure truth`, "
+        "`blackheart findings confirm --deployment-truth`, `blackheart bounty gate`; "
+        "tests/test_deployment_truth.py, tests/test_bounty_gate.py",
+        "The gate proves the verified source reproduces this runtime, not that the "
+        "runtime is safe; a closed implementation remains opaque.",
     ),
 )
 
