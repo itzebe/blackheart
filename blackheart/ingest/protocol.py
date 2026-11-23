@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .callgraph import CallGraph, infer_calls
@@ -151,12 +151,17 @@ class ProtocolTarget(Target, PureState):
         )
 
     def _callee_params(self, contract: str, op_name: str, actor: str,
-                       params: dict[str, Any]) -> dict[str, Any]:
+                       params: dict[str, Any]) -> Optional[dict[str, Any]]:
         target = self.targets[contract]
         model = next((m for m in target.op_models() if m.name == op_name), None)
         if model is None:
-            return {}
-        return {name: params.get(name, 0) for name in model.params}
+            return None
+        # A link shares parameters by name. A missing name is not zero: applying
+        # transfer(to=0, amount=0) fabricates a state change and can make an
+        # invariant fail for a call that never happened.
+        if any(name not in params for name in model.params):
+            return None
+        return {name: params[name] for name in model.params}
 
     def _receiver_contract(self, caller: str, receiver: str) -> str:
         target = self.targets[caller]
@@ -211,10 +216,11 @@ class ProtocolTarget(Target, PureState):
                 return fallback
             raise ValueError(f"no modelled view for {receiver}.{method}")
 
-        def on_call(call, caller_state: dict) -> bool:
+        def on_call(call, caller_state: dict, call_ctx: dict | None = None) -> bool:
+            call_ctx = call_ctx or {}
             try:
                 if call.condition is not None and not _eval(
-                        call.condition, caller_state, actor, params):
+                        call.condition, caller_state, actor, params, call_ctx):
                     return True
                 callee_name = self._receiver_contract(contract, call.receiver)
                 callee = self.targets.get(callee_name)
@@ -224,7 +230,7 @@ class ProtocolTarget(Target, PureState):
                 if callee_model is None or not callee_model.modelled:
                     call_args = tuple(
                         contract if value == "this" else value
-                        for value in (_eval(arg, caller_state, actor, params)
+                        for value in (_eval(arg, caller_state, actor, params, call_ctx)
                                       for arg in call.args))
                     token_result = self._token_call(
                         callee_name, state[callee_name], call.op,
@@ -235,7 +241,8 @@ class ProtocolTarget(Target, PureState):
                         return False
                     fired.add((contract, func, callee_name, call.op))
                     return True
-                args = [_eval(arg, caller_state, actor, params) for arg in call.args]
+                args = [_eval(arg, caller_state, actor, params, call_ctx)
+                        for arg in call.args]
                 callee_params = {name: value for name, value in
                                  zip(callee_model.params, args)}
                 if not callee.step(state[callee_name], call.op, contract, callee_params):
@@ -262,9 +269,12 @@ class ProtocolTarget(Target, PureState):
             callee = self.targets.get(link.callee)
             if callee is None:
                 continue
+            callee_params = self._callee_params(link.callee, link.callee_op,
+                                                actor, params)
+            if callee_params is None:
+                continue
             if not callee.step(state[link.callee], link.callee_op, actor,
-                               self._callee_params(link.callee, link.callee_op,
-                                                   actor, params)):
+                               callee_params):
                 state.clear()
                 state.update(snapshot)
                 return

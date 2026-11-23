@@ -28,6 +28,10 @@ module and carries that module's verdict.
 ## Commands
 
 ```bash
+# One command joins chain, verified source, component and a compatibility record
+blackheart deployment bind 0x... --chain 1 --repository owner/repo --commit <sha> \
+  --rpc https://... --out deployment.json
+
 # Compile verified source and bind it to the deployed runtime (needs solc/forge)
 blackheart pipeline --chain-id 1 --address 0x... --rpc https://... --block 19000000
 
@@ -42,6 +46,10 @@ blackheart mission --source ./src --contract Vault --depth 4 --poc --dataflow \
 # Compose several contracts with explicit links, or infer unambiguous ones
 blackheart closure protocol --source ./src --link Vault.deposit=Token.mint --certify
 blackheart closure protocol --source ./src --infer --certify
+
+# Directed certification: spend the budget on value-moving paths first
+blackheart closure certify --source ./src --contract Vault --asset Token \
+  --depth 4 --max-states 200000 --beam 500 --param-sets 32
 
 # Plan a deployment and check source/runtime equivalence
 blackheart closure deploy-plan --source ./src --contract Vault \

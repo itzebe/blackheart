@@ -226,8 +226,34 @@ guarded vault whose `deposit` rejects zero shares is not failed by a mere
 `convertToShares(1) == 0` at a high price. On the reference pair the vulnerable
 vault **fails** the invariant and `SafeVault` survives it. A failing invariant is
 mapped to `PASS` (a reproduced bug); a holding invariant is `NO_FINDINGS`, never
-"secure". Acceptance bars: `tests/test_protocol_erc4626.py`,
-`tests/test_generated_invariant.py`.
+"secure".
+
+The generator is no longer ERC4626-only. `render_surface_invariant` selects from
+the recovered surface:
+
+| Template | Selected when | Property |
+|---|---|---|
+| `erc4626:nonzero-shares` | `convertToShares` and `deposit` exist | a positive deposit must not mint zero shares |
+| `authorization:owner-unchanged` | an explicit `owner`/`admin` getter exists | an unprivileged handler call must not change the owner |
+| `generic` | the operator passes `--invariant-body` | the caller states the property; the generator supplies the fuzzed calls |
+
+```bash
+python3 -m blackheart closure foundry \
+  --source ./src --contract Vault --generate-invariant \
+  --invariant-template authorization:owner-unchanged \
+  --compatibility <record> --repository owner/repo
+
+python3 -m blackheart closure foundry \
+  --source ./src --contract Vault --generate-invariant \
+  --invariant-body 'require(vault.totalSupply() <= 1e30, "supply cap");' \
+  --compatibility <record> --repository owner/repo
+```
+
+`applicable_invariants` refuses an ambiguous surface; the operator must choose a
+template rather than let the generator guess. A function whose parameters cannot
+be modelled is listed in `GeneratedInvariant.skipped`, never silently dropped.
+Acceptance bars: `tests/test_protocol_erc4626.py`,
+`tests/test_generated_invariant.py`, `tests/test_generated_invariant_general.py`.
 
 ## Rust / Substrate: the second environment
 
