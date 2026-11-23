@@ -58,3 +58,32 @@ compiler AST first and fall back to the lexer with the compiler's own reason;
 The acceptance bar is `tests/test_pipeline_ast_binding.py`. This improves the
 input to synthesis; it does not make the statement interpreter model arbitrary
 Solidity.
+
+## The composed model now reaches ERC4626 share inflation
+
+The single-contract interpreter reported the four operations that matter —
+`convertToShares`, `convertToAssets`, `deposit`, `withdraw` — as unmodelled,
+so the certifier could not see the first-depositor inflation. Three fixes close
+that gap without pretending the EVM is modelled:
+
+* view functions are read as one conditional expression (locals substituted,
+  return paths folded into ternaries), so `convertToShares`/`convertToAssets`
+  have a value;
+* internal calls and external calls through a declared state variable execute in
+  source order; a single-contract step still does not pretend a cross-contract
+  effect happened;
+* an ERC20-like callee is modelled by shape (`balanceOf` mapping), including
+  `transferFrom` and the nested `allowance` write the statement subset cannot
+  read. `address(this)` is the caller contract.
+
+The protocol target derives `erc4626:nonzero-shares` when a contract exposes
+`convertToShares`: while supply is non-zero, one unit must not convert to zero
+shares. On the reference pair the vulnerable vault violates it and `SafeVault`
+survives. `blackheart closure foundry --generate-invariant` then emits a real
+Foundry invariant test with a fuzzed handler and runs it; the vulnerable vault
+fails, the guarded twin survives.
+
+Acceptance bars: `tests/test_protocol_erc4626.py`,
+`tests/test_generated_invariant.py`. The model is still a bounded subset: a
+successful model violation is a lead, and a generated invariant that holds is
+`NO_FINDINGS`, never "secure".

@@ -177,11 +177,25 @@ CAPABILITIES: tuple[Capability, ...] = (
         "flattening, arrays with `push`/`length`, array-of-struct member writes "
         "(`pools[i].amount += a`), inherited functions and state, source-ordered "
         "`require`/`revert` with atomic rollback, statement-level external calls, "
-        "and a single unconditional return expression used to assign a call result "
-        "in a protocol composition. It is still a subset: multi-return or "
-        "conditional return values, virtual dispatch, inline assembly, unbounded "
-        "loops and cross-contract reads are unmodelled; an unmodelled operation "
-        "does not move state.",
+        "internal calls, and a view function's return paths folded into one "
+        "conditional expression (locals substituted, ternaries composed). A "
+        "protocol composition resolves external reads and an ERC20-like callee by "
+        "shape. It is still a subset: arrays of structs, mapping-to-struct writes, "
+        "virtual dispatch, inline assembly, unbounded loops and reentrancy are "
+        "unmodelled; an unmodelled operation does not move state.",
+    ),
+    Capability(
+        "generated-invariant-tests",
+        "partial",
+        "`ingest/generated_invariant.py` reads the recovered surface, deploys the "
+        "vault and its asset, and emits a complete Foundry invariant test whose "
+        "handler fuzzes mint/approve/deposit/donate/withdraw. It is the executable "
+        "form of the derived `erc4626:nonzero-shares` invariant, not a skeleton.",
+        "`blackheart closure foundry --generate-invariant`; "
+        "tests/test_generated_invariant.py, tests/test_protocol_erc4626.py",
+        "The generator currently targets the ERC4626 share-dilution shape and "
+        "requires a constructor-supplied asset with a mint function. A holding "
+        "invariant is NO_FINDINGS, never a proof of safety.",
     ),
     Capability(
         "source-symbolic-reachability",
@@ -379,9 +393,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
         "Inference is source-regex unless `--compiler-callgraph` is supplied: virtual "
         "dispatch, interfaces outside the supplied set and inline assembly are unresolved, "
-        "and ambiguous receivers are reported rather than guessed. Cross-contract reads, "
-        "multi-return/conditional returns and reentrancy are not modelled. A missing callee "
-        "parameter becomes zero, and each contract keeps its own unmodelled surface.",
+        "and ambiguous receivers are reported rather than guessed. Reentrancy is not "
+        "modelled. A missing callee parameter becomes zero, and each contract keeps its "
+        "own unmodelled surface.",
     ),
     Capability(
         "guarded-control-automation",

@@ -121,3 +121,15 @@ def test_certificate_serialises_and_carries_its_trace():
     assert isinstance(d["witness"], list) and d["witness"]
     assert isinstance(d["trace"], list) and d["trace"]
     assert d["bound"]
+
+
+def test_param_sets_put_the_actor_and_maximum_value_first():
+    from blackheart.discovery.certify import _op_param_sets
+    from blackheart.invariants.engine import OpSpec
+
+    op = OpSpec("Token.mint", ["attacker"],
+                {"to": ["attacker", "victim", "Vault"], "amount": [0, 1, 2, 100]})
+    sets = _op_param_sets(op)
+    assert sets[0] == {"to": "attacker", "amount": 1}
+    assert {"to": "attacker", "amount": 100} in sets[:8]
+    assert all(set(s) == {"to", "amount"} for s in sets)

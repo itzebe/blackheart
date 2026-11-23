@@ -6490,6 +6490,23 @@ def cmd_closure(args: argparse.Namespace) -> int:
         if kind == "foundry":
             from .ingest.foundry import run_foundry_test
             files, surfaces = _closure_sources(args.source)
+            if getattr(args, "generate_invariant", False):
+                from .ingest.generated_invariant import (
+                    infer_asset, render_erc4626_invariant, run_generated_invariant,
+                )
+                chosen = (surfaces.get(args.contract) if args.contract
+                          else next(iter(surfaces.values()), None))
+                if chosen is None:
+                    raise ValueError("contract not found")
+                asset = args.asset or infer_asset(files, chosen.name)
+                generated = render_erc4626_invariant(files, chosen.name, asset)
+                outcome = run_generated_invariant(
+                    generated, compatibility=_closure_record(args.compatibility),
+                    target_component=(args.target_component or chosen.name),
+                    repository=args.repository, commit=args.commit,
+                    timeout=args.timeout, runner=None)
+                return _closure_payload(args, {"generated": generated.to_dict(),
+                                               "run": outcome.as_dict()})
             if args.auto:
                 from .pocgen import execute_source_poc, render_source_poc
                 chosen = (surfaces.get(args.contract) if args.contract
@@ -8922,6 +8939,10 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--fork-block", type=int, default=None)
     cf.add_argument("--auto", action="store_true",
                     help="generate the test from --contract/--steps/--invariant")
+    cf.add_argument("--generate-invariant", action="store_true",
+                    help="generate and run a real Foundry invariant test from source")
+    cf.add_argument("--asset", default="", help="asset contract for --generate-invariant")
+    cf.add_argument("--timeout", type=int, default=600)
     cf.add_argument("--contract", default="")
     cf.add_argument("--steps", default="[]", help="JSON witness steps for --auto")
     cf.add_argument("--invariant", default="")

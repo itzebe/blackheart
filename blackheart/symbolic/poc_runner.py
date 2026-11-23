@@ -37,6 +37,11 @@ src = "src"
 test = "test"
 out = "out"
 libs = []
+
+[invariant]
+runs = 256
+depth = 64
+fail_on_revert = false
 """
 
 

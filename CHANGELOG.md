@@ -6,6 +6,29 @@ All notable changes to BLACKHEART are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-22
+
+### Added
+- Composed ERC4626 model: view-function returns are folded into a conditional
+  expression, internal and external calls run in source order, and an
+  ERC20-like callee is modelled by shape. The protocol target derives the
+  `erc4626:nonzero-shares` invariant and reproduces first-depositor share
+  inflation on the vulnerable reference vault while the guarded twin survives.
+- Generated Foundry invariant tests (`closure foundry --generate-invariant`):
+  a complete handler fuzzes mint/approve/deposit/donate/withdraw and records the
+  last successful deposit, so a guarded vault is not failed by a high-price
+  conversion. The vulnerable vault fails; `SafeVault` is `NO_FINDINGS`.
+- Attack-relevant boundary ordering in the certifier: actor/contract addresses
+  and the maximum numeric value are crossed before the flat product, so a
+  multi-parameter attack is reached inside the state budget.
+
+### Changed
+- `ingest --synthesize` now reports the new model semantics and keeps the honest
+  unmodelled set (arrays of structs, mapping-to-struct writes, virtual dispatch,
+  inline assembly, unbounded loops, reentrancy).
+- Capability statement and ingest/improvement docs updated to match the model.
+
+
 ### Added
 - Broader source-model semantics: compound assignment (`*=`, `/=`, `%=`), unary
   increment/decrement, `delete`, `if/else` branches and conditional

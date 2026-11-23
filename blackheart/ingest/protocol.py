@@ -69,10 +69,18 @@ class ProtocolTarget(Target, PureState):
 
     def ops(self) -> list[OpSpec]:
         out: list[OpSpec] = []
+        addresses = list(self.targets)
         for contract, target in self.targets.items():
             for op in target.ops():
+                domain = {name: list(values) for name, values in op.param_domain.items()}
+                for name, values in domain.items():
+                    # A composed protocol can pass a contract address (the vault
+                    # to a token transfer). The single-contract model cannot.
+                    if "attacker" in values:
+                        domain[name] = ([c for c in addresses if c not in values]
+                                        + values)
                 out.append(OpSpec(
-                    f"{contract}.{op.name}", list(op.actors), dict(op.param_domain),
+                    f"{contract}.{op.name}", list(op.actors), domain,
                     weight=op.weight,
                     description=f"{contract}: {op.description}",
                 ))
@@ -86,7 +94,46 @@ class ProtocolTarget(Target, PureState):
                     f"{contract}:{inv.inv_id}", f"{contract}: {inv.title}",
                     self._scoped(contract, inv), inv.severity_if_broken,
                 ))
+            if target.op_model("convertToShares") is not None:
+                out.append(InvariantSpec(
+                    f"{contract}:erc4626:nonzero-shares",
+                    f"{contract}: a positive deposit must not mint zero shares",
+                    self._nonzero_shares(contract),
+                    severity_if_broken="high",
+                ))
         return out
+
+    def _nonzero_shares(self, contract: str):
+        def predicate(state: dict) -> bool:
+            sub = state[contract]
+            if int(sub.get("totalSupply", 0) or 0) == 0:
+                return True
+            shares = self.targets[contract].view_call(
+                sub, "convertToShares", "attacker", (1,),
+                on_view=lambda receiver, method, args, caller_state:
+                    self._resolve_view(state, contract, receiver, method, args),
+            )
+            return int(shares) > 0
+        return predicate
+
+    def _resolve_view(self, state: dict, caller: str, receiver: str,
+                      method: str, args: tuple) -> Any:
+        args = tuple(caller if a == "this" else a for a in args)
+        callee_name = self._receiver_contract(caller, receiver)
+        callee = self.targets.get(callee_name)
+        if callee is not None:
+            try:
+                return callee.view_call(
+                    state[callee_name], method, "attacker", tuple(args),
+                    on_view=lambda r, m, a, s:
+                        self._resolve_view(state, callee_name, r, m, a),
+                )
+            except (ValueError, TypeError, KeyError):
+                pass
+        fallback = self._token_view(state.get(callee_name, {}), method, args)
+        if fallback is not None:
+            return fallback
+        raise ValueError(f"no modelled view for {receiver}.{method}")
 
     @staticmethod
     def _scoped(contract: str, inv: InvariantSpec):
@@ -131,6 +178,38 @@ class ProtocolTarget(Target, PureState):
         snapshot = copy.deepcopy(state)
         model = target.op_model(func)
         fired: set[tuple[str, str, str, str]] = set()
+        if model is None:
+            return
+        if not model.modelled:
+            # A direct ERC20 operation (approve/transferFrom) can still be
+            # applied by the structural token model when its local variable or
+            # nested mapping is outside the statement subset.
+            args = tuple(params.get(name, 0) for name in model.params)
+            token_result = self._token_call(contract, state[contract], func,
+                                            args, actor)
+            if token_result is not None:
+                if not token_result:
+                    state.clear()
+                    state.update(snapshot)
+                return
+
+        def on_view(receiver: str, method: str, args: tuple, caller_state: dict) -> Any:
+            callee_name = self._receiver_contract(contract, receiver)
+            callee = self.targets.get(callee_name)
+            normalized = tuple(contract if a == "this" else a for a in args)
+            if callee is not None:
+                try:
+                    return callee.view_call(
+                        state[callee_name], method, actor, normalized,
+                        on_view=lambda r, m, a, s:
+                            self._resolve_view(state, callee_name, r, m, a),
+                    )
+                except (ValueError, TypeError, KeyError):
+                    pass
+            fallback = self._token_view(state.get(callee_name, {}), method, normalized)
+            if fallback is not None:
+                return fallback
+            raise ValueError(f"no modelled view for {receiver}.{method}")
 
         def on_call(call, caller_state: dict) -> bool:
             try:
@@ -140,12 +219,26 @@ class ProtocolTarget(Target, PureState):
                 callee_name = self._receiver_contract(contract, call.receiver)
                 callee = self.targets.get(callee_name)
                 callee_model = callee.op_model(call.op) if callee else None
-                if callee is None or callee_model is None:
+                if callee is None:
+                    return True
+                if callee_model is None or not callee_model.modelled:
+                    call_args = tuple(
+                        contract if value == "this" else value
+                        for value in (_eval(arg, caller_state, actor, params)
+                                      for arg in call.args))
+                    token_result = self._token_call(
+                        callee_name, state[callee_name], call.op,
+                        call_args, contract)
+                    if token_result is None:
+                        return True
+                    if not token_result:
+                        return False
+                    fired.add((contract, func, callee_name, call.op))
                     return True
                 args = [_eval(arg, caller_state, actor, params) for arg in call.args]
                 callee_params = {name: value for name, value in
                                  zip(callee_model.params, args)}
-                if not callee.step(state[callee_name], call.op, actor, callee_params):
+                if not callee.step(state[callee_name], call.op, contract, callee_params):
                     return False
                 if call.assign_to and callee_model.return_expr is not None:
                     caller_state[call.assign_to] = _eval(
@@ -157,7 +250,7 @@ class ProtocolTarget(Target, PureState):
                 return True
 
         if not target.apply_ordered(state[contract], model, actor, params,
-                                    on_call=on_call):
+                                    on_call=on_call, on_view=on_view):
             state.clear()
             state.update(snapshot)
             return  # the caller or an external call reverted
@@ -175,6 +268,88 @@ class ProtocolTarget(Target, PureState):
                 state.clear()
                 state.update(snapshot)
                 return
+
+    @staticmethod
+    def _token_view(token_state: dict, method: str, args: tuple) -> Any:
+        """Read an ERC20-like mapping getter the scanner did not emit as a fn."""
+        if method == "balanceOf" and isinstance(token_state.get("balanceOf"), dict):
+            return int(token_state["balanceOf"].get(args[0] if args else "attacker", 0) or 0)
+        if method == "allowance" and isinstance(token_state.get("allowance"), dict):
+            inner = token_state["allowance"].get(args[0] if args else "", {})
+            return int((inner or {}).get(args[1] if len(args) > 1 else "", 0) or 0)
+        if method == "totalSupply" and "totalSupply" in token_state:
+            return int(token_state.get("totalSupply", 0) or 0)
+        if method == "decimals":
+            return 18
+        return None
+
+    @staticmethod
+    def _token_call(token_name: str, token_state: dict, op: str,
+                    args: tuple, actor: str) -> Optional[bool]:
+        """Apply ERC20-like state transitions structurally.
+
+        The scanner recovers mappings but not the local variable in
+        ``transferFrom``; this fallback is selected by shape (a ``balanceOf``
+        mapping), never by a token name. It returns ``None`` when the callee is
+        not token-like, so an unknown call is skipped rather than guessed.
+        """
+        balances = token_state.get("balanceOf")
+        if not isinstance(balances, dict):
+            return None
+
+        def bal(key: str) -> int:
+            return int(balances.get(key, 0) or 0)
+
+        def set_bal(key: str, value: int) -> None:
+            if value < 0:
+                raise ValueError("balance underflow")
+            balances[key] = value
+
+        if op == "mint":
+            to = args[0] if args else actor
+            amount = int(args[1] if len(args) > 1 else 0)
+            set_bal(to, bal(to) + amount)
+            token_state["totalSupply"] = int(token_state.get("totalSupply", 0) or 0) + amount
+            return True
+        if op == "burn":
+            amount = int(args[0] if args else 0)
+            if bal(actor) < amount:
+                return False
+            set_bal(actor, bal(actor) - amount)
+            token_state["totalSupply"] = int(token_state.get("totalSupply", 0) or 0) - amount
+            return True
+        if op == "transfer":
+            to = args[0] if args else ""
+            amount = int(args[1] if len(args) > 1 else 0)
+            if bal(actor) < amount:
+                return False
+            set_bal(actor, bal(actor) - amount)
+            set_bal(to, bal(to) + amount)
+            return True
+        if op == "transferFrom":
+            frm = args[0] if args else ""
+            to = args[1] if len(args) > 1 else ""
+            amount = int(args[2] if len(args) > 2 else 0)
+            allowance = token_state.setdefault("allowance", {})
+            if not isinstance(allowance, dict):
+                return False
+            inner = allowance.setdefault(frm, {})
+            allowed = int((inner or {}).get(actor, 0) or 0)
+            if allowed < amount or bal(frm) < amount:
+                return False
+            inner[actor] = allowed - amount
+            set_bal(frm, bal(frm) - amount)
+            set_bal(to, bal(to) + amount)
+            return True
+        if op == "approve":
+            spender = args[0] if args else ""
+            amount = int(args[1] if len(args) > 1 else 0)
+            allowance = token_state.setdefault("allowance", {})
+            if not isinstance(allowance, dict):
+                return False
+            allowance.setdefault(actor, {})[spender] = amount
+            return True
+        return None
 
     def to_dict(self) -> dict:
         return {"name": self.name, "contracts": sorted(self.targets),
