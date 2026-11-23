@@ -761,6 +761,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
   `CONTROL_ALSO_VULNERABLE`, `SURVIVED` or `UNAVAILABLE` result into a finding.
 
+## The ranked upgrades (`blackheart improve`)
+
+`blackheart/improve/` is the executable form of the ranked capability list. It
+adds no new search engine: each entry composes a tested module and states its
+remaining limit. `blackheart improve status [--json]` lists all ten;
+`docs/IMPROVEMENTS.md` documents them and `tests/test_improve.py` is the
+acceptance bar. The compiler path also fixed a real defect: `forge build --json`
+returns an empty contracts map on a warm cache, so the one-shot compile now forces
+a rebuild and `parse_forge_artifacts` walks the nested Foundry shape instead of
+silently reporting zero artifacts.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an

@@ -6739,6 +6739,140 @@ def cmd_closure(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_improve(args: argparse.Namespace) -> int:
+    """Dispatch the ranked capability upgrades; every branch is a real call."""
+    from . import improve
+    sub = getattr(args, "improve_sub", "")
+
+    def emit(payload: dict) -> int:
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(improve.render() if sub == "status" else json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "status":
+        return emit(improve.status())
+
+    if sub == "execution":
+        from .improve.execution import compile_and_model
+        from .toolchain.enforce import load_record
+        record = load_record(args.compatibility)
+        result = compile_and_model(
+            args.root, compatibility=record,
+            target_component=args.target_component,
+            repository=args.repository, commit=args.commit,
+            contract=args.contract, timeout=args.timeout,
+        )
+        return emit(result.to_dict())
+
+    if sub == "model-coverage":
+        from .improve.model_coverage import audit_source
+        results = audit_source(args.path)
+        payload = {"contracts": [r.to_dict() for r in results]}
+        return emit(payload)
+
+    if sub == "closed":
+        from .improve.closed import analyze_closed
+        witness = None
+        if args.witness:
+            witness = json.loads(Path(args.witness).read_text(encoding="utf-8"))
+        decompiled = (Path(args.decompiled).read_text(encoding="utf-8")
+                      if args.decompiled else "")
+        result = analyze_closed(
+            Path(args.runtime).read_text(encoding="utf-8").strip(),
+            decompiled_text=decompiled, witness=witness,
+        )
+        return emit(result.to_dict())
+
+    if sub == "invariants":
+        from .improve.invariants import discover_invariants
+        return emit(discover_invariants(args.paths).to_dict())
+
+    if sub == "market":
+        from .improve.competition import Searcher, simulate_race
+        searchers = []
+        for raw in args.searcher:
+            parts = raw.split(":")
+            if len(parts) not in (2, 3):
+                print("--searcher must be name:bid_wei[:latency_ms]", file=sys.stderr)
+                return 2
+            searchers.append(Searcher(
+                parts[0], int(parts[1]), int(parts[2]) if len(parts) == 3 else 0))
+        result = simulate_race(
+            searchers, victim_value_wei=args.victim_value,
+            block_time_ms=args.block_time, our_name=args.our_name,
+        )
+        return emit(result.to_dict())
+
+    if sub == "crosschain":
+        from .improve.crosschain import (
+            BridgeMessage, BridgeReplayModel, OracleReading, oracle_status,
+        )
+        if args.oracle_price is not None:
+            status = oracle_status(
+                OracleReading(args.oracle_price, args.oracle_updated_at),
+                now=args.now, heartbeat=args.heartbeat,
+                reference_price=args.reference_price,
+                max_deviation_bps=args.max_deviation_bps,
+            )
+            return emit(status.to_dict())
+        model = BridgeReplayModel(
+            args.dest_chain, frozenset(args.source_chain),
+            frozenset(args.sender) if args.sender else frozenset(),
+        )
+        message = BridgeMessage(
+            args.message_source, args.message_dest, args.message_sender,
+            args.nonce, args.payload_hash,
+        )
+        return emit(model.process(message, authenticated=not args.unauthenticated).to_dict())
+
+    if sub == "bounty":
+        from .bounty import CandidateRecord, ProgramPolicy
+        from .improve.bounty_package import package_from_policy
+        from .models import Finding
+        finding = Finding.from_dict(json.loads(
+            Path(args.finding).read_text(encoding="utf-8")))
+        policy = ProgramPolicy.from_dict(json.loads(
+            Path(args.policy).read_text(encoding="utf-8")))
+        candidate = (CandidateRecord.from_dict(json.loads(
+            Path(args.candidate).read_text(encoding="utf-8")))
+            if args.candidate else None)
+        return emit(package_from_policy(
+            finding, policy, candidate=candidate).to_dict())
+
+    if sub == "review":
+        from .providers.router import ModelRouter, resolve_reviewer_model
+        from .improve.review_gate import gate_review
+        router = ModelRouter.from_env()
+        reviewer = resolve_reviewer_model(
+            router, primary=args.primary, probe=args.probe)
+        return emit(gate_review(
+            reviewer, require_independent=not args.allow_same_model).to_dict())
+
+    if sub == "scale":
+        from .improve.scale import batch_ingest
+        results = batch_ingest(args.paths, workers=args.workers)
+        return emit({"paths": [r.to_dict() for r in results]})
+
+    if sub == "continuous":
+        from .improve.continuous import run_continuous
+        from .watch import CycleConfig
+        config = CycleConfig(
+            state_dir=args.state, out_dir=args.out,
+            registry_path=args.registry, targets=tuple(args.target or ()),
+            dry_run=True,
+        )
+        result = run_continuous(
+            config, enqueue=lambda lead: lead, dry_run=True,
+            fetcher=None, github=None, rpc=None, source=None,
+        )
+        return emit(result.to_dict())
+
+    print(f"unknown improve command: {sub}", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -8886,6 +9020,100 @@ def build_parser() -> argparse.ArgumentParser:
     csp_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
     csp_cert.add_argument("--json", action="store_true")
     csp_cert.set_defaults(func=cmd_cosmos)
+
+    imp = sub.add_parser(
+        "improve",
+        help="ranked capability upgrades: status, compiler, model coverage, "
+             "closed source, invariants, market, cross-chain, bounty, review, scale",
+    )
+    imps = imp.add_subparsers(dest="improve_sub", required=True)
+    ist = imps.add_parser("status", help="show every ranked upgrade and its evidence")
+    ist.add_argument("--json", action="store_true")
+    ist.set_defaults(func=cmd_improve)
+
+    iex = imps.add_parser("execution", help="compile a project and return its ABI-backed model")
+    iex.add_argument("--root", required=True)
+    iex.add_argument("--compatibility", required=True)
+    iex.add_argument("--target-component", required=True)
+    iex.add_argument("--repository", required=True)
+    iex.add_argument("--commit", default="")
+    iex.add_argument("--contract", default="")
+    iex.add_argument("--timeout", type=int, default=600)
+    iex.add_argument("--json", action="store_true")
+    iex.set_defaults(func=cmd_improve)
+
+    imc = imps.add_parser("model-coverage", help="report modelled and unmodelled source")
+    imc.add_argument("path")
+    imc.add_argument("--json", action="store_true")
+    imc.set_defaults(func=cmd_improve)
+
+    icl = imps.add_parser("closed", help="decompiled surface plus optional runtime witness")
+    icl.add_argument("--runtime", required=True)
+    icl.add_argument("--decompiled", default="")
+    icl.add_argument("--witness", default="")
+    icl.add_argument("--json", action="store_true")
+    icl.set_defaults(func=cmd_improve)
+
+    iin = imps.add_parser("invariants", help="propose invariants from source with provenance")
+    iin.add_argument("paths", nargs="+")
+    iin.add_argument("--json", action="store_true")
+    iin.set_defaults(func=cmd_improve)
+
+    imk = imps.add_parser("market", help="race declared searchers for an ordering opportunity")
+    imk.add_argument("--searcher", action="append", required=True,
+                     help="name:bid_wei[:latency_ms] (repeatable)")
+    imk.add_argument("--victim-value", type=int, required=True)
+    imk.add_argument("--block-time", type=int, default=12000)
+    imk.add_argument("--our-name", default="us")
+    imk.add_argument("--json", action="store_true")
+    imk.set_defaults(func=cmd_improve)
+
+    icx = imps.add_parser("crosschain", help="bridge replay or oracle freshness model")
+    icx.add_argument("--dest-chain", type=int, default=0)
+    icx.add_argument("--source-chain", action="append", type=int, default=[])
+    icx.add_argument("--sender", action="append", default=[])
+    icx.add_argument("--message-source", type=int, default=0)
+    icx.add_argument("--message-dest", type=int, default=0)
+    icx.add_argument("--message-sender", default="")
+    icx.add_argument("--nonce", default="")
+    icx.add_argument("--payload-hash", default="")
+    icx.add_argument("--unauthenticated", action="store_true")
+    icx.add_argument("--oracle-price", type=int)
+    icx.add_argument("--oracle-updated-at", type=int, default=0)
+    icx.add_argument("--now", type=int, default=0)
+    icx.add_argument("--heartbeat", type=int, default=3600)
+    icx.add_argument("--reference-price", type=int)
+    icx.add_argument("--max-deviation-bps", type=int, default=500)
+    icx.add_argument("--json", action="store_true")
+    icx.set_defaults(func=cmd_improve)
+
+    ib = imps.add_parser("bounty", help="evaluate, gate and package one finding")
+    ib.add_argument("--finding", required=True)
+    ib.add_argument("--policy", required=True)
+    ib.add_argument("--candidate", default="")
+    ib.add_argument("--json", action="store_true")
+    ib.set_defaults(func=cmd_improve)
+
+    ir = imps.add_parser("review", help="gate reviewer provenance before recording a review")
+    ir.add_argument("--primary", default="")
+    ir.add_argument("--probe", action="store_true")
+    ir.add_argument("--allow-same-model", action="store_true")
+    ir.add_argument("--json", action="store_true")
+    ir.set_defaults(func=cmd_improve)
+
+    isc = imps.add_parser("scale", help="bounded parallel ingestion of independent paths")
+    isc.add_argument("paths", nargs="+")
+    isc.add_argument("--workers", type=int, default=4)
+    isc.add_argument("--json", action="store_true")
+    isc.set_defaults(func=cmd_improve)
+
+    ico = imps.add_parser("continuous", help="run one watch cycle and enqueue recommended leads")
+    ico.add_argument("--state", default="research/bounty-monitor/state")
+    ico.add_argument("--out", default="research/bounty-monitor")
+    ico.add_argument("--registry", default=None)
+    ico.add_argument("--target", action="append")
+    ico.add_argument("--json", action="store_true")
+    ico.set_defaults(func=cmd_improve)
 
     return p
 
