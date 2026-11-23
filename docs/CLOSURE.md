@@ -98,6 +98,17 @@ blackheart closure market --model v3-multi \
   --range 79228162514264337593543950336:158456325028528675187087900672:2000000000000000000 \
   --victim 100000000000000000000 --attacker 10000000000000000000
 
+# Read the live pool's slot0, liquidity and tick bitmap, reconstruct the ranges,
+# then price a sandwich against that snapshot (read-only; no transaction sent)
+blackheart closure market --model live-v3 --rpc https://... \
+  --pair 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640:USDC-WETH \
+  --direction token1->token0 --victim 1000000000000000000 \
+  --max-words 24 --optimize
+
+# --optimize searches attacker sizes geometrically from victim/1000 to
+# victim*10 and reports the best measured profit; a negative best is an
+# honest no-profit result, not a missing measurement.
+
 # Durable, deduplicated corpus
 blackheart closure corpus --path corpus.jsonl --add '{"target":"A"}' --verdict PASS
 blackheart closure corpus --path corpus.jsonl --verify
@@ -133,7 +144,7 @@ blackheart closure review --prompt review.md
 | Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the generated test is only as good as the renderable witness |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
-| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, live V2 reserves with cross-pair quoting, and exact single- or multi-range Uniswap-V3 swaps with tick crossing | Static order-book depth; V3 ranges are supplied by the operator, not read live; no queue position, latency, cross-venue routing or live bundle inclusion |
+| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, live V2 reserves with cross-pair quoting, exact single- or multi-range Uniswap-V3 swaps with tick crossing, and read-only live V3 `slot0`/`liquidity`/tick-bitmap reconstruction with a geometric attacker-size search | A V3 snapshot is bounded by the scanned bitmap window (`--max-words`, marked `INCOMPLETE` when the boundary word has initialized bits); gas, queue position, latency, competing searchers, cross-venue routing and live bundle inclusion are still not modelled |
 | Policy planning | Three-valued class eligibility from a normalized policy | Does not fetch or verify the policy; unverified policy is advisory |
 | Reviewer | Direct use of a resolved distinct, probed model, including a local Ollama provider | Requires a distinct local/remote model and a successful liveness probe; absent means `UNAVAILABLE`, never a fabricated review |
 | Corpus / parallel | Bounded thread pool, chained deduplicated store, resumable pending work, explicit invalidation, portable shard export/merge, and epoch-fenced worker leases | Leases are a shared-filesystem protocol, not a network service; the corpus stores results, it does not search |
@@ -154,10 +165,10 @@ blackheart closure review --prompt review.md
 - A compiler-grade cross-contract call graph; inference is source-regex and only
   resolves unambiguous receivers. Go now uses the exact `go.mod` import path, but
   embedded interfaces, generics and method values remain unresolved.
-- Live MEV realism: V2 reserves are real and V3 tick ranges can be priced across
-  multiple initialized ranges, but the ranges are operator-supplied; queue
-  position, latency, cross-venue routing and live bundle inclusion are not
-  modelled.
+- Live MEV realism: V2 reserves are real and V3 ranges can now be reconstructed
+  from the live pool's tick bitmap (bounded, read-only, and explicitly
+  `INCOMPLETE` when truncated). Queue position, latency, competing searchers,
+  cross-venue routing and live bundle inclusion are still not modelled.
 - A network work queue: leases are shared-filesystem only.
 - A reviewer with no provider at all: zero-provider mode still cannot be
   independent, though a local Ollama model can be.
