@@ -71,6 +71,17 @@ blackheart closure foundry --source ./src --test ./test/Exploit.t.sol \
   --test-name test_exploit --compatibility record.json --repository owner/repo \
   --fork-url https://... --fork-block 19000000
 
+# Run a declarative multi-call scenario on a pinned fork
+blackheart closure scenario --scenario scenario.json --rpc https://... \
+  --block 19000000 --compatibility record.json --repository owner/repo
+
+# scenario.json:
+# {"name": "sandwich",
+#  "calls": [{"target": "0x...", "data": "0x...", "caller": "0x...",
+#             "value": 0, "expect_revert": false}],
+#  "fund": {"0x...": 1000000000000000000},
+#  "balance_deltas": [{"address": "0x...", "delta": -1}]}
+
 # Render and run a source-level Foundry PoC
 blackheart closure poc --source ./src --contract Vault --steps witness.json \
   --invariant conservation:balance-totalSupply --compatibility record.json \
@@ -157,7 +168,7 @@ blackheart closure review --prompt review.md
 | Compilation | Real `solc`/`forge` compile of verified source; runtime compared after metadata stripping | Compiler and imports must be available; a metadata match is not semantic equivalence |
 | Source PoC | Foundry test importing the real source and asserting conservation, authorization, solvency or a bounded field; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags | Four invariant forms only, on one contract surface; args/helpers must be supplied; the proxy has no admin semantics |
 | Protocol composition | Multiple contracts, namespaced state, explicit links, unambiguous inferred links, and statement-level external calls executed in source order against the receiver's synthesized model; a reverting callee rolls back the caller, and a single unconditional return value can be assigned in the caller | The default inference is source-regex; `--compiler-callgraph` uses Slither when installed, but virtual dispatch across interfaces outside the supplied set and inline assembly still stay unresolved. Cross-contract reads, multi-return/conditional returns and reentrancy are not modelled |
-| Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the generated test is only as good as the renderable witness |
+| Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first; declarative multi-call fork scenarios with funded callers, value, expected reverts and balance-delta assertions | A test runner, not a semantics engine: the generated test is only as good as the renderable witness; a scenario is low-level calldata, asserts call success/revert and balance deltas, and runs at one pinned block |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
 | Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction with failure/capital costs and competitor outbid, live V2 reserves with cross-pair quoting, exact single- or multi-range Uniswap-V3 swaps with tick crossing, read-only live V3 `slot0`/`liquidity`/tick-bitmap reconstruction with a geometric attacker-size search, operator-supplied gas/bribe/inclusion/failure/capital/competition economics, and a generated Foundry fork test that executes the candidate and compares measured attacker profit and victim loss | A V3 snapshot is bounded by the scanned bitmap window (`--max-words`, marked `INCOMPLETE` when the boundary word has initialized bits); gas, inclusion, failure cost, capital cost and competitor bid are inputs, not measurements, and an unconvertible gas cost is left `unpriced`; fork validation is one candidate at one pinned block. Live mempool dynamics, queue position, latency, competing-searcher strategy, cross-venue routing and live bundle inclusion remain unmodelled |

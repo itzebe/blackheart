@@ -6510,6 +6510,27 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 fork_block=args.fork_block)
             return _closure_payload(args, result.to_dict())
 
+        if kind == "scenario":
+            from .fork_scenario import (
+                run_fork_scenario, scenario_from_dict, scenario_to_dict,
+            )
+            raw = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+            scenario = scenario_from_dict(raw)
+            outcome = run_fork_scenario(
+                scenario,
+                compatibility=_closure_record(args.compatibility),
+                target_component=args.target_component or scenario.name,
+                repository=args.repository,
+                commit=args.commit,
+                rpc_url=args.rpc,
+                block=args.block,
+                timeout=args.timeout,
+            )
+            return _closure_payload(args, {
+                "scenario": scenario_to_dict(scenario),
+                "run": outcome.as_dict(),
+            })
+
         if kind == "market":
             from .value.market import (
                 BundleAuction, ConstantProductPool, LendingCurve, Level, OrderBook,
@@ -8725,6 +8746,18 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--helper", action="append", default=[])
     cf.add_argument("--out")
     cf.set_defaults(func=cmd_closure)
+
+    csc = csub.add_parser("scenario", help="run a declarative multi-call fork scenario")
+    csc.add_argument("--scenario", required=True, help="JSON scenario file")
+    csc.add_argument("--rpc", default="")
+    csc.add_argument("--block", type=int, default=None)
+    csc.add_argument("--compatibility", default="")
+    csc.add_argument("--target-component", default="")
+    csc.add_argument("--repository", default="")
+    csc.add_argument("--commit", default="")
+    csc.add_argument("--timeout", type=int, default=600)
+    csc.add_argument("--out")
+    csc.set_defaults(func=cmd_closure)
 
     cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
     cmk.add_argument("--model",
