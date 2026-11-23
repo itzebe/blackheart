@@ -470,7 +470,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
     taxonomy link must resolve to a **modelled** objective category, and every
     modelled category must be nameable by the taxonomy.
   * `blackheart/environments/` (`blackheart environment {list,route}`) — pluggable
-    execution backends (local source, HTTP service, sequence model) that declare
+    execution backends (local source, HTTP service, sequence model, and a bounded
+    local compose devnet) that declare
     only capabilities **probed on this host**, behind a **single central
     authorization gate an adapter may not override**. Evidence tier is carried and
     never upgraded.
