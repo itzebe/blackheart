@@ -742,7 +742,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   read-only; `value/live_v3.py` reconstructs a bounded live V3 tick-bitmap
   snapshot, searches attacker sizes, and prices gas/bribe/inclusion plus
   failed-transaction, capital and competitor costs while marking an unconvertible
-  gas cost `unpriced`; `value/live_v3_fork.py` executes the
+  gas cost `unpriced`; `value/orderflow.py` prices a declared multi-competitor
+  bid ladder, the fraction outbid, expected value and the optimal threshold bid
+  (`closure market --model orderflow`, acceptance bar `tests/test_orderflow.py`);
+  `value/live_v3_fork.py` executes the
   selected candidate on a pinned fork and reports `PASS`, `DIVERGED`, `FAIL`,
   `BLOCKED` or `INCOMPLETE`, never upgrading a model to a finding.
   Source-level PoCs accept supplied constructor args, helper
