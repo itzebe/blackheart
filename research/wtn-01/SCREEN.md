@@ -24,3 +24,7 @@ No clear bug in the core interest/queue value paths yet. Continue if pursued.
 
 Remaining unread (multi-day): `CohortFlushPlanner` (832 lines week/gap), admin rate caps, CCIP send,
 registry. **No payable bug found in the core.**
+
+- **Week settlement** (`_settleSourceWeek`): `due` computed from the lane cursor + rates; credits
+  `due - paidSoFar` and advances `paidSoFar = due`, so a re-settle credits 0 (idempotent, no
+  double-credit). Lane math (`_dueOf`) is consistent.
