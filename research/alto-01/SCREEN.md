@@ -170,3 +170,36 @@ may `addSupply`, `addCollateral`, `borrow`, `repay` and `removeCollateral`. They
 accounting (`AssetShareConversionMath`, virtual shares/assets, `_accrueInterest`,
 `_addSupply`/`_removeSupply` rounding) is the next target, and it is the same class
 of bug that has paid in this space.
+
+## Correction to the TVL table, and the real prize
+
+`AltoMintMarket._addSupply` and `_removeSupply` both `revert AltoMintMarketNotImplemented()`.
+So the `totalSupply.assets` I measured on the mint markets is **the debt ceiling set at
+initialization, not depositor money**. The earlier table's "supplied" column for the
+mint markets is therefore a ceiling, and the only real lender deposits are in the two
+borrow markets (~15.5 k DUSD).
+
+Real DUSD in the system (measured 2026-11-23):
+
+| pool | DUSD | note |
+|---|---|---|
+| DUSD total supply | 1 725 501.31 | |
+| — minted by the Convex credit line | 1 499 250.74 | Safe-controlled, no unprivileged path |
+| **sDUSD** | **249 890.33** | **largest permissionless pool** |
+| DUSD Vault | 16 166.47 | ERC-4626 over DUSD |
+| borrow markets (lender supply) | ~15 500 | sUSDe + Syrup USDC |
+| Protocol Fee Collector | 35.83 | |
+| DUSD Flash Minter | 0 | |
+
+So the unprivileged attacker's real prize is **sDUSD at ~$250 k**, followed by the
+vault at ~$16 k. The USMs add ~$227 k but behind permission checks.
+
+### sDUSD — next target
+
+New code (Cantina, Sept 2026), permissionless deposit/withdraw of DUSD for shares,
+and a share price that rises as **allocated protocol fees unlock gradually**. That
+shape has one classic failure mode: an attacker deposits immediately before a fee
+unlock and withdraws immediately after, diluting the holders who were exposed. If the
+unlock is a discrete step rather than continuous per-second accrual, the attack is a
+sandwich. If it is continuous, the attacker only captures what they were exposed to.
+That is the first thing to read in `contracts/sdusd/`.
