@@ -643,12 +643,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "A generated source PoC can target a deployed address and run with `--fork-url` and "
         "`--fork-block`, so the sequence executes against real chain state instead of a "
-        "locally deployed copy.",
-        "`blackheart.pocgen`, `blackheart.symbolic.poc_runner`, `blackheart pipeline --rpc "
-        "--poc`; tests/test_pocgen.py",
+        "locally deployed copy. `closure scenario` additionally renders a declarative "
+        "multi-call fork test with funded callers, value, expected reverts and balance-delta "
+        "assertions.",
+        "`blackheart.pocgen`, `blackheart.symbolic.poc_runner`, `blackheart.fork_scenario`, "
+        "`blackheart pipeline --rpc --poc`, `closure scenario`; tests/test_pocgen.py, "
+        "tests/test_fork_scenario.py",
         "The fork is read-only unless Foundry impersonates accounts; the generated test covers "
         "conservation, authorization, solvency or a bounded field on one contract surface. A "
-        "fork RPC is an external dependency.",
+        "scenario is low-level calldata (no ABI encoder), asserts call success/revert and "
+        "balance deltas, and runs at one pinned block. A fork RPC is an external dependency.",
     ),
     Capability(
         "economic-simulation-of-external-venues",
