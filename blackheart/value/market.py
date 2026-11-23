@@ -481,34 +481,82 @@ def best_venue(quotes: list[VenueQuote]) -> VenueChoice | None:
 
 @dataclass
 class BundleAuction:
-    """A builder bundle's economics: gas, priority fee and bribe are all costs."""
+    """A builder bundle's economics, including failure and competition.
+
+    ``failed_tx_cost_wei`` is the total cost paid when the bundle is not
+    included; it is an operator input because a failed transaction's cost
+    depends on what was submitted and how it reverted. ``capital_cost_wei`` is
+    paid in both states. A competitor bid above our bribe means we are outbid:
+    the inclusion probability becomes zero and the expected value is the
+    failure-state value, not the gross.
+    """
 
     gross_wei: int
     gas_wei: int = 0
     priority_fee_wei: int = 0
     builder_bribe_wei: int = 0
     inclusion_probability_bps: int = BPS
+    failed_tx_cost_wei: int = 0
+    capital_cost_wei: int = 0
+    competitor_bid_wei: int = 0
+    competitor_count: int = 0
+
+    @property
+    def outbid(self) -> bool:
+        return self.competitor_bid_wei > self.builder_bribe_wei
+
+    @property
+    def winning_bid_wei(self) -> int:
+        return max(self.builder_bribe_wei, self.competitor_bid_wei)
+
+    @property
+    def effective_inclusion_bps(self) -> int:
+        if self.outbid:
+            return 0
+        return max(0, min(BPS, self.inclusion_probability_bps))
+
+    @property
+    def net_if_included_wei(self) -> int:
+        return (self.gross_wei - self.gas_wei - self.priority_fee_wei
+                - self.winning_bid_wei - self.capital_cost_wei)
+
+    @property
+    def net_if_failed_wei(self) -> int:
+        return -self.failed_tx_cost_wei - self.capital_cost_wei
 
     @property
     def net_wei(self) -> int:
-        return (self.gross_wei - self.gas_wei - self.priority_fee_wei
-                - self.builder_bribe_wei)
+        return self.net_if_included_wei
 
     @property
     def expected_wei(self) -> int:
-        return self.net_wei * max(0, min(BPS, self.inclusion_probability_bps)) // BPS
+        p = self.effective_inclusion_bps
+        return (p * self.net_if_included_wei
+                + (BPS - p) * self.net_if_failed_wei) // BPS
 
     @property
     def profitable(self) -> bool:
-        return self.expected_wei > 0
+        return self.expected_wei > 0 and not self.outbid
 
     def to_dict(self) -> dict:
-        return {"gross_wei": self.gross_wei, "gas_wei": self.gas_wei,
-                "priority_fee_wei": self.priority_fee_wei,
-                "builder_bribe_wei": self.builder_bribe_wei,
-                "net_wei": self.net_wei, "expected_wei": self.expected_wei,
-                "inclusion_probability_bps": self.inclusion_probability_bps,
-                "profitable": self.profitable}
+        return {
+            "gross_wei": self.gross_wei, "gas_wei": self.gas_wei,
+            "priority_fee_wei": self.priority_fee_wei,
+            "builder_bribe_wei": self.builder_bribe_wei,
+            "competitor_bid_wei": self.competitor_bid_wei,
+            "competitor_count": self.competitor_count,
+            "outbid": self.outbid,
+            "winning_bid_wei": self.winning_bid_wei,
+            "net_wei": self.net_wei,
+            "net_if_included_wei": self.net_if_included_wei,
+            "net_if_failed_wei": self.net_if_failed_wei,
+            "failed_tx_cost_wei": self.failed_tx_cost_wei,
+            "capital_cost_wei": self.capital_cost_wei,
+            "expected_wei": self.expected_wei,
+            "inclusion_probability_bps": self.inclusion_probability_bps,
+            "effective_inclusion_bps": self.effective_inclusion_bps,
+            "profitable": self.profitable,
+        }
 
 
 @dataclass(frozen=True)

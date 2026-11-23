@@ -6506,6 +6506,9 @@ def cmd_closure(args: argparse.Namespace) -> int:
                     "gas_price_wei": args.gas_price_wei,
                     "bribe_bps": args.bribe_bps,
                     "inclusion_bps": args.inclusion_bps,
+                    "failed_tx_cost_profit_token": args.failed_tx_cost,
+                    "capital_cost_profit_token": args.capital_cost,
+                    "competitor_bid_profit_token": args.competitor_bid,
                 }
                 if args.gas_cost is not None:
                     cost_kwargs["gas_cost_profit_token"] = args.gas_cost
@@ -6517,7 +6520,9 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 costs_supplied = bool(
                     args.gas_units or args.gas_price_wei or args.bribe_bps
                     or args.inclusion_bps != _LIVE_BPS
-                    or args.gas_cost is not None or args.native_price)
+                    or args.gas_cost is not None or args.native_price
+                    or args.failed_tx_cost or args.capital_cost
+                    or args.competitor_bid)
                 if args.optimize:
                     if not args.victim:
                         payload["sandwich_error"] = "--optimize needs --victim"
@@ -6590,8 +6595,10 @@ def cmd_closure(args: argparse.Namespace) -> int:
                         report.pools[0], victim_amount_in=args.victim,
                         attacker_amount_in=args.attacker).to_dict()
                 return _closure_payload(args, payload)
-            result = BundleAuction(args.gross, args.gas, args.priority_fee,
-                                   args.bribe, args.inclusion_bps)
+            result = BundleAuction(
+                args.gross, args.gas, args.priority_fee, args.bribe,
+                args.inclusion_bps, args.failed_tx_cost, args.capital_cost,
+                args.competitor_bid, args.competitor_count)
             return _closure_payload(args, result.to_dict())
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"closure {kind} failed: {exc}", file=sys.stderr)
@@ -8640,6 +8647,16 @@ def build_parser() -> argparse.ArgumentParser:
     cmk.add_argument("--optimize", action="store_true",
                      help="live-v3: search attacker sizes for maximum profit "
                           "(needs --victim; ignores --attacker)")
+    cmk.add_argument("--failed-tx-cost", type=int, default=0,
+                     help="bundle/live-v3: cost paid when not included "
+                          "(wei for bundle, profit-token units for live-v3)")
+    cmk.add_argument("--capital-cost", type=int, default=0,
+                     help="bundle/live-v3: capital cost paid in every state")
+    cmk.add_argument("--competitor-bid", type=int, default=0,
+                     help="bundle/live-v3: highest competing bid; above our "
+                          "bribe it makes inclusion zero")
+    cmk.add_argument("--competitor-count", type=int, default=0,
+                     help="bundle: number of competing searchers (informational)")
     cmk.add_argument("--gas-units", type=int, default=0,
                      help="live-v3: gas units for the sandwich (0 = unpriced)")
     cmk.add_argument("--gas-price-wei", type=int, default=0,
