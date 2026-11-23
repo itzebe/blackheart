@@ -46,6 +46,13 @@ from .golang import (
     GoType,
     ingest_go,
 )
+from .golang_calls import (
+    AUTHORITY_GUARD_PATTERN,
+    STATE_WRITE_PATTERN,
+    GoCallEdge,
+    GoCallGraph,
+    GoCallSummary,
+)
 from .golang_flags import GO_RULES, GoRule, evaluate_go
 from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
 from .runner import (
@@ -188,12 +195,17 @@ __all__ = [
     "CandidateFlag",
     "CoverageError",
     "GO_RULES",
+    "AUTHORITY_GUARD_PATTERN",
     "GoBoundary",
+    "GoCallEdge",
+    "GoCallGraph",
+    "GoCallSummary",
     "GoFunction",
     "GoPackage",
     "GoRule",
     "GoSurfaceReport",
     "GoType",
+    "STATE_WRITE_PATTERN",
     "LanguageCoverage",
     "SCANNER_FOR_LANGUAGE",
     "ContractSurface",
