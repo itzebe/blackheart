@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from dataclasses import fields
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional
 
@@ -6478,7 +6479,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
             if args.model == "live-v3":
                 from .deployed import RpcUnavailable
                 from .value.live_v3 import (
-                    fetch_live_v3_pool, live_v3_sandwich, search_live_v3_sandwich,
+                    BPS as _LIVE_BPS, fetch_live_v3_pool, live_v3_sandwich,
+                    price_live_v3_sandwich, search_live_v3_sandwich,
                 )
                 if not args.pair or not args.pair[0]:
                     raise ValueError("--model live-v3 needs --pair ADDRESS[:LABEL]")
@@ -6499,6 +6501,23 @@ def cmd_closure(args: argparse.Namespace) -> int:
                         "reason": f"RPC unavailable: {exc}",
                     })
                 payload = pool.to_dict()
+                cost_kwargs = {
+                    "gas_units": args.gas_units,
+                    "gas_price_wei": args.gas_price_wei,
+                    "bribe_bps": args.bribe_bps,
+                    "inclusion_bps": args.inclusion_bps,
+                }
+                if args.gas_cost is not None:
+                    cost_kwargs["gas_cost_profit_token"] = args.gas_cost
+                if args.native_price:
+                    try:
+                        cost_kwargs["native_price"] = Decimal(args.native_price)
+                    except InvalidOperation as exc:
+                        raise ValueError(f"--native-price is not a number: {exc}") from exc
+                costs_supplied = bool(
+                    args.gas_units or args.gas_price_wei or args.bribe_bps
+                    or args.inclusion_bps != _LIVE_BPS
+                    or args.gas_cost is not None or args.native_price)
                 if args.optimize:
                     if not args.victim:
                         payload["sandwich_error"] = "--optimize needs --victim"
@@ -6506,17 +6525,49 @@ def cmd_closure(args: argparse.Namespace) -> int:
                         try:
                             search = search_live_v3_sandwich(
                                 pool, args.direction,
-                                victim_amount_in=args.victim)
+                                victim_amount_in=args.victim, **cost_kwargs)
                             payload["sandwich_search"] = search.to_dict()
                             if search.best:
                                 payload["sandwich"] = search.best.to_dict()
+                                if args.fork_validate:
+                                    from .value.live_v3_fork import (
+                                        DEFAULT_ROUTER, run_live_v3_fork_validation,
+                                    )
+                                    payload["fork_validation"] = (
+                                        run_live_v3_fork_validation(
+                                            pool, args.direction, rpc_url=args.rpc,
+                                            victim_amount_in=args.victim,
+                                            attacker_amount_in=search.best.attacker_in,
+                                            expected=search.best,
+                                            router=args.router or DEFAULT_ROUTER,
+                                            balance_slot=args.balance_slot,
+                                            tolerance_bps=args.fork_tolerance_bps,
+                                        ).to_dict())
                         except ValueError as exc:
                             payload["sandwich_error"] = str(exc)
                 elif args.victim and args.attacker:
                     try:
-                        payload["sandwich"] = live_v3_sandwich(
+                        result = live_v3_sandwich(
                             pool, args.direction, victim_amount_in=args.victim,
-                            attacker_amount_in=args.attacker).to_dict()
+                            attacker_amount_in=args.attacker)
+                        payload["sandwich"] = result.to_dict()
+                        if costs_supplied:
+                            payload["economics"] = price_live_v3_sandwich(
+                                result, pool, args.direction, **cost_kwargs).to_dict()
+                        if args.fork_validate:
+                            from .value.live_v3_fork import (
+                                DEFAULT_ROUTER, run_live_v3_fork_validation,
+                            )
+                            payload["fork_validation"] = (
+                                run_live_v3_fork_validation(
+                                    pool, args.direction, rpc_url=args.rpc,
+                                    victim_amount_in=args.victim,
+                                    attacker_amount_in=args.attacker,
+                                    expected=result,
+                                    router=args.router or DEFAULT_ROUTER,
+                                    balance_slot=args.balance_slot,
+                                    tolerance_bps=args.fork_tolerance_bps,
+                                ).to_dict())
                     except ValueError as exc:
                         payload["sandwich_error"] = str(exc)
                 return _closure_payload(args, payload)
@@ -8589,6 +8640,26 @@ def build_parser() -> argparse.ArgumentParser:
     cmk.add_argument("--optimize", action="store_true",
                      help="live-v3: search attacker sizes for maximum profit "
                           "(needs --victim; ignores --attacker)")
+    cmk.add_argument("--gas-units", type=int, default=0,
+                     help="live-v3: gas units for the sandwich (0 = unpriced)")
+    cmk.add_argument("--gas-price-wei", type=int, default=0,
+                     help="live-v3: gas price in native wei")
+    cmk.add_argument("--bribe-bps", type=int, default=0,
+                     help="live-v3: builder bribe as bps of successful gross")
+    cmk.add_argument("--gas-cost", type=int, default=None,
+                     help="live-v3: gas cost already in profit-token units")
+    cmk.add_argument("--native-price", default="",
+                     help="live-v3: profit-token units per 1 native unit; needed "
+                          "unless the profit token is WETH")
+    cmk.add_argument("--fork-validate", action="store_true",
+                     help="live-v3: execute the candidate on a pinned Foundry fork")
+    cmk.add_argument("--router", default="",
+                     help="fork validation: Uniswap V3 SwapRouter address")
+    cmk.add_argument("--balance-slot", type=int, default=None,
+                     help="fork validation: input-token balanceOf mapping slot "
+                          "(WETH9 is detected as 3)")
+    cmk.add_argument("--fork-tolerance-bps", type=int, default=100,
+                     help="fork validation: allowed model/fork divergence in bps")
     cmk.add_argument("--block", type=int, default=None)
     cmk.add_argument("--out")
     cmk.set_defaults(func=cmd_closure)

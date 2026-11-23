@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from blackheart.value.live_v3 import (
-    LiveV3Pool, V3Tick,
+    BPS, LiveV3Pool, V3Tick,
     DECIMALS, FEE, LIQUIDITY, MAX_SQRT_RATIO, MAX_TICK, MIN_SQRT_RATIO, Q96,
     SLOT0, TICK_BITMAP, TICK_SPACING, TICKS, TOKEN0, TOKEN1, fetch_live_v3_pool,
-    live_v3_sandwich, search_live_v3_sandwich, sqrt_ratio_at_tick,
+    live_v3_priced_sandwich, live_v3_sandwich, price_live_v3_sandwich,
+    search_live_v3_sandwich, sqrt_ratio_at_tick,
 )
+from blackheart.value.live_v3_fork import (
+    RESULT_FILE, TEST_NAME, render_live_v3_fork_test,
+    run_live_v3_fork_validation,
+)
+from blackheart.value.market import V3MultiSandwichResult
 
 POOL = "0xpool"
 TOKEN_A = "0x" + "11" * 20
@@ -283,3 +292,212 @@ def test_optimize_is_reachable_from_the_cli(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["sandwich_search"]["tested"] >= 3
     assert payload["sandwich"]["attacker_in"] > 0
+
+
+
+def _economic_result(profit: int = 10**15, loss: int = 10**12) -> V3MultiSandwichResult:
+    return V3MultiSandwichResult(
+        direction="token1->token0", attacker_in=10**17,
+        attacker_spent=10**17, victim_in=10**18,
+        attacker_profit=profit, victim_out_without=10**12,
+        victim_out_with=10**12 - loss, victim_loss=loss,
+        ticks_crossed=1, profitable=profit > 0)
+
+
+def _economic_pool() -> LiveV3Pool:
+    return LiveV3Pool(
+        address=POOL, sqrt_price_x96=Q96, tick=0, active_liquidity=2 * 10**18,
+        tick_spacing=60, fee_pips=3000,
+        token0="0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals0=6,
+        token1="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", decimals1=18,
+        ticks=(V3Tick(-120, 10**18, 10**18), V3Tick(0, 10**18, 10**18),
+               V3Tick(120, 2 * 10**18, -2 * 10**18)),
+        block=123, label="economic")
+
+
+def test_gas_is_charged_against_gross_profit_in_weth_units():
+    econ = price_live_v3_sandwich(
+        _economic_result(), _economic_pool(), "token1->token0",
+        gas_units=100_000, gas_price_wei=10**9)
+    assert econ.priced is True
+    assert econ.gas_cost_wei == 10**14
+    assert econ.gas_cost_profit_token == 10**14
+    assert econ.expected_net_profit == 10**15 - 10**14
+    assert econ.profitable is True
+
+
+def test_native_price_converts_gas_into_a_stablecoin_profit_token():
+    result = _economic_result(profit=1_000_000, loss=1)
+    econ = price_live_v3_sandwich(
+        result, _economic_pool(), "token0->token1",
+        gas_units=100_000, gas_price_wei=10**9,
+        native_price=Decimal("3000"))
+    assert econ.profit_token_decimals == 6
+    assert econ.gas_cost_profit_token == 300_000
+    assert econ.expected_net_profit == 700_000
+    assert econ.profitable is True
+
+
+def test_unconvertible_gas_is_unpriced_not_treated_as_zero():
+    result = _economic_result(profit=1_000_000, loss=1)
+    econ = price_live_v3_sandwich(
+        result, _economic_pool(), "token0->token1",
+        gas_units=100_000, gas_price_wei=10**9)
+    assert econ.priced is False
+    assert econ.expected_net_profit is None
+    assert econ.profitable is False
+    assert "--native-price" in econ.reason
+
+
+def test_inclusion_probability_and_bribe_are_applied_to_successful_gross():
+    econ = price_live_v3_sandwich(
+        _economic_result(profit=10_000, loss=1), _economic_pool(),
+        "token1->token0", inclusion_bps=5_000, bribe_bps=1_000,
+        gas_cost_profit_token=0)
+    assert econ.success_gross == 5_000
+    assert econ.bribe_profit_token == 500
+    assert econ.expected_net_profit == 4_500
+
+
+def test_explicit_gas_cost_avoids_a_conversion_assumption():
+    econ = price_live_v3_sandwich(
+        _economic_result(profit=100), _economic_pool(), "token1->token0",
+        gas_cost_profit_token=40)
+    assert econ.priced is True
+    assert econ.gas_cost_profit_token == 40
+    assert econ.expected_net_profit == 60
+
+
+def test_priced_sandwich_wrapper_keeps_gross_and_net_separate():
+    priced = live_v3_priced_sandwich(
+        _economic_pool(), "token1->token0",
+        victim_amount_in=10**20, attacker_amount_in=10**19,
+        gas_cost_profit_token=1)
+    payload = priced.to_dict()
+    assert payload["sandwich"]["attacker_profit"] == priced.result.attacker_profit
+    assert payload["economics"]["expected_net_profit"] is not None
+    assert "net_profitable" in payload
+
+
+def test_search_attaches_economics_only_when_costs_are_supplied():
+    pool = fetch_live_v3_pool("", POOL, client=_two_range_client(), max_words=4)
+    plain = search_live_v3_sandwich(pool, "token1->token0",
+                                    victim_amount_in=10**20, samples=4)
+    assert plain.economics is None
+    costed = search_live_v3_sandwich(
+        pool, "token1->token0", victim_amount_in=10**20, samples=4,
+        gas_units=100_000, gas_price_wei=10**9,
+        gas_cost_profit_token=0)
+    assert costed.economics is not None
+    assert costed.profitable == costed.economics.profitable
+
+
+def test_cli_exposes_gas_economics(monkeypatch, capsys):
+    from blackheart import cli
+
+    pool = _economic_pool()
+    monkeypatch.setattr("blackheart.value.live_v3.fetch_live_v3_pool",
+                        lambda *a, **k: pool)
+    rc = cli.main(["closure", "market", "--model", "live-v3",
+                   "--rpc", "http://fake", "--pair", POOL,
+                   "--victim", str(10**20), "--attacker", str(10**19),
+                   "--direction", "token1->token0",
+                   "--gas-units", "100000", "--gas-price-wei", "1000000000",
+                   "--bribe-bps", "500", "--inclusion-bps", "9000"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["economics"]["priced"] is True
+    assert payload["economics"]["inclusion_bps"] == 9000
+
+
+def test_fork_renderer_uses_weth_slot_and_the_measured_direction():
+    source = render_live_v3_fork_test(
+        _economic_pool(), "token1->token0", victim_amount_in=10**18,
+        attacker_amount_in=10**17)
+    assert "BALANCE_SLOT = 3" in source
+    assert (f"TOKEN_IN = address(uint160({int('C02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', 16)}))"
+            in source)
+    assert (f"TOKEN_OUT = address(uint160({int('A0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 16)}))"
+            in source)
+    assert "FEE = 3000" in source
+    assert "exactInputSingle" in source
+    assert "vm.store" in source
+
+
+def test_fork_renderer_refuses_an_unknown_token_slot():
+    pool = LiveV3Pool(
+        address=POOL, sqrt_price_x96=Q96, tick=0, active_liquidity=10**18,
+        tick_spacing=60, fee_pips=3000, token0=TOKEN_A, token1=TOKEN_B,
+        decimals0=6, decimals1=18)
+    with pytest.raises(ValueError, match="balance slot"):
+        render_live_v3_fork_test(pool, "token0->token1",
+                                 victim_amount_in=10**18,
+                                 attacker_amount_in=10**17)
+
+
+def _forge_json(test_name: str, bucket: str = "passed") -> str:
+    return json.dumps({
+        f"test/LiveV3Fork.t.sol:LiveV3ForkTest": {
+            "passed": [f"{test_name}()"] if bucket == "passed" else [],
+            "failed": [f"{test_name}()"] if bucket == "failed" else [],
+            "skipped": [],
+        }
+    })
+
+
+def _fake_runner(profit: int, loss: int, *, bucket: str = "passed"):
+    def runner(command, cwd, timeout):
+        if bucket == "passed":
+            Path(cwd, RESULT_FILE).write_text(
+                f"attacker_profit={profit};victim_loss={loss};returned=0",
+                encoding="utf-8")
+        return subprocess.CompletedProcess(
+            command, 0 if bucket == "passed" else 1,
+            stdout=_forge_json(TEST_NAME, bucket), stderr="")
+
+    return runner
+
+
+def test_fork_validation_matches_the_model_within_tolerance():
+    pool = _economic_pool()
+    expected = _economic_result(profit=1000, loss=20)
+    outcome = run_live_v3_fork_validation(
+        pool, "token1->token0", rpc_url="http://fake", victim_amount_in=10**18,
+        attacker_amount_in=10**17, expected=expected,
+        runner=_fake_runner(1000, 20))
+    assert outcome.status == "PASS"
+    assert outcome.measured_attacker_profit == 1000
+    assert outcome.to_dict()["measured"]["victim_loss"] == 20
+
+
+def test_fork_validation_reports_divergence_instead_of_hiding_it():
+    pool = _economic_pool()
+    expected = _economic_result(profit=1000, loss=20)
+    outcome = run_live_v3_fork_validation(
+        pool, "token1->token0", rpc_url="http://fake", victim_amount_in=10**18,
+        attacker_amount_in=10**17, expected=expected,
+        runner=_fake_runner(5000, 20))
+    assert outcome.status == "DIVERGED"
+    assert outcome.measured_attacker_profit == 5000
+
+
+def test_fork_validation_reports_a_failing_test():
+    pool = _economic_pool()
+    expected = _economic_result()
+    outcome = run_live_v3_fork_validation(
+        pool, "token1->token0", rpc_url="http://fake", victim_amount_in=10**18,
+        attacker_amount_in=10**17, expected=expected,
+        runner=_fake_runner(0, 0, bucket="failed"))
+    assert outcome.status == "FAIL"
+
+
+def test_fork_validation_blocks_without_an_rpc_or_pinned_block():
+    pool = _economic_pool()
+    expected = _economic_result()
+    assert run_live_v3_fork_validation(
+        pool, "token1->token0", rpc_url="", victim_amount_in=10**18,
+        attacker_amount_in=10**17, expected=expected).status == "BLOCKED"
+    pool.block = None
+    assert run_live_v3_fork_validation(
+        pool, "token1->token0", rpc_url="http://fake", victim_amount_in=10**18,
+        attacker_amount_in=10**17, expected=expected).status == "BLOCKED"
