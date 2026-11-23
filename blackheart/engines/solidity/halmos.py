@@ -59,7 +59,40 @@ class HalmosAdapter(SolidityEngineAdapter):
                 note="halmos requires a Foundry project (no foundry.toml in target)",
             )
             return ExecutionResult(metadata=meta)
-        return super().execute_scan(target, **options)
+        result = super().execute_scan(target, **options)
+        return self._explain_unrunnable(result)
+
+    #: Markers that a Halmos run hit an unmodelled cheatcode. Such a run could not
+    #: explore the harness, so it is BLOCKED on the harness -- never a clean scan
+    #: and never a generic tool crash.
+    _UNSUPPORTED_MARKERS = (
+        "deploycode", "vm.etch", "vm.store", "vm.mockcall", "vm.prank",
+        "cheatcode", "forge-std",
+    )
+
+    def _explain_unrunnable(self, result: ExecutionResult) -> ExecutionResult:
+        """Reclassify a cheatcode failure as UNSUPPORTED with the remedy.
+
+        Halmos exits non-zero and writes no report when the harness uses a
+        cheatcode it does not model, which the base adapter would record as a
+        generic ``FAILED``. That reads like the tool broke; in truth the harness
+        is outside what Halmos can explore. Naming the cause and the remedy keeps
+        a blocked run from being mistaken for a negative result.
+        """
+        if result.metadata.state is not EngineState.FAILED:
+            return result
+        blob = f"{result.raw_stdout}\n{result.raw_stderr}".lower()
+        hit = next((m for m in self._UNSUPPORTED_MARKERS if m in blob), "")
+        if not hit:
+            return result
+        result.metadata.state = EngineState.UNSUPPORTED
+        result.metadata.note = (
+            f"halmos could not symbolically execute this harness: it uses the "
+            f"unmodelled cheatcode/import '{hit}'. This is BLOCKED on the harness, "
+            f"not a clean scan. Remedy: emit a forge-std-free harness with "
+            f"`blackheart.symbolic.harness` (plain `assert`, no vm.*) and re-run."
+        )
+        return result
 
     def _build_argv(self, root: Path, options: dict) -> list[str]:
         paths = self.paths()
