@@ -138,8 +138,14 @@ class HuntResult:
     #: Declared invariants the search reached a state for but could not evaluate.
     #: Non-empty means an empty result is "could not tell", not "clean".
     unevaluable: list[str] = field(default_factory=list)
+    #: The model-coverage ledger for the hunted target.
+    model_coverage: dict = field(default_factory=dict)
 
     # -- derived verdicts ------------------------------------------------ #
+
+    @property
+    def coverage_complete(self) -> bool:
+        return bool(self.model_coverage.get("complete", True))
 
     @property
     def verified(self) -> list[dict]:
@@ -186,6 +192,19 @@ class HuntResult:
             return (f"CANDIDATE LEADS ONLY: {len(self.candidates)} counterexample(s) "
                     f"found, none certified to a reproducible witness and none "
                     f"verified. Treat as leads, not findings." + self._weak_note())
+        if not self.coverage_complete:
+            gaps = self.model_coverage.get("gaps") or []
+            first = gaps[0] if gaps else {}
+            where = f"{first.get('path', '')}:{first.get('line', '')}"
+            what = (first.get("statement") or first.get("callee_op")
+                    or first.get("name") or "unknown")
+            return (
+                f"INCOMPLETE MODEL COVERAGE: no strategy found a violation, but "
+                f"{len(gaps)} reachable item(s) are outside the model; first at "
+                f"{where} ({first.get('kind', 'gap')}: {what}). This is not a clean "
+                f"target result -- model the gap before trusting a negative."
+                + self._weak_note()
+            )
         cert = self.certificate or {}
         if cert.get("exhaustive"):
             return (f"NOT FOUND to depth {cert.get('complete_to_depth')} by exhaustive "
@@ -211,6 +230,12 @@ class HuntResult:
                 f"evaluated at all ({', '.join(self.unevaluable)}); an empty result "
                 f"is 'could not tell', not 'clean'."
             )
+        if not self.coverage_complete:
+            gaps = self.model_coverage.get("gaps") or []
+            parts.append(
+                f" NOTE: model coverage is INCOMPLETE ({len(gaps)} reachable gap(s)); "
+                f"the result is over the modelled surface only."
+            )
         return "".join(parts)
 
     def to_dict(self) -> dict:
@@ -227,6 +252,7 @@ class HuntResult:
             "certificate": self.certificate,
             "oracle_audit": self.oracle_audit,
             "unevaluable": list(self.unevaluable),
+            "model_coverage": dict(self.model_coverage),
             "verdict": self.verdict_line(),
         }
 
@@ -518,6 +544,14 @@ def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
 
     name = getattr(target, "name", "target")
     result = HuntResult(target=name, config=cfg)
+    try:
+        from ..ingest.model_coverage import coverage_for_target
+
+        result.model_coverage = coverage_for_target(target).to_dict()
+    except Exception:  # noqa: BLE001 -- unknown coverage is not clean coverage
+        result.model_coverage = {"available": False, "complete": False,
+                                 "gaps": [{"kind": "coverage_error",
+                                           "reason": "model coverage could not be read"}]}
 
     def _factory() -> Any:
         """A fresh instance of the target for an independent re-run."""

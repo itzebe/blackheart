@@ -43,6 +43,10 @@ blackheart pipeline --source ./src --contract Vault --max-depth 4 \
 blackheart mission --source ./src --contract Vault --depth 4 --poc --dataflow \
   --control-source ./fixed --control-contract VaultGuarded --no-finding
 
+# Read the model-coverage contract before trusting any clean result
+blackheart closure coverage --source ./src --contract Vault
+blackheart ingest ./src --coverage --json
+
 # Compose several contracts with explicit links, or infer unambiguous ones
 blackheart closure protocol --source ./src --link Vault.deposit=Token.mint --certify
 blackheart closure protocol --source ./src \
@@ -183,6 +187,37 @@ blackheart closure control --target-source ./src --repo https://github.com/owner
 blackheart closure review --prompt review.md
 ```
 
+## The model-coverage contract
+
+A clean search used to mean "the alphabet the engine chose had no
+counterexample". That is not the same as "the target has no counterexample": a
+reachable function the statement parser rejected, an internal helper outside the
+operation alphabet, or an external call no protocol link resolved was invisible
+to every strategy. `blackheart/ingest/model_coverage.py` turns that into an
+explicit, serialized contract.
+
+Every item is classified as one of:
+
+- `MODELLED` -- the model represents it and a search can exercise it;
+- `UNMODELLED` -- reachable, but outside the model, with a reason and `file:line`;
+- `UNREACHABLE` -- not reachable from an external entry point, so its absence
+  does not weaken a clean result;
+- `EXTERNAL` -- an external call a single-contract model cannot apply; a
+  protocol link may resolve it to `MODELLED`.
+
+The ledger is attached to `SynthesisReport.model_coverage`,
+`ProtocolReport.model_coverage`, `CoverageCertificate.model_coverage`,
+`PortfolioResult.model_coverage`, `HuntResult.model_coverage`,
+`VerifiedModel.model_coverage` and `PipelineResult.model_coverage`. Its
+fingerprint is stable for the same surface.
+
+The gate is deliberately blunt: if any reachable item is `UNMODELLED` or
+`EXTERNAL`, a no-violation result is `INCOMPLETE MODEL COVERAGE`, never
+`CERTIFIED CLEAN`, `NO_VIOLATION` or `NOT FOUND`. A violation that was actually
+found is still reported; the ledger only limits what a *negative* may claim.
+`UNREACHABLE` items do not block, because an unprivileged attacker cannot call
+them.
+
 ## Honest limits
 
 | Area | What it does | What it still lacks |
@@ -202,7 +237,10 @@ blackheart closure review --prompt review.md
 
 ## Still missing after this round
 
-- A general Solidity semantics engine: the subset is wider (nested `else if`,
+- A general Solidity semantics engine. The coverage ledger now makes every
+  reachable gap visible and blocks a clean negative, but it does not model the
+  gap: a contract with an unmodelled function returns `INCOMPLETE`, not a finding.
+  The subset is wider (nested `else if`,
   path-sensitive conditional symbolic effects, struct fields, arrays with a
   concrete length, inheritance, source-ordered external calls and a single
   unconditional call return value), but arrays of structs, multi-return or
@@ -233,4 +271,6 @@ blackheart closure review --prompt review.md
 - `SURVIVED` is not a bug; it is weak evidence about an invariant.
 - `UNAVAILABLE` is not an independent review.
 - `PASS` on a PoC is a reproduction, not a priced finding.
-- A clean bounded search is "not found within budget", never "clean".
+- A clean bounded search is "not found within budget", never "clean" -- and a
+  clean search over an incomplete model is `INCOMPLETE MODEL COVERAGE`, never a
+  clean target.

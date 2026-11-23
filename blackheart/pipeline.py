@@ -201,7 +201,10 @@ class PipelineResult:
     stages: list[PipelineStage] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     identity: dict = field(default_factory=dict)
+    #: Language-level coverage (``ingest.assess_coverage``).
     coverage: dict = field(default_factory=dict)
+    #: Statement/model-level coverage for the executable model.
+    model_coverage: dict = field(default_factory=dict)
 
     @property
     def confirmed(self) -> bool:
@@ -240,6 +243,9 @@ class PipelineResult:
             return "NOT VERIFIED: " + "; ".join(self.reasons or ["no verified source"])
         if self.status == "UNMODELLED":
             return "UNMODELLED: " + "; ".join(self.reasons or ["no executable surface"])
+        if self.status == "INCOMPLETE":
+            return ("INCOMPLETE MODEL COVERAGE: " +
+                    "; ".join(self.reasons or ["reachable model gaps remain"]))
         return f"ERROR: {'; '.join(self.reasons) or 'the pipeline did not complete'}"
 
     def to_dict(self) -> dict:
@@ -266,6 +272,7 @@ class PipelineResult:
             "reasons": list(self.reasons),
             "identity": dict(self.identity),
             "coverage": dict(self.coverage),
+            "model_coverage": dict(self.model_coverage),
             "verdict": self.verdict_line(),
         }
 
@@ -457,7 +464,11 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         ),
         remaining_uncertainty=(
             "the model covers a fixed statement subset; unmodelled statements and longer "
-            "sequences are outside the bound. A model-level reproduction is not a Foundry PoC. "
+            "sequences are outside the bound. "
+            + (f"Model coverage: {len(model.model_coverage.get('gaps') or [])} reachable "
+               f"gap(s), fingerprint {model.model_coverage.get('fingerprint', '')}. "
+               if model.model_coverage else "")
+            + "A model-level reproduction is not a Foundry PoC. "
             "Severity is unrated: the program's official policy decides it."
         ),
         integrity_impact="value accounting or state invariant violated",
@@ -534,6 +545,14 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     result.model = model.to_dict()
+    result.model_coverage = dict(model.model_coverage or {})
+    _stage(result, "coverage",
+           "COMPLETE" if result.model_coverage.get("complete", True) else "INCOMPLETE",
+           (f"{result.model_coverage.get('summary', {}).get('modelled_functions', 0)}/"
+            f"{result.model_coverage.get('summary', {}).get('reachable_functions', 0)} "
+            f"reachable functions modelled"
+            if result.model_coverage else "no model coverage ledger"),
+           result.model_coverage)
     _stage(result, "model", model.status,
            f"{model.contract or contract.name}: status {model.status}",
            {"contract": model.contract, "reasons": list(model.reasons),
@@ -1053,16 +1072,31 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "ERROR", result.reasons[0])
         return result
 
+    from .ingest.model_coverage import coverage_for_contract
+
+    model_coverage = coverage_for_contract(contract, report, target).to_dict()
+    result.model_coverage = model_coverage
+    model_status = ("UNMODELLED" if not report.modelled_ops else
+                    "INCOMPLETE" if not model_coverage.get("complete", True) else
+                    "CERTIFIED")
     result.model = {
-        "status": "CERTIFIED" if report.modelled_ops else "UNMODELLED",
+        "status": model_status,
         "contract": contract.name,
         "source_bound": False,
         "binding": {"source": "local", "path": config.source_path,
                     "surface_source": surface_source,
                     "repository": identity.repository, "commit": identity.commit},
         "report": report.__dict__,
+        "model_coverage": model_coverage,
         "reasons": [ast_reason] if ast_reason else [],
     }
+    _stage(result, "coverage",
+           "COMPLETE" if model_coverage.get("complete") else "INCOMPLETE",
+           (f"{model_coverage.get('summary', {}).get('modelled_functions', 0)}/"
+            f"{model_coverage.get('summary', {}).get('reachable_functions', 0)} "
+            f"reachable functions modelled; "
+            f"{model_coverage.get('summary', {}).get('gaps', 0)} gap(s)"),
+           model_coverage)
     _stage(result, "model", result.model["status"],
            f"{contract.name}: {len(report.modelled_ops)} modelled, "
            f"{len(report.unmodelled_ops)} unmodelled via {surface_source}"
@@ -1101,6 +1135,19 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     if not cert.broke:
+        if not model_coverage.get("complete", True):
+            gaps = model_coverage.get("gaps") or []
+            first = gaps[0] if gaps else {}
+            where = f"{first.get('path', '')}:{first.get('line', '')}"
+            what = (first.get("statement") or first.get("callee_op")
+                    or first.get("name") or "unknown")
+            result.status = "INCOMPLETE"
+            result.reasons = [f"model coverage incomplete: {len(gaps)} reachable item(s) "
+                              f"are outside the model; first at {where} "
+                              f"({first.get('kind', 'gap')}: {what}). A clean search "
+                              f"is not a clean target"]
+            _stage(result, "certify", "INCOMPLETE", result.reasons[0], model_coverage)
+            return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
                           "modelled source surface; this is a bound, not proof of safety"]
@@ -1245,6 +1292,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             "poc": result.poc,
             "economic": result.economic,
             "verification": result.verification,
+            "model_coverage": model_coverage,
         },
         kind="source-reproduction",
         description=f"{invariant_id} in {contract.name} from {config.source_path}",
@@ -1266,7 +1314,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         binding={"source": "local", "path": config.source_path,
                  "repository": identity.repository, "commit": identity.commit},
         contract=contract.name, report=report, certificate=violation,
-        target=target, source_bound=False,
+        target=target, source_bound=False, model_coverage=model_coverage,
     )
     record = _make_record(config, model, steps, invariant_id, violation,
                           result.economic, result.verification, evidence_ids, identity,

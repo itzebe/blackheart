@@ -2772,18 +2772,24 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         payload["not_read"] = list(not_read)
         text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
 
-    if getattr(args, "synthesize", False):
+    if getattr(args, "synthesize", False) or getattr(args, "coverage", False):
         from .assurance.certify import CertifyConfig, certify
+        from .ingest.model_coverage import coverage_for_contract
         from .ingest.report import render_synthesis, synthesis_as_dict
         from .ingest.synthesize import synthesize
         from .toolchain.enforce import self_test_authority
 
         results = []
+        coverage: dict[str, dict] = {}
         symbolic: list[dict] = []
         registry = {c.name: c for c in report.contracts}
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
                 target, srep = synthesize(contract, registry=registry)
+                coverage[contract.name] = coverage_for_contract(
+                    contract, srep, target).to_dict()
+                if not getattr(args, "synthesize", False):
+                    continue
                 if not target.ops():
                     continue
                 cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
@@ -2821,8 +2827,27 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                         **reach.to_dict(),
                         "conversion_unsupported": sym_unsupported,
                     })
-        payload["synthesis"] = synthesis_as_dict(results)
-        text = text + "\n" + render_synthesis(results)
+        payload["model_coverage"] = coverage
+        if getattr(args, "synthesize", False):
+            payload["synthesis"] = synthesis_as_dict(results)
+            text = text + "\n" + render_synthesis(results)
+        else:
+            lines = ["## Model coverage", ""]
+            for name, cov in coverage.items():
+                lines.append(f"### `{name}`")
+                lines.append("")
+                lines.append(f"- complete: {cov.get('complete')}")
+                summary = cov.get("summary", {})
+                lines.append(
+                    f"- reachable functions: {summary.get('modelled_functions', 0)}/"
+                    f"{summary.get('reachable_functions', 0)} modelled")
+                for gap in (cov.get("gaps") or [])[:10]:
+                    lines.append(
+                        f"- gap: {gap.get('path', '')}:{gap.get('line', '')} "
+                        f"{gap.get('function', '')} - "
+                        f"{gap.get('statement') or gap.get('reason', '')}")
+                lines.append("")
+            text = text + "\n" + "\n".join(lines)
         if symbolic:
             payload["symbolic_reachability"] = symbolic
             text = text + "\n" + _render_symbolic_reachability(symbolic)
@@ -6251,7 +6276,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
                 return 1
     return {
         "VERIFIED": 0, "REPRODUCED": 0, "NO_VIOLATION": 0,
-        "CERTIFIED_LEAD": 1, "ERROR": 1,
+        "CERTIFIED_LEAD": 1, "ERROR": 1, "INCOMPLETE": 1,
         "BLOCKED": 2, "NOT_VERIFIED": 3, "UNMODELLED": 3,
     }.get(result.status, 1)
 
@@ -6318,6 +6343,24 @@ def cmd_closure(args: argparse.Namespace) -> int:
     """The additive closure surface: protocol, control, bytecode, mutation, plan, corpus, review, poc, market."""
     kind = args.closure_cmd
     try:
+        if kind == "coverage":
+            from .ingest.model_coverage import coverage_for_contract
+            from .ingest.synthesize import synthesize
+
+            _files, surfaces = _closure_sources(args.source)
+            wanted = getattr(args, "contract", "") or ""
+            if wanted and wanted not in surfaces:
+                raise SystemExit(f"contract not found in source: {wanted}")
+            selected = {wanted: surfaces[wanted]} if wanted else surfaces
+            if not selected:
+                raise SystemExit("no contract surface recovered from the source")
+            out: dict[str, dict] = {}
+            for name, surface in selected.items():
+                target, report = synthesize(surface, registry=surfaces)
+                cov = coverage_for_contract(surface, report, target)
+                out[name] = {"coverage": cov.to_dict(), "report": report.__dict__}
+            return _closure_payload(args, {"contracts": out})
+
         if kind == "protocol":
             from .ingest.protocol import Link, build_protocol
             from .discovery.certify import certify_exhaustive
@@ -7187,6 +7230,8 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
+    ing.add_argument("--coverage", action="store_true",
+                     help="emit the model-coverage ledger for each synthesized contract")
     ing.add_argument("--depth", type=int, default=3,
                      help="certifier depth for --synthesize (default 3)")
     ing.add_argument("--symbolic", action="store_true",
@@ -8924,6 +8969,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="the closure surface: protocol, control, bytecode, mutation, plan, corpus, review, poc, market",
     )
     csub = cl.add_subparsers(dest="closure_cmd", required=True)
+
+    cvc = csub.add_parser(
+        "coverage",
+        help="model-coverage ledger: what the executable model covers and what it does not",
+    )
+    cvc.add_argument("--source", required=True, help="source directory or one .sol file")
+    cvc.add_argument("--contract", default="", help="restrict to one contract")
+    cvc.add_argument("--out")
+    cvc.set_defaults(func=cmd_closure)
 
     cp = csub.add_parser("protocol", help="compose several contracts into one target")
     cp.add_argument("--source", required=True, help="source directory or one .sol file")

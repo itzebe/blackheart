@@ -91,6 +91,14 @@ class Certificate:
     #: States visited (exhaustive) or paths tried (concolic).
     explored: int = 0
     reason: str = ""
+    #: The model-coverage ledger. An incomplete ledger means the search was
+    #: exhaustive over an incomplete alphabet, so ``exhausted`` is not a clean
+    #: target result.
+    model_coverage: dict = field(default_factory=dict)
+
+    @property
+    def coverage_complete(self) -> bool:
+        return bool(self.model_coverage.get("complete", True))
 
     def to_dict(self) -> dict:
         return {
@@ -102,6 +110,7 @@ class Certificate:
             "bound": dict(self.bound),
             "explored": self.explored,
             "reason": self.reason,
+            "model_coverage": dict(self.model_coverage),
             "witness": [s.to_dict() for s in self.witness],
             "trace": [w.to_dict() for w in self.trace],
         }
@@ -355,6 +364,14 @@ def certify_exhaustive(
     name = getattr(target, "name", "target")
     ops = target.ops()
     invs = _invariants(target)
+    try:
+        from ..ingest.model_coverage import coverage_for_target
+
+        coverage = coverage_for_target(target).to_dict()
+    except Exception:  # noqa: BLE001 -- unknown coverage is not clean coverage
+        coverage = {"available": False, "complete": False,
+                    "gaps": [{"kind": "coverage_error",
+                              "reason": "model coverage could not be read"}]}
     bound = {"max_depth": max_depth, "max_states": max_states,
              "parameters": "boundary values (min, min+1, max-1, max, 0, 1)"}
 
@@ -379,6 +396,7 @@ def certify_exhaustive(
                         return Certificate(
                             name, "", proven=False, exhausted=False,
                             bound=bound, explored=explored,
+                            model_coverage=coverage,
                             reason=f"state budget {max_states} reached before exhaustion")
                     # Step a copy of the state so siblings are independent.
                     new_state = _deepcopy_state(state)
@@ -396,6 +414,7 @@ def certify_exhaustive(
                             name, inv, proven=repro, witness=witness,
                             trace=trace_again, reproducible=repro,
                             exhausted=False, bound=bound, explored=explored,
+                            model_coverage=coverage,
                             reason="found within the bound and reproduced"
                                    if repro else "found but did not reproduce",
                         )
@@ -404,9 +423,23 @@ def certify_exhaustive(
                         visited.add(key)
                         stack.append((new_state, path + [step]))
 
+    if not coverage.get("complete", True):
+        gaps = coverage.get("gaps") or []
+        first = gaps[0] if gaps else {}
+        where = f"{first.get('path', '')}:{first.get('line', '')}"
+        what = (first.get("statement") or first.get("callee_op")
+                or first.get("name") or "unknown")
+        return Certificate(
+            name, "", proven=False, exhausted=False, bound=bound,
+            explored=explored, model_coverage=coverage,
+            reason=(f"INCOMPLETE MODEL COVERAGE: the bound was exhausted, but "
+                    f"{len(gaps)} reachable item(s) are outside the model; first at "
+                    f"{where} ({first.get('kind', 'gap')}: {what}). A clean search "
+                    f"is not a clean target"),
+        )
     return Certificate(
         name, "", proven=False, exhausted=True, bound=bound,
-        explored=explored,
+        explored=explored, model_coverage=coverage,
         reason=(f"no invariant broke within depth {max_depth} over the boundary "
                 f"parameter set; this is a bounded result, not a proof of safety"),
     )

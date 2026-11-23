@@ -994,6 +994,8 @@ class SynthesisReport:
     invariants: tuple[str, ...]
     notes: tuple[str, ...] = field(default_factory=tuple)
     external_calls: tuple[str, ...] = ()
+    #: The model-coverage ledger (see :mod:`blackheart.ingest.model_coverage`).
+    model_coverage: dict = field(default_factory=dict)
 
 
 class SynthesizedTarget(Target, PureState):
@@ -1009,6 +1011,9 @@ class SynthesizedTarget(Target, PureState):
         self._owner_var = owner_var
         self._mappings = mappings
         self._scalars = scalars
+        #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
+        #: never "complete".
+        self.model_coverage: dict = {}
 
     def reset(self) -> dict:
         state: dict[str, Any] = {m: {} for m in self._mappings}
@@ -1039,8 +1044,10 @@ class SynthesizedTarget(Target, PureState):
         The independent verifier requires a fresh instance, not a reset of the
         instance that produced the witness.
         """
-        return type(self)(self.contract, self.op_models(), tuple(self.invariants()),
-                          self._owner_var, self._mappings, self._scalars)
+        fresh = type(self)(self.contract, self.op_models(), tuple(self.invariants()),
+                           self._owner_var, self._mappings, self._scalars)
+        fresh.model_coverage = dict(self.model_coverage)
+        return fresh
 
     def invariants(self) -> list[InvariantSpec]:
         return list(self._invariants)
@@ -1385,4 +1392,11 @@ def synthesize(contract: ContractSurface, *,
         notes=tuple(notes),
         external_calls=external_calls,
     )
+    # The ledger is part of the report, not an optional extra: a caller that
+    # does not see it must not be able to call the result clean.
+    from .model_coverage import coverage_for_contract
+
+    coverage = coverage_for_contract(contract, report, target)
+    report.model_coverage = coverage.to_dict()
+    target.model_coverage = report.model_coverage
     return target, report
