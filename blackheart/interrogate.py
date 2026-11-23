@@ -403,6 +403,162 @@ def _rust_claims(report) -> list[Verdict]:
     return verdicts
 
 
+
+
+# --------------------------------------------------------------------------- #
+# Go / Cosmos claims
+# --------------------------------------------------------------------------- #
+_GO_CONSENSUS_NAMES = frozenset({
+    "BeginBlock", "EndBlock", "InitGenesis", "PrepareProposal",
+    "ProcessProposal", "AnteHandle", "ValidateBasic", "GetSigners",
+})
+
+
+def _go_message_handler(func) -> bool:
+    if func.stub:
+        return False
+    if "MsgServer" in func.receiver or "msgServer" in func.receiver:
+        return True
+    if func.name in _GO_CONSENSUS_NAMES:
+        return False
+    return bool(re.search(r"\bsdk\.Msg\b|\*types\.Msg|msg\s+\*", func.signature))
+
+
+def _go_claims(report) -> list[Verdict]:
+    """Derive the claims a Go / Cosmos surface makes and try to falsify them."""
+    verdicts: list[Verdict] = []
+    for func in report.functions:
+        if func.stub or func.path.endswith(".pb.go"):
+            continue
+        if not (func.is_handler or func.is_consensus):
+            continue
+        location = f"{func.path}:{func.line}"
+        subject = f"{func.receiver + '.' if func.receiver else ''}{func.name}"
+
+        if _go_message_handler(func):
+            writes = re.search(
+                r"\.Set\(|\.SetParams\(|SendCoins|MintCoins|BurnCoins|Delegate\(|"
+                r"Undelegate\(|SetValidator|SetAccount", func.body)
+            guarded = re.search(
+                r"(?:if|require|ensure)[^;]{0,240}(?:Authority|GetSigners|Sender|"
+                r"Creator|Owner|FromAddress|GetAuthority)|ValidateBasic|GetSigners|"
+                r"authz|CheckAuthority",
+                func.body)
+            claim = Claim(
+                key=f"authorization:{subject}",
+                subject=subject,
+                statement=f"only an authorized caller can change state through {subject}",
+                location=location,
+                question=f"What stops an unprivileged account from calling {subject}?",
+            )
+            if writes and not guarded:
+                verdicts.append(Verdict(
+                    claim=claim, status=FALSIFIED,
+                    method="static: message handler writes state with no signer/authority token",
+                    evidence=_first_line(func.body, r"\.Set\(|SendCoins|MintCoins|Delegate\(") or func.signature,
+                    counterexample=f"{subject} reaches a state write without an authority check",
+                    blind_spot=("the write may be reached only through a caller that already "
+                                "checked the signer; confirm the call path"),
+                ))
+            else:
+                verdicts.append(Verdict(
+                    claim=claim, status=SURVIVED,
+                    method="static: signer/authority token present or no direct write",
+                    evidence="authority/signer token" if guarded else "no direct state write",
+                    blind_spot=("a check on the wrong identity, or an authority field the "
+                                "message itself supplies, passes this check"),
+                ))
+
+        panic = _first_line(func.body, r"\bpanic\(|\bMust[A-Z]\w*\(")
+        panic_reachable = _go_message_handler(func) or func.name == "AnteHandle"
+        if panic and not panic_reachable:
+            panic_status = UNTESTABLE
+            panic_blind = ("genesis/export data is not an unprivileged transaction input; "
+                           "this panic is not reachable by the attacker this check models")
+        else:
+            panic_status = FALSIFIED if panic else SURVIVED
+            panic_blind = ("a nil map, nil pointer or out-of-range index can panic without a "
+                           "panic call; this check does not prove absence")
+        verdicts.append(Verdict(
+            claim=Claim(
+                key=f"no-panic:{subject}", subject=subject,
+                statement=f"{subject} cannot be made to panic by an unprivileged caller",
+                location=location,
+                question=f"Can I make {subject} panic with an input any signed account can supply?",
+            ),
+            status=panic_status,
+            method="static: panic/Must scan",
+            evidence=panic or "",
+            counterexample=panic if panic_status == FALSIFIED else "",
+            blind_spot=panic_blind,
+        ))
+
+        if func.is_consensus:
+            map_iter = _first_line(
+                func.body,
+                r"for\s+[^;{\n]*range\s+[^\s{]+",
+            )
+            expr_m = re.search(r"for\s+[^;{\n]*range\s+([^\s{]+)\s*\{", func.body)
+            is_map = bool(expr_m and ("map[" in func.body or re.search(
+                r"map|Map|entries|signers|scores|validators|votes", expr_m.group(1))))
+            verdicts.append(Verdict(
+                claim=Claim(
+                    key=f"deterministic:{subject}", subject=subject,
+                    statement=f"{subject} reaches the same state on every validator",
+                    location=location,
+                    question="Does this consensus path depend on map order or wall-clock time?",
+                ),
+                status=FALSIFIED if (map_iter and is_map) or re.search(
+                    r"\btime\.(?:Now|Since|Until)\(", func.body) else SURVIVED,
+                method="static: map-range and wall-clock scan",
+                evidence=map_iter or _first_line(func.body, r"\btime\.(?:Now|Since|Until)\(") or "",
+                counterexample=(map_iter or "wall-clock call") if (map_iter and is_map) or
+                re.search(r"\btime\.(?:Now|Since|Until)\(", func.body) else "",
+                blind_spot=("a deterministic-looking loop can still depend on a map through "
+                            "a helper; this is a local check"),
+            ))
+
+        bounded = (None if func.name in ("InitGenesis", "ExportGenesis") else _first_line(
+            func.body,
+            r"for\s+[^;{\n]*range\s+[^\n{]*(?:GetAll|Iterate|Iterator|Walk|PrefixIterator)",
+        ))
+        verdicts.append(Verdict(
+            claim=Claim(
+                key=f"bounded-work:{subject}", subject=subject,
+                statement=f"the work in {subject} is bounded independently of stored state",
+                location=location,
+                question=f"Can I grow stored state until {subject} exceeds its declared cost?",
+            ),
+            status=FALSIFIED if bounded else SURVIVED,
+            method="static: store iteration in a handler/consensus path",
+            evidence=bounded or "",
+            counterexample=bounded or "",
+            blind_spot=("a loop over a bounded vector still depends on the bound chosen at "
+                        "write time; check that the bound is enforced on insert"),
+        ))
+
+        unchecked = _first_line(
+            func.body,
+            r"(?:_\s*=\s*|[A-Za-z_]\w*\s*,\s*_\s*:?=\s*)[^\n;]*"
+            r"(?:SendCoins|MintCoins|BurnCoins|Delegate|Undelegate|Transfer)\(",
+        )
+        verdicts.append(Verdict(
+            claim=Claim(
+                key=f"error-propagation:{subject}", subject=subject,
+                statement=f"{subject} does not record a value transfer that failed",
+                location=location,
+                question="If this transfer returns an error, does the state still record it as done?",
+            ),
+            status=FALSIFIED if unchecked else SURVIVED,
+            method="static: discarded bank/staking result",
+            evidence=unchecked or "",
+            counterexample=unchecked or "",
+            blind_spot=("a transfer that returns an error but is checked by a later balance "
+                        "read is not caught here"),
+        ))
+    return verdicts
+
+
 def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, tuple[str, ...]]:
     """Derive the claims a tree makes and attempt to falsify each one.
 
@@ -426,16 +582,21 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
 
         report = ingest(path)
         return _solidity_claims(report), "solidity", report.errors
+    if resolved == "go":
+        from .ingest.golang import ingest_go
+
+        report = ingest_go(path)
+        return _go_claims(report), "go", report.errors
     from .ingest import language_census
 
     census = language_census(path)
     if census:
         found = ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
         return [], resolved, (
-            f"ambiguous tree ({found}); pass --language solidity or --language rust "
-            "to interrogate one, then the other",
+            f"ambiguous tree ({found}); pass --language solidity, rust, vyper or go "
+            "to interrogate one, then the others",
         )
-    return [], resolved, (f"no Solidity or Rust source found under {path!r}",)
+    return [], resolved, (f"no scannable source found under {path!r}",)
 
 
 def summarise(verdicts: Iterable[Verdict]) -> dict:

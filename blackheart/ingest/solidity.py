@@ -55,6 +55,9 @@ class FunctionSurface:
     body: str
     line: int
     returns: tuple[str, ...] = ()
+    #: True for an interface/abstract declaration with no body. It is an external
+    #: entry point and must be reported, but it is not an implementation to model.
+    declaration_only: bool = False
 
     @property
     def state_changing(self) -> bool:
@@ -235,13 +238,15 @@ def _scan_functions(
         header_start = paren_close + 1
         brace = stripped.find("{", header_start)
         semi = stripped.find(";", header_start)
-        if brace == -1 or (semi != -1 and semi < brace):
-            continue  # abstract/interface declaration, no body
-        header = stripped[header_start:brace]
+        declaration_only = brace == -1 or (semi != -1 and semi < brace)
+        header_end = semi if declaration_only else brace
+        if header_end == -1:
+            continue
+        header = stripped[header_start:header_end]
         returns_match = re.search(r"\breturns\s*\(([^)]*)\)", header)
         returns = _split_params(returns_match.group(1)) if returns_match else ()
         visibility, mutability, modifiers = _parse_header(header)
-        close = _match_brace(stripped, brace)
+        body = "" if declaration_only else stripped[brace + 1:_match_brace(stripped, brace)]
         yield FunctionSurface(
             contract=contract,
             name=name,
@@ -250,9 +255,10 @@ def _scan_functions(
             mutability=mutability,
             modifiers=modifiers,
             params=params,
-            body=stripped[brace + 1:close],
+            body=body,
             line=line_of(stripped, body_start + m.start()),
             returns=returns,
+            declaration_only=declaration_only,
         )
 
 
