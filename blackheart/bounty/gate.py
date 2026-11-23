@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..doctrine import BOUNTY_GATES, BOUNTY_POLICY_UNVERIFIED
+from ..ingest.truth import validate_deployment_truth
 from . import Severity, sha256_text
 
 __all__ = [
@@ -211,6 +212,9 @@ class CandidateRecord:
     root_cause: str = ""
     affected_deployment: str = ""
     deployment_verified: Optional[bool] = None
+    #: A runtime-bound deployment-truth record. Required when
+    #: ``deployment_verified`` is True, so a boolean cannot stand in for proof.
+    deployment_truth: dict = field(default_factory=dict)
     # ---- Gate C: eligibility assessment ----
     asset_scope: str = ""            # "in_scope" | "out_of_scope" | "" (unknown)
     #: Temporal / staged scope, copied from the normalized policy.
@@ -451,7 +455,18 @@ def gate(record: CandidateRecord) -> GateOutcome:
                 "affected deployment not verified: source-level defect only so far"
             )
         return out
-    out.reasons.append(f"affected deployment verified: {record.affected_deployment or 'stated'}")
+    truth_ok, truth_reason = validate_deployment_truth(record.deployment_truth)
+    if not truth_ok:
+        out.disposition = Disposition.POTENTIALLY_PAYABLE
+        out.blockers.append(
+            "deployment_verified is not backed by a runtime-bound deployment "
+            f"truth record: {truth_reason}"
+        )
+        return out
+    out.reasons.append(
+        f"affected deployment verified: {record.affected_deployment or 'stated'}; "
+        f"deployment truth: {truth_reason}"
+    )
 
     severity = Severity.coerce(record.program_severity)
     if not severity:

@@ -337,9 +337,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive
-  the doctrine, model 25 classes, search state machines and ingest real source,
-  but it cannot compile or execute third-party Solidity, synthesise the executable
-  model from source, fetch deployment truth, or see closed components. Every
+  the doctrine, model 27 of 30 objective categories, search state machines, ingest
+  real source and bind a verified deployment to its runtime, but it cannot compile
+  or execute arbitrary third-party Solidity, synthesise every statement from source,
+  or see the logic inside a closed component. Every
   capability carries its evidence and its limitation, and the diagnosis keeps both
   fixed and open gaps. Read it before claiming coverage; `tests/test_capability.py`
   keeps it from being quietly softened.
@@ -738,7 +739,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   receiver resolves uniquely; `ingest/deploy.py` plans constructor args, helpers
   and a minimal proxy and blocks on a missing argument; `ingest/equivalence.py`
   adds ABI-selector evidence to a runtime match; `ingest/truth.py` joins chain
-  facts, proxy and verified source; `value/live.py` fetches Uniswap-V2 reserves
+  facts, proxy and verified source, and recompiles the source against the deployed
+  runtime by default; `FindingRecord` refuses `CONFIRMED` for an address target
+  without a runtime-bound truth record, and `bounty gate` refuses a
+  `deployment_verified` claim without one; `value/live.py` fetches Uniswap-V2 reserves
   read-only; `value/live_v3.py` reconstructs a bounded live V3 tick-bitmap
   snapshot, searches attacker sizes, and prices gas/bribe/inclusion plus
   failed-transaction, capital and competitor costs while marking an unconvertible

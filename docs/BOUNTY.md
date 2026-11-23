@@ -59,7 +59,7 @@ authority; the internal research score is prioritisation metadata that the gate
 
 | Gate | Question | Recorded | If it fails |
 |---|---|---|---|
-| **1 Deployment** | Is this exact code live, at a known address, on the chain the program covers? | exact address, verified implementation (proxy → implementation slot), chain id, evidence of active deployment, source identity against a pinned commit | not a candidate |
+| **1 Deployment** | Is this exact code live, at a known address, on the chain the program covers? | exact address, verified implementation (proxy → implementation slot), chain id, evidence of active deployment, source identity against a pinned commit, and a runtime-bound deployment-truth record (`EXACT`/`METADATA_ONLY`); a bare `deployment_verified: true` is not enough | not a candidate |
 | **2 Eligibility** | Do the published rules include this asset and this class? | official scope, eligible asset, no applicable exclusion, the exact policy sections with retrieval date and text hash | class C |
 | **3 Reachability** | Can the stated attacker get there without a privilege nobody granted them? | attacker capabilities, no undisclosed privileged assumption, reproducible path, preconditions and cost | not this attacker's path |
 | **4 Security violation** | What invariant is broken, and can an independent researcher reproduce it? | explicit invariant, demonstrated violation, independent reproduction, exact sequence and observed state | D or F |

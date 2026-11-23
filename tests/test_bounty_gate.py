@@ -78,6 +78,14 @@ def _record(**kw) -> CandidateRecord:
         root_cause="missing access check",
         affected_deployment="0xvault on mainnet",
         deployment_verified=True,
+        deployment_truth={
+            "status": "SOURCE_VERIFIED",
+            "address": "0x" + "1" * 40,
+            "chain_id": 1,
+            "source_status": "verified",
+            "source_bound": True,
+            "runtime_binding": {"status": "EXACT", "bound": True},
+        },
         asset_scope="in_scope",
         vulnerability_class="reentrancy",
         program_severity="medium",
@@ -173,6 +181,33 @@ def test_a_source_only_defect_is_not_a_live_vulnerability():
     out = gate_candidate(_record(deployment_verified=False))
     assert out.disposition == Disposition.VALID_NOT_PAYABLE
     assert "no affected deployment verified" in out.blockers[0]
+
+
+def test_a_verified_deployment_claim_needs_a_runtime_bound_truth_record():
+    out = gate_candidate(_record(deployment_truth={}))
+    assert out.disposition == Disposition.POTENTIALLY_PAYABLE
+    assert "deployment truth" in out.blockers[0]
+    assert "no deployment truth record" in out.blockers[0]
+
+
+def test_a_source_only_truth_record_does_not_prove_the_deployment():
+    truth = {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+        "source_bound": False, "runtime_binding": {"status": "NO_RECOMPILE"},
+    }
+    out = gate_candidate(_record(deployment_truth=truth))
+    assert out.disposition == Disposition.POTENTIALLY_PAYABLE
+    assert "not bound to the deployed runtime" in out.blockers[0]
+
+
+def test_a_runtime_mismatch_does_not_prove_the_deployment():
+    truth = {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+        "source_bound": True, "runtime_binding": {"status": "MISMATCH"},
+    }
+    out = gate_candidate(_record(deployment_truth=truth))
+    assert out.disposition == Disposition.POTENTIALLY_PAYABLE
+    assert "runtime binding is MISMATCH" in out.blockers[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -676,3 +711,17 @@ def test_the_send_briefing_carries_the_exact_email_body():
     body = mail.read_text(encoding="utf-8")
     block = body[body.index("Hello UMA team,"):body.index("[CONTACT]") + len("[CONTACT]")]
     assert block in briefing.read_text(encoding="utf-8")
+
+
+def test_cli_gate_accepts_a_runtime_bound_truth_record(tmp_path, capsys):
+    rec = _write(tmp_path, "no-truth.json", _record(deployment_truth={}).to_dict())
+    truth = _write(tmp_path, "truth.json", {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40,
+        "chain_id": 1, "source_status": "verified", "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+    })
+    rc = cli_main(["bounty", "--dir", str(tmp_path / "ledger"), "gate",
+                   "--record", str(rec), "--deployment-truth", str(truth)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert out["disposition"] == Disposition.SUBMISSION_READY
