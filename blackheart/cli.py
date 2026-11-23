@@ -911,6 +911,90 @@ def cmd_differential(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_symbolic_harness(args: argparse.Namespace) -> int:
+    """Render a forge-std-free symbolic harness (for Halmos) from a JSON spec."""
+    from .symbolic.harness import HarnessError, harness_from_dict, render_harness
+
+    try:
+        data = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        text = render_harness(harness_from_dict(data))
+    except (OSError, ValueError, HarnessError) as exc:
+        print(f"symbolic-harness: {exc}")
+        return 2
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(f"wrote {args.out}")
+    else:
+        print(text)
+    return 0
+
+
+@_fixture_command
+def cmd_differential_fuzz(args: argparse.Namespace) -> int:
+    """Differential-fuzz two registered targets and report snapshot divergences."""
+    from .fuzz.differential import DifferentialError, differential_fuzz
+    from .invariants.registry import make_target
+
+    try:
+        report = differential_fuzz(make_target(args.reference),
+                                   make_target(args.candidate),
+                                   runs=args.runs, steps=args.steps, seed=args.seed)
+    except (KeyError, DifferentialError) as exc:
+        print(f"differential-fuzz: {exc}")
+        return 2
+    if args.out:
+        Path(args.out).write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+    state = "CLEAN" if report.clean else "DIVERGENCE"
+    print(f"[{state}] {args.reference} vs {args.candidate}: "
+          f"{len(report.divergences)} divergence(s) over {report.compared} sequence(s) "
+          f"(a divergence is a lead, not a finding)")
+    return 0 if report.clean else 1
+
+
+def cmd_properties(args: argparse.Namespace) -> int:
+    """Compile a property spec into invariants and (optionally) a Foundry test."""
+    from .fuzz.properties import PropertyError, load_specs, render_invariant_test
+
+    try:
+        props, specs = load_specs(Path(args.spec).read_text(encoding="utf-8"))
+    except (OSError, PropertyError) as exc:
+        print(f"properties: {exc}")
+        return 2
+    if args.out:
+        sol = render_invariant_test(props, contract_name=args.contract_name,
+                                    target_type=args.target_type, target_ctor=args.target_ctor)
+        Path(args.out).write_text(sol, encoding="utf-8")
+        print(f"wrote {args.out} ({len(specs)} invariant(s))")
+    else:
+        for spec in specs:
+            print(f"{spec.inv_id}: {spec.title}")
+    return 0
+
+
+def cmd_threatintel(args: argparse.Namespace) -> int:
+    """Ingest a public threat-intel feed into LEAD regression fixtures."""
+    from .threatintel import ThreatIntelError, ingest, ingest_from_url, write_fixtures
+
+    try:
+        if args.url:
+            result = ingest_from_url(args.url, args.source, allow_network=args.allow_network)
+        elif args.input:
+            result = ingest(json.loads(Path(args.input).read_text(encoding="utf-8")), args.source)
+        else:
+            print("threatintel: provide --input FILE or --url URL")
+            return 2
+    except (OSError, ValueError, ThreatIntelError) as exc:
+        print(f"threatintel: {exc}")
+        return 2
+    if args.out:
+        write_fixtures(result.patterns, args.out)
+        print(f"wrote {len(result.patterns)} fixture(s) to {args.out}")
+    print(f"accepted={len(result.patterns)} skipped={len(result.skipped)} (all LEAD)")
+    for skip in result.skipped:
+        print(f"  skipped #{skip['index']}: {skip['reason']}")
+    return 0
+
+
 def cmd_adversary(args: argparse.Namespace) -> int:
     """Adversary emulation: list the profiles, or plan one profile's campaign.
 
@@ -6850,6 +6934,41 @@ def build_parser() -> argparse.ArgumentParser:
                     help="evidence store root for the campaign artefact")
     ev.add_argument("--json", action="store_true")
     ev.set_defaults(func=cmd_continuous)
+
+    sh = sub.add_parser("symbolic-harness",
+                        help="render a forge-std-free Halmos harness from a JSON spec")
+    sh.add_argument("--spec", required=True,
+                    help="JSON harness spec: {contract_name, imports, target_decl, setup, checks}")
+    sh.add_argument("--out", help="write the .t.sol here (default: stdout)")
+    sh.set_defaults(func=cmd_symbolic_harness)
+
+    dfz = sub.add_parser("differential-fuzz",
+                         help="compare two registered targets and report snapshot divergences")
+    dfz.add_argument("--reference", required=True, help="reference target name")
+    dfz.add_argument("--candidate", required=True, help="candidate target name")
+    dfz.add_argument("--runs", type=int, default=200)
+    dfz.add_argument("--steps", type=int, default=12)
+    dfz.add_argument("--seed", type=int, default=0)
+    dfz.add_argument("--out", help="write the divergence report JSON here")
+    dfz.set_defaults(func=cmd_differential_fuzz)
+
+    pr = sub.add_parser("properties",
+                        help="compile a property spec into invariants and a Foundry test")
+    pr.add_argument("--spec", required=True, help="INI-like property spec file")
+    pr.add_argument("--out", help="write the generated .t.sol here")
+    pr.add_argument("--contract-name", default="GeneratedInvariants")
+    pr.add_argument("--target-type", default="address")
+    pr.add_argument("--target-ctor", default="")
+    pr.set_defaults(func=cmd_properties)
+
+    ti = sub.add_parser("threatintel",
+                        help="ingest a public threat-intel feed into LEAD fixtures")
+    ti.add_argument("--source", choices=["solodit", "immunefi", "defillama"], required=True)
+    ti.add_argument("--input", help="local JSON feed file")
+    ti.add_argument("--url", help="fetch the feed from this URL (needs --allow-network)")
+    ti.add_argument("--allow-network", action="store_true")
+    ti.add_argument("--out", help="write regression fixtures into this directory")
+    ti.set_defaults(func=cmd_threatintel)
 
     return p
 
