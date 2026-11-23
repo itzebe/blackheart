@@ -63,9 +63,18 @@ class CallGraph:
                 "notes": list(self.notes)}
 
 
+def _concrete(surface: ContractSurface) -> bool:
+    return any(not func.declaration_only for func in surface.functions)
+
+
 def _known_ops(contracts: dict[str, ContractSurface]) -> dict[str, set[str]]:
-    return {name: {f.name for f in surface.functions if f.externally_callable}
-            for name, surface in contracts.items()}
+    # A declaration-only interface is not an implementation. Counting it here
+    # made a single implementation look ambiguous whenever its interface was in
+    # the same scan.
+    return {name: {f.name for f in surface.functions
+                   if f.externally_callable and not f.declaration_only}
+            for name, surface in contracts.items()
+            if _concrete(surface)}
 
 
 def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
@@ -75,6 +84,28 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
     for contract, ops in known_ops.items():
         for op in ops:
             by_op.setdefault(op, []).append(contract)
+
+    def resolve(caller: str, receiver: str, op: str) -> tuple[str, str]:
+        """Return ``(callee, reason)``; an empty callee is an explicit gap."""
+        if receiver in contracts and _concrete(contracts[receiver]):
+            return receiver, ""
+        typ = dict(contracts[caller].state_types).get(receiver, "")
+        declared = typ or (receiver if receiver in contracts else "")
+        if declared:
+            candidates = sorted(
+                name for name, surface in contracts.items()
+                if _concrete(surface)
+                and (name == declared or declared in surface.bases)
+            )
+            if len(candidates) == 1:
+                return candidates[0], ""
+            if candidates:
+                return "", (f"ambiguous interface/base {declared}: "
+                            f"{', '.join(candidates)}")
+        candidates = by_op.get(op, [])
+        if len(candidates) == 1:
+            return candidates[0], ""
+        return "", "receiver cannot be resolved to one known contract"
 
     edges: list[CallEdge] = []
     deployments: list[dict] = []
@@ -89,18 +120,14 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                 receiver, op = match.group(1), match.group(2)
                 if receiver in _IGNORED_RECEIVERS:
                     continue
-                callee = ""
                 evidence = f"{caller}.{func.name}: {receiver}.{op}()"
-                if receiver in contracts:
-                    callee = receiver
-                elif len(by_op.get(op, [])) == 1:
-                    callee = by_op[op][0]
+                callee, reason = resolve(caller, receiver, op)
                 if not callee or callee == caller:
                     if callee == caller:
                         continue
                     unresolved.append({"caller": caller, "caller_op": func.name,
                                        "receiver": receiver, "callee_op": op,
-                                       "reason": "receiver cannot be resolved to one known contract"})
+                                       "reason": reason})
                     continue
                 key = (caller, func.name, callee, op)
                 if key in seen:

@@ -257,17 +257,20 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   and `tests/test_ingest.py` pins that. `ingest --synthesize` builds a `Target`
   from a contract's own functions (a source-ordered statement subset:
   assignment and compound assignment, unary inc/dec, `delete`, mapping and
-  struct-field writes, arrays with `push`/`length`, nested `if/else if/else`,
-  `require`/`if-revert` in source order, inherited functions/state,
-  literal-bound loops, statement-level external calls in source order, and a
-  single unconditional call return value; anything else is marked unmodelled
-  and not simulated) and runs the certifier on it — scoped to unprivileged
+  struct-field writes, arrays with `push`/`length`, function-local scalar
+  declarations, nested `if/else if/else`, `require`/`if-revert`/direct `revert`
+  in source order, an early `return` that halts later writes, inherited
+  functions/state, literal-bound loops, statement-level external calls in source
+  order, and a single unconditional call return value; anything else is marked
+  unmodelled and not simulated) and runs the certifier on it — scoped to unprivileged
   actors only, so a guarded function is unreachable until an unguarded one takes
   the owner slot. It derives conservation and `authorization:<owner>`
   invariants. A protocol composition applies recorded external calls in source
   order, rolls the caller back when a callee reverts, and assigns a single
-  unconditional return value; a call with no known outcome is `UNMODELLED` and
-  aborts the path, never treated as success. `Link` supports explicit
+  unconditional return value (into a local frame or state); a call with no known
+  outcome is `UNMODELLED` and aborts the path, never treated as success. An
+  interface/base-typed receiver resolves to the one concrete implementation and
+  two candidates are ambiguous, never guessed. `Link` supports explicit
   `param_map`/`return_map`, nested calls execute in the callee sub-state, and a
   `nonReentrant` guard refuses recursive entry; an unguarded recursion stops at a
   named depth limit. Acceptance bar: `tests/test_protocol_semantics.py`. A
@@ -281,7 +284,7 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `layout extract` and `poc run`. The symbolic EVM wraps constants at 256 bits,
   folds shifts / `SIGNEXTEND` / `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of
   concrete memory, and prunes with the linear solver. `--wrap` forks symbolic
-  ADD/SUB on overflow/underflow; symbolic MUL/EXP stay unbounded. A witness or a
+  ADD/SUB/MUL on overflow/underflow; symbolic EXP and division stay unbounded. A witness or a
   differential divergence becomes a runnable Foundry test with `--poc-out`
   (`symbolic/poc.py`); `poc run` writes it into a minimal Foundry project and
   runs `forge test` only after the compatibility gate admits the target (a

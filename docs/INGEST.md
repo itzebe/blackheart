@@ -144,10 +144,12 @@ function-level path is classified `MODELLED`, `UNMODELLED`, `UNREACHABLE` or
 See `docs/CLOSURE.md` for the full contract.
 
 The modelled subset now includes struct fields (flattened to `obj.field`),
-arrays with `push` and `.length`, inherited functions/state from contracts in
-the same scan, nested `if/else if/else`, and source-ordered `require`/`revert`
-(a `require` after a write reads the written state and rolls the whole call back
-on failure). Statement-level external calls are recorded on the operation and
+arrays with `push` and `.length`, function-local scalar declarations
+(initialised or zero-initialised; they live in the call frame, never in contract
+state), inherited functions/state from contracts in the same scan, nested
+`if/else if/else`, and source-ordered `require`/`revert` (a `require` after a
+write reads the written state and rolls the whole call back on failure; a direct
+`revert()` fails the path, and an early `return` stops the writes after it). Statement-level external calls are recorded on the operation and
 executed by `closure protocol`, which resolves the receiver through its declared
 type; a single-contract step does not pretend a cross-contract effect happened.
 Calls execute in source order, so an argument reads the caller state at the call
@@ -156,7 +158,9 @@ are substituted, each `return` becomes a condition, and the paths fold into
 nested ternaries. That is what lets `convertToShares`/`convertToAssets` be
 modelled instead of reported unmodelled. A call to another function in the same
 contract is an internal call; a call through a declared state variable is an
-external call resolved by `closure protocol`.
+external call resolved by `closure protocol`; a receiver typed as an interface
+or base contract resolves to the one concrete implementation supplied to the
+protocol, while two candidates are reported as ambiguous.
 
 The protocol target also models the external ERC20-like call by shape: a callee
 with a `balanceOf` mapping gets `transfer`/`transferFrom`/`approve`/`mint`/`burn`
@@ -178,8 +182,9 @@ recursive entry. An unguarded recursive call stops at a named depth limit rather
 than looping or reporting a clean result. Acceptance bar:
 `tests/test_protocol_semantics.py`.
 
-Still unmodelled: arrays of structs, mapping-to-struct field writes, virtual
-dispatch, inline assembly and unbounded loops. The synthesized target also
+Still unmodelled: arrays of structs, mapping-to-struct field writes,
+single-contract virtual dispatch, inline assembly, unbounded loops and arbitrary
+callback reentrancy. The synthesized target also
 derives an `authorization:<owner>` invariant, so an unguarded write to the owner
 slot is a violation even when no conservation pair exists. A protocol whose
 contract has `convertToShares` also derives

@@ -38,7 +38,7 @@ ACTORS = ("attacker", "victim")
 OWNER_SENTINEL = "admin"
 ADDRESS_DOMAIN = ["attacker", "victim", "admin"]
 UINT_DOMAIN = [0, 1, 2, 100]
-_IGNORED = ("emit", "return", "//", "/*")
+_IGNORED = ("emit", "//", "/*")
 
 
 # --------------------------------------------------------------------------- #
@@ -365,6 +365,9 @@ class _Effect:
     #: For ``pools[i].amount``: the struct member written inside the mapping
     #: entry. Empty for a scalar or a whole mapping element.
     member: str = ""
+    #: A function-local scalar. It lives in the call frame's local map, never in
+    #: the contract's persistent state, and it disappears when the frame ends.
+    local: bool = False
 
 
 @dataclass(frozen=True)
@@ -424,14 +427,15 @@ _CALL_ASSIGN_RE = re.compile(
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _LOCAL_DECL_RE = re.compile(
-    r"^(?:uint\d*|int\d*|address|bool|bytes\d*|string)\s+[A-Za-z_]\w*"
-    r"\s*=\s*.+$", re.S)
+    r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string)\s+"
+    r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
 })
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
+_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\))?$", re.S)
 
 
 def _first_arg(text: str) -> str:
@@ -607,14 +611,34 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     stmt = " ".join(stmt.split())
     if not stmt or stmt.startswith(_IGNORED):
         return False
-    if _LOCAL_DECL_RE.match(stmt):
-        # A local in a view function is resolved by the return extractor. A
-        # state-changing local is a read/write the statement subset cannot
-        # track, so it stays unmodelled rather than becoming a fake state slot.
+    if stmt == "return" or stmt.startswith("return "):
+        # A view function's return is folded into its value expression. In a
+        # state-changing function an early return stops the remaining writes;
+        # treating it as a no-op would apply code Solidity never reaches.
         if allow_locals:
             return False
-        unmodelled.append(stmt)
-        return False
+        effect = _Effect("halt", "", None, ("num", 1), condition)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
+    m = _LOCAL_DECL_RE.match(stmt)
+    if m:
+        # A local in a view function is resolved by the return extractor. In a
+        # state-changing function it is a real per-call value, not a contract
+        # slot: model it in the call frame so later reads and writes see it.
+        if allow_locals:
+            return False
+        name, value_text = m.group("name"), m.group("value")
+        try:
+            value = (parse_expression(value_text) if value_text is not None
+                     else ("num", 0))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        effect = _Effect("assign", name, None, value, condition, local=True)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
     if "{" in stmt or "}" in stmt:
         unmodelled.append(stmt)
         return False
@@ -634,6 +658,11 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effect = _Effect("require", "", None, cond, condition)
             effects.append(effect)
             ordered.append(effect)
+        return True
+    if _REVERT_RE.match(stmt):
+        effect = _Effect("revert", "", None, ("num", 1), condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     m = _IF_REVERT_RE.match(stmt)
     if m:
@@ -882,8 +911,11 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
                     continue
                 m = _LOCAL_DECL_RE.match(stmt)
                 if m:
-                    name = stmt.split("=", 1)[0].split()[-1]
-                    value_text = stmt.split("=", 1)[1].strip()
+                    name = m.group("name")
+                    value_text = (m.group("value") or "").strip()
+                    if not value_text:
+                        locals_[name] = ("num", 0)
+                        continue
                 else:
                     m = re.match(r"^([A-Za-z_]\w*)\s*=\s*(.+)$", stmt, re.S)
                     if not m:
@@ -1099,6 +1131,15 @@ class SynthesizedTarget(Target, PureState):
                         if isinstance(result, CallResult):
                             if not result.returned:
                                 return False
+                            if item.assign_to:
+                                if not result.values:
+                                    return False
+                                value = result.values[0]
+                                locals_ = ctx.setdefault("locals", {})
+                                if item.assign_to in locals_:
+                                    locals_[item.assign_to] = value
+                                else:
+                                    candidate[item.assign_to] = value
                         elif not result:
                             return False
                     continue
@@ -1106,6 +1147,10 @@ class SynthesizedTarget(Target, PureState):
                     if item.condition is not None and not _eval(
                             item.condition, candidate, actor, params, ctx):
                         continue
+                    if item.kind == "halt":
+                        break
+                    if item.kind == "revert":
+                        return False
                     self._apply(candidate, item, actor, params, ctx)
                 except (ValueError, TypeError, KeyError, ZeroDivisionError):
                     return False
@@ -1167,6 +1212,9 @@ class SynthesizedTarget(Target, PureState):
             keys = [int(key) for key in container if isinstance(key, int)]
             container[max(keys) + 1 if keys else 0] = value
             return
+        locals_ = ctx.setdefault("locals", {})
+        if effect.local and effect.index is not None:
+            raise ValueError("a local array element is not modelled")
         if effect.index is not None:
             key = _eval(effect.index, state, actor, params, ctx)
             container = state.setdefault(effect.target, {})
@@ -1175,6 +1223,8 @@ class SynthesizedTarget(Target, PureState):
                 current = entry.get(effect.member, 0) if isinstance(entry, dict) else 0
             else:
                 current = container.get(key, 0)
+        elif effect.local or effect.target in locals_:
+            current = locals_.get(effect.target, 0)
         else:
             current = state.get(effect.target, 0)
         if effect.kind == "assign":
@@ -1197,8 +1247,7 @@ class SynthesizedTarget(Target, PureState):
             result = current % value
         else:
             raise ValueError(f"unknown effect kind {effect.kind!r}")
-        locals_ = ctx.get("locals", {})
-        if effect.index is None and effect.target in locals_:
+        if effect.local or (effect.index is None and effect.target in locals_):
             locals_[effect.target] = result
             return
         if effect.index is not None:

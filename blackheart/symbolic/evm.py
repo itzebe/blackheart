@@ -9,8 +9,10 @@ Two limits are deliberate and stated rather than hidden:
 
 * **constant** arithmetic follows the EVM exactly, including 256-bit wrapping,
   ``SIGNEXTEND``, ``BYTE``, ``ADDMOD``/``MULMOD`` and ``EXP``; **symbolic**
-  arithmetic is still modelled over unbounded integers, so an overflow-dependent
-  bug is out of scope. ``SHA3`` is computed when its offset, size and memory are
+  arithmetic is unbounded by default, and ``--wrap`` forks symbolic ADD/SUB/MUL
+  into their 256-bit wrapped cases. Symbolic EXP, division and bitwise masks
+  remain unbounded, so an overflow-dependent bug outside that fragment is out of
+  scope. ``SHA3`` is computed when its offset, size and memory are
   all concrete -- which is what a mapping slot needs -- and halts otherwise;
 * it stops at any opcode it cannot model (external calls, symbolic memory
   offsets, ...). A path that stops is reported as ``unsupported`` -- never
@@ -150,7 +152,7 @@ def _wrap_add(state: EvmPath, left: Expr, right: Expr,
     """Fork a symbolic ADD into its non-overflow and overflow cases.
 
     Exact when both operands are in ``[0, 2**256)``; an operand produced by an
-    unwrapped symbolic MUL/EXP is already an approximation.
+    unwrapped symbolic EXP is already an approximation.
     """
     total = _bin(left, right, "+")
     out: list[EvmPath] = []
@@ -162,6 +164,31 @@ def _wrap_add(state: EvmPath, left: Expr, right: Expr,
         else:
             branch.constraints.append(lt(total, Const(MASK + 1)))
             branch.stack.append(total)
+        if _solve(branch.constraints, domains).status == "UNSAT":
+            continue
+        branch.pc = pc + 1
+        out.append(branch)
+    return out
+
+
+def _wrap_mul(state: EvmPath, left: Expr, right: Expr,
+              domains: dict[str, tuple[int, int]], pc: int) -> list[EvmPath]:
+    """Fork a symbolic MUL into its non-overflow and overflow cases.
+
+    Exact for operands in ``[0, 2**256)``. The overflow branch takes the
+    product modulo ``2**256``, which is the EVM result; the solver is asked for
+    a witness in each branch and an UNSAT branch is dropped.
+    """
+    product = _bin(left, right, "*")
+    out: list[EvmPath] = []
+    for overflow in (False, True):
+        branch = state.clone()
+        if overflow:
+            branch.constraints.append(gt(product, Const(MASK)))
+            branch.stack.append(_bin(product, Const(MASK + 1), "%"))
+        else:
+            branch.constraints.append(lt(product, Const(MASK + 1)))
+            branch.stack.append(product)
         if _solve(branch.constraints, domains).status == "UNSAT":
             continue
         branch.pc = pc + 1
@@ -360,6 +387,8 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
             return _wrap_add(state, a, b, domains, pc)
         elif op == 0x03 and wrap_symbolic:
             return _wrap_sub(state, a, b, domains, pc)
+        elif op == 0x02 and wrap_symbolic:
+            return _wrap_mul(state, a, b, domains, pc)
         elif op == 0x01:
             push(_bin(a, b, "+"))
         elif op == 0x02:
@@ -576,7 +605,7 @@ def explore(
 
     ``inputs`` maps a calldata word name (``cd0``, ``cd1``, ...) to its integer
     domain. A word that is not declared reads as zero. With ``wrap_symbolic`` a
-    symbolic ADD/SUB forks on its 256-bit overflow/underflow case, so an
+    symbolic ADD/SUB/MUL forks on its 256-bit overflow/underflow case, so an
     overflow-dependent path is reachable; it doubles the paths at each such
     operation, so it is opt-in.
     """

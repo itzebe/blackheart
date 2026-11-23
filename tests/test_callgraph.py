@@ -83,3 +83,35 @@ label = "[Solidity]"
     edges = parse_slither_call_graph(dot)
     assert [(e.caller, e.caller_op, e.callee, e.callee_op, e.kind) for e in edges] == [
         ("A", "go", "B", "bump", "compiler")]
+
+
+def test_an_interface_typed_receiver_resolves_to_its_single_implementation():
+    source = """
+    interface IOracle { function get() external view returns (uint256); }
+    contract Oracle is IOracle {
+        function get() external view returns (uint256) { return 1; }
+    }
+    contract Vault {
+        IOracle public oracle;
+        function read() external { oracle.get(); }
+    }
+    """
+    graph = infer_calls(_contracts(source))
+    assert [(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges] == [
+        ("Vault", "read", "Oracle", "get")]
+
+
+def test_an_ambiguous_interface_receiver_is_reported_with_both_candidates():
+    source = """
+    interface IOracle { function get() external view returns (uint256); }
+    contract A is IOracle { function get() external view returns (uint256) { return 1; } }
+    contract B is IOracle { function get() external view returns (uint256) { return 2; } }
+    contract Vault {
+        IOracle public oracle;
+        function read() external { oracle.get(); }
+    }
+    """
+    graph = infer_calls(_contracts(source))
+    assert graph.edges == ()
+    assert any("ambiguous interface/base IOracle" in item["reason"]
+               and "A, B" in item["reason"] for item in graph.unresolved)

@@ -192,3 +192,26 @@ def test_source_pipeline_guarded_twin_stays_clean(tmp_path):
     ))
     assert result.status == "NO_VIOLATION", result.to_dict()
     assert result.model_coverage["complete"] is True
+
+
+def test_an_interface_declaration_with_a_concrete_implementation_is_not_a_gap():
+    source = """
+interface IOracle { function get() external view returns (uint256); }
+contract Oracle is IOracle {
+    uint256 public answer;
+    function get() external view returns (uint256) { return answer + 7; }
+}
+contract Consumer {
+    IOracle public oracle;
+    uint256 public seen;
+    function read() external { seen = oracle.get(); }
+}
+"""
+    contracts = {c.name: c for c in scan_source(source, "Protocol.sol")}
+    target, report = build_protocol(contracts, infer_links=True, name="protocol")
+    assert report.model_coverage["complete"] is True, report.model_coverage
+    assert target.model_coverage["complete"] is True
+    assert not any(
+        gap.get("contract") == "IOracle" and gap.get("name") == "get"
+        for gap in target.model_coverage["gaps"]
+    )

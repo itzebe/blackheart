@@ -196,3 +196,32 @@ def test_wrap_symbolic_reaches_the_underflow_path():
 def test_default_arithmetic_has_no_underflow_witness():
     result = explore(_underflow_sub_code(), inputs={"cd0": (0, 10)})
     assert find_witness(result, reverted=True) == []
+
+
+def _overflow_mul_code() -> bytes:
+    """Revert iff ``cd0 * 2**255`` wraps to zero while ``cd0`` is non-zero."""
+    return bytes([0x7F]) + (1 << 255).to_bytes(32, "big") + bytes([
+        0x60, 0x00, 0x35,        # PUSH1 0; CALLDATALOAD
+        0x02,                    # MUL
+        0x60, 0x00, 0x14,        # PUSH1 0; EQ
+        0x60, 0x00, 0x35,        # PUSH1 0; CALLDATALOAD
+        0x15,                    # ISZERO (cd0 == 0)
+        0x15,                    # ISZERO (cd0 != 0)
+        0x16,                    # AND
+        0x60, 0x32, 0x57,        # PUSH1 50; JUMPI
+        0x00,                    # STOP
+        0x5B,                    # JUMPDEST (50)
+        0x60, 0x00, 0x60, 0x00, 0xFD,
+    ])
+
+
+def test_wrap_symbolic_reaches_the_multiplication_overflow_path():
+    result = explore(_overflow_mul_code(), inputs={"cd0": (0, 10)},
+                     wrap_symbolic=True)
+    witness = find_witness(result, reverted=True)
+    assert witness and witness[0]["cd0"] in (2, 4, 6, 8, 10)
+
+
+def test_default_arithmetic_has_no_multiplication_overflow_witness():
+    result = explore(_overflow_mul_code(), inputs={"cd0": (0, 10)})
+    assert find_witness(result, reverted=True) == []

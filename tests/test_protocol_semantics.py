@@ -177,3 +177,148 @@ def test_an_unguarded_reentrant_call_stops_at_a_named_depth_limit():
     assert protocol.last_outcome == UNMODELLED
     assert state["Victim"]["x"] == 0
     assert any("reentrancy depth limit" in gap for gap in protocol.unmodelled_calls)
+
+
+# --------------------------------------------------------------------------- #
+# Interface/base-typed receivers and local external-call results
+# --------------------------------------------------------------------------- #
+
+def test_an_interface_typed_receiver_resolves_to_the_single_implementation():
+    source = """
+    interface IOracle {
+        function get() external view returns (uint256);
+    }
+    contract Oracle is IOracle {
+        uint256 public answer;
+        function get() external view returns (uint256) { return answer + 7; }
+    }
+    contract Consumer {
+        IOracle public oracle;
+        uint256 public seen;
+        function read() external {
+            uint256 value = oracle.get();
+            seen = value;
+        }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Consumer"]["seen"] == 7
+
+
+def test_an_ambiguous_interface_receiver_is_refused_not_guessed():
+    source = """
+    interface IOracle {
+        function get() external view returns (uint256);
+    }
+    contract A is IOracle {
+        function get() external view returns (uint256) { return 1; }
+    }
+    contract B is IOracle {
+        function get() external view returns (uint256) { return 2; }
+    }
+    contract Consumer {
+        IOracle public oracle;
+        uint256 public seen;
+        function read() external {
+            uint256 value = oracle.get();
+            seen = value;
+        }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == UNMODELLED
+    assert state["Consumer"]["seen"] == 0
+    assert any("ambiguous view receiver" in gap and "A, B" in gap
+               for gap in protocol.unmodelled_calls)
+
+
+def test_an_interface_typed_state_changing_call_resolves_to_its_implementation():
+    source = """
+    interface ICounter {
+        function bump() external;
+    }
+    contract Counter is ICounter {
+        uint256 public x;
+        function bump() external { x += 1; }
+    }
+    contract Caller {
+        ICounter public counter;
+        function go() external { counter.bump(); }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Caller.go", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Counter"]["x"] == 1
+
+
+def test_an_external_call_return_assigned_to_a_local_stays_local():
+    source = """
+    contract Oracle {
+        uint256 public answer;
+        function get() external view returns (uint256) { return answer + 7; }
+    }
+    contract Consumer {
+        Oracle public oracle;
+        uint256 public seen;
+        function read() external {
+            uint256 value = 0;
+            value = oracle.get();
+            seen = value;
+        }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Consumer"]["seen"] == 7
+    assert "value" not in state["Consumer"]
+
+
+def test_an_external_call_return_assigned_to_state_is_written_once():
+    source = """
+    contract Oracle {
+        uint256 public answer;
+        function get() external view returns (uint256) { return answer + 7; }
+    }
+    contract Consumer {
+        Oracle public oracle;
+        uint256 public seen;
+        function read() external { seen = oracle.get(); }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Consumer"]["seen"] == 7
+
+
+def test_a_base_typed_receiver_with_two_concrete_types_is_ambiguous():
+    source = """
+    contract Base {
+        uint256 public x;
+        function bump() public virtual { x += 1; }
+    }
+    contract Derived is Base {
+        function bump() public override { x += 2; }
+    }
+    contract Caller {
+        Base public base;
+        function go() external { base.bump(); }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Caller.go", "attacker", {})
+    assert protocol.last_outcome == UNMODELLED
+    assert state["Base"]["x"] == 0
+    assert any("ambiguous receiver base.bump" in gap and "Base, Derived" in gap
+               for gap in protocol.unmodelled_calls)
