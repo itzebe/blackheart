@@ -1031,8 +1031,12 @@ def synthesize(contract: ContractSurface, *,
     mappings, scalars = _state_shape(contract)
 
     models: list[OpModel] = []
+    declarations: list[str] = []
     for func in contract.functions:
         if not func.externally_callable:
+            continue
+        if func.declaration_only:
+            declarations.append(func.name)
             continue
         models.append(interpret(func, owner_var))
 
@@ -1048,6 +1052,11 @@ def synthesize(contract: ContractSurface, *,
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")
+    if declarations:
+        notes.append(
+            f"{len(declarations)} interface declaration(s) have no body and are not "
+            f"modelled: {', '.join(declarations)}"
+        )
     if unmodelled:
         notes.append(f"{len(unmodelled)} operation(s) are unmodelled and do not move "
                      "state; their reachability is not explored")

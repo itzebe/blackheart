@@ -171,7 +171,11 @@ assumption may decide eligibility** — `research_score` is prioritisation metad
 the gate never reads, and `assert_submission_ready` is the single enforcement
 point. If the official policy cannot be retrieved or verified the answer is
 `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the finding may stay documented
-while its bounty eligibility is blocked. The rule lives in
+while its bounty eligibility is blocked. A policy's **second scope window**
+(`In scope from ...`) and its **staged components** ("under active remediation")
+are preserved by `program_intel` and checked by the gate: a staged component is
+`VALID_NOT_PAYABLE`, and an unverified effective date is `POTENTIALLY_PAYABLE`.
+Acceptance bar: `tests/test_policy_temporal.py`. The rule lives in
 `blackheart/doctrine.py` (`BOUNTY_GATE_RULE`, `BOUNTY_GATES`,
 `BOUNTY_DISPOSITIONS`, `BOUNTY_POLICY_UNVERIFIED`) and is rendered into every role
 prompt. Acceptance bar: `tests/test_bounty_gate.py`.
@@ -289,9 +293,31 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `tests/test_decompiled_ingest.py`,
   `tests/test_storage_layout.py`, `tests/test_venues_amm.py`,
   `tests/test_cli_evm.py`.
-- **Two environments are ingested, not one.** `blackheart ingest` detects the
+- **Three environments are ingested, not one.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
-  `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it).
+  `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it), and
+  `blackheart/ingest/golang.py` for Go / Cosmos SDK (`--language go`). The Go
+  scanner recovers packages, functions, receivers, message handlers, consensus
+  entry points, cgo/FFI boundaries, build flavors (`community` / `full` /
+  `unconditional`) and **stubs** (`//go:build !full`, `ErrNotImplemented`), so a
+  public build that omits a module is reported as a stub, never as the full
+  build's implementation. `ingest/golang_flags.py` turns the reachable surface
+  into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
+- **Language coverage is fail-closed.** `blackheart/ingest/coverage.py` compares
+  the production languages detected in a tree against the scanner that actually
+  ran. `FULL` means every language carrying production code was opened; a tree
+  with Go plus an unscanned Solidity/C surface is `BLOCKED`, never "clean".
+  `--allow-unscanned LANG` records an explicit partial exception. The gate is
+  wired into `ingest`, `interrogate` and `pipeline --source`.
+- **A Cosmos chain now has a reference model, not only a scanner.**
+  `blackheart/cosmos/` supplies an executable accounting target (send, delegate,
+  undelegate, redelegate, governance deposit/withdraw, lock/unlock, slash) with
+  supply, non-negative-balance, self-bond and locked-coin invariants and a
+  deliberate double-credit vulnerable twin. `blackheart cosmos model|certify|
+  from-go` drives it. It is a model of the accounting shape, not a devnet: IBC,
+  BeginBlock/EndBlock, governance execution, the EVM lane, cgo/FFI and slashing
+  rounding are declared unmodelled. Acceptance bar: `tests/test_cosmos.py`; see
+  `docs/GO_COSMOS.md`.
   The Rust scanner recovers pallets, dispatchables, weights, storage items and
   bodies, and `ingest/rust_flags.py` turns them into category-linked leads. It
   must handle **both** `#[pallet::call]` and

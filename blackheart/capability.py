@@ -209,6 +209,54 @@ CAPABILITIES: tuple[Capability, ...] = (
         "flags.",
     ),
     Capability(
+        "go-cosmos-ingestion",
+        "yes",
+        "Scans a Go / Cosmos SDK module into packages, types, message handlers, "
+        "consensus entry points, cgo/FFI boundaries and build flavors. It reports "
+        "public-build stubs (`//go:build !full`) as stubs, never as the implementation "
+        "the full build runs, and maps message handlers to a Cosmos surface.",
+        "`blackheart ingest <path> --language go`, `blackheart cosmos from-go <path>`; "
+        "tests/test_golang_ingest.py, tests/test_cosmos.py",
+        "It is a scanner, not a compiler: macros, generics, build expressions beyond "
+        "`full`/`!full`, generated code and cgo semantics are unresolved. A message "
+        "surface is not a model of the handler's accounting.",
+    ),
+    Capability(
+        "language-coverage-gate",
+        "yes",
+        "Compares the stack detected from manifests and production source against the "
+        "scanner that actually ran, and refuses to present a partial scan as complete. "
+        "An explicit `--allow-unscanned LANG` is recorded as a partial exception, never "
+        "as coverage.",
+        "`blackheart ingest`, `interrogate`, `pipeline --source`; "
+        "tests/test_golang_ingest.py",
+        "It answers only whether a language carrying production code was opened at all. "
+        "It does not prove the opened language was modelled completely.",
+    ),
+    Capability(
+        "cosmos-reference-model",
+        "partial",
+        "An executable Cosmos SDK accounting target (send, delegate, undelegate, "
+        "redelegate, governance deposit/withdraw, lock/unlock, slash) with supply "
+        "conservation, non-negative balance, self-bond and locked-coin invariants, plus "
+        "a deliberate double-credit vulnerable twin for the differential check.",
+        "`blackheart cosmos model|certify`; tests/test_cosmos.py",
+        "It is a reference model of the accounting shape, not a chain simulator. IBC, "
+        "BeginBlock/EndBlock, governance execution, the EVM lane, cgo/FFI and slashing "
+        "rounding are declared unmodelled.",
+    ),
+    Capability(
+        "policy-temporal-scope",
+        "yes",
+        "Preserves a second scope window (`In scope from ...`), staged/under-remediation "
+        "components and the PoC requirement through normalization, and the bounty gate "
+        "refuses a staged component or an unverified effective date.",
+        "`blackheart program normalize`, `blackheart bounty gate`; "
+        "tests/test_policy_temporal.py, tests/test_bounty_gate.py",
+        "Dates are preserved verbatim, not converted or compared to a clock; the "
+        "operator must verify the effective date for the report date.",
+    ),
+    Capability(
         "deployment-truth",
         "partial",
         "Read-only deployed facts (chain id, block, runtime code, proxy slots, "

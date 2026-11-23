@@ -38,9 +38,11 @@ _SECTION_CUES = {
                      "out of scope assets", "excluded assets"),
     "severity": ("severity", "severity classification", "severity levels",
                  "impact"),
-    "payout": ("payout", "reward", "bounty", "payouts", "rewards"),
+    "payout": ("payout", "reward", "bounty", "payouts", "rewards",
+               "severity and rewards", "reward tiers"),
     "restrictions": ("restriction", "rules", "prohibited", "do not", "testing rules",
-                     "out of scope activities"),
+                     "out of scope activities", "reporting", "disclosure",
+                     "safe harbour", "safe harbor", "how a report travels"),
     "known": ("known issue", "known issues", "already known", "duplicate"),
     "poc": ("proof of concept", "poc", "proof-of-concept"),
     "rate": ("rate limit", "rate-limit", "requests per", "rps"),
@@ -71,34 +73,80 @@ def _current_section(line: str, current: str) -> tuple[str, str]:
     """Split a heading-like line into ``(new_section, inline_content)``.
 
     A policy is often written with the heading and its value on one line --
-    ``In scope: api.example.com``. Treating that whole line as a heading would
-    silently discard the value, which is exactly the kind of quiet data loss this
-    parser must not do. The value after the heading is returned so the caller can
-    absorb it under the new section.
+    ``In scope: api.example.com`` or ``In scope from 1 September``. Treating
+    that whole line as a heading would silently discard the value, which is
+    exactly the kind of quiet data loss this parser must not do. The value after
+    the heading is returned so the caller can absorb it under the new section.
     """
     stripped = line.strip().strip("#").strip()
     low = stripped.lower().strip(": ")
-    if not low or len(low) > 120:
+    if not low or len(low) > 160:
         return current, ""
     for section, cues in _SECTION_CUES.items():
-        for cue in cues:
+        for cue in sorted(cues, key=len, reverse=True):
             if low == cue:
                 return section, ""
             if low.startswith(cue):
                 remainder = stripped[len(cue):]
-                # Only a real separator ("In scope: x", "In scope - x") leaves
-                # content; otherwise this is a different word that merely starts
-                # with the cue (e.g. "scoped"), so it is not a heading.
+                # A real separator ("In scope: x", "In scope - x") leaves content.
                 if remainder[:1] in (":", "\u2013", "\u2014", "-"):
                     return section, remainder.lstrip(": \u2013\u2014-").strip()
+                # A heading phrase also carries a value: "In scope from 1 September",
+                # "Proof of concept required", "Severity and rewards". Only accept
+                # it at a word boundary, so "scoped" is not a heading.
+                if remainder[:1].isspace() and len(remainder.split()) <= 12:
+                    return section, remainder.strip()
                 return current, ""
     return current, ""
+
+
+_HEADING_FILLER = frozenset({
+    "activities", "and rewards", "classification", "definitions", "details",
+    "levels", "notes", "overview", "policy", "required", "rules", "scope",
+})
+_REPORTING_CUES = (
+    "report privately", "acknowledgement", "triage decision", "payment",
+    "disclosure", "safe harbour", "safe harbor", "how a report travels",
+    "write to security@", "do not open a public",
+)
 
 
 def _looks_like_asset(line: str) -> bool:
     if len(line) > 400:
         return False
     return bool(_URLISH.search(line)) or "contract" in line.lower()
+
+
+def _looks_like_scope_phrase(line: str) -> bool:
+    """A published scope bullet is an asset even when it names no URL.
+
+    A Cosmos chain's scope is prose: "consensus and block production", "the ML-DSA-87
+    signing path". Dropping it because it is not a hostname is the quiet data loss
+    this parser must not commit. The filters keep reporting instructions and
+    heading filler out.
+    """
+    low = line.lower().strip().rstrip(".")
+    if len(line) > 260 or len(line.split()) < 2:
+        return False
+    if low in _HEADING_FILLER:
+        return False
+    if any(cue in low for cue in _REPORTING_CUES):
+        return False
+    if "proof of concept" in low and len(line.split()) <= 8:
+        return False
+    return True
+
+
+def _staged_components(text: str) -> tuple[str, ...]:
+    after = text.split(":", 1)[1] if ":" in text else text
+    parts = re.split(r",|\band\b", after)
+    out: list[str] = []
+    for part in parts:
+        name = re.sub(r"^(?:the|a|an)\s+", "", part.strip(" .;"), flags=re.I)
+        name = name.strip(" .;")
+        if name and len(name) <= 100 and not name.lower().startswith("each one"):
+            out.append(name)
+    return tuple(out)
 
 
 def _asset_name(line: str) -> str:
@@ -140,39 +188,79 @@ class PolicyNormalizer:
                     continue
                 # The heading carried a value on the same line: absorb it under
                 # the new section rather than dropping it.
-                self._absorb(policy, section, inline, raw)
+                self._absorb(policy, section, inline, raw, bool(bullet), inline=True)
                 continue
             if inline:
                 # Same section, heading repeated with a value ("Scope: x" twice).
-                self._absorb(policy, section, inline, raw)
+                self._absorb(policy, section, inline, raw, bool(bullet), inline=True)
                 continue
-            self._absorb(policy, section, line, raw)
+            self._absorb(policy, section, line, raw, bool(bullet))
         self._derive(policy)
         policy.uncertainties = list(self.uncertainties)
         return policy
 
     # -- absorption ----------------------------------------------------- #
 
-    def _absorb(self, policy: NormalizedPolicy, section: str, line: str, raw: str) -> None:
-        low = line.lower()
+    def _absorb(self, policy: NormalizedPolicy, section: str, line: str, raw: str,
+                bullet: bool = False, inline: bool = False) -> None:
+        low = line.lower().strip()
         if section == "in_scope":
-            if _looks_like_asset(line):
+            if low in _HEADING_FILLER:
+                return
+            if low.startswith("from ") or "effective from" in low or "in scope from" in low:
+                policy.scope_effective_from = line.strip()
+                return
+            if "components under active remediation" in low:
+                policy.special_conditions.append(line.strip())
+                staged = _staged_components(line)
+                if staged:
+                    policy.staged_components.extend(staged)
+                return
+            if "remediation lands" in low or "added, with an announcement" in low:
+                policy.special_conditions.append(line.strip())
+                policy.staged_components.extend(_staged_components(line))
+                return
+            if any(c in low for c in _EXCLUDE_CUES) or any(c in low for c in _INCLUDE_CUES):
+                # "Scope notes" is a heading, not an asset. A class-eligibility
+                # statement under it is a class rule, never a scope entry.
+                self._absorb_class_statement(policy, line, raw)
+                return
+            looks_asset = _looks_like_asset(line)
+            # A prose bullet is an asset only when it reads like a named component
+            # (capitalised, or a URL/contract). A lowercase meta-sentence such as
+            # "this line is not obviously an asset" stays an uncertainty.
+            prose_asset = (bullet or _looks_like_scope_phrase(line)) and (
+                looks_asset or (line[:1].isupper() and not inline)
+            )
+            if looks_asset or prose_asset:
                 policy.scope.append(ScopeEntry(
                     asset=_asset_name(line), original_text=raw.strip(),
                     classification=AssetClass.IN_SCOPE,
+                    effective_from=policy.scope_effective_from,
+                    component_status="active",
                 ))
-            elif any(c in low for c in _EXCLUDE_CUES) or any(c in low for c in _INCLUDE_CUES):
-                # The "scope" heading also catches "Scope notes"; a class-eligibility
-                # statement there is a class rule, not an unparsed asset.
-                self._absorb_class_statement(policy, line, raw)
             else:
                 self.uncertainties.append(f"unparsed in-scope line: {line[:80]}")
             return
         if section == "out_of_scope":
-            if _looks_like_asset(line):
+            if low in _HEADING_FILLER:
+                return
+            if inline and not _looks_like_asset(line):
+                policy.class_rules.append(ClassRule(
+                    class_key=line.strip(), eligible=False, original_text=raw.strip(),
+                ))
+                return
+            short_class = (bullet and not _looks_like_asset(line)
+                           and len(line.split()) <= 6)
+            if short_class:
+                policy.class_rules.append(ClassRule(
+                    class_key=line.strip(), eligible=False, original_text=raw.strip(),
+                ))
+            elif _looks_like_asset(line) or _looks_like_scope_phrase(line):
                 policy.scope.append(ScopeEntry(
                     asset=line.split("(")[0].strip(), original_text=raw.strip(),
                     classification=AssetClass.OUT_OF_SCOPE,
+                    component_status="out_of_scope",
                 ))
             else:
                 # Could be an excluded *class* rather than an asset.
@@ -184,9 +272,16 @@ class PolicyNormalizer:
             self._absorb_severity(policy, line, raw)
             return
         if section == "restrictions":
+            if low in _HEADING_FILLER:
+                return
             policy.testing_restrictions.append(line)
             if any(c in low for c in ("rate limit", "requests per", "rps", "qps")):
                 policy.rate_limits.append(line)
+            if "components under active remediation" in low:
+                policy.special_conditions.append(line.strip())
+                policy.staged_components.extend(_staged_components(line))
+            if "proof of concept" in low:
+                policy.poc_standard = (policy.poc_standard + " " + line).strip()
             # A restriction may also state a class exclusion; capture it.
             if any(c in low for c in _EXCLUDE_CUES):
                 self._absorb_class_statement(policy, line, raw)
