@@ -13,14 +13,16 @@ It is deliberately conservative:
 * no range is invented for a gap or for an uninitialized tick;
 * the fetch is read-only. No transaction is signed or sent.
 
-A live snapshot is still not a live opportunity: gas, queue position, competing
-searchers and builder inclusion remain outside this module.
+A live snapshot is still not a live opportunity: :mod:`blackheart.value.live_v3`
+prices the swap, while :mod:`blackheart.value.live_v3_fork` executes the same
+candidate on a pinned anvil/forge fork. Gas and inclusion are operator-supplied
+inputs, never invented; queue position and competing searchers remain outside.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -44,6 +46,15 @@ TOKEN1 = "0xd21220a7"
 DECIMALS = "0x313ce567"
 TICK_BITMAP = "0x5339c296"
 TICKS = "0xf30dba93"
+BPS = 10_000
+#: WETH9 deployments where ``balanceOf`` is storage slot 3, so a fork test can
+#: fund the input token without a chain-specific holder or a state override.
+WETH_ADDRESSES = {
+    "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",  # Ethereum
+    "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",  # Arbitrum
+    "0x4200000000000000000000000000000000000006",  # Optimism / Base
+    "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619",  # Polygon
+}
 
 
 def _word(value: int) -> str:
@@ -251,8 +262,8 @@ class LiveV3Pool:
             "truncated": self.truncated,
             "reason": self.reason,
             "errors": list(self.errors),
-            "note": ("read-only snapshot; operator must still price gas, queue "
-                     "position and competing flow"),
+            "note": ("read-only snapshot; gas, bribe and inclusion can be priced "
+                     "with --gas-*; queue position and competing flow remain outside"),
         }
 
 
@@ -384,19 +395,197 @@ def live_v3_sandwich(
 
 
 @dataclass(frozen=True)
-class LiveV3SandwichSearch:
-    tested: int
-    best: Optional[V3MultiSandwichResult]
+class LiveV3Economics:
+    """Gas, bribe and inclusion accounting for one live-V3 sandwich.
+
+    ``gross_profit`` and ``expected_net_profit`` are in the profit token's
+    smallest units. Gas is paid in native wei; it is converted only when the
+    operator supplies ``native_price`` (profit-token units per 1 native) or when
+    the profit token is WETH, where one native unit is one WETH unit. Otherwise
+    the result is deliberately unpriced rather than treating gas as zero.
+    """
+
+    gross_profit: int
+    profit_token: str = ""
+    profit_token_decimals: int = 18
+    gas_units: int = 0
+    gas_price_wei: int = 0
+    gas_cost_wei: int = 0
+    gas_cost_profit_token: Optional[int] = None
+    bribe_bps: int = 0
+    bribe_profit_token: int = 0
+    inclusion_bps: int = BPS
+    success_gross: int = 0
+    expected_net_profit: Optional[int] = None
+    priced: bool = False
+    reason: str = ""
+    native_price: str = ""
 
     @property
     def profitable(self) -> bool:
+        return bool(self.priced and self.expected_net_profit is not None
+                    and self.expected_net_profit > 0)
+
+    def to_dict(self) -> dict:
+        return {
+            "gross_profit": self.gross_profit,
+            "profit_token": self.profit_token,
+            "profit_token_decimals": self.profit_token_decimals,
+            "gas": {
+                "gas_units": self.gas_units,
+                "gas_price_wei": self.gas_price_wei,
+                "cost_wei": self.gas_cost_wei,
+                "cost_profit_token": self.gas_cost_profit_token,
+            },
+            "bribe_bps": self.bribe_bps,
+            "bribe_profit_token": self.bribe_profit_token,
+            "inclusion_bps": self.inclusion_bps,
+            "success_gross": self.success_gross,
+            "expected_net_profit": self.expected_net_profit,
+            "priced": self.priced,
+            "profitable": self.profitable,
+            "native_price": self.native_price,
+            "reason": self.reason,
+        }
+
+
+def _profit_side(pool: LiveV3Pool, direction: str) -> tuple[str, int]:
+    if direction == "token0->token1":
+        return pool.token0, pool.decimals0
+    if direction == "token1->token0":
+        return pool.token1, pool.decimals1
+    raise ValueError("direction must be 'token0->token1' or 'token1->token0'")
+
+
+def price_live_v3_sandwich(
+    result: V3MultiSandwichResult,
+    pool: LiveV3Pool,
+    direction: str,
+    *,
+    gas_units: int = 0,
+    gas_price_wei: int = 0,
+    bribe_bps: int = 0,
+    inclusion_bps: int = BPS,
+    gas_cost_profit_token: Optional[int] = None,
+    native_price: Optional[Decimal | str | float] = None,
+) -> LiveV3Economics:
+    """Attach gas, bribe and inclusion economics to a measured sandwich.
+
+    The model reports gross profit. A result is not called profitable here until
+    the gas cost is expressed in the profit token; if it cannot be, ``priced``
+    is false and the reason is recorded.
+    """
+    if gas_units < 0 or gas_price_wei < 0:
+        raise ValueError("gas_units and gas_price_wei must be non-negative")
+    if not 0 <= bribe_bps <= BPS:
+        raise ValueError("bribe_bps must be in [0, 10000]")
+    if not 0 <= inclusion_bps <= BPS:
+        raise ValueError("inclusion_bps must be in [0, 10000]")
+    token, decimals = _profit_side(pool, direction)
+    gross = result.attacker_profit
+    success_gross = gross * inclusion_bps // BPS
+    bribe = max(0, success_gross) * bribe_bps // BPS
+    gas_wei = gas_units * gas_price_wei
+    gas_cost: Optional[int]
+    reason: str
+    native_text = ""
+    if gas_cost_profit_token is not None:
+        if gas_cost_profit_token < 0:
+            raise ValueError("gas_cost_profit_token must be non-negative")
+        gas_cost = gas_cost_profit_token
+        reason = "gas cost supplied directly in profit-token units"
+    elif gas_units or gas_price_wei:
+        if native_price is not None:
+            native_text = str(native_price)
+            price = Decimal(native_price)
+            if price < 0:
+                raise ValueError("native_price must be non-negative")
+            gas_cost = int((Decimal(gas_wei) / Decimal(10 ** 18) * price
+                            * Decimal(10 ** decimals)).to_integral_value(
+                                rounding=ROUND_DOWN))
+            reason = (f"gas converted at {native_text} {token or 'profit token'} "
+                      "per native unit")
+        elif token.lower() in WETH_ADDRESSES and decimals == 18:
+            gas_cost = gas_wei
+            reason = "profit token is WETH; gas is 1:1 with native"
+        else:
+            gas_cost = None
+            reason = ("gas is not priced: pass --native-price (profit-token units "
+                      "per native) or --gas-cost (profit-token units)")
+    else:
+        gas_cost = 0
+        reason = "no gas cost supplied; net equals gross"
+    priced = gas_cost is not None
+    expected = success_gross - gas_cost - bribe if priced else None
+    return LiveV3Economics(
+        gross_profit=gross,
+        profit_token=token,
+        profit_token_decimals=decimals,
+        gas_units=gas_units,
+        gas_price_wei=gas_price_wei,
+        gas_cost_wei=gas_wei,
+        gas_cost_profit_token=gas_cost,
+        bribe_bps=bribe_bps,
+        bribe_profit_token=bribe,
+        inclusion_bps=inclusion_bps,
+        success_gross=success_gross,
+        expected_net_profit=expected,
+        priced=priced,
+        reason=reason,
+        native_price=native_text,
+    )
+
+
+@dataclass(frozen=True)
+class LiveV3PricedSandwich:
+    result: V3MultiSandwichResult
+    economics: LiveV3Economics
+
+    def to_dict(self) -> dict:
+        return {
+            "sandwich": self.result.to_dict(),
+            "economics": self.economics.to_dict(),
+            "net_profitable": self.economics.profitable,
+            "note": ("a profitable model is not a live opportunity; the fork "
+                     "validator is the execution check"),
+        }
+
+
+def live_v3_priced_sandwich(
+    pool: LiveV3Pool,
+    direction: str,
+    *,
+    victim_amount_in: int,
+    attacker_amount_in: int,
+    **economics: Any,
+) -> LiveV3PricedSandwich:
+    result = live_v3_sandwich(
+        pool, direction, victim_amount_in=victim_amount_in,
+        attacker_amount_in=attacker_amount_in)
+    return LiveV3PricedSandwich(
+        result, price_live_v3_sandwich(result, pool, direction, **economics))
+
+
+@dataclass(frozen=True)
+class LiveV3SandwichSearch:
+    tested: int
+    best: Optional[V3MultiSandwichResult]
+    economics: Optional[LiveV3Economics] = None
+
+    @property
+    def profitable(self) -> bool:
+        if self.economics is not None:
+            return self.economics.profitable
         return bool(self.best and self.best.net_profitable)
 
     def to_dict(self) -> dict:
         return {
             "tested": self.tested,
             "profitable": self.profitable,
+            "gross_profitable": bool(self.best and self.best.net_profitable),
+            "net_profitable": self.profitable,
             "best": self.best.to_dict() if self.best else None,
+            "economics": self.economics.to_dict() if self.economics else None,
             "note": ("geometric search over attacker size; a negative best is an "
                      "honest no-profit result, not a missing measurement"),
         }
@@ -409,6 +598,12 @@ def search_live_v3_sandwich(
     victim_amount_in: int,
     samples: int = 24,
     max_multiple: int = 10,
+    gas_units: int = 0,
+    gas_price_wei: int = 0,
+    bribe_bps: int = 0,
+    inclusion_bps: int = BPS,
+    gas_cost_profit_token: Optional[int] = None,
+    native_price: Optional[Decimal | str | float] = None,
 ) -> LiveV3SandwichSearch:
     """Search attacker sizes for the largest measured sandwich profit.
 
@@ -433,4 +628,15 @@ def search_live_v3_sandwich(
         for amount in sorted(amounts)
     ]
     best = max(results, key=lambda item: item.attacker_profit)
-    return LiveV3SandwichSearch(tested=len(results), best=best)
+    has_costs = bool(gas_units or gas_price_wei or bribe_bps
+                     or inclusion_bps != BPS
+                     or gas_cost_profit_token is not None
+                     or native_price is not None)
+    economics = (price_live_v3_sandwich(
+        best, pool, direction, gas_units=gas_units,
+        gas_price_wei=gas_price_wei, bribe_bps=bribe_bps,
+        inclusion_bps=inclusion_bps,
+        gas_cost_profit_token=gas_cost_profit_token,
+        native_price=native_price) if has_costs else None)
+    return LiveV3SandwichSearch(tested=len(results), best=best,
+                                economics=economics)
