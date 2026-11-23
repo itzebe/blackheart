@@ -45,6 +45,10 @@ walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
 
 | Capability | Where | Verified by |
 |---|---|---|
+| **Go / Cosmos SDK ingestion** (lexer-grade scanner: packages, functions, receivers, `MsgServer` handlers, consensus entry points, cgo/FFI boundaries, build flavors, and public-build **stubs** such as `//go:build !full` + `ErrNotImplemented`; category-linked leads, never findings) | `blackheart/ingest/golang.py`, `blackheart/ingest/golang_flags.py`, `blackheart ingest --language go`, `blackheart cosmos from-go` | `tests/test_golang_ingest.py`, `docs/GO_COSMOS.md` |
+| **Language-coverage gate** (detects every production language in a tree and refuses to present a partial scan as clean; `FULL` / `BLOCKED` / explicit `PARTIAL`; wired into ingest, interrogate and pipeline) | `blackheart/ingest/coverage.py`, `blackheart ingest`, `blackheart interrogate` | `tests/test_golang_ingest.py` |
+| **Cosmos reference model** (executable accounting target: send/delegate/undelegate/redelegate/governance/lock/slash; supply, non-negative-balance, self-bond and locked-coin invariants; deliberate double-credit vulnerable twin; declared unmodelled surface) | `blackheart/cosmos/`, `blackheart cosmos model|certify|from-go` | `tests/test_cosmos.py`, `docs/GO_COSMOS.md` |
+| **Temporal and staged bounty scope** (preserves `In scope from ...`, components under active remediation and the PoC requirement; the gate refuses a staged component or an unverified effective date) | `blackheart/program_intel/`, `blackheart/bounty/gate.py`, `blackheart program normalize`, `blackheart bounty gate` | `tests/test_policy_temporal.py` |
 | Product surface (`version`, `info`, `guide`, `init`, `demo`, `doctor --json`) | `blackheart/product.py`, `blackheart/cli.py` | `tests/test_product_cli.py` |
 | Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
 | Attacker mindset (the one question every mission answers; outcome + levers on every objective/hypothesis; role prompts) | `blackheart/mindset.py`, `blackheart mindset` | `tests/test_mindset.py` |

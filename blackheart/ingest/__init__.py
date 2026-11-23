@@ -30,7 +30,23 @@ from .compile import (
     parse_forge_artifacts,
     parse_solc_combined_json,
 )
+from .coverage import (
+    CoverageError,
+    LanguageCoverage,
+    SCANNER_FOR_LANGUAGE,
+    assert_coverage,
+    assess_coverage,
+)
 from .flags import RULES, CandidateFlag, Rule, evaluate
+from .golang import (
+    GoBoundary,
+    GoFunction,
+    GoPackage,
+    GoSurfaceReport,
+    GoType,
+    ingest_go,
+)
+from .golang_flags import GO_RULES, GoRule, evaluate_go
 from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
 from .runner import (
     RunOutcome,
@@ -71,7 +87,8 @@ from .solidity import (
 )
 
 def detect_language(path: str) -> str:
-    """Which scanner this tree needs: ``"rust"``, ``"solidity"`` or ``"unknown"``.
+    """Which scanner this tree needs: ``"go"``, ``"rust"``, ``"solidity"``,
+    ``"vyper"`` or ``"unknown"``.
 
     A crate root is decided by its manifest, not by counting files: a Polkadot
     pallet directory may hold more markdown than Rust, and a Foundry project may
@@ -82,19 +99,21 @@ def detect_language(path: str) -> str:
 
     root = Path(path).expanduser()
     if root.is_file():
-        return {"rs": "rust", "sol": "solidity", "vy": "vyper"}.get(
+        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go"}.get(
             root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
-    counts = {"rust": 0, "solidity": 0, "vyper": 0}
+    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
+    if (root / "go.mod").is_file():
+        counts["go"] += 100
     for candidate in root.rglob("*"):
         if any(part in skip for part in candidate.parts):
             continue
-        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper"}.get(candidate.suffix)
+        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go"}.get(candidate.suffix)
         if language:
             counts[language] += 1
     present = {k: v for k, v in counts.items() if v > 0}
@@ -106,7 +125,7 @@ def detect_language(path: str) -> str:
     return winners[0] if len(winners) == 1 else "unknown"
 
 
-_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper"}
+_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go"}
 _UNREAD_SKIP = {
     "target", "vendor", "node_modules", ".git", "lib", "out", "cache",
     "benches", "tests", "test", "examples", "mocks", "mock",
@@ -167,6 +186,16 @@ __all__ = [
     "RULES",
     "RUST_RULES",
     "CandidateFlag",
+    "CoverageError",
+    "GO_RULES",
+    "GoBoundary",
+    "GoFunction",
+    "GoPackage",
+    "GoRule",
+    "GoSurfaceReport",
+    "GoType",
+    "LanguageCoverage",
+    "SCANNER_FOR_LANGUAGE",
     "ContractSurface",
     "DISCLAIMER",
     "FunctionSurface",
@@ -181,12 +210,16 @@ __all__ = [
     "SynthesizedTarget",
     "ToolAvailability",
     "as_dict",
+    "assert_coverage",
+    "assess_coverage",
     "detect",
     "detect_language",
     "language_census",
     "evaluate",
+    "evaluate_go",
     "evaluate_rust",
     "ingest",
+    "ingest_go",
     "ingest_rust",
     "render_markdown",
     "render_synthesis",

@@ -213,6 +213,10 @@ class CandidateRecord:
     deployment_verified: Optional[bool] = None
     # ---- Gate C: eligibility assessment ----
     asset_scope: str = ""            # "in_scope" | "out_of_scope" | "" (unknown)
+    #: Temporal / staged scope, copied from the normalized policy.
+    scope_effective_from: str = ""
+    scope_effective_verified: Optional[bool] = None
+    component_status: str = ""      # active | staged | under_remediation | not_public
     vulnerability_class: str = ""
     program_severity: str = ""
     impact_meets_policy: Optional[bool] = None
@@ -403,6 +407,22 @@ def gate(record: CandidateRecord) -> GateOutcome:
         out.blockers.append(f"asset {record.target!r} scope not verified")
         return out
     out.reasons.append(f"asset {record.target!r} verified in scope")
+
+    component_status = (record.component_status or "").strip().lower()
+    if component_status in ("staged", "under_remediation", "not_public", "excluded"):
+        out.disposition = Disposition.VALID_NOT_PAYABLE
+        out.blockers.append(
+            f"component {record.component or record.target!r} is {component_status} "
+            "under the official policy: not assessable in this season"
+        )
+        return out
+    if record.scope_effective_from and record.scope_effective_verified is not True:
+        out.disposition = Disposition.POTENTIALLY_PAYABLE
+        out.blockers.append(
+            f"scope effective from {record.scope_effective_from!r} is not verified "
+            "for the report date"
+        )
+        return out
 
     excluded = _class_excluded(record)
     if excluded:

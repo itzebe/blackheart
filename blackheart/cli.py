@@ -483,7 +483,8 @@ def cmd_environment(args: argparse.Namespace) -> int:
         if not args.target_type or not args.operation:
             print("route requires --target-type and --operation")
             return 2
-        decision = reg.route(args.target_type, args.operation)
+        decision = reg.route(args.target_type, args.operation,
+                             required_tool=getattr(args, "tool", "") or "")
         print(json.dumps(decision.to_dict(), indent=2))
         return 0 if decision.routed else 1
 
@@ -910,6 +911,90 @@ def cmd_differential(args: argparse.Namespace) -> int:
     print(f"\n{sum(r['passed'] for r in results)}/{len(results)} differential pairs "
           f"behaved as expected ({escalated} found only by the certifier)")
     return 0 if ok else 1
+
+
+def cmd_cosmos(args: argparse.Namespace) -> int:
+    """Cosmos reference model, Go message surface, and bounded certification."""
+    import json
+
+    from .assurance import CertifyConfig, certify
+    from .cosmos import COSMOS_OPS, UNMODELLED, CosmosTarget, model_from_go
+    from .ingest.golang import ingest_go
+
+    if args.cosmos_command == "model":
+        payload = {
+            "name": CosmosTarget.name,
+            "operations": [
+                {"name": o.name, "actors": list(o.actors), "params": list(o.params),
+                 "description": o.description}
+                for o in COSMOS_OPS
+            ],
+            "invariants": [i.inv_id for i in CosmosTarget().invariants()],
+            "unmodelled": list(UNMODELLED),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("Cosmos reference model: " + payload["name"])
+            for o in payload["operations"]:
+                print(f"  {o['name']:18} actors={','.join(o['actors'])} params={','.join(o['params'])}")
+            print("invariants:")
+            for inv in payload["invariants"]:
+                print(f"  {inv}")
+            print("not modelled:")
+            for item in payload["unmodelled"]:
+                print(f"  - {item}")
+        return 0
+
+    if args.cosmos_command == "from-go":
+        report = ingest_go(args.path)
+        surface = model_from_go(report)
+        payload = surface.to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Go / Cosmos surface: {surface.root}")
+            print(f"  handlers: {len(surface.handlers)}  stubs: {surface.stubs}")
+            for h in surface.handlers:
+                guard = "guarded" if h.guarded else "NO-GUARD"
+                print(f"  {h.path}:{h.line} {h.receiver}.{h.name} -> {h.message} ({guard})")
+                if h.reason:
+                    print(f"    {h.reason}")
+            if surface.boundaries:
+                print("  boundaries:")
+                for b in surface.boundaries:
+                    print(f"    - {b}")
+            print("  not modelled:")
+            for item in surface.unmodelled:
+                print(f"    - {item}")
+        return 0
+
+    target = CosmosTarget(vulnerable=args.vulnerable)
+    cert = certify(target, CertifyConfig(
+        max_depth=args.depth, max_sequences=args.max_sequences,
+        price_findings=False,
+    ))
+    payload = cert.to_dict()
+    payload["target_kind"] = "vulnerable" if args.vulnerable else "guarded"
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"cosmos certify target={payload['target_kind']} depth={cert.max_depth} "
+              f"alphabet={cert.alphabet_size} tested={cert.sequences_tested} "
+              f"exhaustive={cert.exhaustive}")
+        for v in cert.violations[:5]:
+            seq = " -> ".join(f"{s['actor']}.{s['action']}({s['params']})"
+                              for s in v.get("minimal_sequence", []))
+            print(f"  BROKEN {v['invariant_id']}: {seq}")
+        if not cert.violations:
+            print("  no declared invariant broken within the bound")
+        if cert.unevaluable:
+            print("  unevaluable: " + ", ".join(cert.unevaluable))
+    if args.expect == "vulnerable":
+        return 0 if cert.violations else 1
+    if args.expect == "guarded":
+        return 0 if not cert.violations else 1
+    return 0
 
 
 def cmd_adversary(args: argparse.Namespace) -> int:
@@ -1842,8 +1927,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("fork source fetched", fetched == len(FORK_TARGETS),
                    f"{fetched}/{len(FORK_TARGETS)} (run: blackheart fork fetch)"))
 
-    forge = shutil.which("forge")
-    checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
+    from .engines.solidity.base import resolve_tool
+
+    forge_paths = resolve_tool("forge")
+    checks.append(("forge on PATH", forge_paths is not None,
+                   forge_paths.binary if forge_paths else "not found (install.sh --core)"))
 
     # External intelligence is how a mission finds the RPC and address of a live
     # target. You.com is the primary, structured provider; the keyless
@@ -2429,12 +2517,48 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     under the self-test authority rather than a target-bound compatibility record.
     """
     from .ingest import (
-        as_dict, detect_language, evaluate, ingest, render_markdown, unread_sources,
+        as_dict, assess_coverage, detect_language, evaluate, ingest, render_markdown,
+        unread_sources,
     )
 
     language = getattr(args, "language", "auto")
     if language == "auto":
         language = detect_language(args.path)
+
+    coverage = assess_coverage(
+        args.path, language,
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if coverage.blocked:
+        print(coverage.block_message(), file=sys.stderr)
+        return 2
+
+    if language == "go":
+        from .ingest import evaluate_go, ingest_go
+        from .ingest.report import go_as_dict, render_go_markdown
+
+        go_report = ingest_go(args.path)
+        go_flags = evaluate_go(go_report)
+        payload = go_as_dict(go_report, go_flags)
+        payload["language_coverage"] = coverage.to_dict()
+        text = render_go_markdown(go_report, go_flags)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        not_read = tuple(
+            n for n in unread_sources(args.path, "go")
+            if not any(a in n.casefold() for a in allowed)
+        )
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 1 if go_report.errors else 0
 
     if language == "rust":
         from .ingest import evaluate_rust, ingest_rust
@@ -2443,6 +2567,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         rust_report = ingest_rust(args.path)
         rust_flags = evaluate_rust(rust_report)
         payload = rust_as_dict(rust_report, rust_flags)
+        payload["language_coverage"] = coverage.to_dict()
         text = render_rust_markdown(rust_report, rust_flags)
         not_read = unread_sources(args.path, "rust")
         if not_read:
@@ -2469,7 +2594,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for path in files:
             report = scan_vyper(path.read_text(encoding="utf-8", errors="replace"), str(path))
             pairs.append((report, evaluate_vyper(report)))
-        payload = {"surfaces": [vyper_as_dict(r, f) for r, f in pairs]}
+        payload = {"surfaces": [vyper_as_dict(r, f) for r, f in pairs],
+                   "language_coverage": coverage.to_dict()}
         text = "\n\n".join(render_vyper_markdown(r, f) for r, f in pairs) \
             or f"no .vy files found under {args.path!r}"
         if args.json:
@@ -2499,6 +2625,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     report = ingest(args.path)
     flags = evaluate(report)
     payload = as_dict(report, flags)
+    payload["language_coverage"] = coverage.to_dict()
     text = render_markdown(report, flags)
     not_read = unread_sources(args.path, "solidity")
     if not_read:
@@ -2621,15 +2748,31 @@ def cmd_interrogate(args: argparse.Namespace) -> int:
     never silently dropped: it is falsified, survived-within-this-check, or
     explicitly untestable, and every verdict names what it could not see.
     """
-    from .ingest import unread_sources
+    from .ingest import assess_coverage, detect_language, unread_sources
     from .interrogate import as_dict, interrogate, render_markdown
 
-    verdicts, language, errors = interrogate(args.path, args.language)
-    if language in ("solidity", "rust"):
+    # The coverage gate runs before the scanner, so a partial scan is refused
+    # rather than performed and then labelled.
+    declared = getattr(args, "language", "auto")
+    language = detect_language(args.path) if declared == "auto" else declared
+    coverage = assess_coverage(
+        args.path, language,
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if coverage.blocked:
+        print(coverage.block_message(), file=sys.stderr)
+        return 2
+    verdicts, language, errors = interrogate(args.path, declared)
+    if language in ("solidity", "rust", "go"):
         # A mixed tree is the easiest way to believe the ledger covered more than
         # it did; name the part that was not interrogated.
-        errors = errors + unread_sources(args.path, language)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        errors = errors + tuple(
+            n for n in unread_sources(args.path, language)
+            if not any(a in n.casefold() for a in allowed)
+        )
     payload = as_dict(verdicts, language, errors)
+    payload["language_coverage"] = coverage.to_dict()
     text = render_markdown(verdicts, language, errors)
 
     if args.json:
@@ -5869,6 +6012,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         dataflow=getattr(args, "dataflow", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
     )
     result = (run_source_pipeline(config) if config.source_path
               else run_pipeline(config))
@@ -6448,9 +6592,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
-    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper"],
+    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
                      default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
+    ing.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG",
+                     help="record an explicit partial-coverage exception for LANG "
+                          "(repeatable; never a clean-coverage claim)")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
@@ -6482,8 +6630,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="derive the claims the code makes and try to falsify each one",
     )
     itg.add_argument("path", help="a .sol/.rs file or a directory to interrogate")
-    itg.add_argument("--language", choices=["auto", "solidity", "rust"], default="auto",
+    itg.add_argument("--language", choices=["auto", "solidity", "rust", "go"], default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
+    itg.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG",
+                     help="record an explicit partial-coverage exception for LANG "
+                          "(repeatable; never a clean-coverage claim)")
     itg.add_argument("--json", action="store_true", help="emit the ledger as JSON")
     itg.add_argument("--out", help="write interrogation.md (or .json) into this directory")
     itg.set_defaults(func=cmd_interrogate)
@@ -7760,6 +7912,8 @@ def build_parser() -> argparse.ArgumentParser:
     enr = envs.add_parser("route", help="show which backend would serve a probe")
     enr.add_argument("--target-type", required=True)
     enr.add_argument("--operation", required=True)
+    enr.add_argument("--tool", default="",
+                     help="require this tool to be confirmed by the backend (e.g. go)")
     enr.set_defaults(func=cmd_environment)
     for env_parser in (envs.choices["list"], enr):
         env_parser.add_argument("--root", default="",
@@ -8083,6 +8237,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="class-specific mutation family (repeatable)")
     pl.add_argument("--dataflow", action="store_true",
                     help="with --source, add SSA-lite whole-program taint leads")
+    pl.add_argument("--allow-unscanned", action="append", default=[],
+                    metavar="LANG",
+                    help="with --source, record an explicit partial-coverage exception "
+                         "for LANG (repeatable)")
     pl.set_defaults(func=cmd_pipeline)
 
     cl = sub.add_parser(
@@ -8273,6 +8431,24 @@ def build_parser() -> argparse.ArgumentParser:
     cmk.add_argument("--block", type=int, default=None)
     cmk.add_argument("--out")
     cmk.set_defaults(func=cmd_closure)
+
+    csp = sub.add_parser("cosmos", help="Cosmos SDK reference model and message surface")
+    csp_sub = csp.add_subparsers(dest="cosmos_command", required=True)
+    csp_model = csp_sub.add_parser("model", help="print the reference operations and invariants")
+    csp_model.add_argument("--json", action="store_true")
+    csp_model.set_defaults(func=cmd_cosmos)
+    csp_go = csp_sub.add_parser("from-go", help="recover MsgServer handlers from Go source")
+    csp_go.add_argument("path")
+    csp_go.add_argument("--json", action="store_true")
+    csp_go.set_defaults(func=cmd_cosmos)
+    csp_cert = csp_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
+    csp_cert.add_argument("--vulnerable", action="store_true",
+                          help="run the deliberate double-credit twin")
+    csp_cert.add_argument("--depth", type=int, default=3)
+    csp_cert.add_argument("--max-sequences", type=int, default=50_000)
+    csp_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
+    csp_cert.add_argument("--json", action="store_true")
+    csp_cert.set_defaults(func=cmd_cosmos)
 
     return p
 
