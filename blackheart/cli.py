@@ -6386,7 +6386,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
         if kind == "market":
             from .value.market import (
                 BundleAuction, ConstantProductPool, LendingCurve, Level, OrderBook,
-                simulate_orderbook_sandwich, simulate_sandwich,
+                V3Pool, simulate_orderbook_sandwich, simulate_sandwich,
+                simulate_v3_sandwich,
             )
             if args.model == "cp":
                 if not args.pool_in or not args.pool_out or not args.victim:
@@ -6405,6 +6406,16 @@ def cmd_closure(args: argparse.Namespace) -> int:
             if args.model == "lending":
                 result = LendingCurve(args.total_supply, args.total_borrow,
                                       args.base_rate_bps, args.slope_bps)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "v3":
+                if not args.sqrt_price or not args.liquidity or not args.victim:
+                    raise ValueError("--model v3 needs --sqrt-price, --liquidity and --victim")
+                pool = V3Pool(args.sqrt_price, args.liquidity, args.fee_pips,
+                              args.sqrt_lower or 1,
+                              args.sqrt_upper or ((1 << 160) - 1))
+                result = simulate_v3_sandwich(
+                    pool, args.direction, victim_amount_in=args.victim,
+                    attacker_amount_in=args.attacker)
                 return _closure_payload(args, result.to_dict())
             if args.model == "live":
                 from .value.live import fetch_live_market, live_sandwich
@@ -8414,11 +8425,19 @@ def build_parser() -> argparse.ArgumentParser:
     cf.set_defaults(func=cmd_closure)
 
     cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
-    cmk.add_argument("--model", choices=["cp", "orderbook", "lending", "bundle", "live"],
+    cmk.add_argument("--model",
+                     choices=["cp", "v3", "orderbook", "lending", "bundle", "live"],
                      default="cp")
     cmk.add_argument("--pool-in", type=int, default=0)
     cmk.add_argument("--pool-out", type=int, default=0)
     cmk.add_argument("--fee-bps", type=int, default=30)
+    cmk.add_argument("--sqrt-price", type=int, default=0, help="V3: sqrtPriceX96")
+    cmk.add_argument("--liquidity", type=int, default=0, help="V3: L")
+    cmk.add_argument("--fee-pips", type=int, default=3000, help="V3: fee in pips")
+    cmk.add_argument("--sqrt-lower", type=int, default=0, help="V3: lower sqrtPriceX96")
+    cmk.add_argument("--sqrt-upper", type=int, default=0, help="V3: upper sqrtPriceX96")
+    cmk.add_argument("--direction", choices=["token0->token1", "token1->token0"],
+                     default="token0->token1", help="V3 swap direction")
     cmk.add_argument("--victim", type=int, default=0)
     cmk.add_argument("--attacker", type=int, default=0)
     cmk.add_argument("--asks", default="", help="JSON [[price,size],...]")

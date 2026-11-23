@@ -60,3 +60,16 @@ def test_an_unmapped_function_is_never_invented():
     result = analyse_source({"Vault.sol": VAULT}, contract_name="Vault")
     assert result.contracts == ["Vault"]
     assert result.functions == 3
+
+
+def test_array_of_struct_member_write_is_parsed_not_dropped():
+    source = """
+contract Pools {
+    struct Pool { uint256 amount; }
+    Pool[] public pools;
+    function set(uint256 i, uint256 a) external { pools[i].amount = a; }
+}
+"""
+    result = analyse_source({"Pools.sol": source}, contract_name="Pools")
+    assert result.ssa_nodes > 0
+    assert result.to_dict()["unsupported"] == []
