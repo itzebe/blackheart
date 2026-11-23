@@ -6063,6 +6063,8 @@ def cmd_mission(args: argparse.Namespace) -> int:
     config = PipelineConfig(
         source_path=args.source,
         contract_name=args.contract or "",
+        compiler_ast=getattr(args, "compiler_ast", False),
+        project_root=getattr(args, "project_root", "") or "",
         max_depth=args.depth,
         control_source=args.control_source or "",
         control_contract=args.control_contract or "",
@@ -6128,6 +6130,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         compiler=getattr(args, "compiler", "") or "",
+        project_root=getattr(args, "project_root", "") or "",
         include_paths=tuple(getattr(args, "include_path", []) or ()),
         remappings=tuple(getattr(args, "remapping", []) or ()),
         control_source=getattr(args, "control_source", "") or "",
@@ -8656,6 +8659,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ms.add_argument("--source", required=True, help="local Solidity file or tree")
     ms.add_argument("--contract", default="")
+    ms.add_argument("--compiler-ast", action="store_true", default=True,
+                    help="compile locally and use solc's AST (default)")
+    ms.add_argument("--scanner", dest="compiler_ast", action="store_false",
+                    help="force the dependency-free lexer")
+    ms.add_argument("--project-root", default="",
+                    help="project root for foundry.toml/remappings/libs")
     ms.add_argument("--depth", type=int, default=4)
     ms.add_argument("--control-source", default="")
     ms.add_argument("--control-contract", default="")
@@ -8683,11 +8692,18 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--ast", default="",
                     help="with --source, a solc source-unit AST or combined-json file "
                          "to build the surface from instead of the lexer")
-    pl.add_argument("--compiler-ast", action="store_true",
-                    help="with --source, compile locally and use solc's AST; falls back "
-                         "to the lexer with the compiler's reason when unavailable")
+    pl.add_argument("--compiler-ast", action="store_true", default=True,
+                    help="with --source, compile locally and use solc's AST (default); "
+                         "falls back to the lexer with the compiler's reason when "
+                         "unavailable")
+    pl.add_argument("--scanner", dest="compiler_ast", action="store_false",
+                    help="with --source, force the dependency-free lexer instead of "
+                         "compiling an AST")
     pl.add_argument("--compiler", default="",
                     help="with --compiler-ast, the compiler binary (forge, solc or a path)")
+    pl.add_argument("--project-root", default="",
+                    help="project root for foundry.toml/remappings/libs "
+                         "(default: nearest manifest above the source)")
     pl.add_argument("--include-path", action="append", default=[],
                     help="with --compiler-ast, an import root (repeatable)")
     pl.add_argument("--remapping", action="append", default=[],
