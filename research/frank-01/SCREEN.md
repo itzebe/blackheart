@@ -166,3 +166,57 @@ veto requires a real 2 % of votes.
 **Honest position after three passes: no payable finding.** Every high-paying path —
 unbacked mint, reserve/equity drain, auction, equity curve, discount, savings, CCIP
 accounting, vote math — has been read and attacked, and holds.
+
+---
+
+## Fourth pass — the amplifiers
+
+The repo carries two amplifier generations:
+
+- `contracts/amplifier/curve/` — the older `AmplifierCurve`/`AmplifiedCurvePosition`, covered by
+  `reports/2026-04-27-01..03` with an **open High (H-01 reentrancy in `mint()`)** and an
+  **open Medium (M-02 `totalBorrowed` underflow via an inflated `repay` amount)**. **Not
+  deployed.**
+- `contracts/swap/` — the refactored `UniswapAmplifier` + `AmplifiedPosition` and
+  `CurveAmplifier`. **This is what is deployed** (`scripts/deployments/amplifier-optimism.json`:
+  `uniswapAmplifier 0x15CE9211…`, `pool 0xC8A2E29D…`, `zchf 0xD4dD9e2F…`).
+
+The refactor fixed both report findings structurally: `borrowed` is updated inside the
+`uniswapV3MintCallback` (no stale-state window), and `repay(owner, borrowed, returnedPart,
+total)` computes the proportional debt itself rather than trusting the position.
+
+### Live exploitability of the deployed amplifier (Optimism)
+
+| | |
+|---|---|
+| `totalBorrowed()` | **654 591.46 ZCHF (~$530k) — funds are at risk** |
+| `LIMIT()` | 1 000 000 ZCHF |
+| `EXPIRATION()` | 2027-03-28 |
+| `MINIMUM_TICK` / `MAXIMUM_TICK` | 272 702 / 275 202 |
+| pool | USDC (6 dp, token0) / CCIP ZCHF (18 dp, token1) |
+| live tick | **274 634** (inside the band) |
+| **`exploitableAt()`** | **0.4744 CHF per USD** |
+| **live CHF per USD** | **≈ 0.84** |
+
+The documented attack (manipulate the pool to the strong-dollar edge, open a narrow
+position, buy the minted ZCHF at the weak-dollar edge, restore the price) only becomes
+profitable once the dollar falls below **0.4744 CHF** — i.e. roughly a 41 % decline from the
+anchor. The live rate is ~0.84, so **the amplifier is not currently exploitable**, and the
+mechanism is documented in the contract itself and in the three internal reports, so it is
+"known" by the program's own exclusion.
+
+### Verdict
+
+**No finding in the amplifiers.** The deployed generation fixes the report's H-01/M-02, and
+the residual documented risk is not live (margin ~0.84 vs 0.4744).
+
+## Overall conclusion — FRANK-01
+
+Four passes over the entire value-bearing surface: reserve math, challenge/auction, position,
+equity curve, FCS discount, `shoot`, bridge, roller, savings, leadrate, CCIP accounting,
+bridged governance, vote math, and both amplifier generations. **No payable finding.** The
+protocol is well built and its residual risks (amplifier exploitability, governance veto
+dependence) are documented and not live.
+
+**Honest position: FRANK-01 is a documented negative.** Continuing to turn over audited code
+has diminishing returns; the correct move is to close it unless a new lead appears.
