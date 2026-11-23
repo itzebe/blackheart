@@ -396,13 +396,17 @@ def live_v3_sandwich(
 
 @dataclass(frozen=True)
 class LiveV3Economics:
-    """Gas, bribe and inclusion accounting for one live-V3 sandwich.
+    """Gas, bribe, inclusion, failure, capital and competition accounting.
 
     ``gross_profit`` and ``expected_net_profit`` are in the profit token's
     smallest units. Gas is paid in native wei; it is converted only when the
     operator supplies ``native_price`` (profit-token units per 1 native) or when
     the profit token is WETH, where one native unit is one WETH unit. Otherwise
     the result is deliberately unpriced rather than treating gas as zero.
+    ``failed_tx_cost_profit_token`` is paid when the candidate is not included;
+    ``capital_cost_profit_token`` is paid in both states. A competitor bid above
+    our bribe means we are outbid: inclusion becomes zero and the expected value
+    is the failure-state value.
     """
 
     gross_profit: int
@@ -416,6 +420,14 @@ class LiveV3Economics:
     bribe_profit_token: int = 0
     inclusion_bps: int = BPS
     success_gross: int = 0
+    failed_tx_cost_profit_token: int = 0
+    capital_cost_profit_token: int = 0
+    competitor_bid_profit_token: int = 0
+    outbid: bool = False
+    winning_bid_profit_token: int = 0
+    expected_bribe_profit_token: int = 0
+    net_if_included_profit: Optional[int] = None
+    net_if_failed_profit: int = 0
     expected_net_profit: Optional[int] = None
     priced: bool = False
     reason: str = ""
@@ -424,7 +436,7 @@ class LiveV3Economics:
     @property
     def profitable(self) -> bool:
         return bool(self.priced and self.expected_net_profit is not None
-                    and self.expected_net_profit > 0)
+                    and self.expected_net_profit > 0 and not self.outbid)
 
     def to_dict(self) -> dict:
         return {
@@ -441,6 +453,14 @@ class LiveV3Economics:
             "bribe_profit_token": self.bribe_profit_token,
             "inclusion_bps": self.inclusion_bps,
             "success_gross": self.success_gross,
+            "failed_tx_cost_profit_token": self.failed_tx_cost_profit_token,
+            "capital_cost_profit_token": self.capital_cost_profit_token,
+            "competitor_bid_profit_token": self.competitor_bid_profit_token,
+            "outbid": self.outbid,
+            "winning_bid_profit_token": self.winning_bid_profit_token,
+            "expected_bribe_profit_token": self.expected_bribe_profit_token,
+            "net_if_included_profit": self.net_if_included_profit,
+            "net_if_failed_profit": self.net_if_failed_profit,
             "expected_net_profit": self.expected_net_profit,
             "priced": self.priced,
             "profitable": self.profitable,
@@ -468,6 +488,9 @@ def price_live_v3_sandwich(
     inclusion_bps: int = BPS,
     gas_cost_profit_token: Optional[int] = None,
     native_price: Optional[Decimal | str | float] = None,
+    failed_tx_cost_profit_token: int = 0,
+    capital_cost_profit_token: int = 0,
+    competitor_bid_profit_token: int = 0,
 ) -> LiveV3Economics:
     """Attach gas, bribe and inclusion economics to a measured sandwich.
 
@@ -481,10 +504,15 @@ def price_live_v3_sandwich(
         raise ValueError("bribe_bps must be in [0, 10000]")
     if not 0 <= inclusion_bps <= BPS:
         raise ValueError("inclusion_bps must be in [0, 10000]")
+    if (failed_tx_cost_profit_token < 0 or capital_cost_profit_token < 0
+            or competitor_bid_profit_token < 0):
+        raise ValueError("failed, capital and competitor costs must be non-negative")
     token, decimals = _profit_side(pool, direction)
     gross = result.attacker_profit
-    success_gross = gross * inclusion_bps // BPS
-    bribe = max(0, success_gross) * bribe_bps // BPS
+    bribe = max(0, gross) * bribe_bps // BPS
+    outbid = competitor_bid_profit_token > bribe
+    p = 0 if outbid else inclusion_bps
+    success_gross = gross * p // BPS
     gas_wei = gas_units * gas_price_wei
     gas_cost: Optional[int]
     reason: str
@@ -516,7 +544,14 @@ def price_live_v3_sandwich(
         gas_cost = 0
         reason = "no gas cost supplied; net equals gross"
     priced = gas_cost is not None
-    expected = success_gross - gas_cost - bribe if priced else None
+    winning_bid = max(bribe, competitor_bid_profit_token)
+    net_included = (gross - gas_cost - winning_bid - capital_cost_profit_token
+                    if priced else None)
+    net_failed = -failed_tx_cost_profit_token - capital_cost_profit_token
+    expected = ((p * net_included + (BPS - p) * net_failed) // BPS
+                if priced else None)
+    if outbid:
+        reason = (reason + "; outbid by a competitor, so inclusion is zero")
     return LiveV3Economics(
         gross_profit=gross,
         profit_token=token,
@@ -529,6 +564,14 @@ def price_live_v3_sandwich(
         bribe_profit_token=bribe,
         inclusion_bps=inclusion_bps,
         success_gross=success_gross,
+        failed_tx_cost_profit_token=failed_tx_cost_profit_token,
+        capital_cost_profit_token=capital_cost_profit_token,
+        competitor_bid_profit_token=competitor_bid_profit_token,
+        outbid=outbid,
+        winning_bid_profit_token=winning_bid,
+        expected_bribe_profit_token=bribe * p // BPS,
+        net_if_included_profit=net_included,
+        net_if_failed_profit=net_failed,
         expected_net_profit=expected,
         priced=priced,
         reason=reason,
@@ -604,6 +647,9 @@ def search_live_v3_sandwich(
     inclusion_bps: int = BPS,
     gas_cost_profit_token: Optional[int] = None,
     native_price: Optional[Decimal | str | float] = None,
+    failed_tx_cost_profit_token: int = 0,
+    capital_cost_profit_token: int = 0,
+    competitor_bid_profit_token: int = 0,
 ) -> LiveV3SandwichSearch:
     """Search attacker sizes for the largest measured sandwich profit.
 
@@ -631,12 +677,18 @@ def search_live_v3_sandwich(
     has_costs = bool(gas_units or gas_price_wei or bribe_bps
                      or inclusion_bps != BPS
                      or gas_cost_profit_token is not None
-                     or native_price is not None)
+                     or native_price is not None
+                     or failed_tx_cost_profit_token or capital_cost_profit_token
+                     or competitor_bid_profit_token)
     economics = (price_live_v3_sandwich(
         best, pool, direction, gas_units=gas_units,
         gas_price_wei=gas_price_wei, bribe_bps=bribe_bps,
         inclusion_bps=inclusion_bps,
         gas_cost_profit_token=gas_cost_profit_token,
-        native_price=native_price) if has_costs else None)
+        native_price=native_price,
+        failed_tx_cost_profit_token=failed_tx_cost_profit_token,
+        capital_cost_profit_token=capital_cost_profit_token,
+        competitor_bid_profit_token=competitor_bid_profit_token)
+        if has_costs else None)
     return LiveV3SandwichSearch(tested=len(results), best=best,
                                 economics=economics)
