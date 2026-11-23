@@ -248,3 +248,65 @@ REDEEM) == true`). Both are user-unfavourable, so this is by design, not a hole.
 **Conclusion.** The price band is exactly what the truncation makes it: one basis point,
 uniformly, across decimals. No scaling asymmetry, no larger leak. F-2 stands at Low and is
 now bounded, not estimated.
+
+## Eighth pass — the permissionless surface, fuzzed and invariant-tested
+
+Scope's operative phrase is "an unprivileged party can use", so this pass went only where no
+role and no whitelist is needed: **`StakedTrUSD`** (deposit, cooldown, cancel, unstake,
+transfer) and **`PendleYTLock`** (deposit, withdraw, transfer, claimYield, harvest).
+
+### Targeted fuzz — `poc/StakedTrUSDFuzz.t.sol` (5 000 runs)
+
+| property | result |
+|---|---|
+| `cancelCooldown` never mints more shares than the cooldown burned, and never leaves the caller worth more than before | holds |
+| `unstake` returns exactly the cooldowned amount | holds |
+| a loss reported while rewards vest raises the share price by at most 2 wei | holds |
+| a loss never increases total value | holds |
+| `totalAssets` covers every holder's claim after deposit / cooldown / transfer | holds |
+| the silo covers every open cooldown | holds |
+
+### Targeted fuzz — `poc/PendleYTLockFuzz.t.sol` (4 000 runs)
+
+| property | result |
+|---|---|
+| total yield claimed never exceeds the interest that arrived | holds |
+| lock → harvest → claim → redeem returns at most principal + arrived yield | holds |
+| moving shares to a fresh address does not reset the yield checkpoint | holds |
+| `reserved + orphaned <= SY balance` and `totalAssets <= YT balance` after every step | holds |
+
+### Stateful invariants — `poc/Invariants.t.sol` (~18 000 handler calls each)
+
+Handlers exercise deposit, cooldown, cancel, unstake, transfer, warp, `transferInRewards`
+and `reportLoss` (vault) and deposit, withdraw, transfer, `accrueInterest`, harvest and
+claim (lock), in arbitrary order. Invariants: vault solvent, balance covers unvested, silo
+covers cooldowns, `MIN_SHARES`; lock reserve backed, principal backed, booked yield within
+the reserve. **All hold.**
+
+### Live verification
+
+| | value |
+|---|---|
+| `StakedTrUSD.totalAssets` | **66 237 976.34 trUSD** |
+| `totalSupply` | 63 599 314.31 → **price 1.0416** |
+| `cooldownDuration` | 7 days |
+| `lastLossTimestamp` | **0 — no loss has ever been reported** |
+| `remainingDailyLoss` | 3 311 898.82 (5 %) |
+| `lYT-strUSD 26Nov` | 2 215 774.61 strUSD, `reservedYield` 7 499.63, **withdrawals paused** |
+| `lYT-trUSD 26Nov` | 2 173 475.84 trUSD, withdrawals paused |
+| `lYT-strUSD 25Feb27` | 15 strUSD, `reservedYield` 1 407.94 |
+| `lYT-trUSD 25Feb27` | 10 trUSD, yield off |
+| **live reserve backing** | `SY.balanceOf(lock) == reservedYield` exactly, surplus **0** |
+
+### Verdict
+
+**No qualifying finding in the permissionless surface.** ~9 000 fuzz runs, ~36 000
+invariant calls, and a live check of the one invariant the formal suite leaves unproven
+(the yield reserve) all pass. The vault and the lock are sound on the paths an unprivileged
+party can reach.
+
+The only defects remain **F-1** (10 bps mint fee not enforced on-chain) and **F-2** (1 bp
+price-band truncation), both Low and both on `ToriMinting`, which needs a whitelist and a
+MINTER_ROLE relay — i.e. the wrong side of the "unprivileged party" clause.
+
+**Honest position: I have not found a payable bug in Tori, and I will not manufacture one.**
