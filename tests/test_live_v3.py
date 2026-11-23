@@ -355,8 +355,39 @@ def test_inclusion_probability_and_bribe_are_applied_to_successful_gross():
         "token1->token0", inclusion_bps=5_000, bribe_bps=1_000,
         gas_cost_profit_token=0)
     assert econ.success_gross == 5_000
-    assert econ.bribe_profit_token == 500
+    assert econ.bribe_profit_token == 1_000
+    assert econ.expected_bribe_profit_token == 500
     assert econ.expected_net_profit == 4_500
+
+
+def test_failed_tx_and_capital_costs_are_expected_value_terms():
+    econ = price_live_v3_sandwich(
+        _economic_result(profit=1_000, loss=1), _economic_pool(),
+        "token1->token0", inclusion_bps=5_000, gas_cost_profit_token=100,
+        failed_tx_cost_profit_token=50, capital_cost_profit_token=10)
+    assert econ.net_if_included_profit == 890
+    assert econ.net_if_failed_profit == -60
+    assert econ.expected_net_profit == 415
+
+
+def test_a_competitor_above_our_bribe_zeroes_inclusion():
+    econ = price_live_v3_sandwich(
+        _economic_result(profit=1_000, loss=1), _economic_pool(),
+        "token1->token0", bribe_bps=0, competitor_bid_profit_token=1,
+        failed_tx_cost_profit_token=50, capital_cost_profit_token=10)
+    assert econ.outbid is True
+    assert econ.expected_net_profit == -60
+    assert econ.profitable is False
+    assert "outbid" in econ.reason
+
+
+def test_a_competitor_below_our_bribe_does_not_change_the_bid():
+    econ = price_live_v3_sandwich(
+        _economic_result(profit=1_000, loss=1), _economic_pool(),
+        "token1->token0", bribe_bps=1_000, competitor_bid_profit_token=50)
+    assert econ.outbid is False
+    assert econ.winning_bid_profit_token == 100
+    assert econ.expected_net_profit == 900
 
 
 def test_explicit_gas_cost_avoids_a_conversion_assumption():
@@ -403,11 +434,15 @@ def test_cli_exposes_gas_economics(monkeypatch, capsys):
                    "--victim", str(10**20), "--attacker", str(10**19),
                    "--direction", "token1->token0",
                    "--gas-units", "100000", "--gas-price-wei", "1000000000",
-                   "--bribe-bps", "500", "--inclusion-bps", "9000"])
+                   "--bribe-bps", "500", "--inclusion-bps", "9000",
+                   "--failed-tx-cost", "1000", "--capital-cost", "500",
+                   "--competitor-bid", "0"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["economics"]["priced"] is True
     assert payload["economics"]["inclusion_bps"] == 9000
+    assert payload["economics"]["failed_tx_cost_profit_token"] == 1000
+    assert payload["economics"]["capital_cost_profit_token"] == 500
 
 
 def test_fork_renderer_uses_weth_slot_and_the_measured_direction():
