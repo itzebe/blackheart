@@ -256,16 +256,78 @@ def _boundary_values(domain: list[Any]) -> list[Any]:
     return [v for v in sorted(candidates) if 0 <= v <= hi]
 
 
+def _priority_values(key: str, values: list[Any]) -> list[Any]:
+    """Order a parameter's boundary values by attack relevance.
+
+    The exhaustive search is depth-first, so the first combination is the one it
+    spends the budget on. An actor/contract address with the largest value is the
+    corner an unprivileged attack usually needs; a token spender is the contract,
+    not the actor. This is an ordering heuristic only -- it never removes a value.
+    """
+    actors = {"attacker", "victim", "admin"}
+    numeric = [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+    hi = max(numeric) if numeric else None
+
+    def rank(value: Any) -> tuple[int, int]:
+        if isinstance(value, str):
+            contract = value not in actors
+            if key in ("spender", "operator", "receiver", "target", "vault", "callee"):
+                return (0 if contract else 1, 0)
+            if value == "attacker":
+                return (0, 0)
+            if contract:
+                return (1, 0)
+            return (2, 0)
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value == 1:
+                return (0, 0)
+            if hi is not None and value == hi:
+                return (1, 0)
+            if value == 2:
+                return (2, 0)
+            return (3, value)
+        return (4, 0)
+
+    return sorted(values, key=rank)
+
+
 def _op_param_sets(op) -> list[dict[str, Any]]:
+    """Boundary combinations, with each parameter's first/last value guaranteed.
+
+    A flat Cartesian product truncated at twelve entries silently drops the
+    combination that matters for a two-parameter call: ``approve(vault, max)``
+    was never tried because the address axis exhausted the fan-out first. The
+    first/last cross product and one-axis sweeps keep the attack-relevant
+    corners without exploring the full domain.
+    """
     domain = getattr(op, "param_domain", {}) or {}
     if not domain:
         return [{}]
     keys = list(domain)
-    value_lists = [_boundary_values(domain[k]) for k in keys]
+    value_lists = [_priority_values(k, _boundary_values(domain[k])) for k in keys]
     out: list[dict[str, Any]] = []
+
+    def add(params: dict[str, Any]) -> None:
+        if params not in out:
+            out.append(params)
+
+    # The top few priority values of every parameter, crossed first. This is
+    # where a multi-parameter attack lives: mint(to=attacker, amount=max) and
+    # approve(spender=vault, amount=max), not the flat product's first slice.
+    for combo in itertools.product(*(values[:4] for values in value_lists)):
+        add(dict(zip(keys, combo)))
+    for combo in itertools.product(*( [values[0], values[-1]] for values in value_lists )):
+        add(dict(zip(keys, combo)))
+    for i, key in enumerate(keys):
+        for anchor in (0, -1):
+            base = {k: value_lists[j][anchor] for j, k in enumerate(keys)}
+            for value in value_lists[i]:
+                params = dict(base)
+                params[key] = value
+                add(params)
     for combo in itertools.product(*value_lists):
-        out.append(dict(zip(keys, combo)))
-        if len(out) >= 12:            # bounded per-operation parameter fan-out
+        add(dict(zip(keys, combo)))
+        if len(out) >= 24:
             break
     return out or [{}]
 
