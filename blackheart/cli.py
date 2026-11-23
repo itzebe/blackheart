@@ -6538,6 +6538,21 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 simulate_sandwich, simulate_v3_multi_sandwich,
                 simulate_v3_sandwich,
             )
+            if args.model == "orderflow":
+                from .value.orderflow import (
+                    OrderFlowAuction, bids_from_single, parse_bids,
+                )
+                bids = (parse_bids(args.competitor_bids)
+                        if args.competitor_bids
+                        else bids_from_single(args.competitor_bid,
+                                              args.competitor_count))
+                auction = OrderFlowAuction(
+                    gross_wei=args.gross, our_bid_wei=args.bribe,
+                    gas_wei=args.gas, failed_tx_cost_wei=args.failed_tx_cost,
+                    capital_cost_wei=args.capital_cost,
+                    competitor_bids_wei=bids,
+                    inclusion_probability_bps=args.inclusion_bps)
+                return _closure_payload(args, auction.to_dict())
             if args.model == "cp":
                 if not args.pool_in or not args.pool_out or not args.victim:
                     raise ValueError("--model cp needs --pool-in, --pool-out and --victim")
@@ -8762,7 +8777,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
     cmk.add_argument("--model",
                      choices=["cp", "v3", "v3-multi", "orderbook", "lending",
-                              "bundle", "live", "live-v3"],
+                              "bundle", "orderflow", "live", "live-v3"],
                      default="cp")
     cmk.add_argument("--pool-in", type=int, default=0)
     cmk.add_argument("--pool-out", type=int, default=0)
@@ -8807,7 +8822,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="bundle/live-v3: highest competing bid; above our "
                           "bribe it makes inclusion zero")
     cmk.add_argument("--competitor-count", type=int, default=0,
-                     help="bundle: number of competing searchers (informational)")
+                     help="bundle/orderflow: number of competing searchers")
+    cmk.add_argument("--competitor-bids", default="",
+                     help="orderflow: JSON list of competitor bids in wei")
     cmk.add_argument("--gas-units", type=int, default=0,
                      help="live-v3: gas units for the sandwich (0 = unpriced)")
     cmk.add_argument("--gas-price-wei", type=int, default=0,
