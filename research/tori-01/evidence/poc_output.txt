@@ -1,5 +1,5 @@
-Compiling 1 files with Solc 0.8.28
-Solc 0.8.28 finished in 950.47ms
+Compiling 2 files with Solc 0.8.28
+Solc 0.8.28 finished in 1.28s
 Compiler run successful!
 
 Ran 4 tests for test/poc/StakedTrUSDCooldown.t.sol:StakedTrUSDCooldown
@@ -19,7 +19,7 @@ Logs:
   loss cap after  cooldown 5000000000000000000
 
 [PASS] test_minShares_holds() (gas: 497573)
-Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 1.66ms (1.48ms CPU time)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 2.10ms (1.27ms CPU time)
 
 Ran 4 tests for test/poc/ToriMintingPriceBand.t.sol:ToriMintingPriceBand
 [PASS] test_boundary_scan() (gas: 6937461)
@@ -50,6 +50,73 @@ Logs:
   collateral in : 500000000000
   collateral out: 500049999999
 
-Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 4.23ms (5.77ms CPU time)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 5.02ms (6.93ms CPU time)
 
-Ran 2 test suites in 12.33ms (5.89ms CPU time): 8 tests passed, 0 failed, 0 skipped (8 total tests)
+Ran 2 tests for test/poc/PriceBandGrid.t.sol:PriceBandGrid
+[PASS] test_favourableDirection_uncapped() (gas: 31816)
+[PASS] test_grid_all_decimals() (gas: 30847899)
+Logs:
+  decimals 6
+    par 1000000000000000000
+    eMint 100010001000100
+    eRedeem 99
+  decimals 6
+    par 1000000000000000000000
+    eMint 100010001000100010
+    eRedeem 99999
+  decimals 6
+    par 1000000000000000000000000
+    eMint 100010001000100010001
+    eRedeem 99999999
+  decimals 6
+    par 1000000000000000000007
+    eMint 100010001000100003
+    eRedeem 100000
+  decimals 6
+    par 5000000000000000000000000
+    eMint 500050005000500050005
+    eRedeem 499999999
+  decimals 8
+    par 1000000000000000000
+    eMint 100010001000100
+    eRedeem 9999
+  decimals 8
+    par 1000000000000000000000
+    eMint 100010001000100010
+    eRedeem 9999999
+  decimals 8
+    par 1000000000000000000000000
+    eMint 100010001000100010001
+    eRedeem 9999999999
+  decimals 8
+    par 1000000000000000000007
+    eMint 100010001000100003
+    eRedeem 10000000
+  decimals 8
+    par 5000000000000000000000000
+    eMint 500050005000500050005
+    eRedeem 49999999999
+  decimals 18
+    par 1000000000000000000
+    eMint 100010001000100
+    eRedeem 99999999999999
+  decimals 18
+    par 1000000000000000000000
+    eMint 100010001000100010
+    eRedeem 99999999999999999
+  decimals 18
+    par 1000000000000000000000000
+    eMint 100010001000100010001
+    eRedeem 99999999999999999999
+  decimals 18
+    par 1000000000000000000007
+    eMint 100010001000100010
+    eRedeem 100000000000000000
+  decimals 18
+    par 5000000000000000000000000
+    eMint 500050005000500050005
+    eRedeem 499999999999999999999
+
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 13.81ms (12.99ms CPU time)
+
+Ran 3 test suites in 14.46ms (20.93ms CPU time): 10 tests passed, 0 failed, 0 skipped (10 total tests)

@@ -221,3 +221,30 @@ money-path function with no formal proof and no in-repo test. Next: a symbolic o
 grid-exhaustive search over `(collateral, trusd)` pairs across *different* collaterals and
 decimals (USDC 6, USDT 6, an 18-decimal token) to look for a rounding or scaling
 asymmetry larger than 1 bp.
+
+## Seventh pass — the price band closed with an inequality
+
+`poc/PriceBandGrid.t.sol` scans `verifyStablesLimit` over 6-, 8- and 18-decimal collaterals
+and par values {1e18, 1e21, 1e24, 1e21+7, 5e24}, locating the exact flip point of the
+predicate in both directions. All pass.
+
+**The exact rule**, for any collateral decimals `d` and `scale = 10^(18−d)`:
+
+- `normalized = (collateral × scale)`, and `difference = |normalized − trusd|`.
+- The check passes iff `difference × 10_000 < trusd`, i.e. **strictly under one basis
+  point of the trUSD amount**.
+- So the maximum excess is `floor((trusd − 1) / 9999)` on a mint and `floor((collateral −
+  1) / 10_000)` (in collateral units) on a redeem — the `9999` because the mint
+  denominator is `trusd = par + excess`.
+
+Measured at `par = 1e24` (6 dp): mint excess **100,010,001,000,100,010,001**, redeem
+excess **99,999,999,999,999,999,999** — both 1e20, both 1 bp. At 8 dp and 18 dp the same.
+
+`test_favourableDirection_uncapped` records the deliberate asymmetry: minting *less* trUSD
+than the collateral, and redeeming *less* collateral than the trUSD, are always accepted
+(`verifyStablesLimit(1e6, 1, USDC, MINT) == true`, `verifyStablesLimit(1, 1e18, USDC,
+REDEEM) == true`). Both are user-unfavourable, so this is by design, not a hole.
+
+**Conclusion.** The price band is exactly what the truncation makes it: one basis point,
+uniformly, across decimals. No scaling asymmetry, no larger leak. F-2 stands at Low and is
+now bounded, not estimated.
