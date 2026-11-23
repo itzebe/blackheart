@@ -39,3 +39,22 @@ Each module composes an existing engine rather than adding a parallel one:
 The acceptance bar is `tests/test_improve.py`. A change that weakens a limit
 statement or promotes a candidate to a finding fails the repository's capability
 and doctrine tests.
+
+## Compiler input is now the default, and it is bound correctly
+
+`blackheart pipeline --source` and `blackheart mission --source` attempt a
+compiler AST first and fall back to the lexer with the compiler's own reason;
+`--scanner` forces the lexer. Three defects were fixed on that path:
+
+* a single file now expands its relative imports, so `Vault.sol` that imports
+  `./Token.sol` no longer compiles alone in a temporary tree;
+* the project root is discovered from the nearest `foundry.toml` or Hardhat
+  config, so remappings and `lib/` dependencies are visible (`--project-root`
+  overrides it);
+* each AST is sliced against the source list it was compiled in, not whichever
+  file sorted first. The old binding could put one contract's body into another
+  contract's surface, which made model coverage look better or worse than it was.
+
+The acceptance bar is `tests/test_pipeline_ast_binding.py`. This improves the
+input to synthesis; it does not make the statement interpreter model arbitrary
+Solidity.
