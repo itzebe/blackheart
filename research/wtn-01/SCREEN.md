@@ -28,3 +28,15 @@ registry. **No payable bug found in the core.**
 - **Week settlement** (`_settleSourceWeek`): `due` computed from the lane cursor + rates; credits
   `due - paidSoFar` and advances `paidSoFar = due`, so a re-settle credits 0 (idempotent, no
   double-credit). Lane math (`_dueOf`) is consistent.
+
+- **Flush commit** (`_commitFlush`/`_advanceFlushCursors`): cursor advances only monotonically
+  (`throughWeek > flushedThroughWeek`, gap index/resume only forward); a courier bot can only flush
+  a *fresh* referrer (`flushedThroughWeek == 0`); a re-flush is harmless because settlement is
+  idempotent (costs the caller gas only). `_dispatchFlush` re-validates the source at the hub.
+
+## Verdict
+
+WTN core value surface (interest, transfer sync, FIFO queue, referral payout, bridge, flush
+commit, week settlement) all sound. Remaining unread: `CohortFlushPlanner` internals (832 lines of
+week/gap *planning* — a bug there would be a liveness/DoS, not theft, since settlement is
+idempotent) and admin rate caps. **No payable bug found in the core.**
