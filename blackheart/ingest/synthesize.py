@@ -339,6 +339,7 @@ _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
 })
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
+_ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 
 
@@ -502,7 +503,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if "{" in stmt or "}" in stmt:
         unmodelled.append(stmt)
         return False
-    m = _REQUIRE_RE.match(stmt)
+    m = _REQUIRE_RE.match(stmt) or _ASSERT_RE.match(stmt)
     if m:
         cond_text = _first_arg(m.group(1))
         try:
@@ -511,8 +512,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         if condition is None and allow_guard:
+            keyword = "assert" if stmt.startswith("assert") else "require"
             guards.append(cond)
-            guard_text.append(f"require({cond_text.strip()})")
+            guard_text.append(f"{keyword}({cond_text.strip()})")
         else:
             effect = _Effect("require", "", None, cond, condition)
             effects.append(effect)
@@ -681,6 +683,19 @@ def _unroll(body: str) -> tuple[str, bool]:
     return body[:match.start()] + repeated + body[match.end():], True
 
 
+def _strip_unchecked(text: str) -> str:
+    """Remove ``unchecked { ... }`` wrappers; the statements inside still run."""
+    while True:
+        match = re.search(r"\bunchecked\s*\{", text)
+        if not match:
+            return text
+        opening = match.end() - 1
+        closing = _match_brace(text, opening)
+        if closing <= opening:
+            return text
+        text = text[:match.start()] + text[opening + 1:closing] + text[closing + 1:]
+
+
 def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
@@ -690,7 +705,9 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     ordered: list[_Effect | _Call] = []
     unmodelled: list[str] = []
 
-    body = func.body
+    body = _strip_unchecked(func.body)
+    if body != func.body:
+        func = replace(func, body=body)
     if "{" in body:
         body, unrolled = _unroll(body)
         if unrolled:

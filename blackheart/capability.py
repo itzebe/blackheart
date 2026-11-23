@@ -51,14 +51,17 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "source-ingestion",
         "yes",
-        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites, "
-        "and can build the same surface from a solc source-unit AST or combined-json payload "
-        "(`pipeline --source --ast`, or `--compiler-ast` to compile first). The AST path uses the "
-        "compiler's resolved parameter/return types, struct fields, modifier names and bases.",
-        "`python3 -m blackheart ingest <path>`, `blackheart pipeline --source --ast`; "
-        "tests/test_ingest.py, tests/test_ast_surface.py",
-        "The lexer remains the default and can miss constructs a compiler would resolve. The AST "
-        "path needs a compiler or a supplied AST; without either it falls back to the lexer and says so.",
+        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites. "
+        "`pipeline --source` and `mission --source` compile first and use the solc AST by default "
+        "(`--scanner` forces the lexer); a supplied `--ast` or combined-json payload also works. "
+        "The AST path uses the compiler's resolved parameter/return types, struct fields, modifier "
+        "names and bases, binds each AST to its own compiled source unit, expands a single file's "
+        "relative imports, and discovers the nearest foundry.toml/Hardhat project root.",
+        "`python3 -m blackheart ingest <path>`, `blackheart pipeline --source`; "
+        "tests/test_ingest.py, tests/test_ast_surface.py, tests/test_pipeline_ast_binding.py",
+        "The AST path needs a compiler; without one it falls back to the lexer and says why. A "
+        "correct surface is still only the input to synthesis: the statement interpreter models a "
+        "subset, and an unmodelled operation is reported rather than simulated.",
     ),
     Capability(
         "whole-program-taint",
