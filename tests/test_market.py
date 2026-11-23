@@ -91,3 +91,38 @@ def test_bundle_auction_prices_priority_fee_and_bribe():
     assert auction.net_wei == 650
     assert auction.expected_wei == 325
     assert auction.profitable
+
+
+def test_v3_single_range_exact_input_matches_the_closed_form():
+    from blackheart.value.market import Q96, V3Pool
+
+    # sqrtP = 1, L = 1e18, no fee, amountIn = 1e18. The pool holds one token0,
+    # so x' = 2 and sqrtP' = L / x' = 1/2; amountOut = L * (1 - 1/2) = L / 2.
+    pool = V3Pool(Q96, 10**18, fee_pips=0)
+    out, next_sqrt, crossed = pool.amount_out("token0->token1", 10**18)
+    assert out == 5 * 10**17
+    assert next_sqrt == Q96 // 2
+    assert crossed is False
+
+
+def test_v3_boundary_is_reported_not_crossed():
+    from blackheart.value.market import Q96, V3Pool
+
+    pool = V3Pool(Q96, 10**18, fee_pips=0, sqrt_upper_x96=Q96 + Q96 // 2)
+    out, next_sqrt, crossed = pool.amount_out("token1->token0", 10**18)
+    assert crossed is True
+    assert next_sqrt == Q96 + Q96 // 2
+    assert out > 0
+
+
+def test_v3_sandwich_accounts_profit_and_victim_loss():
+    from blackheart.value.market import Q96, V3Pool, simulate_v3_sandwich
+
+    pool = V3Pool(Q96, 10**24, fee_pips=3_000,
+                  sqrt_lower_x96=Q96 // 1_000)
+    result = simulate_v3_sandwich(
+        pool, "token0->token1", victim_amount_in=10**22, attacker_amount_in=10**20)
+    assert result.victim_out_without > result.victim_out_with
+    assert result.victim_loss == result.victim_out_without - result.victim_out_with
+    assert result.attacker_profit > 0
+    assert result.profitable is True
