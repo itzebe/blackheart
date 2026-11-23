@@ -71,6 +71,7 @@ def test_engine_health_is_honest_about_this_host(name, method, tmp_path):
     assert method in adapter.analysis_methods()
 
 
+@pytest.mark.slow
 def test_slither_finds_the_known_vulnerable_contract(harness_root, tmp_path):
     _require("slither")
     adapter = get_adapter("slither", tmp_path)
@@ -83,6 +84,7 @@ def test_slither_finds_the_known_vulnerable_contract(harness_root, tmp_path):
     assert all(f.source_location for f in findings), "a location was lost"
 
 
+@pytest.mark.slow
 def test_wake_finds_detections_and_keeps_provenance(harness_root, tmp_path):
     _require("wake")
     adapter = get_adapter("wake", tmp_path)
@@ -94,6 +96,7 @@ def test_wake_finds_detections_and_keeps_provenance(harness_root, tmp_path):
     assert all(f.source_engine == "wake" for f in findings)
 
 
+@pytest.mark.slow
 def test_halmos_produces_a_symbolic_counterexample(harness_root, tmp_path):
     _require("halmos")
     adapter = get_adapter("halmos", tmp_path)
@@ -106,6 +109,7 @@ def test_halmos_produces_a_symbolic_counterexample(harness_root, tmp_path):
     assert all(f.reproduction_status == "symbolic-counterexample" for f in findings)
 
 
+@pytest.mark.slow
 def test_echidna_falsifies_a_property_with_a_replayable_sequence(harness_root, tmp_path):
     _require("echidna")
     adapter = get_adapter("echidna", tmp_path)
@@ -120,6 +124,7 @@ def test_echidna_falsifies_a_property_with_a_replayable_sequence(harness_root, t
     assert "unresolved" not in falsified.title, "the property name was not recovered"
 
 
+@pytest.mark.slow
 def test_medusa_falsifies_a_property_and_deduplicates(harness_root, tmp_path):
     _require("medusa")
     adapter = get_adapter("medusa", tmp_path)

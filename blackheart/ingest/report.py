@@ -98,6 +98,7 @@ def synthesis_as_dict(results) -> list[dict]:
             "unmodelled_statements": list(srep.unmodelled_statements),
             "invariants": list(srep.invariants),
             "notes": list(srep.notes),
+            "model_coverage": dict(getattr(srep, "model_coverage", {}) or {}),
             "broke": cert.broke,
             "verdict": cert.verdict_line(),
             "violations": cert.violations[:5],
@@ -122,6 +123,22 @@ def render_synthesis(results) -> str:
         lines.append(f"- Derived invariants: {', '.join(srep.invariants) or '(none)'}")
         for note in srep.notes:
             lines.append(f"- Note: {note}")
+        cov = getattr(srep, "model_coverage", {}) or {}
+        if cov:
+            summary = cov.get("summary", {})
+            lines.append(
+                f"- Model coverage: {'COMPLETE' if cov.get('complete') else 'INCOMPLETE'} "
+                f"({summary.get('modelled_functions', 0)}/"
+                f"{summary.get('reachable_functions', 0)} reachable functions, "
+                f"{summary.get('unmodelled_statements', 0)} unmodelled statement(s), "
+                f"{summary.get('unmodelled_call_edges', 0)} unresolved call edge(s))"
+            )
+            for gap in (cov.get("gaps") or [])[:5]:
+                lines.append(
+                    f"  - gap: {gap.get('path', '')}:{gap.get('line', '')} "
+                    f"{gap.get('function', '')} - "
+                    f"{gap.get('statement') or gap.get('reason', '')}"
+                )
         lines.append(f"- Verdict: {cert.verdict_line()}")
         lines.append("")
         for v in cert.violations[:3]:

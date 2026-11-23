@@ -23,7 +23,7 @@ $EDITOR blackheart/__init__.py pyproject.toml
 $EDITOR CHANGELOG.md
 
 # 3. Prove it locally
-python3 -m pytest tests/ -q
+python3 -m pytest tests/ -m "not slow" -q
 python3 -m blackheart differential
 python3 -m blackheart coverage
 python3 -m build

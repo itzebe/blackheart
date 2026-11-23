@@ -177,6 +177,15 @@ def test_capability_claims_do_not_go_stale_after_a_feature_lands():
         "source-symbolic-reachability"].what_it_does
 
 
+def test_model_coverage_is_claimed_with_its_remaining_blind_spot():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["model-coverage-contract"]
+    assert cap.status == "partial"
+    assert "function-level" in cap.limitation
+    assert "hand-written" in cap.limitation
+    assert "EXTERNAL" in cap.limitation
+
+
 def test_the_new_analysis_and_execution_depth_is_claimed_honestly():
     by_name = {c.name: c for c in capability.CAPABILITIES}
     assert by_name["whole-program-taint"].status == "partial"

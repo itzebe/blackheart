@@ -131,6 +131,18 @@ certified clean to the same depth.
 A violation is a **lead about the source** under the modelled subset. A clean
 result over an unmodelled contract is meaningless, and the report says so.
 
+`--coverage` prints the model-coverage ledger without certifying:
+
+```bash
+python3 -m blackheart ingest path/to/repo --coverage --json
+```
+
+Every reachable function, statement, internal/external call edge and
+function-level path is classified `MODELLED`, `UNMODELLED`, `UNREACHABLE` or
+`EXTERNAL`, with `file:line` evidence. Any reachable gap makes the result
+`INCOMPLETE MODEL COVERAGE`; a clean search is never reported as a clean target.
+See `docs/CLOSURE.md` for the full contract.
+
 The modelled subset now includes struct fields (flattened to `obj.field`),
 arrays with `push` and `.length`, inherited functions/state from contracts in
 the same scan, nested `if/else if/else`, and source-ordered `require`/`revert`

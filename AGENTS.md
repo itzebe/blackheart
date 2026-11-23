@@ -209,8 +209,9 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 ## Repository facts (avoid re-learning these)
 
 - **Stdlib-only Python** package `blackheart/` (requires-python >=3.11; no runtime
-  deps). Tests: `python3 -m pytest tests/` (pytest installed at
-  `/home/openhands/.local/bin`; use `python3 -m pytest`).
+  deps). Tests: `python3 -m pytest tests/ -m "not slow"` (pytest installed at
+  `/home/openhands/.local/bin`; use `python3 -m pytest`). Real engine scans are
+  marked `slow`; run them with `pytest tests/test_engines_live.py -m live`.
 - **Skills** live in `skills/` (Markdown + YAML frontmatter). **Agents** live in
   `agents/`. `blackheart provision` links both into `.openhands/{skills,agents}`
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
@@ -339,6 +340,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   rules are load-bearing and must not be loosened: a bare `ensure!` is not an
   origin check, and a bare `msg.sender` is not a guard. Acceptance bar:
   `tests/test_interrogate.py`. See `docs/INTERROGATE.md`.
+- **Model coverage is a contract, not a footnote** (`blackheart/ingest/model_coverage.py`,
+  `blackheart closure coverage`, `ingest --coverage`). Every function, statement,
+  call edge and function-level path is classified `MODELLED` / `UNMODELLED` /
+  `UNREACHABLE` / `EXTERNAL` with `file:line` evidence, and the ledger is carried
+  on `SynthesisReport`, `ProtocolReport`, `CoverageCertificate`,
+  `PortfolioResult`, `HuntResult`, `VerifiedModel` and `PipelineResult`. If a
+  reachable item is outside the model, a no-violation result is
+  `INCOMPLETE MODEL COVERAGE`, never `CERTIFIED CLEAN`, `NO_VIOLATION` or
+  `NOT FOUND`. `UNREACHABLE` items do not block. Path coverage is function-level;
+  branch enumeration remains the certifier's bounded job. Acceptance bar:
+  `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive

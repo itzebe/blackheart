@@ -392,7 +392,8 @@ harnesses/dvdf-external/fetch.sh          # DVDF @ v4.1.0 (64fddf9f...)
 harnesses/ethernaut-external/fetch.sh     # OpenZeppelin Ethernaut @ d05643a4...
 
 # 3. run the suite
-python3 -m pytest tests/ -q               # the full suite
+python3 -m pytest tests/ -m "not slow" -q # the full fast suite
+python3 -m pytest tests/ -m slow -q       # benchmarks + live engine scans
 ```
 
 A fresh checkout that skips step 2 runs the same suite but the node-backed

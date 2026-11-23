@@ -320,6 +320,20 @@ CAPABILITIES: tuple[Capability, ...] = (
         "false, never assumed. An EIP-1967/EIP-1167 proxy is resolved to its implementation.",
     ),
     Capability(
+        "model-coverage-contract",
+        "partial",
+        "Classifies every function, statement, call edge and function-level path as "
+        "MODELLED / UNMODELLED / UNREACHABLE / EXTERNAL with `file:line` evidence, "
+        "carries the ledger on every certificate, hunt, portfolio and pipeline result, "
+        "and refuses a clean verdict when a reachable item is outside the model. "
+        "`blackheart closure coverage --source` prints it; `ingest --coverage` attaches it.",
+        "`blackheart.ingest.model_coverage`; tests/test_model_coverage.py",
+        "Path coverage is function-level: branch enumeration is the certifier's bounded "
+        "job, not this ledger's. A hand-written registry target has no source statement "
+        "ledger, so its coverage is declared complete by construction. An unresolved "
+        "external call remains EXTERNAL until a protocol link resolves it.",
+    ),
+    Capability(
         "autonomous-source-pipeline",
         "partial",
         "Runs source -> model -> certify -> price -> independent re-run -> optional "

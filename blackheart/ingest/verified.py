@@ -61,6 +61,8 @@ class VerifiedModel:
     target: Optional[SynthesizedTarget] = field(default=None, repr=False)
     #: True only when a recompilation reproduced the deployed runtime code.
     source_bound: bool = False
+    #: The model-coverage ledger for the synthesized surface.
+    model_coverage: dict = field(default_factory=dict)
 
     @property
     def certified(self) -> bool:
@@ -76,6 +78,7 @@ class VerifiedModel:
             "certificate": dict(self.certificate),
             "reasons": list(self.reasons),
             "report": (self.report.__dict__ if self.report is not None else None),
+            "model_coverage": dict(self.model_coverage),
         }
 
 
@@ -290,12 +293,13 @@ def build_verified_model(
                              binding=binding, contract=contract.name,
                              source_bound=source_bound,
                              reasons=(f"synthesis failed: {exc}",) + extra_reasons)
+    coverage = dict(getattr(report, "model_coverage", {}) or {})
 
     modelled = tuple(m for m in report.modelled_ops)
     if not modelled:
         return VerifiedModel(status="UNMODELLED", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
-                             source_bound=source_bound,
+                             source_bound=source_bound, model_coverage=coverage,
                              reasons=("no externally callable function could be modelled",)
                              + extra_reasons)
 
@@ -307,24 +311,38 @@ def build_verified_model(
     except CompatibilityError as exc:
         return VerifiedModel(status="BLOCKED", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
-                             source_bound=source_bound,
+                             source_bound=source_bound, model_coverage=coverage,
                              reasons=(str(exc),) + extra_reasons)
     except Exception as exc:  # noqa: BLE001
         return VerifiedModel(status="ERROR", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
-                             source_bound=source_bound,
+                             source_bound=source_bound, model_coverage=coverage,
                              reasons=(f"certification failed: {exc}",) + extra_reasons)
 
-    status = "CERTIFIED" if certificate.proven else "NO_VIOLATION"
-    reasons = ()
-    if not certificate.proven:
+    if certificate.proven:
+        status = "CERTIFIED"
+        reasons = ()
+    elif not coverage.get("complete", True):
+        status = "INCOMPLETE"
+        gaps = coverage.get("gaps") or []
+        first = gaps[0] if gaps else {}
+        where = f"{first.get('path', '')}:{first.get('line', '')}"
+        what = (first.get("statement") or first.get("callee_op")
+                or first.get("name") or "unknown")
+        reasons = (f"model coverage incomplete: {len(gaps)} reachable item(s) are "
+                   f"outside the model; first at {where} "
+                   f"({first.get('kind', 'gap')}: {what}). A clean search is not a "
+                   f"clean target",)
+    else:
+        status = "NO_VIOLATION"
         reasons = (f"no violation within depth {max_depth} over the modelled surface; "
                    "this is a bound, not a proof of safety",)
     return VerifiedModel(status=status, attestation=att.to_dict(), binding=binding,
                          contract=contract.name, report=report,
                          certificate=certificate.to_dict(),
                          reasons=reasons + extra_reasons,
-                         target=target, source_bound=source_bound)
+                         target=target, source_bound=source_bound,
+                         model_coverage=coverage)
 
 
 def build_decompiled_model(text: str, *, name: str = "Decompiled") -> VerifiedModel:
@@ -350,6 +368,7 @@ def build_decompiled_model(text: str, *, name: str = "Decompiled") -> VerifiedMo
     return VerifiedModel(
         status="UNMODELLED", attestation={}, binding=binding,
         contract=contract.name, report=report,
+        model_coverage=dict(getattr(report, "model_coverage", {}) or {}),
         reasons=("the decompiled surface is recovered; its bodies are unmodelled, "
                  "so no effect is simulated",),
     )

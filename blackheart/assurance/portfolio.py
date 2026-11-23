@@ -130,6 +130,12 @@ class PortfolioResult:
     certificate: Optional[CoverageCertificate] = None
     oracle_audit: Optional[OracleAudit] = None
     config: Optional[PortfolioConfig] = None
+    #: The model-coverage ledger for the target the portfolio searched.
+    model_coverage: dict = field(default_factory=dict)
+
+    @property
+    def coverage_complete(self) -> bool:
+        return bool(self.model_coverage.get("complete", True))
 
     @property
     def invariants_found(self) -> list[str]:
@@ -157,6 +163,7 @@ class PortfolioResult:
             "stages": [s.to_dict() for s in self.stages],
             "certificate": self.certificate.to_dict() if self.certificate else None,
             "oracle_audit": self.oracle_audit.to_dict() if self.oracle_audit else None,
+            "model_coverage": dict(self.model_coverage),
             "verdict": self.verdict_line(),
             "config": self.config.to_dict() if self.config else None,
         }
@@ -174,8 +181,22 @@ class PortfolioResult:
                 line += (f" NOTE: {len(weak)} declared invariant(s) are weak or "
                          f"unaudited ({', '.join(weak)}); a clean result on those "
                          f"proves nothing.")
+            if not self.coverage_complete:
+                line += " NOTE: model coverage is incomplete; the union is over the modelled surface only."
             return line
         cert = self.certificate
+        if not self.coverage_complete:
+            gaps = self.model_coverage.get("gaps") or []
+            first = gaps[0] if gaps else {}
+            where = f"{first.get('path', '')}:{first.get('line', '')}"
+            what = (first.get("statement") or first.get("callee_op")
+                    or first.get("name") or "unknown")
+            return (
+                f"INCOMPLETE MODEL COVERAGE: no strategy found a violation, but "
+                f"{len(gaps)} reachable item(s) are outside the model; first at "
+                f"{where} ({first.get('kind', 'gap')}: {what}). This is not a clean "
+                f"target result -- model the gap before trusting a negative."
+            )
         if weak:
             return (
                 f"NO FINDING, BUT WEAK ORACLES: no strategy found a violation, but "
@@ -250,6 +271,14 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
     cfg = config or PortfolioConfig()
     name = getattr(target, "name", "target")
     result = PortfolioResult(target=name, config=cfg)
+    try:
+        from ..ingest.model_coverage import coverage_for_target
+
+        result.model_coverage = coverage_for_target(target).to_dict()
+    except Exception:  # noqa: BLE001 -- unknown coverage is not clean coverage
+        result.model_coverage = {"available": False, "complete": False,
+                                 "gaps": [{"kind": "coverage_error",
+                                           "reason": "model coverage could not be read"}]}
 
     union: dict[tuple, dict] = {}
 

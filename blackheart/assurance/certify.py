@@ -139,6 +139,9 @@ class CoverageCertificate:
     violations: list[dict] = field(default_factory=list)
     economic: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    #: The source/model coverage ledger. ``complete=False`` means the alphabet
+    #: itself is incomplete, so a clean search is not a clean target.
+    model_coverage: dict = field(default_factory=dict)
 
     @property
     def broke(self) -> bool:
@@ -163,6 +166,7 @@ class CoverageCertificate:
             "violations": self.violations,
             "economic": self.economic,
             "notes": self.notes,
+            "model_coverage": dict(self.model_coverage),
         }
 
     def verdict_line(self) -> str:
@@ -180,6 +184,21 @@ class CoverageCertificate:
                 f"invariant(s) could not be evaluated on reached states "
                 f"({', '.join(self.unevaluable)}). No completeness claim is made "
                 f"for them -- this is 'could not tell', not 'clean'."
+            )
+        if self.model_coverage and not self.model_coverage.get("complete", True):
+            gaps = self.model_coverage.get("gaps") or []
+            first = gaps[0] if gaps else {}
+            where = f"{first.get('path', '')}:{first.get('line', '')}"
+            what = (first.get("statement") or first.get("callee_op")
+                    or first.get("name") or "unknown")
+            stopped = ("the search exhausted its bound"
+                       if self.exhaustive else
+                       "the search stopped without a counterexample")
+            return (
+                f"INCOMPLETE MODEL COVERAGE: {stopped}, but "
+                f"{len(gaps)} reachable item(s) are outside the model; first at "
+                f"{where} ({first.get('kind', 'gap')}: {what}). A clean search is "
+                f"not a clean target -- model the gap before trusting a negative."
             )
         if self.exhaustive:
             if self.complete_for_all_depths:
@@ -365,6 +384,15 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     cfg = config or CertifyConfig()
     name = getattr(target, "name", "target")
     cert = CoverageCertificate(target=name, max_depth=cfg.max_depth)
+    try:
+        from ..ingest.model_coverage import coverage_for_target
+
+        cert.model_coverage = coverage_for_target(target).to_dict()
+    except Exception:  # noqa: BLE001 -- a coverage failure must not fake completeness
+        cert.model_coverage = {"available": False, "complete": False,
+                               "gaps": [{"kind": "coverage_error",
+                                         "reason": "model coverage could not be read"}],
+                               "notes": ["model coverage could not be read"]}
 
     alphabet = build_alphabet(target, cfg.max_assignments)
     cert.alphabet = [e.to_dict() for e in alphabet]

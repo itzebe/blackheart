@@ -59,6 +59,8 @@ class ProtocolReport:
     unmodelled: dict[str, tuple[str, ...]] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
     callgraph: dict = field(default_factory=dict)
+    #: Aggregated model-coverage ledger for the composed protocol.
+    model_coverage: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -67,6 +69,7 @@ class ProtocolReport:
             "unmodelled": {k: list(v) for k, v in self.unmodelled.items()},
             "notes": list(self.notes),
             "callgraph": dict(self.callgraph),
+            "model_coverage": dict(self.model_coverage),
         }
 
 
@@ -86,6 +89,8 @@ class ProtocolTarget(Target, PureState):
         self._call_stack: tuple[str, ...] = ()
         self._fired: set[tuple[str, str, str, str]] = set()
         self.reentrancy_limit = 3
+        #: Filled by :func:`build_protocol`; absent means not recorded.
+        self.model_coverage: dict = {}
 
     def reset(self) -> dict[str, Any]:
         return {name: target.reset() for name, target in self.targets.items()}
@@ -168,10 +173,12 @@ class ProtocolTarget(Target, PureState):
         return {name: self.targets[name].snapshot(state[name]) for name in self.targets}
 
     def fresh_instance(self) -> "ProtocolTarget":
-        return ProtocolTarget(
+        fresh = ProtocolTarget(
             {name: target.fresh_instance() for name, target in self.targets.items()},
             self.links, self.name,
         )
+        fresh.model_coverage = dict(self.model_coverage)
+        return fresh
 
     def _callee_params(self, contract: str, op_name: str, actor: str,
                        params: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -608,5 +615,13 @@ def build_protocol(
                          f"{link.callee}.{link.callee_op} names an unknown contract")
         elif not any(m.name == link.callee_op for m in targets[link.callee].op_models()):
             notes.append(f"link callee {link.callee}.{link.callee_op} is not modelled")
-    return ProtocolTarget(targets, tuple(selected), name), ProtocolReport(
-        reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict())
+    from .model_coverage import protocol_coverage
+
+    coverage = protocol_coverage(targets, selected, graph)
+    protocol = ProtocolTarget(targets, tuple(selected), name)
+    protocol.model_coverage = coverage.to_dict()
+    report = ProtocolReport(
+        reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict(),
+        model_coverage=protocol.model_coverage,
+    )
+    return protocol, report
