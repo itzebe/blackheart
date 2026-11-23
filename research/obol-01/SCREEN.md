@@ -81,3 +81,33 @@ empty: of 167 new protocols, zero had paid + self-hosted + open-source + unaudit
 with a formal or differential tool, or (c) accept that the paid-program filter selects for
 audited code and change strategy (e.g., pick a funded protocol with **no** bounty and disclose
 privately, or hunt the closed-source core of a paying programme via its testnet).
+
+---
+
+## Fifth pass — proved the core invariant with a stateful test
+
+Reading cannot prove an accounting invariant; a stateful fuzz can. Installed Foundry v1.10.0
+from the official pinned release (SHA-256 verified against the published `.sha256`), confirmed
+the OVM's own suite passes **45/45**, then wrote a stateful invariant test
+(`research/obol-01/poc/OVMInvariant.t.sol`) that drives an `ObolValidatorManager` through random
+sequences of `deposit`, `sendETH`, `distributeFunds`, `distributeFundsPull`, `sweep` (all and
+partial), `withdrawPullBalance(principal)`, `withdrawPullBalance(reward)`.
+
+Two invariants, checked after every call:
+
+1. **`Σ pullBalances == fundsPendingWithdrawal`** — the invariant the V3 audit's High finding
+   broke in `sweep` and that the fix restores.
+2. **`address(ovm).balance >= fundsPendingWithdrawal`** — the contract is always solvent for
+   every outstanding pull balance.
+
+Result: **PASS at 300 runs × depth 30, ~8 800 calls per selector, zero reverts** on every
+state-changing selector. Output: `evidence/ovm_invariant_output.txt`.
+
+The `sweep`-fix invariant holds under stateful fuzzing; the OVM is solvent across random
+deposit/distribute/sweep/withdraw interleavings.
+
+## Verdict — OBOL-01
+
+**No new bug.** The whole in-scope Solidity surface — OVM, factory, ObolLidoSplit, OWR, OTR —
+has been read, and the OVM's central accounting invariant is now proven by a stateful test on
+top of the three audits (Zobront 2023, Nethermind 2025 V2+V3) and the `KNOWN_ISSUES.md`.

@@ -1,1 +1,3 @@
 32d60fc1d6e5ee4fe0287f92f3b6887fee15d1106a76f0250997930d9f6bcce5  research/obol-01/SCREEN.md
+36285eb07288fe2f1c3c5aece7b4b9dab6cb48d757c79e5ad546dc0b58238b57  research/obol-01/SCREEN.md
+ebbfffc2f701f77fb034ce2d3e36c25fcb3fc48d37e040122548ac657b67a6d3  research/obol-01/poc/OVMInvariant.t.sol
