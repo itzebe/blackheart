@@ -12,3 +12,15 @@ Read so far (sound):
 
 Not yet read: referral registry/hub (newest), cohort machinery, cross-chain bridge, admin caps.
 No clear bug in the core interest/queue value paths yet. Continue if pursued.
+
+## Additional core paths read (sound)
+
+- **Bridge receive** (`_executeBridgeReceive`): router-gated, `crossChainPeer[src] == srcPeer`,
+  replay-protected via `processedMessageId`, then `_mint(user, amount)`. Standard trusted-peer model.
+- **Referral mailbox receive** (`ReferralHubMailboxFacet.ccipReceive`): router-gated, registered
+  `(chainSelector, sender)` source required, else `UnknownFlushSource`.
+- **Cohort flush entry** (`flushReferrals`): plan-then-commit, `_settleBeforePlan` marks settled weeks,
+  per-referrer caller + book-advanced + outage-gate checks.
+
+Remaining unread (multi-day): `CohortFlushPlanner` (832 lines week/gap), admin rate caps, CCIP send,
+registry. **No payable bug found in the core.**
