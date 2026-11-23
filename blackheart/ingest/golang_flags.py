@@ -20,6 +20,11 @@ from typing import Callable, Optional
 from ..objectives import _OBJECTIVE_CATALOG
 from .flags import CandidateFlag
 from .golang import GoFunction, GoSurfaceReport
+from .golang_calls import (
+    AUTHORITY_GUARD_PATTERN,
+    STATE_WRITE_PATTERN,
+    GoCallGraph,
+)
 
 
 @dataclass(frozen=True)
@@ -29,7 +34,8 @@ class GoRule:
     severity: str
     rationale: str
     question: str
-    test: Callable[[GoFunction], Optional[str]]
+    test: Callable[..., Optional[str]]
+    needs_graph: bool = False
 
 
 def _snippet(func: GoFunction, pattern: str, width: int = 140) -> Optional[str]:
@@ -45,15 +51,9 @@ def _has(func: GoFunction, pattern: str) -> bool:
 
 
 def _is_message_handler(func: GoFunction) -> bool:
-    if func.stub:
+    if func.stub or func.is_consensus:
         return False
-    if "MsgServer" in func.receiver or "msgServer" in func.receiver:
-        return True
-    if func.name in {"AnteHandle", "BeginBlock", "EndBlock", "InitGenesis",
-                     "ExportGenesis", "PrepareProposal", "ProcessProposal",
-                     "ValidateBasic", "GetSigners"}:
-        return False
-    return bool(re.search(r"\bsdk\.Msg\b|\*types\.Msg|msg\s+\*", func.signature))
+    return func.is_handler
 
 
 def _reachable(func: GoFunction) -> bool:
@@ -110,14 +110,25 @@ def _unchecked_cast(func: GoFunction) -> Optional[str]:
 def _missing_authority_check(func: GoFunction) -> Optional[str]:
     if not _is_message_handler(func):
         return None
-    writes = r"\.Set\(|\.SetParams\(|SendCoins|MintCoins|BurnCoins|Delegate\(|Undelegate\(|SetValidator|SetAccount"
-    if not _has(func, writes):
+    if not _has(func, STATE_WRITE_PATTERN):
         return None
-    if _has(func, r"(?:if|require|ensure)[^;]{0,240}(?:Authority|GetSigners|Sender|"
-                  r"Creator|Owner|FromAddress|GetAuthority)|ValidateBasic|GetSigners|"
-                  r"authz|CheckAuthority"):
+    if _has(func, AUTHORITY_GUARD_PATTERN):
         return None
     return "message handler writes state without an authority or signer check"
+
+
+def _delegated_write_without_guard(func: GoFunction,
+                                   graph: GoCallGraph) -> Optional[str]:
+    """A handler that only delegates still owns the authorization decision."""
+    if not _is_message_handler(func) or _has(func, AUTHORITY_GUARD_PATTERN):
+        return None
+    callees = graph.delegated_writes(func)
+    if not callees:
+        return None
+    callee = callees[0]
+    return (f"handler has no signer/authority check and delegates to "
+            f"{callee.receiver}.{callee.name} ({callee.path}:{callee.line}) "
+            f"which writes state")
 
 
 def _ethereum_tx_outside_evm(func: GoFunction) -> Optional[str]:
@@ -192,6 +203,15 @@ GO_RULES: tuple[GoRule, ...] = (
         _missing_authority_check,
     ),
     GoRule(
+        "go-delegated-write-without-guard", "access-control", "medium",
+        "A handler that delegates a state write to a keeper still owns the "
+        "authorization decision; a keeper method is not a signer check.",
+        "Does the handler or the delegated keeper verify that the caller may "
+        "perform this write?",
+        _delegated_write_without_guard,
+        needs_graph=True,
+    ),
+    GoRule(
         "go-ethereum-tx-outside-evm", "access-control", "high",
         "The MsgEthereumTx handler skips the EVM ante checks when it is reached "
         "through another dispatcher (authz, group, governance, a contract).",
@@ -222,11 +242,13 @@ if _UNKNOWN:  # pragma: no cover - import-time contract violation
 def evaluate_go(report: GoSurfaceReport) -> tuple[CandidateFlag, ...]:
     """Run every rule over every reachable Go function, most severe first."""
     flags: list[CandidateFlag] = []
+    graph = GoCallGraph(report)
     for func in report.functions:
         if func.stub or func.path.endswith(".pb.go"):
             continue
         for rule in GO_RULES:
-            evidence = rule.test(func)
+            evidence = (rule.test(func, graph) if rule.needs_graph
+                        else rule.test(func))
             if evidence is None:
                 continue
             flags.append(CandidateFlag(
