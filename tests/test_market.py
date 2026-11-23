@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from blackheart.value.market import (
     ConstantProductPool,
     GasCost,
@@ -91,6 +93,43 @@ def test_bundle_auction_prices_priority_fee_and_bribe():
     assert auction.net_wei == 650
     assert auction.expected_wei == 325
     assert auction.profitable
+
+
+def test_bundle_auction_prices_failure_and_capital_costs():
+    from blackheart.value.market import BundleAuction
+    auction = BundleAuction(
+        gross_wei=1000, gas_wei=100, priority_fee_wei=50,
+        builder_bribe_wei=200, inclusion_probability_bps=5000,
+        failed_tx_cost_wei=30, capital_cost_wei=20)
+    assert auction.net_if_included_wei == 630
+    assert auction.net_if_failed_wei == -50
+    assert auction.expected_wei == 290
+    assert auction.profitable
+
+
+def test_a_competitor_above_the_bribe_wins_the_slot():
+    from blackheart.value.market import BundleAuction
+    auction = BundleAuction(
+        gross_wei=1000, gas_wei=100, priority_fee_wei=50,
+        builder_bribe_wei=200, inclusion_probability_bps=5000,
+        failed_tx_cost_wei=30, capital_cost_wei=20,
+        competitor_bid_wei=300, competitor_count=2)
+    assert auction.outbid is True
+    assert auction.effective_inclusion_bps == 0
+    assert auction.winning_bid_wei == 300
+    assert auction.expected_wei == -50
+    assert not auction.profitable
+
+
+def test_a_lower_competitor_does_not_raise_the_winning_bid():
+    from blackheart.value.market import BundleAuction
+    auction = BundleAuction(
+        gross_wei=1000, gas_wei=100, priority_fee_wei=50,
+        builder_bribe_wei=200, inclusion_probability_bps=5000,
+        competitor_bid_wei=100, competitor_count=2)
+    assert auction.outbid is False
+    assert auction.winning_bid_wei == 200
+    assert auction.expected_wei == 325
 
 
 def test_v3_single_range_exact_input_matches_the_closed_form():
@@ -196,3 +235,22 @@ def test_v3_multi_continues_through_two_boundaries_with_new_liquidity():
     assert pool.sqrt_price_x96 > 2 * Q96
     assert pool.last_ticks_crossed >= 1
     assert pool.active_liquidity() == 3 * 10**18
+
+
+
+def test_cli_bundle_prices_failure_and_competition(capsys):
+    from blackheart import cli
+
+    rc = cli.main([
+        "closure", "market", "--model", "bundle",
+        "--gross", "1000", "--gas", "100", "--priority-fee", "50",
+        "--bribe", "200", "--inclusion-bps", "5000",
+        "--failed-tx-cost", "30", "--capital-cost", "20",
+        "--competitor-bid", "300", "--competitor-count", "2",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["outbid"] is True
+    assert payload["winning_bid_wei"] == 300
+    assert payload["expected_wei"] == -50
+    assert payload["profitable"] is False
