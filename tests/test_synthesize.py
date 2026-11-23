@@ -411,3 +411,32 @@ def test_an_only_owner_write_is_unreachable_for_an_unprivileged_actor():
     assert "authorization:owner" in report.invariants
     cert = certify_exhaustive(target, max_depth=1)
     assert not cert.proven
+
+
+ARRAY_OF_STRUCTS = """
+pragma solidity 0.8.20;
+contract Pools {
+    struct Pool { uint256 amount; }
+    Pool[] public pools;
+    mapping(address => uint256) public balances;
+
+    function add(uint256 i, uint256 a) external { pools[i].amount += a; }
+    function take(uint256 i, uint256 a) external { pools[i].amount -= a; }
+    function deposit() external payable { balances[msg.sender] += msg.value; }
+}
+"""
+
+
+def test_array_of_struct_member_write_is_modelled_and_underflow_reverts():
+    target, report = synthesize(_contract(ARRAY_OF_STRUCTS))
+    assert {"add", "take", "deposit"} <= set(report.modelled_ops)
+    assert "pools[i].amount" not in " ".join(report.unmodelled_statements)
+
+    state = target.reset()
+    assert target.step(state, "add", "attacker", {"i": 1, "a": 5})
+    assert state["pools"] == {1: {"amount": 5}}
+    assert target.step(state, "take", "attacker", {"i": 1, "a": 3})
+    assert state["pools"] == {1: {"amount": 2}}
+    # Solidity 0.8 reverts on underflow; the model must not wrap to a huge value.
+    assert not target.step(state, "take", "attacker", {"i": 1, "a": 99})
+    assert state["pools"] == {1: {"amount": 2}}

@@ -15,9 +15,12 @@ and follows the resolved methods to a bounded depth. Interface fields are
 resolved only when exactly one concrete implementation in the same package
 declares the method; two candidates are reported as ambiguous, never guessed.
 
-It is not a Go type checker. It does not resolve cross-package imports, embedded
-interfaces, generics or method values. Every call it cannot resolve is recorded
-as unresolved so the report can say what it did not follow.
+It is not a Go type checker. It resolves a package-qualified call through the
+scanned package's import table, and a method/interface through a *unique* global
+candidate when the receiver's package cannot be proven. Two candidates are
+ambiguous, never guessed. Embedded interfaces, generics and method values remain
+unresolved. Every call it cannot resolve is recorded so the report can say what
+it did not follow.
 """
 
 from __future__ import annotations
@@ -133,22 +136,37 @@ class GoCallGraph:
         self.report = report
         self.methods: dict[tuple[str, str, str], list[GoFunction]] = {}
         self.functions: dict[tuple[str, str], list[GoFunction]] = {}
+        #: Global indexes are used only when the answer is unique.
+        self.method_index: dict[tuple[str, str], list[GoFunction]] = {}
+        self.function_index: dict[str, list[GoFunction]] = {}
+        self.package_functions: dict[tuple[str, str], list[GoFunction]] = {}
         self.types: dict[tuple[str, str], GoType] = {}
+        self.imports: dict[tuple[str, str], str] = {}
         for pkg in report.packages:
             for typ in pkg.types:
                 self.types[(pkg.name, typ.name)] = typ
             for func in pkg.functions:
                 if func.receiver:
-                    self.methods.setdefault(
-                        (func.package, _norm_type(func.receiver), func.name), []
-                    ).append(func)
+                    receiver = _norm_type(func.receiver)
+                    self.methods.setdefault((func.package, receiver, func.name), []).append(func)
+                    self.method_index.setdefault((receiver, func.name), []).append(func)
                 else:
                     self.functions.setdefault((func.package, func.name), []).append(func)
+                    self.function_index.setdefault(func.name, []).append(func)
+                    self.package_functions.setdefault((pkg.path, func.name), []).append(func)
         self.fields = _field_types(tuple(t for p in report.packages for t in p.types))
         self._interfaces = {
             (pkg.name, typ.name)
             for pkg in report.packages for typ in pkg.types if typ.kind == "interface"
         }
+        self._interface_names: dict[str, list[str]] = {}
+        for pkg_name, type_name in self._interfaces:
+            self._interface_names.setdefault(type_name, []).append(pkg_name)
+        for pkg in report.packages:
+            for alias, import_path in pkg.imports:
+                target = self._match_import(import_path)
+                if target:
+                    self.imports[(pkg.name, alias)] = target.path
 
     # -- resolution ---------------------------------------------------- #
 
@@ -157,13 +175,51 @@ class GoCallGraph:
         # that the stub was the only implementation present.
         return next((c for c in candidates if not c.stub), candidates[0])
 
-    def _interface_impls(self, package: str, method: str) -> list[GoFunction]:
+    def _match_import(self, import_path: str) -> Optional[GoPackage]:
+        """Match an import path to a package actually scanned in this tree."""
+        norm = import_path.strip("/")
+        matches = [
+            pkg for pkg in self.report.packages
+            if pkg.path.strip("/")
+            and (norm == pkg.path.strip("/")
+                 or norm.endswith("/" + pkg.path.strip("/")))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    def _package_functions(self, package_path: str, name: str) -> list[GoFunction]:
+        return self.package_functions.get((package_path, name), [])
+
+    def _fields_for(self, package: str, type_name: str) -> dict[str, str]:
+        fields = self.fields.get((package, type_name))
+        if fields is not None:
+            return fields
+        # A receiver field may name a type from an imported package. The scanner
+        # strips the qualifier, so use the global field table only when exactly
+        # one scanned type has that name.
+        candidates = [value for (pkg, name), value in self.fields.items()
+                      if name == type_name]
+        return candidates[0] if len(candidates) == 1 else {}
+
+    def _interface_impls(self, package: str, interface: str, method: str) -> list[GoFunction]:
         out: list[GoFunction] = []
         for (pkg, receiver, name), candidates in self.methods.items():
             if pkg != package or name != method or (pkg, receiver) in self._interfaces:
                 continue
             out.extend(c for c in candidates if not _entrypoint(c))
-        return out
+        if out:
+            return out
+        # The interface may live in another scanned package. Only use the global
+        # index when the interface name itself is unique, otherwise a common
+        # name such as `Keeper` would silently bind the wrong implementation.
+        owners = self._interface_names.get(interface, [])
+        if len(owners) != 1:
+            return []
+        return [c for (pkg, receiver, name), candidates in self.methods.items()
+                for c in candidates
+                if name == method and (pkg, receiver) not in self._interfaces
+                and not _entrypoint(c)]
 
     def resolve(self, func: GoFunction, expression: str) -> GoCallEdge:
         if not _QUALIFIED.match(expression):
@@ -180,7 +236,19 @@ class GoCallGraph:
         if parts[0] == recv_var:
             current = recv_type
         else:
-            current = self.fields.get((func.package, recv_type), {}).get(parts[0], "")
+            imported = self.imports.get((func.package, parts[0]))
+            if imported and len(parts) == 2:
+                candidates = self._package_functions(imported, parts[1])
+                if candidates:
+                    return GoCallEdge(
+                        func, expression, self._pick(candidates), "package",
+                        f"{imported}.{parts[1]} (cross-package)",
+                    )
+                return GoCallEdge(
+                    func, expression, kind="unresolved",
+                    detail=f"{parts[0]}.{parts[1]} is not a function in {imported}",
+                )
+            current = self._fields_for(func.package, recv_type).get(parts[0], "")
             if not current:
                 return GoCallEdge(func, expression)
 
@@ -188,7 +256,7 @@ class GoCallGraph:
         # (`s.keeper.bankKeeper.SendCoins`) is only followed while every hop is a
         # concrete field type we can see.
         for part in parts[1:-1]:
-            fields = self.fields.get((func.package, current), {})
+            fields = self._fields_for(func.package, current)
             nxt = fields.get(part, "")
             if not nxt:
                 return GoCallEdge(
@@ -199,11 +267,28 @@ class GoCallGraph:
 
         method = parts[-1]
         candidates = self.methods.get((func.package, current, method), [])
+        if not candidates:
+            # The receiver may be a type from an imported package. Use the
+            # global table only when exactly one scanned type declares it.
+            candidates = self.method_index.get((current, method), [])
+            unique = {(c.package, c.receiver, c.name) for c in candidates}
+            if len(unique) == 1:
+                candidates = list(candidates)
+            elif len(unique) > 1:
+                return GoCallEdge(
+                    func, expression, kind="unresolved",
+                    detail=f"{current}.{method} has {len(unique)} candidates across packages",
+                )
+            else:
+                candidates = []
         if candidates:
-            return GoCallEdge(func, expression, self._pick(candidates),
-                              "method", f"{current}.{method}")
+            callee = self._pick(candidates)
+            detail = f"{current}.{method}"
+            if callee.package != func.package:
+                detail += f" (cross-package {callee.package})"
+            return GoCallEdge(func, expression, callee, "method", detail)
         if (func.package, current) in self._interfaces:
-            impls = self._interface_impls(func.package, method)
+            impls = self._interface_impls(func.package, current, method)
             if len(impls) == 1:
                 impl = impls[0]
                 return GoCallEdge(

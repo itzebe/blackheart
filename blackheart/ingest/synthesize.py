@@ -279,6 +279,9 @@ class _Effect:
     #: A branch condition. ``None`` means the effect always applies after the
     #: operation's top-level guards; otherwise it applies only when true.
     condition: Optional[tuple] = None
+    #: For ``pools[i].amount``: the struct member written inside the mapping
+    #: entry. Empty for a scalar or a whole mapping element.
+    member: str = ""
 
 
 @dataclass(frozen=True)
@@ -315,8 +318,13 @@ class OpModel:
 
 
 _LVALUE = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+#: ``pools[i].amount`` is an array-of-struct element write. Keep the base,
+#: index and member separate so the model can write the member without
+#: pretending the whole struct is a scalar.
 _ASSIGN_RE = re.compile(
-    r"^(" + _LVALUE + r")\s*(\[[^\]]+\])?\s*(\+=|-=|\*=|/=|%=|=)\s*(.+)$", re.S)
+    r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
+    re.S)
 _UNARY_RE = re.compile(
     r"^(?:(\+\+|--)\s*(" + _LVALUE + r")|(" + _LVALUE + r")\s*(\+\+|--))$")
 _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
@@ -590,16 +598,18 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _ASSIGN_RE.match(stmt)
     if m:
-        target, index_text, op, value_text = m.groups()
+        base, index_text, member, op, value_text = m.groups()
+        target = base if index_text else (f"{base}.{member}" if member else base)
         try:
             value = parse_expression(value_text)
-            index = parse_expression(index_text[1:-1]) if index_text else None
+            index = parse_expression(index_text) if index_text else None
         except ValueError:
             unmodelled.append(stmt)
             return False
         kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
                 "/=": "div", "%=": "mod"}[op]
-        effect = _Effect(kind, target, index, value, condition)
+        effect = _Effect(kind, target, index, value, condition,
+                         member if index_text and member else "")
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -867,7 +877,11 @@ class SynthesizedTarget(Target, PureState):
         if effect.index is not None:
             key = _eval(effect.index, state, actor, params)
             container = state.setdefault(effect.target, {})
-            current = container.get(key, 0)
+            if effect.member:
+                entry = container.get(key, {})
+                current = entry.get(effect.member, 0) if isinstance(entry, dict) else 0
+            else:
+                current = container.get(key, 0)
         else:
             current = state.get(effect.target, 0)
         if effect.kind == "assign":
@@ -891,7 +905,12 @@ class SynthesizedTarget(Target, PureState):
         else:
             raise ValueError(f"unknown effect kind {effect.kind!r}")
         if effect.index is not None:
-            state[effect.target][key] = result
+            if effect.member:
+                entry = dict(state[effect.target].get(key, {}) or {})
+                entry[effect.member] = result
+                state[effect.target][key] = entry
+            else:
+                state[effect.target][key] = result
         else:
             state[effect.target] = result
 

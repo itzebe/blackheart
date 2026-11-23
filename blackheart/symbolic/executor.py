@@ -456,6 +456,11 @@ def from_op_models(
             guards = tuple(_convert(g) for g in model.guards)
             effects = []
             for effect in model.effects:
+                if getattr(effect, "member", ""):
+                    raise ValueError(
+                        f"array-of-struct member write {effect.target}[...]."
+                        f"{effect.member} is not modelled symbolically"
+                    )
                 value = _convert(effect.value)
                 condition = (_convert(effect.condition)
                              if effect.condition is not None else None)

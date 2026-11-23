@@ -81,6 +81,12 @@ blackheart closure market --pool-in 1000000000000000000 \
   --pool-out 1000000000000000000 --victim 100000000000000000 \
   --attacker 10000000000000000
 
+# Price a Uniswap-V3 swap/sandwich inside one declared tick range
+blackheart closure market --model v3 \
+  --sqrt-price 79228162514264337593543950336 --liquidity 1000000000000000000000000 \
+  --fee-pips 3000 --sqrt-lower 79228162514264337593543950336 \
+  --victim 10000000000000000000000 --attacker 100000000000000000000
+
 # Durable, deduplicated corpus
 blackheart closure corpus --path corpus.jsonl --add '{"target":"A"}' --verdict PASS
 blackheart closure corpus --path corpus.jsonl --verify
