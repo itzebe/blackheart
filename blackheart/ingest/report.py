@@ -229,6 +229,9 @@ def go_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
     by_rule: dict[str, int] = {}
     for flag in flags:
         by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    from .golang_calls import GoCallGraph
+
+    graph_summary = GoCallGraph(report).summary()
     return {
         "language": "go",
         "root": report.root,
@@ -263,6 +266,7 @@ def go_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
             }
             for pkg in report.packages
         ],
+        "call_graph": graph_summary.to_dict(),
         "candidates": [flag.as_dict() for flag in flags],
     }
 
@@ -280,6 +284,10 @@ def render_go_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     lines.append(f"- stub functions: {len(report.stubs)}")
     lines.append(f"- build flavors: {dict(report.build_flavors)}")
     lines.append(f"- leads: {len(flags)}")
+    from .golang_calls import GoCallGraph
+
+    graph_summary = GoCallGraph(report).summary()
+    lines.append(f"- call edges resolved / unresolved: {graph_summary.resolved} / {graph_summary.unresolved}")
     lines.append("")
 
     if report.stub_files:
@@ -314,6 +322,25 @@ def render_go_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
                 f"| {f.package} | `{f.receiver or '—'}` | `{f.name}` | "
                 f"`{f.path}:{f.line}` | {f.build_flavor} |"
             )
+        lines.append("")
+
+    if graph_summary.delegated_writes:
+        lines.append("## Delegated state writes")
+        lines.append("")
+        lines.append("| handler | delegated keeper method | location |")
+        lines.append("|---|---|---|")
+        for handler, callee, path, line in graph_summary.delegated_writes:
+            lines.append(f"| `{handler}` | `{callee}` | `{path}:{line}` |")
+        lines.append("")
+
+    if graph_summary.unresolved_dispatches:
+        lines.append("## Unresolved handler dispatches")
+        lines.append("")
+        lines.append("These calls are not declared in the scanned tree. They are a "
+                     "coverage gap, not a finding.")
+        lines.append("")
+        for handler, expression in graph_summary.unresolved_dispatches:
+            lines.append(f"- `{handler}` -> `{expression}`")
         lines.append("")
 
     if flags:
