@@ -747,7 +747,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `BLOCKED` or `INCOMPLETE`, never upgrading a model to a finding.
   Source-level PoCs accept supplied constructor args, helper
   deployments, a minimal proxy, a deployed-address fork target and four invariant
-  forms. Every capability is `partial` except the Foundry backend, bounded
+  forms. `tests/test_fork_scenario.py` is the acceptance bar for the declarative
+  multi-call scenario renderer. Every capability is `partial` except the Foundry backend, bounded
   parallel/corpus, the lease queue, the local reviewer and bytecode witness
   replay, and each limitation is named in `blackheart capability` and
   `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
