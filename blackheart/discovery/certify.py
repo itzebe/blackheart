@@ -7,7 +7,7 @@ it may not be minimal, and it may not be reproducible. This module does the part
 that turns a lead into something a reviewer can trust, and it is honest about the
 part it cannot do.
 
-Two certifiers, each with an explicit and *recorded* limit:
+Three certifiers, each with an explicit and *recorded* limit:
 
   * :func:`certify_path` -- take one concrete path and prove it. It runs the path
     deterministically, records the exact state at every step, and reports the
@@ -25,7 +25,13 @@ Two certifiers, each with an explicit and *recorded* limit:
     reports ``exhausted=True`` **with the bound it exhausted** -- a bounded
     non-existence result, never the false claim "the system is safe".
 
-Neither certifier is a general symbolic solver: the target's ``step`` is opaque
+  * :func:`certify_directed` -- spend a bounded beam on attack-shaped paths:
+    value-moving operations, the actor in ``to``/``from``, the protocol
+    contracts in ``spender``/``target`` and the maximum numeric corners. It can
+    find a multi-contract witness inside a small budget, records
+    ``exhaustive=False``, and never calls a miss a proof of safety.
+
+None of the certifiers is a general symbolic solver: the target's ``step`` is opaque
 Python, so there is no SMT model to solve. What is offered instead is an honest,
 bounded, *complete-within-the-bound* enumeration plus boundary-value analysis --
 and where a bound limits the result, the bound is stated in the certificate.
@@ -412,6 +418,210 @@ def _deepcopy_state(state: Any) -> Any:
         return copy.deepcopy(state)
     except Exception:
         return state
+
+
+# --------------------------------------------------------------------------- #
+# Directed certification: spend the budget on value-moving paths first
+# --------------------------------------------------------------------------- #
+
+_VALUE_OPS = frozenset({
+    "mint", "burn", "transfer", "transferFrom", "approve", "deposit",
+    "withdraw", "redeem", "mintShares", "depositAssets", "swap", "borrow",
+    "repay", "liquidate", "stake", "unstake", "donate", "claim", "flashLoan",
+    "supply", "withdrawAssets", "borrowAssets",
+})
+_VALUE_PARAMS = frozenset({
+    "amount", "assets", "shares", "value", "token", "to", "receiver",
+    "spender", "operator", "target", "vault", "callee", "amountIn",
+    "amountOut", "assetsIn", "sharesIn",
+})
+_VIEW_OPS = frozenset({
+    "totalAssets", "convertToShares", "convertToAssets", "previewRedeem",
+    "previewDeposit", "previewMint", "previewWithdraw", "balanceOf",
+    "allowance", "totalSupply", "owner", "admin", "decimals", "name", "symbol",
+})
+
+
+def _directed_ops(target: SequenceTarget) -> list[Any]:
+    """The operations that can move value or address, in declared order.
+
+    A target with no recognisable value operation falls back to its full
+    alphabet rather than silently searching nothing.
+    """
+    ops = target.ops()
+    selected = [
+        op for op in ops
+        if op.name.split(".")[-1] not in _VIEW_OPS
+        and (op.name.split(".")[-1] in _VALUE_OPS
+             or any(str(key) in _VALUE_PARAMS
+                    for key in (getattr(op, "param_domain", {}) or {})))
+    ]
+    return selected or ops
+
+
+def _directed_param_sets(op, contracts: tuple[str, ...]) -> list[dict[str, Any]]:
+    """A small, attack-shaped parameter set for one operation.
+
+    The flat boundary product spends its first combinations on whichever
+    address happens to sort first. A directed search needs the opposite: the
+    actor in ``to``/``from``, the protocol contracts in ``spender``/``target``,
+    and the maximum numeric value. These are the corners an unprivileged
+    multi-call attack actually uses; the full boundary set remains available to
+    the exhaustive certifier.
+    """
+    domain = getattr(op, "param_domain", {}) or {}
+    if not domain:
+        return [{}]
+    keys = list(domain)
+    contract_names = [name for name in contracts if name not in ("", "attacker", "victim")]
+    lists: list[list[Any]] = []
+    for key in keys:
+        values = list(domain[key])
+        numeric = [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+        if numeric:
+            hi = max(numeric)
+            ordered = [1, hi, 2, 0, hi // 2]
+            ordered += [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+        else:
+            if key in ("spender", "operator", "target", "vault", "callee"):
+                preferred = contract_names + ["attacker", "victim"]
+            else:
+                preferred = ["attacker"] + contract_names + ["victim"]
+            ordered = [v for v in preferred if v in values]
+            ordered += [v for v in values if v not in ordered]
+        seen: list[Any] = []
+        for value in ordered:
+            if value not in seen:
+                seen.append(value)
+        lists.append(seen)
+    out: list[dict[str, Any]] = []
+
+    def add(values: tuple[Any, ...]) -> None:
+        params = dict(zip(keys, values))
+        if params not in out:
+            out.append(params)
+
+    # Every address value against the top numeric values. The target contract
+    # is often last in the declaration order, so a four-way product alone would
+    # never try it.
+    address_index = [i for i, key in enumerate(keys)
+                     if not any(isinstance(v, int) and not isinstance(v, bool)
+                                for v in domain[key])]
+    for combo in itertools.product(*(
+            lists[i] if i in address_index else lists[i][:4]
+            for i in range(len(lists)))):
+        add(combo)
+    for combo in itertools.product(*(values[:4] for values in lists)):
+        add(combo)
+    # Explicit actor/contract corners, even when a product drops one.
+    for index, key in enumerate(keys):
+        for value in lists[index]:
+            base = [values[0] for values in lists]
+            base[index] = value
+            add(tuple(base))
+    return out[:64]
+
+
+def _activity(value: Any) -> int:
+    """A deterministic proxy for how much a state has moved.
+
+    The directed search is not a solver: it ranks states so the beam keeps the
+    ones where balances, allowances and supplies have actually changed. It is a
+    heuristic only, and a miss is reported as a bounded miss, never as safety.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return min(abs(value), 1_000_000)
+    if isinstance(value, dict):
+        return sum(_activity(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return sum(_activity(v) for v in value)
+    return 0
+
+
+def certify_directed(
+    target: SequenceTarget,
+    *,
+    max_depth: int = 4,
+    max_states: int = 200_000,
+    beam_width: int = 2_000,
+    param_sets: int = 64,
+    invariant_id: str = "",
+) -> Certificate:
+    """Search attack-relevant paths first, with a bounded beam.
+
+    This is the strategy the exhaustive certifier lacks: it spends the budget on
+    the operations that move value or address, keeps the states with the most
+    movement, and crosses the actor/contract/maximum parameter corners first.
+    It can find a multi-contract witness inside a small budget, and it says
+    ``exhausted=False`` when it does not -- a directed miss is never a proof.
+    """
+    name = getattr(target, "name", "target")
+    ops = _directed_ops(target)
+    contracts = tuple(getattr(target, "targets", {}) or ())
+    invs = _invariants(target)
+    bound = {
+        "max_depth": max_depth, "max_states": max_states,
+        "beam_width": beam_width, "param_sets": param_sets,
+        "parameters": "attack-relevant boundary corners",
+        "exhaustive": False,
+    }
+    start = target.reset()
+    visited = {_state_key(target, start)}
+    frontier: list[tuple[Any, list[AttackStep]]] = [(start, [])]
+    explored = 0
+
+    for depth in range(max_depth):
+        next_frontier: list[tuple[Any, list[AttackStep]]] = []
+        for state, path in frontier:
+            for op in ops:
+                actors = list(getattr(op, "actors", []) or [])
+                actor = "attacker" if "attacker" in actors else (actors[0] if actors else "attacker")
+                for params in _directed_param_sets(op, contracts)[:param_sets]:
+                    explored += 1
+                    if explored > max_states:
+                        return Certificate(
+                            name, invariant_id, proven=False, exhausted=False,
+                            bound=bound, explored=explored,
+                            reason=(f"directed state budget {max_states} reached; this is not a "
+                                    "proof of safety"))
+                    new_state = _deepcopy_state(state)
+                    target.step(new_state, op.name, actor, dict(params))
+                    bad = violated(new_state, invs)
+                    if invariant_id:
+                        bad = [item for item in bad if item == invariant_id]
+                    step = AttackStep(index=depth, actor=actor, action=op.name,
+                                      params=dict(params), target_contract=name)
+                    if bad:
+                        inv = bad[0]
+                        witness = _prefix_minimize(target, path + [step], inv)
+                        _, trace_again, _ = _first_violating_step(target, witness)
+                        repro = any(inv in w.violated for w in trace_again)
+                        return Certificate(
+                            name, inv, proven=repro, witness=witness,
+                            trace=trace_again, reproducible=repro,
+                            exhausted=False, bound=bound, explored=explored,
+                            reason=("found by directed search and reproduced"
+                                    if repro else "found but did not reproduce"),
+                        )
+                    key = _state_key(target, new_state)
+                    if key not in visited:
+                        visited.add(key)
+                        next_frontier.append((new_state, path + [step]))
+        if not next_frontier:
+            break
+        next_frontier.sort(key=lambda item: _activity(_snapshot(target, item[0])),
+                           reverse=True)
+        frontier = next_frontier[:beam_width]
+
+    return Certificate(
+        name, invariant_id, proven=False, exhausted=False, bound=bound,
+        explored=explored,
+        reason=(f"directed search found no violation within depth {max_depth}, "
+                f"beam {beam_width} and budget {max_states}; this is not a proof "
+                "of safety"),
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -241,6 +241,27 @@ Each guarded variant differs from its vulnerable twin in exactly one method, so 
 differential isolates the defect and the guarded model is a genuine non-vacuity
 control.
 
+## Directed certification
+
+The exhaustive certifier enumerates the whole declared space, which is the only
+way to prove absence within a bound but too expensive for a multi-contract
+alphabet. `certify_directed` spends the same budget on the paths an unprivileged
+attacker actually uses: operations that move value or address, the actor in
+`to`/`from`, the protocol contracts in `spender`/`target`, and the maximum
+numeric value. It keeps the states with the most movement in a bounded beam.
+
+```bash
+blackheart closure certify --source ./src --contract Vault --asset Token \
+  --depth 4 --max-states 200000 --beam 500 --param-sets 32
+blackheart assure directed --target vulnerable --depth 4
+```
+
+It records `exhaustive: false` and says a miss is **not a proof of safety**. On
+the ERC4626 pair it finds the first-depositor path (mint, donate, approve,
+deposit) in a fraction of the exhaustive budget, and it does not call the guarded
+twin clean when the budget runs out. Acceptance bar:
+`tests/test_directed_certification.py`.
+
 ## The doctrine
 
 The rules are in `blackheart.mindset.COVERAGE_DOCTRINE`,
