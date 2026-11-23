@@ -1,0 +1,94 @@
+Compiling 5 files with Solc 0.8.28
+Solc 0.8.28 finished in 2.31s
+Compiler run successful!
+
+Ran 2 tests for test/poc/PriceBandGrid.t.sol:PriceBandGrid
+[PASS] test_favourableDirection_uncapped() (gas: 31816)
+[PASS] test_grid_all_decimals() (gas: 30847899)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 17.96ms (17.14ms CPU time)
+
+Ran 4 tests for test/poc/StakedTrUSDCooldown.t.sol:StakedTrUSDCooldown
+[PASS] test_cancel_neverProfits() (gas: 505259)
+[PASS] test_cooldown_avoidsLoss_and_cancel_isFair() (gas: 722052)
+[PASS] test_fullCooldown_shrinksLossCap() (gas: 491687)
+[PASS] test_minShares_holds() (gas: 497573)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 1.77ms (1.16ms CPU time)
+
+Ran 5 tests for test/poc/StakedTrUSDFuzz.t.sol:StakedTrUSDFuzz
+[PASS] testFuzz_cancel_noProfit(uint96,uint96) (runs: 256, μ: 477943, ~: 477980)
+[PASS] testFuzz_lossDuringVesting_priceBounded(uint96,uint96,uint96,uint32) (runs: 256, μ: 413867, ~: 414118)
+[PASS] testFuzz_loss_neverCreatesValue(uint96,uint96,uint96) (runs: 256, μ: 504302, ~: 504502)
+[PASS] testFuzz_solvency(uint96,uint96,uint96,bool) (runs: 256, μ: 496517, ~: 442622)
+[PASS] testFuzz_unstake_exact(uint96,uint96) (runs: 256, μ: 398823, ~: 398860)
+Suite result: ok. 5 passed; 0 failed; 0 skipped; finished in 353.46ms (352.51ms CPU time)
+
+Ran 4 tests for test/poc/ToriMintingPriceBand.t.sol:ToriMintingPriceBand
+[PASS] test_boundary_scan() (gas: 6937461)
+[PASS] test_mint_feeFree_accepted() (gas: 273833)
+[PASS] test_mint_oneBpAbovePar_accepted() (gas: 1757634)
+[PASS] test_redeem_oneBpAbovePar_accepted() (gas: 1184735)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 7.61ms (6.70ms CPU time)
+
+Ran 4 tests for test/poc/PendleYTLockFuzz.t.sol:PendleYTLockFuzz
+[PASS] testFuzz_noOverclaim(uint96,uint96,uint96,uint96) (runs: 256, μ: 1271308, ~: 1340704)
+[PASS] testFuzz_reserveBacked(uint96,uint96,uint96) (runs: 256, μ: 966061, ~: 899377)
+[PASS] testFuzz_roundTrip_noProfit(uint96,uint96) (runs: 256, μ: 847577, ~: 967621)
+[PASS] testFuzz_transfer_noCheckpointReset(uint96,uint96) (runs: 256, μ: 777079, ~: 854889)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 378.08ms (377.36ms CPU time)
+
+Ran 1 test for test/poc/Invariants.t.sol:LockInvariant
+[PASS]
+LockInvariant invariants:
+[PASS] invariant_bookedWithinReserve
+[PASS] invariant_principalBacked
+[PASS] invariant_reserveBacked
+ LockInvariant invariants (runs: 256, calls: 128000, reverts: 0)
+
+╭-------------+----------------+-------+---------+----------╮
+| Contract    | Selector       | Calls | Reverts | Discards |
++===========================================================+
+| LockHandler | accrue         | 21497 | 0       | 0        |
+|-------------+----------------+-------+---------+----------|
+| LockHandler | claim          | 21239 | 0       | 0        |
+|-------------+----------------+-------+---------+----------|
+| LockHandler | deposit        | 21272 | 0       | 0        |
+|-------------+----------------+-------+---------+----------|
+| LockHandler | harvest        | 21386 | 0       | 0        |
+|-------------+----------------+-------+---------+----------|
+| LockHandler | transferShares | 21292 | 0       | 0        |
+|-------------+----------------+-------+---------+----------|
+| LockHandler | withdraw       | 21314 | 0       | 0        |
+╰-------------+----------------+-------+---------+----------╯
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 14.68s (14.68s CPU time)
+
+Ran 1 test for test/poc/Invariants.t.sol:VaultInvariant
+[PASS]
+VaultInvariant invariants:
+[PASS] invariant_balanceCoversUnvested
+[PASS] invariant_minShares
+[PASS] invariant_siloCoversCooldowns
+[PASS] invariant_solvent
+ VaultInvariant invariants (runs: 256, calls: 128000, reverts: 0)
+
+╭--------------+----------------+-------+---------+----------╮
+| Contract     | Selector       | Calls | Reverts | Discards |
++============================================================+
+| VaultHandler | cancel         | 18398 | 0       | 0        |
+|--------------+----------------+-------+---------+----------|
+| VaultHandler | cooldown       | 18457 | 0       | 0        |
+|--------------+----------------+-------+---------+----------|
+| VaultHandler | deposit        | 18081 | 0       | 0        |
+|--------------+----------------+-------+---------+----------|
+| VaultHandler | loss           | 18264 | 0       | 0        |
+|--------------+----------------+-------+---------+----------|
+| VaultHandler | reward         | 18355 | 0       | 0        |
+|--------------+----------------+-------+---------+----------|
+| VaultHandler | transferShares | 18193 | 0       | 0        |
+|--------------+----------------+-------+---------+----------|
+| VaultHandler | unstake        | 18252 | 0       | 0        |
+╰--------------+----------------+-------+---------+----------╯
+
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 18.76s (18.76s CPU time)
+
+Ran 7 test suites in 18.77s (34.20s CPU time): 21 tests passed, 0 failed, 0 skipped (21 total tests)

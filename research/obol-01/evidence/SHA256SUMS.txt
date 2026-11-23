@@ -1,0 +1,6 @@
+32d60fc1d6e5ee4fe0287f92f3b6887fee15d1106a76f0250997930d9f6bcce5  research/obol-01/SCREEN.md
+36285eb07288fe2f1c3c5aece7b4b9dab6cb48d757c79e5ad546dc0b58238b57  research/obol-01/SCREEN.md
+ebbfffc2f701f77fb034ce2d3e36c25fcb3fc48d37e040122548ac657b67a6d3  research/obol-01/poc/OVMInvariant.t.sol
+f76b0f7ae771b75c78305d796f702b4d03fd00d2681bf53a969876146cbb7b38  research/path1-unaudited/SCREEN.md
+05dc1953966218a6050f85b9dee4c276c2f7c77f9df5e9d119950f1f8a6583e4  research/txflow-01/SPEC_AUDIT.md
+6674e7007b4989b86f43395a1b90e1a1d307371e615262abaa3c0b1560f07a6f  research/obol-01/poc/OVMFeeFuzz.t.sol
