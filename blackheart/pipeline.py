@@ -125,6 +125,9 @@ class PipelineConfig:
     #: Constructor arguments and a proxy deployment for the source PoC.
     constructor_args: list = field(default_factory=list)
     proxy: bool = False
+    #: Languages the operator explicitly allows to remain unscanned. This is a
+    #: recorded partial exception, never a coverage claim.
+    allow_unscanned: tuple[str, ...] = ()
     #: Injected for tests and for callers that already hold a record.
     compatibility: Any = None
     client: Any = None
@@ -161,6 +164,7 @@ class PipelineConfig:
             "dataflow": self.dataflow,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
+            "allow_unscanned": list(self.allow_unscanned),
         }
 
 
@@ -188,6 +192,7 @@ class PipelineResult:
     stages: list[PipelineStage] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     identity: dict = field(default_factory=dict)
+    coverage: dict = field(default_factory=dict)
 
     @property
     def confirmed(self) -> bool:
@@ -251,6 +256,7 @@ class PipelineResult:
             "stages": [s.to_dict() for s in self.stages],
             "reasons": list(self.reasons),
             "identity": dict(self.identity),
+            "coverage": dict(self.coverage),
             "verdict": self.verdict_line(),
         }
 
@@ -825,6 +831,17 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     result = PipelineResult(
         address=f"local:{config.contract_name or Path(config.source_path).name}",
         chain_id=0)
+    from .ingest import assess_coverage
+
+    coverage = assess_coverage(
+        config.source_path, "solidity", allow_unscanned=tuple(config.allow_unscanned)
+    )
+    result.coverage = coverage.to_dict()
+    if coverage.blocked:
+        result.status = "BLOCKED"
+        result.reasons = [coverage.block_message()]
+        _stage(result, "coverage", "BLOCKED", coverage.block_message(), coverage.to_dict())
+        return result
     files = _read_source_files(config.source_path)
     if not files:
         result.status = "UNMODELLED"
