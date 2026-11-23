@@ -78,6 +78,9 @@ def write_poc_project(solidity: str, root: str | Path, *,
     src.mkdir(parents=True, exist_ok=True)
     for path, text in (sources or {}).items():
         clean = str(path).replace("\\", "/").lstrip("/")
+        # Sources are written under src/; a repository-relative key that already
+        # starts with src/ would otherwise become src/src/ and break the import.
+        clean = clean.removeprefix("src/")
         if ".." in clean.split("/"):
             clean = Path(clean).name
         target = src / clean
