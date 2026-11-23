@@ -411,16 +411,20 @@ CAPABILITIES: tuple[Capability, ...] = (
         "lending curve, a best-venue quote and a builder-bundle auction with gas, priority "
         "fee, bribe and inclusion probability; the live V2 path reads real reserves "
         "and the live V3 path reconstructs initialized tick ranges from slot0, "
-        "liquidity and the tick bitmap, read-only, and searches attacker sizes "
-        "for the best measured sandwich, so a gross gain is not mistaken for a "
-        "net profit.",
+        "liquidity and the tick bitmap, read-only, searches attacker sizes for the "
+        "best measured sandwich, prices operator-supplied gas, bribe and inclusion, "
+        "and can execute the selected candidate on a pinned Foundry fork, so a "
+        "gross gain is not mistaken for a net profit.",
         "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
         "Order-book depth is static and does not model queue position or latency; the "
         "lending curve is not a live oracle. V3 ranges are operator-supplied for the "
         "deterministic model and reconstructed from a bounded live bitmap window for "
-        "live-v3; the model does not route through a V3 router, model queue "
-        "position. Cross-venue routing and live bundle inclusion are not modelled. A "
-        "profitable model is not a live opportunity.",
+        "live-v3; gas and inclusion are operator inputs, not measurements, and an "
+        "unconvertible gas cost is left unpriced. The model does not route through a "
+        "V3 router; the fork validator does, for one candidate at one pinned block. "
+        "Queue position, latency, competing searchers, cross-venue routing and live "
+        "bundle inclusion are not modelled. A profitable model is not a live "
+        "opportunity.",
     ),
     Capability(
         "policy-aware-planning",
@@ -700,13 +704,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Fetches Uniswap-V2 reserves and reconstructs a Uniswap-V3 pool's initialized "
         "tick ranges from slot0, liquidity, fee, spacing and the tick bitmap over "
-        "read-only eth_call, then prices a sandwich and searches attacker sizes "
-        "on that snapshot.",
+        "read-only eth_call, then prices a sandwich, searches attacker sizes, "
+        "prices gas/bribe/inclusion, and can execute the selected candidate on a "
+        "pinned Foundry fork.",
         "`blackheart.value.live`, `blackheart.value.live_v3`, `closure market --model "
         "live|live-v3`; tests/test_live_market.py, tests/test_live_v3.py",
         "The V3 snapshot is bounded by the scanned bitmap window (marked INCOMPLETE "
-        "when truncated); queue position, latency, competing searchers, router "
-        "routing and live bundle inclusion are not modelled.",
+        "when truncated); gas and inclusion are operator-supplied and a fork "
+        "validation is one candidate at one pinned block. Queue position, latency, "
+        "competing searchers, router routing and live bundle inclusion are not "
+        "modelled.",
     ),
     Capability(
         "distributed-lease-queue",
