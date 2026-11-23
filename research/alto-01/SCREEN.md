@@ -251,3 +251,51 @@ Everything with real money has now been read or diffed:
 | peg oracle / IRM | — | Curve EMA; max rate 800 %/yr cannot move LTV fast |
 
 No payable finding yet.
+
+## Fifth pass — audit reports, leverage, vault internals. Closing with no finding.
+
+### The newest audit (Kiki, September 2026) covers the newest code
+
+Extracted from `reports/kiki_alto_money_sep2026.pdf`. Scope: `SDUSD`,
+`ProtocolFeeCollector`, `PegResponsiveExponentialIrm`, `AltoMintMarket`. Five findings:
+
+| # | severity | title | resolution |
+|---|---|---|---|
+| 3.1.1 | Medium | Full fee claim before mint repay/liquidate can brick exits | **Acknowledged** |
+| 3.2.1 | Low | Stale seedAssets grows depositCapUsage | Acknowledged |
+| 3.2.2 | Low | Exiting mid reward period gives extra yield to address(1) | Resolved by documentation |
+| 3.2.3 | Low | Rate recovery can be reset by an inactive pool | Acknowledged |
+| 3.2.4 | Low | No on-chain enforcement that the first deposit is the seed | Resolved |
+
+The Medium is the `_claimInterest(0)` call in `_repay`/`_liquidate`: it mints the whole
+fee balance before the burn, and `DUSD.mint` reverts past the minter ceiling, so repay
+and liquidation can revert. The team's answer is operational ("maintain sufficient
+minting headroom"). It is **previously reported, therefore not payable**.
+
+**Checked whether it is live anyway:** read `DUSD.minterConfig(market)` for all 21
+markets. The tightest is the Convex credit line at 1 497 105 minted of a 1 750 000
+ceiling (252 895 headroom, 2 146 unclaimed fees). Every other market has ≥ 98 %
+headroom. The acknowledged condition is not present today, and to force it an attacker
+would have to borrow the whole debt ceiling and then pay roughly 30 % of it in interest
+— being liquidated long before — so it is not profitable even as griefing.
+
+### Leverage and vault, the last unread value paths
+
+- `AltoLeverage` / `AltoLeverageSwapper`: both callbacks require `supportedMarkets[msg.sender]`,
+  the swapper requires `isWhitelisted[msg.sender]`, the swap target is the fixed 0x
+  AllowanceHolder, and `minAmountOut` is enforced against the measured balance delta.
+  Leftover accounting is correct even with dust. No path for an unprivileged caller.
+- `AltoVault._supplyToMarkets` reverts `AllCapsReached` if it cannot place the whole
+  deposit, so no idle DUSD ever sits in the vault for the public `skim` to move;
+  `_withdrawFromMarkets` withdraws exactly `assets` (never more), so the same holds on
+  exit. `_accruedFeeAndAssets` uses Morpho's lost-asset accounting and the
+  `lastTotalAssets.zeroFloorSub(assets)` clamp only produces a fee on residual dust.
+
+### Verdict
+
+**No payable finding.** Every surface that holds money has been read, diffed against
+the deployed bytecode, and cross-checked against the audits that cover it. What remains
+is acknowledged risk the team has accepted in writing, which the program excludes.
+
+The honest close is therefore: Alto is a well-built, heavily audited protocol with a
+small and concentrated TVL; the reachable surfaces do not contain a bug I can prove.
