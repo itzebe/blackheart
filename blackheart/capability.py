@@ -341,14 +341,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         "human-authored hypothesis and no deployment address. The certifier enumerates "
         "every declared invariant, the value engine ranks the witnesses, a fresh model "
         "re-runs the selected one, and an optional guarded source contract supplies the "
-        "control. A local run never claims a deployment binding.",
-        "`blackheart.pipeline.run_source_pipeline`, `blackheart pipeline --source`; "
-        "tests/test_pipeline_source.py",
+        "control. With --protocol every recovered contract is composed into one target "
+        "and caller->callee links are inferred from source. A local run never claims a "
+        "deployment binding.",
+        "`blackheart.pipeline.run_source_pipeline`, `blackheart pipeline --source "
+        "[--protocol]`; tests/test_pipeline_source.py, tests/test_protocol_pipeline.py",
         "The hypothesis is only as good as the declared invariants and the modelled "
         "statement subset; a source-only run cannot establish on-chain scope or "
         "authorization, so its strongest honest status is REPRODUCED unless the operator "
-        "declares both. A model-level reproduction is not a Foundry PoC unless --poc runs "
-        "and passes, and severity/payout still come from the official policy.",
+        "declares both. Protocol inference is source-regex unless a compiler call graph "
+        "is supplied, and a model-level reproduction is not a Foundry PoC unless --poc "
+        "runs and passes. Severity/payout still come from the official policy.",
     ),
     Capability(
         "verified-source-to-finding",
@@ -408,14 +411,31 @@ CAPABILITIES: tuple[Capability, ...] = (
         "order with the caller's context, a reverting callee reverts the caller, and a "
         "single unconditional callee return value can be assigned in the caller. A "
         "link with a missing callee parameter is refused rather than fabricated as zero.",
-        "`blackheart.ingest.protocol`, `blackheart closure protocol`; "
-        "tests/test_protocol.py, tests/test_protocol_semantics.py",
+        "`blackheart.ingest.protocol`, `blackheart closure protocol`, "
+        "`blackheart pipeline --source --protocol`; tests/test_protocol.py, "
+        "tests/test_protocol_semantics.py, tests/test_protocol_pipeline.py",
         "Inference is source-regex unless `--compiler-callgraph` is supplied: virtual "
         "dispatch, interfaces outside the supplied set and inline assembly are unresolved, "
         "and ambiguous receivers are reported rather than guessed. A call with no known "
         "outcome is `UNMODELLED` and aborts the path. Reentrancy is modelled only as a "
         "`nonReentrant` guard and a bounded call stack; arbitrary callback ordering is "
-        "not explored. Each contract keeps its own unmodelled surface.",
+        "not explored. Each contract keeps its own unmodelled surface, and protocol "
+        "source PoCs render only the four supported invariant forms.",
+    ),
+    Capability(
+        "distinct-engine-verification",
+        "partial",
+        "Records the producer and verifier engine on every independent re-run. With "
+        "`--require-independent-engine`, a same-engine or unrecorded replay is "
+        "REPRODUCED, not INDEPENDENTLY_VERIFIED; a passing Foundry PoC supplies the "
+        "distinct `foundry` engine. A finding can only be CONFIRMED after the strict "
+        "gate passes.",
+        "`blackheart.statespace.verify.VerificationIndependence`, "
+        "`blackheart pipeline --require-independent-engine`; "
+        "tests/test_verification_independence.py",
+        "Strict mode is opt-in; the legacy default still treats a fresh instance as an "
+        "independent re-run. A PoC that cannot be rendered or a host without forge "
+        "leaves the result REPRODUCED, never confirmed.",
     ),
     Capability(
         "guarded-control-automation",

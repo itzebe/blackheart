@@ -17,12 +17,12 @@ Statuses are the doctrine's, and only the doctrine's:
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from ..engines.solidity.base import resolve_tool
 from ..toolchain.enforce import (
     CompatibilityRecord,
     ExecutionTarget,
@@ -46,9 +46,9 @@ class ToolAvailability:
 def detect() -> ToolAvailability:
     """Which Solidity analysis tools exist on this host, by name only."""
     return ToolAvailability(
-        forge=shutil.which("forge") is not None,
-        echidna=shutil.which("echidna") is not None,
-        medusa=shutil.which("medusa") is not None,
+        forge=resolve_tool("forge") is not None,
+        echidna=resolve_tool("echidna") is not None,
+        medusa=resolve_tool("medusa") is not None,
     )
 
 
@@ -135,13 +135,14 @@ def run_foundry(
     if decision.decision != "ADMIT":
         return RunOutcome("forge", "BLOCKED",
                           "gate refused: " + "; ".join(decision.reasons))
-    if not detect().forge:
+    forge = resolve_tool("forge")
+    if forge is None:
         return RunOutcome("forge", "BLOCKED",
                           "forge is not installed on this host; nothing was run")
 
     try:
         proc = subprocess.run(
-            ["forge", "test", "--json"],
+            [forge.binary, "test", "--json"],
             cwd=str(project_dir), capture_output=True, text=True, timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

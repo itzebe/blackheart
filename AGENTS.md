@@ -367,9 +367,15 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   path needs no address and no hand-written hypothesis: the certifier enumerates
   every declared invariant, the value engine ranks the witnesses, a fresh model
   re-runs the selected one, an optional guarded source contract supplies the
-  control, and `--poc` can render and run a Foundry test. It never claims a
-  deployment binding, and scope/authorization remain operator declarations.
-  Acceptance bars: `tests/test_pipeline.py`, `tests/test_pipeline_source.py`.
+  control, and `--poc` can render and run a Foundry test. `--protocol` composes
+  every recovered contract and infers caller→callee links; a multi-contract PoC
+  deploys each called contract and routes each step to its owner.
+  `--require-independent-engine` refuses a same-engine replay as a confirmation,
+  and a passing Foundry PoC supplies the distinct `foundry` engine. It never
+  claims a deployment binding, and scope/authorization remain operator
+  declarations. Acceptance bars: `tests/test_pipeline.py`,
+  `tests/test_pipeline_source.py`, `tests/test_protocol_pipeline.py`,
+  `tests/test_verification_independence.py`.
   It composes the verified-source attestation, source
   synthesis, bounded-exhaustive certifier, value engine, independent verifier,
   evidence store and findings repository into one operation. A finding is
@@ -400,6 +406,18 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   model. An ambiguous surface is refused, and unsupported parameters are listed in
   `GeneratedInvariant.skipped`. Acceptance bars:
   `tests/test_generated_invariant.py`, `tests/test_generated_invariant_general.py`.
+- **The close-the-loop pipeline** (`blackheart/pipeline.py`, `blackheart pipeline`)
+  is the one operation from verified deployment or local source to a priced,
+  independently re-run finding. `--source --protocol` composes every recovered
+  contract into one `ProtocolTarget`, infers caller→callee links, carries the
+  aggregated model-coverage ledger, traces each step to its owning contract, and
+  renders a multi-contract Foundry PoC for the four supported invariant forms.
+  `--require-independent-engine` records the producer and verifier engine and
+  refuses `INDEPENDENTLY_VERIFIED` when they are the same or unrecorded; a
+  passing Foundry PoC supplies the distinct `foundry` engine. Strict mode is
+  opt-in because a fresh instance of the same engine is a re-run, not an
+  independent engine. Acceptance bars: `tests/test_protocol_pipeline.py`,
+  `tests/test_verification_independence.py`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
@@ -430,6 +448,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   a confirmation. The mandatory release gates (`doctor`, `coverage`, `differential`)
   run with every provider key stripped; `tests/test_reviewer_optional.py` is the
   acceptance bar that fails if a hard dependency is reintroduced. Do not add one.
+- **Every `forge` lookup goes through `resolve_tool`, not `shutil.which`.**
+  The PoC runner, the ingest runner, fork campaigns and live-V3 fork execution
+  all resolve the binary from `~/.foundry/bin`; a shell PATH that omits Foundry
+  must not make an installed tool look absent. A test that simulates absence
+  patches the resolver, not `PATH`. Acceptance bars:
+  `tests/test_poc_runner.py`, `tests/test_runner.py`.
 - **The toolchain covers more than the EVM, and the resolver does not trust
   `PATH`.** `install.sh` installs a Rust/Substrate toolchain (rustc/cargo stable,
   a **nightly** for cargo-fuzz, clippy, cargo-fuzz, cargo-audit, cargo-deny) and a

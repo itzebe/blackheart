@@ -45,6 +45,9 @@ def _fake_forge(tmp_path: Path, stdout: str, exit_code: int = 0) -> tuple[Path, 
 
 
 def _use(monkeypatch, bin_dir: Path) -> None:
+    # The resolver checks BLACKHEART_FORGE before PATH, so pin the fake there
+    # as well: a real forge in ~/.foundry/bin must not shadow the test's tool.
+    monkeypatch.setenv("BLACKHEART_FORGE", str(bin_dir / "forge"))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
@@ -114,7 +117,8 @@ def test_unparseable_output_is_incomplete(tmp_path, monkeypatch):
 
 
 def test_absent_tool_blocks_without_running(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path))  # nothing on it
+    import blackheart.ingest.runner as runner_module
+    monkeypatch.setattr(runner_module, "resolve_tool", lambda _name: None)
     record = solidity_record(target_component=COMPONENT, repository=REPO, commit=COMMIT)
     outcome = run_foundry(tmp_path, compatibility=record,
                           target_component=COMPONENT, repository=REPO, commit=COMMIT)

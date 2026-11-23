@@ -243,6 +243,202 @@ contract BlackheartCertificateTest {{
                         sources=dict(files), reason="rendered from the source model")
 
 
+def _protocol_var(name: str) -> str:
+    """A stable Solidity variable name for a contract in a protocol PoC."""
+    clean = re.sub(r"[^A-Za-z0-9_]", "_", name)
+    if not clean or clean[0].isdigit():
+        clean = "c_" + clean
+    return clean[0].lower() + clean[1:]
+
+
+def _protocol_import_path(contract_path: str) -> str:
+    clean_path = contract_path.replace("\\", "/").lstrip("/")
+    if clean_path.startswith("src/"):
+        clean_path = clean_path[4:]
+    parts = [part for part in clean_path.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        parts = [parts[-1]]
+    return "../src/" + "/".join(parts)
+
+
+def _split_protocol_invariant(invariant_id: str,
+                              contracts: dict[str, Any]) -> tuple[str, str]:
+    """Split ``Token:conservation:balance-totalSupply`` into its contract.
+
+    A single-contract invariant has no contract prefix; a composed protocol
+    prefixes it so two contracts can declare the same property.
+    """
+    prefix, sep, rest = invariant_id.partition(":")
+    if sep and prefix in contracts and rest:
+        return prefix, rest
+    return "", invariant_id
+
+
+def render_protocol_poc(
+    files: dict[str, str],
+    contracts: dict[str, Any],
+    steps: list[AttackStep],
+    invariant_id: str,
+    *,
+    constructor_args: Optional[dict[str, list[Any]]] = None,
+) -> PocCandidate:
+    """Render a multi-contract witness as one Foundry test.
+
+    Each concrete contract is deployed once, then every step calls the contract
+    named by ``target_contract`` or the ``Contract.function`` prefix. A witness
+    that names an interface, an unknown contract, or an unrenderable invariant
+    is ``UNSUPPORTED`` -- never silently reduced to a single-contract test.
+    """
+    if not contracts:
+        return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                            reason="the protocol has no contracts to deploy")
+    if not steps:
+        return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                            reason="the certificate has no witness steps")
+    target_name, assertion_id = _split_protocol_invariant(invariant_id, contracts)
+    conservation = _CONSERVATION.match(assertion_id)
+    authorization = _AUTHORIZATION.match(assertion_id)
+    solvency = _SOLVENCY.match(assertion_id)
+    bounded = _BOUNDED.match(assertion_id)
+    if not (conservation or authorization or solvency or bounded):
+        return PocCandidate(
+            "UNSUPPORTED", invariant_id=invariant_id,
+            reason="renderable protocol invariants are conservation:<mapping>-<total>, "
+                   "authorization:<field>, solvency:<asset>-<liability> and "
+                   "bounded:<field>-<bound>",
+        )
+
+    needed: set[str] = {target_name} if target_name else set()
+    for step in steps:
+        if step.target_contract:
+            needed.add(step.target_contract)
+        if "." in step.action:
+            prefix = step.action.split(".", 1)[0]
+            if prefix in contracts:
+                needed.add(prefix)
+    needed.discard("")
+
+    concrete: dict[str, Any] = {}
+    for name, surface in contracts.items():
+        if needed and name not in needed:
+            continue
+        if not _IDENT.match(name):
+            return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                                reason=f"contract name {name!r} is not an identifier")
+        if str(getattr(surface, "kind", "contract")) == "interface":
+            continue
+        if not getattr(surface, "path", ""):
+            return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                                reason=f"contract {name!r} has no source path")
+        concrete[name] = surface
+    if not concrete:
+        return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                            reason="the protocol has no concrete contract to deploy")
+    if target_name and target_name not in concrete:
+        return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                            reason=f"invariant names non-concrete contract {target_name!r}")
+    if not target_name:
+        target_name = next(iter(concrete))
+
+    args_by_contract = constructor_args or {}
+    imports: dict[str, list[str]] = {}
+    deploy_lines: list[str] = []
+    for name, surface in concrete.items():
+        imports.setdefault(_protocol_import_path(surface.path), []).append(name)
+        args = args_by_contract.get(name, [])
+        deploy_lines.append(
+            f"        {name} {_protocol_var(name)} = new {name}"
+            f"({', '.join(_literal(value) for value in args)});"
+        )
+
+    body: list[str] = []
+    for step in steps:
+        action = step.action
+        contract = step.target_contract
+        if "." in action:
+            prefix, suffix = action.split(".", 1)
+            if prefix in contracts:
+                contract = contract or prefix
+                action = suffix
+        if not contract:
+            contract = target_name if len(concrete) == 1 else ""
+        if contract not in concrete:
+            return PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason=f"step {step.index} names contract {contract!r}, which is not "
+                       "a deployed concrete contract",
+            )
+        if not _IDENT.match(action):
+            return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                                reason=f"operation {action!r} is not an identifier")
+        actor = _actor(step.actor)
+        if actor is None:
+            return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                                reason=f"actor {step.actor!r} has no rendered address")
+        args = ", ".join(_literal(value) for value in step.params.values())
+        body.append(f"        vm.prank({actor});")
+        body.append(f"        {_protocol_var(contract)}.{action}({args});")
+
+    var = _protocol_var(target_name)
+    if conservation:
+        mapping, total = conservation.groups()
+        assertion = (
+            f"        uint256 observed = {var}.{mapping}(attacker) + "
+            f"{var}.{mapping}(victim);\n"
+            f"        require(observed != {var}.{total}(), "
+            f"\"invariant held: no violation\");")
+        snapshot = ""
+    elif authorization:
+        field = authorization.group(1)
+        snapshot = f"        address initialOwner = {var}.{field}();\n"
+        assertion = (f"        require({var}.{field}() != initialOwner, "
+                     f"\"authorization held: owner unchanged\");")
+    elif solvency:
+        asset, liability = solvency.groups()
+        snapshot = ""
+        assertion = (f"        require({var}.{asset}() < {var}.{liability}(), "
+                     f"\"solvency held: assets cover liabilities\");")
+    else:
+        field, bound = bounded.groups()
+        snapshot = ""
+        assertion = (f"        require({var}.{field}() > {bound}, "
+                     f"\"bound held: field within bound\");")
+
+    import_lines = "\n".join(
+        f"import {{{', '.join(sorted(names))}}} from \"{path}\";"
+        for path, names in sorted(imports.items())
+    )
+    solidity = f"""// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+// Generated by BLACKHEART from a certified multi-contract witness.
+// Each contract is deployed once; calls are routed by the witness's contract.
+
+{import_lines}
+
+interface Vm {{
+    function prank(address sender) external;
+}}
+
+contract BlackheartProtocolTest {{
+    Vm private constant vm =
+        Vm(address(bytes20(uint160(uint256(keccak256("hevm cheat code"))))));
+
+    function test_protocol_witness() public {{
+        address attacker = address(0xA11CE);
+        address victim = address(0xB0B);
+{chr(10).join(deploy_lines)}
+{snapshot}{chr(10).join(body)}
+{assertion}
+    }}
+}}
+"""
+    return PocCandidate("RENDERED", solidity=solidity,
+                        test_name="test_protocol_witness",
+                        invariant_id=invariant_id, sources=dict(files),
+                        reason="rendered from the multi-contract source model")
+
+
 def execute_source_poc(
     candidate: PocCandidate,
     *,

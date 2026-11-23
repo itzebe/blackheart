@@ -115,12 +115,16 @@ install_python_tools() {
   # solc-select ships inside the slither venv, not the system interpreter.
   local solc_select="$VENV_DIR/slither/bin/solc-select"
   if [ -x "$solc_select" ]; then
-    "$solc_select" install 0.8.26 >/dev/null 2>&1 || true
-    "$solc_select" use 0.8.26 >/dev/null 2>&1 || true
-    # The verifier resolves tools from ~/.blackheart/bin; expose the shim there
-    # so "solc installed" means the same thing in every shell.
-    [ -x "$VENV_DIR/slither/bin/solc" ] && \
-      ln -sf "$VENV_DIR/slither/bin/solc" "$BIN_DIR/solc"
+    if "$solc_select" install 0.8.26 >/dev/null 2>&1 && \
+       "$solc_select" use 0.8.26 >/dev/null 2>&1; then
+      # The verifier resolves tools from ~/.blackheart/bin; expose the shim
+      # there so "solc installed" means the same thing in every shell.
+      [ -x "$VENV_DIR/slither/bin/solc" ] && \
+        ln -sf "$VENV_DIR/slither/bin/solc" "$BIN_DIR/solc"
+      say "solc 0.8.26 active"
+    else
+      say "WARN: could not activate solc 0.8.26; run 'solc-select install 0.8.26'"
+    fi
   fi
 }
 
@@ -251,7 +255,11 @@ install_go_tools() {
     "github.com/lc/gau/v2/cmd/gau@v2.2.3" \
     "github.com/tomnomnom/waybackurls@latest" \
     "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1"; do
-    name="$(basename "${spec%@*}")"
+    module="${spec%@*}"
+    name="$(basename "$module")"
+    case "$name" in
+      v[0-9]*) name="$(basename "$(dirname "$module")")" ;;
+    esac
     if [ -x "$GOBIN/$name" ]; then say "$name already present"; continue; fi
     say "installing $name via go"
     go install "$spec" >/dev/null 2>&1 || say "WARN: $name install failed"

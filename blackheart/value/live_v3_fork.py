@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from ..engines.solidity.base import resolve_tool
+
 from ..symbolic.poc_runner import interpret_forge_json, write_poc_project
 from .live_v3 import LiveV3Pool, WETH_ADDRESSES
 from .market import V3MultiSandwichResult
@@ -219,11 +221,8 @@ contract LiveV3ForkTest {{
 
 
 def _forge_path() -> Optional[str]:
-    found = shutil.which("forge")
-    if found:
-        return found
-    candidate = Path.home() / ".foundry" / "bin" / "forge"
-    return str(candidate) if candidate.exists() else None
+    found = resolve_tool("forge")
+    return found.binary if found is not None else None
 
 
 def _parse_result(text: str) -> dict[str, int]:

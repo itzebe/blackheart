@@ -25,9 +25,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
+
+from .engines.solidity.base import resolve_tool
 
 from .evidence import EvidenceStore
 from .hypothesis.generation import HypothesisGenerator, HypothesisStore
@@ -76,15 +77,20 @@ def _unstoppable_model() -> ThreatModel:
     return tm
 
 
+def _forge_bin() -> str:
+    found = resolve_tool("forge")
+    return found.binary if found is not None else ""
+
+
 def _forge_available() -> bool:
-    return shutil.which("forge") is not None or (
-        Path.home() / ".foundry" / "bin" / "forge"
-    ).exists()
+    return bool(_forge_bin())
 
 
 def _run_dvdf_poc(harness: Path) -> tuple[bool, str]:
     """Run the real Unstoppable PoC. Returns (reproduced, output)."""
-    forge = shutil.which("forge") or str(Path.home() / ".foundry" / "bin" / "forge")
+    forge = _forge_bin()
+    if not forge:
+        return False, "forge is not installed"
     env = {**os.environ, "PATH": f"{Path(forge).parent}:{os.environ.get('PATH', '')}"}
     try:
         proc = subprocess.run(
@@ -99,7 +105,9 @@ def _run_dvdf_poc(harness: Path) -> tuple[bool, str]:
 
 def _forge_test(harness: Path, match_test: str) -> tuple[bool, str]:
     """Run one named forge test. Returns (passed, output)."""
-    forge = shutil.which("forge") or str(Path.home() / ".foundry" / "bin" / "forge")
+    forge = _forge_bin()
+    if not forge:
+        return False, "forge is not installed"
     env = {**os.environ, "PATH": f"{Path(forge).parent}:{os.environ.get('PATH', '')}"}
     try:
         proc = subprocess.run(

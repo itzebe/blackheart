@@ -33,10 +33,34 @@ The verdict is produced from executed evidence, not from the hypothesis narrativ
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Callable, Optional
 
 from .explore import Violation, run_sequence
 from .model import SequenceTarget, SystemModel
+
+
+class VerificationIndependence(str, Enum):
+    """Whether the verifier is a different execution engine from the producer.
+
+    A fresh instance of the same engine is an independent *re-run*; it is not an
+    independent *engine*. The distinction matters because shared blind spots do
+    not disappear when the state is reset. ``UNRECORDED`` is never read as
+    independent when a caller asks for a distinct engine.
+    """
+
+    INDEPENDENT_ENGINE = "INDEPENDENT_ENGINE"
+    SAME_ENGINE = "SAME_ENGINE"
+    UNRECORDED = "UNRECORDED"
+
+    @classmethod
+    def coerce(cls, value) -> "VerificationIndependence":
+        if isinstance(value, cls):
+            return value
+        try:
+            return cls(value)
+        except (ValueError, TypeError):
+            return cls.UNRECORDED
 
 
 @dataclass
@@ -54,6 +78,13 @@ class VerifyConfig:
     scope_reference: str = ""
     # Whether active testing was authorized by the gate (mirrors the authz gate).
     authorization_gate_passed: Optional[bool] = None
+    #: Names of the engine that produced the witness and the engine re-running
+    #: it. Empty means unrecorded, never "same" and never "independent".
+    producer_engine: str = ""
+    verifier_engine: str = ""
+    #: When true, a same-engine or unrecorded re-run cannot be
+    #: INDEPENDENTLY_VERIFIED. The sequence can still be REPRODUCED.
+    require_distinct_engine: bool = False
 
 
 @dataclass
@@ -64,6 +95,7 @@ class VerifyResult:
     disposition: str
     checks: dict = field(default_factory=dict)   # check name -> (passed, detail)
     reasons: list[str] = field(default_factory=list)
+    independence: VerificationIndependence = VerificationIndependence.UNRECORDED
 
     def to_dict(self) -> dict:
         return {
@@ -71,11 +103,22 @@ class VerifyResult:
             "disposition": self.disposition,
             "checks": {k: {"passed": v[0], "detail": v[1]} for k, v in self.checks.items()},
             "reasons": list(self.reasons),
+            "independence": self.independence.value,
         }
 
 
 def _seq_key(seq) -> tuple:
     return tuple((s.actor, s.action) for s in seq)
+
+
+def _engine_independence(producer: str, verifier: str) -> VerificationIndependence:
+    producer = (producer or "").strip().lower()
+    verifier = (verifier or "").strip().lower()
+    if not producer or not verifier:
+        return VerificationIndependence.UNRECORDED
+    if producer == verifier:
+        return VerificationIndependence.SAME_ENGINE
+    return VerificationIndependence.INDEPENDENT_ENGINE
 
 
 def _scope_value(in_scope: Optional[bool], authorized: Optional[bool]) -> Optional[bool]:
@@ -138,6 +181,32 @@ class IndependentSequenceVerifier:
         )
         if not reproduced:
             reasons.append("independent re-run did not reproduce the violation")
+
+        # -- 1b. Engine independence ------------------------------------- #
+        independence = _engine_independence(cfg.producer_engine,
+                                            cfg.verifier_engine)
+        independence_pass: Optional[bool] = {
+            VerificationIndependence.INDEPENDENT_ENGINE: True,
+            VerificationIndependence.SAME_ENGINE: False,
+            VerificationIndependence.UNRECORDED: None,
+        }[independence]
+        checks["independent_engine"] = (
+            independence_pass,
+            {
+                VerificationIndependence.INDEPENDENT_ENGINE:
+                    f"producer {cfg.producer_engine!r} and verifier "
+                    f"{cfg.verifier_engine!r} are distinct engines",
+                VerificationIndependence.SAME_ENGINE:
+                    f"producer and verifier both report {cfg.producer_engine!r}",
+                VerificationIndependence.UNRECORDED:
+                    "engine provenance was not recorded; a fresh instance is a "
+                    "re-run, not a distinct engine",
+            }[independence],
+        )
+        if cfg.require_distinct_engine and independence_pass is not True:
+            reasons.append(
+                "a distinct verifier engine was required but not established"
+            )
 
         # -- 2. Attacker reachability ------------------------------------ #
         reachable = violation.reachable_by_attacker
@@ -232,12 +301,18 @@ class IndependentSequenceVerifier:
                 "sequence is reproduced but not an authorized, in-scope result"
             )
 
-        disposition = self._disposition(checks, reproduced, reachable)
+        disposition = self._disposition(
+            checks, reproduced, reachable, independence,
+            cfg.require_distinct_engine,
+        )
         return VerifyResult(invariant_id=violation.invariant_id, disposition=disposition,
-                            checks=checks, reasons=reasons)
+                            checks=checks, reasons=reasons,
+                            independence=independence)
 
     @staticmethod
-    def _disposition(checks: dict, reproduced: bool, reachable: bool) -> str:
+    def _disposition(checks: dict, reproduced: bool, reachable: bool,
+                     independence: VerificationIndependence = VerificationIndependence.UNRECORDED,
+                     require_distinct_engine: bool = False) -> str:
         # Hard rejections first -- these override any number of passing checks.
         if checks["control_integrity"][0] is False:
             return "REJECTED"
@@ -263,6 +338,11 @@ class IndependentSequenceVerifier:
         # Scope/authorization unknown is not a rejection (the sequence *was*
         # reproduced) but it cannot be an *authorized* independent verification.
         if checks["scope_and_authorization"][0] is None:
+            return "REPRODUCED"
+        # A caller that demanded a distinct engine is not satisfied by a fresh
+        # instance of the producer. The witness is still reproduced; it is not
+        # independently verified.
+        if require_distinct_engine and independence != VerificationIndependence.INDEPENDENT_ENGINE:
             return "REPRODUCED"
         return "INDEPENDENTLY_VERIFIED"
 
