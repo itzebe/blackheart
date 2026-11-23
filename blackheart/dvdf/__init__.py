@@ -72,7 +72,9 @@ class DVDFHarness:
     """A local Damn Vulnerable DeFi training environment."""
 
     path: Path = field(default_factory=lambda: DEFAULT_HARNESS)
-    forge_bin: str = "forge"
+    #: Empty means resolve from the toolchain (``~/.foundry/bin`` included), so
+    #: a shell PATH without Foundry does not make an installed forge invisible.
+    forge_bin: str = ""
     evidence: EvidenceStore | None = None
 
     def available(self) -> bool:
@@ -114,11 +116,16 @@ class DVDFHarness:
 
     def _run(self, args: list[str], name: str, *, timeout: int,
              require_suite_ok: bool = True) -> ChallengeResult:
-        if shutil.which(self.forge_bin, path=self._env().get("PATH")) is None:
+        forge = self.forge_bin
+        if not forge:
+            from ..engines.solidity.base import resolve_tool
+            found = resolve_tool("forge")
+            forge = found.binary if found is not None else ""
+        if not forge:
             raise FileNotFoundError(
-                f"{self.forge_bin} not found; run ./install.sh (or add ~/.foundry/bin to PATH)"
+                "forge not found; run ./install.sh (or add ~/.foundry/bin to PATH)"
             )
-        cmd = [self.forge_bin, *args]
+        cmd = [forge, *args]
         proc = subprocess.run(
             cmd, cwd=self.path, capture_output=True, text=True,
             timeout=timeout, env=self._env(),

@@ -6196,6 +6196,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         address=args.address or "",
         source_path=getattr(args, "source", "") or "",
         contract_name=getattr(args, "contract", "") or "",
+        protocol=getattr(args, "protocol", False),
+        protocol_infer_links=getattr(args, "protocol_infer_links", True),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         compiler=getattr(args, "compiler", "") or "",
@@ -6221,6 +6223,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         rpc=getattr(args, "rpc", "") or "",
         block=getattr(args, "block", None),
         run_poc=getattr(args, "poc", False),
+        require_independent_engine=getattr(args, "require_independent_engine", False),
         run_mutation_audit=getattr(args, "mutation_audit", False),
         mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
         dataflow=getattr(args, "dataflow", False),
@@ -8885,7 +8888,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="a local .sol file or tree; runs the source-only loop with "
                          "no attestation and no deployment claim")
     pl.add_argument("--contract", default="",
-                    help="with --source, the contract to model (default: best surface)")
+                    help="with --source, the contract to model (default: best surface); "
+                         "with --protocol, the protocol name")
+    pl.add_argument("--protocol", action="store_true",
+                    help="with --source, compose every recovered contract into one "
+                         "protocol target and infer caller->callee links")
+    pl.add_argument("--no-infer-links", dest="protocol_infer_links",
+                    action="store_false", default=True,
+                    help="with --protocol, do not infer links from source calls")
     pl.add_argument("--ast", default="",
                     help="with --source, a solc source-unit AST or combined-json file "
                          "to build the surface from instead of the lexer")
@@ -8949,6 +8959,10 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--rpc", default="", help="RPC endpoint; fetch the deployed runtime and bind the source to it")
     pl.add_argument("--block", type=int, default=None)
     pl.add_argument("--poc", action="store_true", help="render and run a source-level Foundry PoC")
+    pl.add_argument("--require-independent-engine", action="store_true",
+                    help="refuse INDEPENDENTLY_VERIFIED unless a distinct engine "
+                         "(a passing Foundry PoC or an explicitly recorded verifier) "
+                         "re-ran the witness")
     pl.add_argument("--constructor-args", default="",
                     help="JSON list of source PoC constructor arguments")
     pl.add_argument("--proxy", action="store_true",

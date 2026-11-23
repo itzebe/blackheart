@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -82,6 +82,11 @@ class PipelineConfig:
     #: no attestation, no deployment claim, and no human-authored hypothesis.
     source_path: str = ""
     contract_name: str = ""
+    #: Compose every recovered contract into one protocol target instead of
+    #: modelling a single contract. Inferred links are source-level unless a
+    #: compiler call graph is supplied separately.
+    protocol: bool = False
+    protocol_infer_links: bool = True
     #: Use a solc AST instead of the lexer when a surface is available.
     ast_path: str = ""
     compiler_ast: bool = False
@@ -125,6 +130,12 @@ class PipelineConfig:
     #: cannot be rendered is reported, never invented.
     run_poc: bool = False
     poc_timeout: int = 600
+    #: Strict verification: INDEPENDENTLY_VERIFIED requires a distinct engine.
+    #: A passing Foundry PoC supplies ``foundry``; without one the honest
+    #: disposition is REPRODUCED, never a confirmation.
+    require_independent_engine: bool = False
+    producer_engine: str = "bounded-exhaustive"
+    verifier_engine: str = ""
     run_mutation_audit: bool = False
     mutation_classes: tuple[str, ...] = ()
     #: Add SSA-lite whole-program taint flows to the source run. This is a lead
@@ -147,6 +158,8 @@ class PipelineConfig:
             "address": self.address.lower(),
             "source_path": self.source_path,
             "contract": self.contract_name,
+            "protocol": self.protocol,
+            "protocol_infer_links": self.protocol_infer_links,
             "ast_path": self.ast_path,
             "compiler_ast": self.compiler_ast,
             "compiler": self.compiler,
@@ -168,6 +181,9 @@ class PipelineConfig:
             "rpc": bool(self.rpc),
             "block": self.block,
             "run_poc": self.run_poc,
+            "require_independent_engine": self.require_independent_engine,
+            "producer_engine": self.producer_engine,
+            "verifier_engine": self.verifier_engine,
             "run_mutation_audit": self.run_mutation_audit,
             "mutation_classes": list(self.mutation_classes),
             "dataflow": self.dataflow,
@@ -280,6 +296,13 @@ class PipelineResult:
 def _stage(result: PipelineResult, stage: str, status: str,
            summary: str, detail: Optional[dict] = None) -> None:
     result.stages.append(PipelineStage(stage, status, summary, detail or {}))
+
+
+def _verifier_engine(config: PipelineConfig, result: PipelineResult) -> str:
+    """The engine that actually re-ran the witness, never an assumed one."""
+    if (result.poc or {}).get("status") == "PASS":
+        return "foundry"
+    return config.verifier_engine
 
 
 def _contract_for(attestation: Attestation):
@@ -427,7 +450,8 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         exploitability="reproduced in the executable source model",
         consequences=consequences,
         repro_environment=(
-            (f"local source model at {config.source_path}; "
+            (f"local {'protocol ' if config.protocol else ''}source model at "
+             f"{config.source_path}; "
              if config.source_path else
              f"verified source model at chain {config.chain_id}, "
              f"address {config.address.lower()}; ")
@@ -437,6 +461,7 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         repro_steps=_sequence_text(steps),
         repro_commands=[
             (f"blackheart pipeline --source {config.source_path} "
+             f"{'--protocol ' if config.protocol else ''}"
              f"--contract {config.contract_name} --max-depth {config.max_depth}"
              if config.source_path else
              f"blackheart pipeline --chain-id {config.chain_id} "
@@ -678,6 +703,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             in_scope=config.in_scope,
             scope_reference=config.scope_reference,
             authorization_gate_passed=config.authorization_gate_passed,
+            producer_engine=config.producer_engine,
+            verifier_engine=_verifier_engine(config, result),
+            require_distinct_engine=config.require_independent_engine,
         ),
     )
     violation = Violation(
@@ -704,6 +732,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         result.status = "VERIFIED"
     elif disposition == "REPRODUCED":
         result.status = "REPRODUCED"
+        result.reasons.extend(result.verification.get("reasons", []))
     else:
         result.status = "CERTIFIED_LEAD"
         result.reasons.extend(result.verification.get("reasons", []))
@@ -928,14 +957,23 @@ def _pick_contract(contracts, name: str = ""):
     return best_contract(contracts)
 
 
-def _source_identity(files: dict[str, str], contract, path: str) -> ExecutionTarget:
+def _source_identity_component(files: dict[str, str], component: str,
+                               path: str) -> ExecutionTarget:
     digest = hashlib.sha256(
         json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     return ExecutionTarget(
-        name=f"ingest:{contract.name}",
+        name=component,
         repository=f"local:{Path(path).expanduser().resolve()}",
         commit=digest,
     )
+
+
+def _source_identity_name(files: dict[str, str], name: str, path: str) -> ExecutionTarget:
+    return _source_identity_component(files, f"ingest:{name}", path)
+
+
+def _source_identity(files: dict[str, str], contract, path: str) -> ExecutionTarget:
+    return _source_identity_name(files, contract.name, path)
 
 
 def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
@@ -964,6 +1002,373 @@ def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
     if best is None:
         return {}, [], {}
     return best[1], best[2], best[3]
+
+
+def _protocol_steps(steps: list[AttackStep], surfaces: dict[str, Any]) -> list[AttackStep]:
+    """Name the owning contract on each step, not the composed target."""
+    out: list[AttackStep] = []
+    for step in steps:
+        owner = step.target_contract
+        if "." in step.action:
+            prefix = step.action.split(".", 1)[0]
+            if prefix in surfaces:
+                owner = prefix
+        out.append(_replace(step, target_contract=owner))
+    return out
+
+
+def _protocol_source_trace(surfaces: dict[str, Any], steps: list[AttackStep],
+                           source_path: str) -> list[dict]:
+    """Map protocol steps to the contract that owns each called function."""
+    from .witness import source_trace
+
+    frames: list[dict] = []
+    for step in steps:
+        name = step.target_contract
+        action = step.action
+        if "." in action:
+            prefix = action.split(".", 1)[0]
+            if prefix in surfaces:
+                # The certifier records the composed target's name in
+                # ``target_contract``; the operation prefix is the owning
+                # contract and is the stronger fact for a source trace.
+                name = prefix
+        surface = surfaces.get(name) if name else (
+            next(iter(surfaces.values())) if len(surfaces) == 1 else None)
+        if surface is None:
+            frames.append({
+                "index": len(frames), "actor": step.actor, "action": step.action,
+                "params": dict(step.params), "contract": name or "",
+                "function": "", "file": source_path, "line": 0, "snippet": "",
+                "mapped": False, "reason": "no contract named by the protocol step",
+            })
+            continue
+        try:
+            mapped = source_trace(surface, [step], source_path=surface.path or source_path)
+        except Exception as exc:  # noqa: BLE001 -- a trace failure is not a finding
+            frames.append({
+                "index": len(frames), "actor": step.actor, "action": step.action,
+                "params": dict(step.params), "contract": surface.name,
+                "function": "", "file": surface.path or source_path, "line": 0,
+                "snippet": "", "mapped": False,
+                "reason": f"source trace failed: {type(exc).__name__}: {exc}",
+            })
+            continue
+        for frame in mapped:
+            frames.append(_replace(frame, index=len(frames)).to_dict())
+    return frames
+
+
+def _run_protocol_source_pipeline(
+    config: PipelineConfig,
+    result: PipelineResult,
+    files: dict[str, str],
+    contracts: tuple[Any, ...],
+    surface_source: str,
+    ast_reason: str,
+) -> PipelineResult:
+    """The source loop over a composed protocol, not one contract at a time.
+
+    The composition is explicit: every recovered contract is a sub-state, and a
+    call is resolved through a declared or source-inferred link. A call the
+    composition cannot resolve is a gap and is never treated as a no-op. The
+    result is still a model-level reproduction; a Foundry PoC is rendered from
+    the same witness when possible.
+    """
+    from .assurance.certify import CertifyConfig, certify
+    from .ingest.protocol import build_protocol
+    from .toolchain.enforce import CompatibilityError, self_test_authority
+
+    surfaces = {c.name: c for c in contracts}
+    protocol_name = config.contract_name or "protocol"
+    identity = _source_identity_component(
+        files, f"ingest:{protocol_name}", config.source_path)
+    try:
+        if config.compatibility is not None:
+            with _guard(config.compatibility, identity):
+                target, report = build_protocol(
+                    surfaces, infer_links=config.protocol_infer_links,
+                    name=protocol_name)
+        else:
+            with self_test_authority("source-pipeline-protocol"):
+                target, report = build_protocol(
+                    surfaces, infer_links=config.protocol_infer_links,
+                    name=protocol_name)
+    except CompatibilityError as exc:
+        result.status = "BLOCKED"
+        result.reasons = [str(exc)]
+        _stage(result, "model", "BLOCKED", str(exc))
+        return result
+    except Exception as exc:  # noqa: BLE001
+        result.status = "ERROR"
+        result.reasons = [f"{type(exc).__name__}: {exc}"]
+        _stage(result, "model", "ERROR", result.reasons[0])
+        return result
+
+    model_coverage = dict(report.model_coverage or {})
+    result.model_coverage = model_coverage
+    modelled = [f"{name}.{op}"
+                for name, sub in report.contracts.items()
+                for op in sub.modelled_ops]
+    model_status = ("UNMODELLED" if not modelled else
+                    "INCOMPLETE" if not model_coverage.get("complete", True) else
+                    "CERTIFIED")
+    # The verifier drives ``fresh_instance`` through the same compatibility
+    # authority as the composer; the composed name must therefore match the
+    # identity that authority granted, or a nested run is blocked.
+    target.name = identity.name
+    result.target = identity.name
+    result.identity = identity.to_dict()
+    result.model = {
+        "status": model_status,
+        "contract": target.name,
+        "protocol": report.to_dict(),
+        "source_bound": False,
+        "binding": {"source": "local", "path": config.source_path,
+                    "surface_source": surface_source,
+                    "repository": identity.repository, "commit": identity.commit},
+        "model_coverage": model_coverage,
+        "reasons": [ast_reason] if ast_reason else [],
+    }
+    _stage(result, "coverage",
+           "COMPLETE" if model_coverage.get("complete") else "INCOMPLETE",
+           (f"{model_coverage.get('summary', {}).get('modelled_functions', 0)}/"
+            f"{model_coverage.get('summary', {}).get('reachable_functions', 0)} "
+            f"reachable functions modelled across {len(report.contracts)} contract(s); "
+            f"{model_coverage.get('summary', {}).get('gaps', 0)} gap(s)"),
+           model_coverage)
+    _stage(result, "model", model_status,
+           f"{target.name}: {len(modelled)} modelled operation(s) across "
+           f"{len(report.contracts)} contract(s) via {surface_source}"
+           + (f" ({ast_reason})" if ast_reason else ""), result.model)
+    if not modelled:
+        result.status = "UNMODELLED"
+        result.reasons = ["no externally callable operation could be modelled"]
+        return result
+
+    try:
+        cert = certify(target, CertifyConfig(max_depth=config.max_depth,
+                                             price_findings=False))
+    except CompatibilityError as exc:
+        result.status = "BLOCKED"
+        result.reasons = [str(exc)]
+        _stage(result, "certify", "BLOCKED", str(exc))
+        return result
+    except Exception as exc:  # noqa: BLE001
+        result.status = "ERROR"
+        result.reasons = [f"{type(exc).__name__}: {exc}"]
+        _stage(result, "certify", "ERROR", result.reasons[0])
+        return result
+
+    if not cert.broke:
+        if not model_coverage.get("complete", True):
+            gaps = model_coverage.get("gaps") or []
+            first = gaps[0] if gaps else {}
+            where = f"{first.get('path', '')}:{first.get('line', '')}"
+            what = (first.get("statement") or first.get("callee_op")
+                    or first.get("name") or "unknown")
+            result.status = "INCOMPLETE"
+            result.reasons = [f"model coverage incomplete: {len(gaps)} reachable item(s) "
+                              f"are outside the model; first at {where} "
+                              f"({first.get('kind', 'gap')}: {what}). A clean search "
+                              f"is not a clean target"]
+            _stage(result, "certify", "INCOMPLETE", result.reasons[0], model_coverage)
+            return result
+        result.status = "NO_VIOLATION"
+        result.reasons = [f"no violation within depth {config.max_depth} over the "
+                          "composed protocol model; this is a bound, not proof of safety"]
+        _stage(result, "certify", "NO_VIOLATION", result.reasons[0])
+        return result
+
+    violation, steps, economic = _best_violation(cert, target)
+    steps = _protocol_steps(steps, surfaces)
+    invariant_id = str(violation.get("invariant_id", ""))
+    if not invariant_id or not steps:
+        result.status = "ERROR"
+        result.reasons = ["the certifier returned a proof without a usable witness"]
+        _stage(result, "certify", "ERROR", result.reasons[0])
+        return result
+    result.invariant_id = invariant_id
+    result.certificate = violation
+    result.economic = economic
+    result.source_trace = _protocol_source_trace(surfaces, steps, config.source_path)
+    _stage(result, "certify", "CERTIFIED",
+           f"{invariant_id}: {len(steps)} step(s); selected from "
+           f"{len(cert.violations)} violation(s)", violation)
+    _stage(result, "price",
+           "PRICED" if economic.get("financial_impact_established") else "NO_IMPACT",
+           (f"attacker profit {economic.get('attacker_profit', 0)}, "
+            f"victim loss {economic.get('victim_loss', 0)}, "
+            f"value created {economic.get('value_created', 0)}")
+           if economic.get("financial_impact_established") else
+           "state changed but no tracked value movement", economic)
+
+    control_factory = None
+    control_reason = ""
+    if config.control_source:
+        control_files = _read_source_files(config.control_source)
+        control_surfaces = {c.name: c for c in _source_contracts(control_files)}
+        if not control_surfaces:
+            control_reason = "the control source has no contract surface"
+        else:
+            try:
+                control_target, _control_report = build_protocol(
+                    control_surfaces, infer_links=config.protocol_infer_links,
+                    name=config.control_contract or "protocol-control")
+                control_target.name = identity.name
+            except Exception as exc:  # noqa: BLE001
+                control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
+            else:
+                if invariant_id in {i.inv_id for i in control_target.invariants()}:
+                    control_factory = control_target.fresh_instance
+                else:
+                    control_reason = (f"control does not declare {invariant_id}; "
+                                      "it cannot discriminate this violation")
+    if control_reason:
+        result.reasons.append(control_reason)
+
+    if config.run_poc:
+        from .pocgen import execute_source_poc, render_protocol_poc
+
+        if config.constructor_args:
+            result.poc = {
+                "status": "UNSUPPORTED",
+                "detail": "protocol PoC requires per-contract constructor arguments; "
+                          "supply a single-contract PoC or a deployment plan",
+            }
+            _stage(result, "poc", "UNSUPPORTED", result.poc["detail"])
+        else:
+            candidate = render_protocol_poc(files, surfaces, steps, invariant_id)
+            if not candidate.rendered:
+                result.poc = candidate.to_dict()
+                _stage(result, "poc", candidate.status, candidate.reason,
+                       candidate.to_dict())
+            else:
+                try:
+                    with self_test_authority("source-pipeline-protocol-poc"):
+                        outcome = execute_source_poc(
+                            candidate, compatibility=config.compatibility,
+                            target_component=identity.name,
+                            repository=identity.repository, commit=identity.commit,
+                            timeout=config.poc_timeout,
+                            runner=getattr(config, "poc_runner", None),
+                        )
+                    result.poc = outcome.as_dict()
+                    _stage(result, "poc", outcome.status, outcome.detail,
+                           outcome.as_dict())
+                except CompatibilityError as exc:
+                    result.poc = {"status": "BLOCKED", "detail": str(exc)}
+                    _stage(result, "poc", "BLOCKED", str(exc))
+                except Exception as exc:  # noqa: BLE001
+                    result.poc = {"status": "ERROR",
+                                  "detail": f"{type(exc).__name__}: {exc}"}
+                    _stage(result, "poc", "ERROR", result.poc["detail"])
+    else:
+        _stage(result, "poc", "SKIPPED", "run_poc is disabled")
+
+    verifier = IndependentSequenceVerifier(
+        target.fresh_instance,
+        VerifyConfig(
+            control_factory=control_factory,
+            in_scope=config.in_scope,
+            scope_reference=config.scope_reference,
+            authorization_gate_passed=config.authorization_gate_passed,
+            producer_engine=config.producer_engine,
+            verifier_engine=_verifier_engine(config, result),
+            require_distinct_engine=config.require_independent_engine,
+        ),
+    )
+    violation_obj = Violation(
+        invariant_id=invariant_id, sequence=steps, minimal_sequence=steps,
+        seed=0, actor_roles=sorted({s.actor for s in steps}),
+        observed=(violation.get("trace") or [{}])[-1].get("state", {}),
+        reachable_by_attacker=bool(violation.get("reachable_by_attacker", True)),
+    )
+    try:
+        if config.compatibility is not None:
+            with _guard(config.compatibility, identity):
+                verified = verifier.verify(violation_obj, preconditions_satisfiable=True)
+        else:
+            with self_test_authority("source-pipeline-protocol-verify"):
+                verified = verifier.verify(violation_obj, preconditions_satisfiable=True)
+        result.verification = verified.to_dict()
+        _stage(result, "verify", verified.disposition,
+               "; ".join(verified.reasons) or verified.disposition,
+               verified.to_dict())
+    except Exception as exc:  # noqa: BLE001
+        result.verification = {"disposition": "VERIFY_ERROR",
+                               "reasons": [f"{type(exc).__name__}: {exc}"]}
+        _stage(result, "verify", "ERROR", result.verification["reasons"][0])
+        result.status = "CERTIFIED_LEAD"
+        return result
+
+    disposition = result.verification.get("disposition", "")
+    if disposition == "INDEPENDENTLY_VERIFIED":
+        result.status = "VERIFIED"
+    elif disposition == "REPRODUCED":
+        result.status = "REPRODUCED"
+        result.reasons.extend(result.verification.get("reasons", []))
+    else:
+        result.status = "CERTIFIED_LEAD"
+        result.reasons.extend(result.verification.get("reasons", []))
+        _stage(result, "finding", "SKIPPED",
+               f"verifier disposition {disposition}: no finding written")
+        return result
+
+    store = EvidenceStore(config.evidence_root)
+    evidence = store.put_json(
+        {
+            "pipeline": result.to_dict(),
+            "source": {"path": config.source_path, "files": sorted(files),
+                       "identity": identity.to_dict()},
+            "protocol": report.to_dict(),
+            "certificate": violation,
+            "poc": result.poc,
+            "economic": result.economic,
+            "verification": result.verification,
+            "model_coverage": model_coverage,
+        },
+        kind="protocol-source-reproduction",
+        description=f"{invariant_id} in {target.name} from {config.source_path}",
+        command=(f"blackheart pipeline --source {config.source_path} --protocol "
+                 f"--max-depth {config.max_depth}"),
+        metadata={"source": config.source_path, "protocol": target.name,
+                  "invariant_id": invariant_id},
+    )
+    evidence_ids = [evidence.evidence_id]
+    _stage(result, "evidence", "STORED", evidence.evidence_id,
+           {"evidence_id": evidence.evidence_id, "sha256": evidence.sha256})
+
+    if not config.write_finding:
+        _stage(result, "finding", "SKIPPED", "write_finding is disabled")
+        return result
+
+    model = VerifiedModel(
+        status="CERTIFIED", attestation={},
+        binding={"source": "local", "path": config.source_path,
+                 "repository": identity.repository, "commit": identity.commit},
+        contract=target.name, report=None, certificate=violation,
+        target=target, source_bound=False, model_coverage=model_coverage,
+    )
+    record = _make_record(config, model, steps, invariant_id, violation,
+                          result.economic, result.verification, evidence_ids, identity,
+                          poc=result.poc)
+    if not (disposition == "INDEPENDENTLY_VERIFIED" and record.confirm()):
+        record.status = FindingVerdict.STRONGLY_SUPPORTED.value
+    repo = FindingRepository(config.findings_root)
+    repo.save(record)
+    result.finding_id = record.finding_id
+    result.finding_status = record.status
+    _stage(result, "finding", record.status,
+           f"{record.finding_id} recorded as {record.status}",
+           {"finding_id": record.finding_id, "status": record.status,
+            "evidence_ids": evidence_ids})
+    if config.write_report:
+        report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(repo.export_markdown(record), encoding="utf-8")
+        result.report_path = str(report_path)
+    return result
 
 
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
@@ -1039,6 +1444,9 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                           f"{compiled.reason}; using the lexer scanner")
     if not contracts:
         contracts = _source_contracts(files)
+    if config.protocol:
+        return _run_protocol_source_pipeline(
+            config, result, files, contracts, surface_source, ast_reason)
     contract = _pick_contract(contracts, config.contract_name)
     if contract is None:
         result.status = "UNMODELLED"
@@ -1244,6 +1652,9 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             in_scope=config.in_scope,
             scope_reference=config.scope_reference,
             authorization_gate_passed=config.authorization_gate_passed,
+            producer_engine=config.producer_engine,
+            verifier_engine=_verifier_engine(config, result),
+            require_distinct_engine=config.require_independent_engine,
         ),
     )
     violation_obj = Violation(
@@ -1275,6 +1686,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.status = "VERIFIED"
     elif disposition == "REPRODUCED":
         result.status = "REPRODUCED"
+        result.reasons.extend(result.verification.get("reasons", []))
     else:
         result.status = "CERTIFIED_LEAD"
         result.reasons.extend(result.verification.get("reasons", []))

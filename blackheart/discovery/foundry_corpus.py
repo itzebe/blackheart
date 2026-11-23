@@ -10,10 +10,11 @@ rather than pretending the PoCs ran. This mirrors :mod:`blackheart.foundry`.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from ..engines.solidity.base import resolve_tool
 
 
 HARNESS = Path(__file__).resolve().parents[2] / "harnesses" / "historical-corpus"
@@ -24,13 +25,8 @@ FORGE_STD_PIN = "v1.9.7"
 
 
 def _forge() -> str | None:
-    found = shutil.which("forge")
-    if found:
-        return found
-    for cand in (Path.home() / ".foundry" / "bin" / "forge",):
-        if cand.exists():
-            return str(cand)
-    return None
+    found = resolve_tool("forge")
+    return found.binary if found is not None else None
 
 
 @dataclass

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from ..engines.solidity.base import resolve_tool
 from ..toolchain.enforce import CompatibilityRecord, ExecutionTarget, bind
 
 STATUSES = ("PASS", "FAIL", "BLOCKED", "INCOMPLETE")
@@ -155,6 +156,12 @@ def interpret_forge_json(stdout: str, test_name: str) -> tuple[Optional[str], st
 
 
 def _default_runner(command: list[str], cwd: str, timeout: int) -> subprocess.CompletedProcess:
+    # The toolchain resolver searches ~/.foundry/bin explicitly; a shell PATH
+    # that happens to omit it must not make an installed forge look absent.
+    if command and command[0] == "forge":
+        resolved = resolve_tool("forge")
+        if resolved is not None:
+            command = [resolved.binary, *command[1:]]
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
@@ -173,7 +180,7 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
     if decision.decision != "ADMIT":
         return PocRunOutcome("BLOCKED", "gate refused: " + "; ".join(decision.reasons),
                              test_name)
-    if runner is None and shutil.which("forge") is None:
+    if runner is None and resolve_tool("forge") is None:
         return PocRunOutcome("BLOCKED", "forge is not installed on this host; nothing was run",
                              test_name)
 

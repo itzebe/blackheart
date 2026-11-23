@@ -198,3 +198,11 @@ def test_the_new_analysis_and_execution_depth_is_claimed_honestly():
     assert "ambiguous" in by_name["witness-source-trace"].limitation
     assert by_name["pipeline-ci-artifacts"].status == "yes"
     assert "findings" in by_name["pipeline-ci-artifacts"].limitation
+
+
+def test_distinct_engine_verification_is_claimed_with_its_opt_in_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["distinct-engine-verification"]
+    assert cap.status == "partial"
+    assert "opt-in" in cap.limitation
+    assert "REPRODUCED" in cap.limitation

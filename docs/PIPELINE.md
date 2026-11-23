@@ -71,11 +71,45 @@ status is `REPRODUCED` unless `--in-scope --authorized` are also supplied. That
 is not a missing feature: an unauthorized local reproduction must not be upgraded
 to an authorized vulnerability.
 
+### Protocol mode
+
+```bash
+blackheart pipeline --source ./src --protocol --max-depth 4 \
+  --control-source ./fixed --control-contract protocol-control \
+  --in-scope --authorized --poc
+```
+
+`--protocol` composes **every** recovered contract into one `ProtocolTarget`.
+Caller→callee links are inferred from source (`--no-infer-links` disables it).
+A statement-level external call executes in source order in the callee's
+sub-state; a reverting callee reverts the caller atomically. A call the
+composition cannot resolve is `UNMODELLED` and aborts the path. The model
+coverage ledger is aggregated across contracts, so an unresolved external call
+is a named gap rather than a silent no-op.
+
+The source trace names the **owning contract** of each step, not the composed
+target. `--poc` renders a multi-contract Foundry test that deploys each called
+contract and routes each step to its contract; only the four supported invariant
+forms render, and an unsupported form is reported, never invented.
+
+### Strict verification
+
+```bash
+blackheart pipeline ... --poc --require-independent-engine
+```
+
+The verifier records the **producer engine** and the **verifier engine**.
+`--require-independent-engine` refuses `INDEPENDENTLY_VERIFIED` when both are
+the same, or when provenance was not recorded. A passing Foundry PoC supplies
+`foundry`; without it the honest disposition is `REPRODUCED`. The strict flag is
+opt-in because a fresh instance of the same engine is still a useful re-run — it
+is simply not an independent engine.
+
 ## Statuses and exit codes
 
 | Status | Meaning | Exit |
 |---|---|---|
-| `VERIFIED` | Independently reproduced in a fresh model, a guarded control held, and scope/authorization were established. A finding is written `CONFIRMED`. | 0 |
+| `VERIFIED` | Independently reproduced in a fresh model, a guarded control held, and scope/authorization were established. With `--require-independent-engine`, a distinct engine (a passing Foundry PoC) must also have re-run the witness. A finding is written `CONFIRMED`. | 0 |
 | `REPRODUCED` | Reproduced in a fresh model, but no control or no scope. A finding is written `STRONGLY_SUPPORTED`. | 0 |
 | `NO_VIOLATION` | No violation within the certifier bound. A bounded negative, not safety. No finding. | 0 |
 | `CERTIFIED_LEAD` | A reproducible model witness exists, but the verifier rejected it or could not establish it. No finding. | 1 |
@@ -114,10 +148,14 @@ It does **not** prove:
 
 - `--rpc URL [--block N]` fetches the deployed runtime and attempts a real
   solc/forge recompilation; `source_bound` is reported honestly.
-- `--poc` renders and runs a source-level Foundry test for a conservation
-  invariant. With `--rpc`, the test targets the deployed address on a fork. It
-  accepts `--constructor-args` and `--proxy`. `INCOMPLETE` is not a failed
-  reproduction.
+- `--poc` renders and runs a source-level Foundry test for a conservation,
+  authorization, solvency or bounded-field invariant. With `--protocol`, it
+  renders a multi-contract test that deploys each called contract. With
+  `--rpc`, the test targets the deployed address on a fork. It accepts
+  `--constructor-args` and `--proxy` for single-contract runs. `INCOMPLETE` is
+  not a failed reproduction.
+- `--require-independent-engine` makes a distinct verifier engine mandatory for
+  `INDEPENDENTLY_VERIFIED`; a same-engine re-run is `REPRODUCED`.
 - `--mutation-audit` asks whether the invariant set would catch a mutation;
   `--mutation-class` selects class-specific families. A `SURVIVED` mutation is
   weak-oracle evidence, not a bug.
@@ -131,8 +169,10 @@ reviewer use) is `blackheart closure`; see `docs/CLOSURE.md`.
 The pipeline builds the model under the same language-aware gate as every other
 engine. The identity is:
 
-- component: `ingest:<ContractName>`
-- repository: `--repository`, or `sourcify:<chain>:<address>`
+- component: `ingest:<ContractName>`, or `ingest:<protocol-name>` in
+  `--protocol` mode
+- repository: `--repository`, or `sourcify:<chain>:<address>`, or
+  `local:<absolute-source-path>` in `--source` mode
 - commit: `--commit`, or the verified source fingerprint
 
 The compatibility record must bind to that identity. A mismatched record is
@@ -149,3 +189,11 @@ record can be written from it.
 - a control that also violates -> `CERTIFIED_LEAD`, no finding;
 - unverified address -> `NOT_VERIFIED`, no model;
 - mismatched compatibility record -> `BLOCKED`, no model, no finding.
+
+`tests/test_pipeline_source.py`, `tests/test_protocol_pipeline.py` and
+`tests/test_verification_independence.py` pin the source and verification paths:
+
+- a protocol witness is traced to its owning contract, never to the composed name;
+- a protocol PoC that compiles and runs can be the distinct engine that confirms;
+- a fresh model instance is not a distinct engine, and strict mode reports
+  `REPRODUCED` with the reason instead of confirming.

@@ -11,7 +11,7 @@ These tests are deliberately split:
 from __future__ import annotations
 
 import json
-import shutil
+import blackheart.fork as fork_module
 from pathlib import Path
 
 import pytest
@@ -118,7 +118,7 @@ def test_active_fork_allowed_only_when_everything_verified():
 
 def test_campaign_blocks_honestly_without_forge(tmp_path, monkeypatch):
     """Without `forge` the campaign must report BLOCKED, never fake a result."""
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(fork_module, "resolve_tool", lambda _name: None)
     target = get_fork_target("twyne-aave-wrapper")
     summary = run_fork_campaign(target, tmp_path)
     assert summary["status"] == "BLOCKED"
@@ -190,7 +190,7 @@ def test_fork_ledger_cli_default_matches_campaign_output_dir(tmp_path, monkeypat
 # Fork tests (need forge + RPC; skipped honestly when unavailable)
 # --------------------------------------------------------------------------- #
 
-forge_missing = shutil.which("forge") is None
+forge_missing = fork_module.resolve_tool("forge") is None
 fetched = is_fetched(get_fork_target("twyne-aave-wrapper"))
 
 

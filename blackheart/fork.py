@@ -12,9 +12,9 @@ production state is written, no paid RPC key is used.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
+from .engines.solidity.base import resolve_tool
 from .evidence import EvidenceStore
 from .exploit import FoundryRunner
 from .targets import ForkTarget, fetch, is_fetched, repo_root, rpc_url, runner
@@ -24,7 +24,7 @@ from .authz import GateDecision, authorize_active_testing
 
 
 def _forge_available() -> bool:
-    return shutil.which("forge") is not None
+    return resolve_tool("forge") is not None
 
 
 # Structured hypotheses for the Twyne wrapper engagement (mission section 6).
