@@ -229,6 +229,8 @@ class FrameResult:
     writes: list[dict] = field(default_factory=list)
     #: LOG0..LOG4 emissions, in order.
     logs: list[dict] = field(default_factory=list)
+    #: Executed program counters, when ``Machine(collect_pcs=True)`` asked for them.
+    pcs: list[int] = field(default_factory=list)
     #: Nested frames in call order, for an execution trace.
     children: list["FrameResult"] = field(default_factory=list)
     #: Address whose code ran (differs from ``storage_address`` under DELEGATECALL).
@@ -254,6 +256,7 @@ class FrameResult:
             "storage_address": f"0x{self.storage_address:040x}",
             "writes": self.writes,
             "logs": self.logs,
+            "pcs": list(self.pcs),
             "children": [c.to_dict() for c in self.children],
         }
 
@@ -316,8 +319,11 @@ class Machine:
         *,
         env: Optional[dict[str, int]] = None,
         max_steps_per_frame: int = 200_000,
+        collect_pcs: bool = False,
     ) -> None:
         self.world = world
+        #: Off by default: a research run does not pay for a trace it will not read.
+        self.collect_pcs = collect_pcs
         self.env = {
             "chainid": 1,
             "number": 1,
@@ -513,6 +519,7 @@ class _Frame:
         self._write_log: list[tuple[int, int, int]] = []  # (addr, key, prior)
         self._writes: list[dict] = []
         self._logs: list[dict] = []
+        self._pcs: list[int] = []
 
     # -- stack / memory / gas ---------------------------------------------- #
     def _pop(self) -> int:
@@ -598,6 +605,7 @@ class _Frame:
             error=error,
             writes=list(self._writes),
             logs=list(self._logs),
+            pcs=list(self._pcs),
             code_address=self.code_address,
             storage_address=self.storage_address,
             static=self.static,
@@ -610,6 +618,9 @@ class _Frame:
             if self._steps > self.m.max_steps_per_frame:
                 raise _Halt(OUT_OF_GAS, f"step budget exceeded ({self.m.max_steps_per_frame})")
             self._charge(3)
+            pc = self._pc
+            if self.m.collect_pcs:
+                self._pcs.append(pc)
             op = code[self._pc]
             self._pc += 1
 
@@ -992,8 +1003,9 @@ def execute_message(
     value: int = 0,
     gas: int = 1_000_000,
     env: Optional[dict[str, int]] = None,
+    collect_pcs: bool = False,
 ) -> TxResult:
     """Convenience: one top-level message against ``world``."""
-    return Machine(world, env=env).message_call(
+    return Machine(world, env=env, collect_pcs=collect_pcs).message_call(
         caller=caller, to=to, calldata=calldata, value=value, gas=gas
     )

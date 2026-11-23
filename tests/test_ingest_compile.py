@@ -114,3 +114,14 @@ def test_models_from_compiled_builds_a_model_per_contract():
     models = models_from_compiled(outcome)
     assert set(models) == {"Token", "IERC20"}
     assert {o.name for o in models["Token"].operations} == {"mint"}
+
+
+def test_find_compiler_returns_the_resolved_binary(monkeypatch):
+    from blackheart.engines.solidity import base
+
+    class Paths:
+        binary = "/opt/foundry/bin/forge"
+
+    monkeypatch.setattr(base, "resolve_tool",
+                        lambda tool: Paths() if tool == "forge" else None)
+    assert compile_mod.find_compiler() == ("forge", "/opt/foundry/bin/forge")

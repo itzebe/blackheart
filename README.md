@@ -22,14 +22,40 @@ licence to act outside authorized scope. See `AGENTS.md` and
 
 ---
 
+## Start here
+
+```bash
+python3 -m pip install -e .
+blackheart version
+blackheart info
+blackheart guide
+blackheart doctor
+blackheart init ./engagement      # authorization template fails closed
+blackheart demo --dir ./engagement
+```
+
+`demo` proves the pipeline offline: stateful fuzz -> evidence gate -> finding ->
+SARIF -> baseline. No network, no Foundry, no provider key. The full first-run
+walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
+`docs/CAPABILITIES.md`.
+
+---
+
 ## What is actually implemented (and verified)
 
 | Capability | Where | Verified by |
 |---|---|---|
+| **Go / Cosmos SDK ingestion** (lexer-grade scanner: packages, functions, receivers, `MsgServer` handlers, consensus entry points, cgo/FFI boundaries, build flavors, and public-build **stubs** such as `//go:build !full` + `ErrNotImplemented`; category-linked leads, never findings) | `blackheart/ingest/golang.py`, `blackheart/ingest/golang_flags.py`, `blackheart ingest --language go`, `blackheart cosmos from-go` | `tests/test_golang_ingest.py`, `docs/GO_COSMOS.md` |
+| **Local devnet backend** (a real compose-based non-EVM/container target: docker/compose probe, fixed `up`/`down`/`ps`/`logs` verbs, opt-in service `exec` with an argv list, central authorization gate, no remote host and no snapshot claim) | `blackheart/environments/devnet.py`, `blackheart environment list --compose FILE` | `tests/test_devnet.py` |
+| **Language-coverage gate** (detects every production language in a tree and refuses to present a partial scan as clean; `FULL` / `BLOCKED` / explicit `PARTIAL`; wired into ingest, interrogate and pipeline) | `blackheart/ingest/coverage.py`, `blackheart ingest`, `blackheart interrogate` | `tests/test_golang_ingest.py`, `tests/test_golang_calls.py` |
+| **Cosmos reference model** (executable accounting target: send/delegate/undelegate/redelegate/governance/lock/slash; supply, non-negative-balance, self-bond and locked-coin invariants; deliberate double-credit vulnerable twin; declared unmodelled surface) | `blackheart/cosmos/`, `blackheart cosmos model|certify|from-go` | `tests/test_cosmos.py`, `docs/GO_COSMOS.md` |
+| **Temporal and staged bounty scope** (preserves `In scope from ...`, components under active remediation and the PoC requirement; the gate refuses a staged component or an unverified effective date) | `blackheart/program_intel/`, `blackheart/bounty/gate.py`, `blackheart program normalize`, `blackheart bounty gate` | `tests/test_policy_temporal.py` |
+| Product surface (`version`, `info`, `guide`, `init`, `demo`, `doctor --json`) | `blackheart/product.py`, `blackheart/cli.py` | `tests/test_product_cli.py` |
 | Attacker objective engine (13 objective classes) | `blackheart/objectives/` | `tests/test_objectives_chains.py` |
 | Attacker mindset (the one question every mission answers; outcome + levers on every objective/hypothesis; role prompts) | `blackheart/mindset.py`, `blackheart mindset` | `tests/test_mindset.py` |
 | Operational doctrine (identity, 6-phase research lifecycle, attack surfaces, hypothesis shape, methods, validation, verdicts, review, prioritisation, responsibilities, security invariants) exposed to the orchestrator and carried by every role prompt | `blackheart/doctrine.py`, `blackheart doctrine` | `tests/test_doctrine.py` |
-| Findings documentation engine + persistent findings repository (A–J record, evidence-gated confirmation, search, linking, duplicate-by-root-cause, export md/json, consolidated report, hash-chained log) | `blackheart/findings/`, `blackheart findings` | `tests/test_findings.py` |
+| Findings documentation engine + persistent findings repository (A–J record, evidence-gated confirmation, search, linking, duplicate-by-root-cause, export md/json/SARIF 2.1.0, consolidated report, hash-chained log) | `blackheart/findings/`, `blackheart findings` | `tests/test_findings.py`, `tests/test_sarif.py` |
+| Incremental finding baseline (content-addressed identity; new / resolved / changed / unchanged against a committed baseline; `--fail-on-new` for CI) | `blackheart/baseline.py`, `blackheart baseline` | `tests/test_baseline.py` |
 | BLACKHEART identity (a wise and dangerous hacker with a black heart; leads every role prompt and every mission) | `blackheart/mindset.py` (`BLACKHEART_PERSONA`), `AGENTS.md` | `tests/test_mindset.py` |
 | Attack-chain generator (multi-op sequences) | `blackheart/chains/` | `tests/test_objectives_chains.py` |
 | Stateful invariant-breaking engine (fuzz + shrink) | `blackheart/invariants/engine.py` | `tests/test_invariants.py` |
@@ -51,6 +77,13 @@ licence to act outside authorized scope. See `AGENTS.md` and
 | Real-target fork harness (in-scope source on a local mainnet fork) | `blackheart/targets/`, `blackheart/fork.py`, `harnesses/twyne-aave-wrapper/` | `blackheart fork run`, `tests/test_fork_targets.py` |
 | Deployed-code monitor (polls live UMA/Oval/Across mainnet bytecode, pins keccak fingerprints, flags code changes and proxy re-pointings — read-only, stdlib-only) | `blackheart/monitor.py`, `blackheart monitor` | `tests/test_monitor.py` |
 | **Universal hunt** (one command runs every engine in doctrine order — cross-target recall → search portfolio → path certification → independent verification → ordering search → memory write-back — and returns one honest verdict; no new engine, no lead upgraded) | `blackheart/hunt/`, `blackheart hunt` | `tests/test_hunt.py` |
+| **Close-the-loop pipeline** (verified deployment or local source → source model → bounded-exhaustive certificate → value pricing → independent re-run against a guarded control → evidence-backed finding; `CONFIRMED` only with control and scope, otherwise `STRONGLY_SUPPORTED`) | `blackheart/pipeline.py`, `blackheart pipeline`, `blackheart mission` | `tests/test_pipeline.py`, `tests/test_pipeline_source.py`, `tests/test_mission.py` |
+| **Unified coverage ledger** (joins attack-class models, the capability matrix and the wider taxonomy; names every unmodelled category and every partial/no capability instead of implying coverage) | `blackheart/coverage_ledger.py`, `blackheart coverage --unified` | `tests/test_coverage_ledger.py` |
+| **Whole-program taint leads** (SSA-lite def-use over the scanner's source, branch merges with phi nodes, attacker parameters/`msg.sender`/external returns propagated through internal calls to a fixpoint, source line and guard recorded; a lead, never a finding) | `blackheart/dataflow/`, `blackheart dataflow`, `pipeline --source --dataflow` | `tests/test_dataflow.py` |
+| **Real-EVM execution routing** (`anvil` via `eth_call` when Foundry is installed, local `evmworld` otherwise; engine and fallback reason carried with the result; `revm` detected but not claimed as an adapter) | `blackheart/execution/route.py`, `blackheart evm-exec` | `tests/test_execution_route.py` |
+| **Optional SMT path conditions** (Z3 discharge of the symbolic constraints when installed; SAT re-checked against every constraint and finite domain, UNSAT only over that bound; absence is explicit `UNKNOWN`, never a dependency) | `blackheart/symbolic/smt.py`, `symbolic-evm --smt`, `ingest --symbolic --smt` | `tests/test_smt.py` |
+| **Witness source traces and CI artifacts** (certified step → contract/function/line/statement with unmapped reasons; `pipeline --sarif`, `--write-baseline`, `--baseline`, `--fail-on-new`) | `blackheart/witness.py`, `blackheart pipeline` | `tests/test_witness.py`, `tests/test_sarif.py`, `tests/test_baseline.py` |
+| **Closure surface** (real solc/forge source-to-runtime binding, source-level Foundry PoC with constructor args/proxy/helpers/fork and four invariant forms, a caller-test Foundry backend with `--auto`, explicit and inferred protocol composition, pinned or discovered controls, concrete-EVM witness replay, generic and class-specific mutation audit, constant-product/single- and multi-range-V3/order-book/lending/venue/bundle/live economics, including read-only live V3 tick-bitmap/liquidity reconstruction, policy-aware planning, resumable sharded corpus with epoch-fenced worker leases, deployment planning/truth/equivalence checks, and independent-reviewer use including a local Ollama provider) | `blackheart closure`, `blackheart/pipeline.py` | `tests/test_solc.py`, `tests/test_pocgen.py`, `tests/test_foundry_backend.py`, `tests/test_protocol.py`, `tests/test_callgraph.py`, `tests/test_control.py`, `tests/test_bytecode_witness.py`, `tests/test_mutation_audit.py`, `tests/test_market.py`, `tests/test_live_market.py`, `tests/test_live_v3.py`, `tests/test_planning.py`, `tests/test_parallel_corpus.py`, `tests/test_distributed_queue.py`, `tests/test_deploy_plan.py`, `tests/test_equivalence.py`, `tests/test_deployment_truth.py`, `tests/test_reviewer_use.py` |
 | Universal RPC resolution (operator override → keyless registry → You.com discovery → probed fallback; only an endpoint that *answered* is returned; no hardcoded endpoint) | `blackheart/rpc.py` | `tests/test_rpc.py` |
 | Durable autonomous scheduler (append-only hash-chained job log rebuilt by replay; explicit lifecycle; lease ownership fenced by a monotonic epoch; stale-lease recovery; bounded retry with dead-letter; misfire recovery; idempotent dedupe; authorization re-checked at claim, in the executor and on recovery — dispatches existing engines, adds reliability not insight) | `blackheart/scheduler/`, `blackheart schedule` | `tests/test_scheduler.py`, `docs/SCHEDULER.md` |
 | **Production trigger monitoring** (authenticated, authorized research triggers: HMAC webhook / manual / recurring sources; replay+duplicate dedupe; closed-schema payload validation; scope enforced against the configured authorization record — a payload can never assert its own scope; sliding-window rate limit; honest delivery states; tamper-evident ledger) | `blackheart/triggers/`, `blackheart trigger` | `tests/test_triggers.py`, `docs/TRIGGERS.md` |
@@ -240,6 +273,8 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound), the search portfolio (the union of every strategy, with a coverage ledger) and the class-coverage ledger (which attack classes the engine can break)
 - [docs/CONTINUOUS_EVALUATION.md](docs/CONTINUOUS_EVALUATION.md) — continuous adversarial evaluation: executable tests (TestSparker), honest metrics with explicit denominators, a fail-closed authorization gate, baselines, and controlled learning; the reviewer model is optional, so review is recorded as SAME_MODEL unless a verified reviewer exists
 - [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and You.com as the enforced search provider
+- [docs/PIPELINE.md](docs/PIPELINE.md) — close the loop: verified deployment → model → price → independent verification → finding, with every honest status
+- [docs/CLOSURE.md](docs/CLOSURE.md) — the closure surface: source-to-runtime binding, source-level PoC, protocol composition, guarded controls, concrete-EVM witness replay, mutation audit, market economics, policy planning, durable corpus and reviewer use
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
 - [docs/PRIOR_ART.md](docs/PRIOR_ART.md) — the free prior-art source (GitHub Advisory database): what its API actually supports, why a sentence query is refused, and why quota exhaustion is an error rather than an empty result
@@ -386,6 +421,17 @@ cd harnesses/twyne-aave-wrapper && forge test    # real-target fork tests (needs
 For the reproducible clean-checkout procedure and the exact current
 passed/failed/skipped totals, see
 [research/mission04/FINAL_HANDOFF.md](research/mission04/FINAL_HANDOFF.md).
+
+## Project
+
+- **License:** Apache-2.0 (`LICENSE`, `NOTICE`).
+- **Contributing:** `CONTRIBUTING.md` — setup, tests, the non-negotiable rules,
+  and how to add a capability.
+- **Security:** `SECURITY.md` — how to report a vulnerability in BLACKHEART
+  privately, and the safe-harbour boundaries.
+- **Releases:** `docs/RELEASE.md` — versioning, the tagged workflow, and how to
+  verify a wheel.
+- **Changelog:** `CHANGELOG.md`.
 
 ## Safety
 

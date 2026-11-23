@@ -37,6 +37,14 @@ class Neg(Expr):
     operand: Expr
 
 
+@dataclass(frozen=True)
+class Index(Expr):
+    """A mapping read: ``base[index]``. ``base`` is the mapping's name."""
+
+    base: str
+    index: Expr
+
+
 def _as_expr(value: Any) -> Expr:
     return value if isinstance(value, Expr) else Const(value)
 
@@ -64,6 +72,8 @@ def free_vars(expr: Expr) -> set[str]:
         return free_vars(expr.left) | free_vars(expr.right)
     if isinstance(expr, (Not, Neg)):
         return free_vars(expr.operand)
+    if isinstance(expr, Index):
+        return {expr.base} | free_vars(expr.index)
     return set()
 
 
@@ -77,6 +87,30 @@ def subst(expr: Expr, env: dict[str, Expr]) -> Expr:
         return Not(subst(expr.operand, env))
     if isinstance(expr, Neg):
         return Neg(subst(expr.operand, env))
+    if isinstance(expr, Index):
+        return Index(expr.base, subst(expr.index, env))
+    return expr
+
+
+def concretize_indices(expr: Expr) -> Expr:
+    """Turn a mapping read with a concrete key into a state variable.
+
+    ``Index("balances", Const("attacker"))`` becomes ``Var("balances[attacker]")``
+    so the state substitution and the solver treat it like any other variable. A
+    symbolic key stays an ``Index`` and the caller must report it unsupported.
+    """
+    if isinstance(expr, Index):
+        index = concretize_indices(expr.index)
+        if isinstance(index, Const) and isinstance(index.value, (int, str)) \
+                and not isinstance(index.value, bool):
+            return Var(f"{expr.base}[{index.value}]")
+        return Index(expr.base, index)
+    if isinstance(expr, Bin):
+        return Bin(expr.op, concretize_indices(expr.left), concretize_indices(expr.right))
+    if isinstance(expr, Not):
+        return Not(concretize_indices(expr.operand))
+    if isinstance(expr, Neg):
+        return Neg(concretize_indices(expr.operand))
     return expr
 
 
@@ -91,6 +125,12 @@ def eval_expr(expr: Expr, env: dict[str, Any]) -> Any:
         return not eval_expr(expr.operand, env)
     if isinstance(expr, Neg):
         return -eval_expr(expr.operand, env)
+    if isinstance(expr, Index):
+        key = eval_expr(expr.index, env)
+        name = f"{expr.base}[{key}]"
+        if name not in env:
+            raise KeyError(f"unbound mapping slot {name!r}")
+        return env[name]
     if isinstance(expr, Bin):
         left = eval_expr(expr.left, env)
         right = eval_expr(expr.right, env)

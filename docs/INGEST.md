@@ -28,6 +28,42 @@ preserving byte offsets, so `file:line` is always the real line. It is not a
 compiler and can be fooled by exotic syntax, which is why the output is framed as
 leads.
 
+## Compiler AST surfaces
+
+The lexer is the default because it needs no compiler and tolerates partial
+source. When a compiler AST is available, `blackheart.ingest.ast_surface`
+maps it into the **same** `ContractSurface`/`FunctionSurface` objects, so
+synthesis, certification, pricing and verification do not change:
+
+```bash
+# Use a solc source-unit AST or combined-json payload
+blackheart pipeline --source ./src --contract Vault --ast build/ast.json
+
+# Compile locally first; fall back to the lexer with the compiler's reason
+blackheart pipeline --source ./src --contract Vault --compiler-ast
+# Pin the compiler used by --compiler-ast
+blackheart pipeline --source ./src --contract Vault --compiler-ast \
+  --compiler ~/.local/bin/solc-0.8.16
+# Add an import root or remapping when the project does not declare it
+blackheart pipeline --source ./src --contract Vault --compiler-ast \
+  --include-path ./node_modules --remapping '@oz/=./node_modules/@oz/'
+```
+
+`--compiler-ast` narrows the build to the selected contract's internal import
+closure, so an unrelated broken contract cannot fail the target's build. It
+reads `foundry.toml` (`libs`, `allow_paths`, `remappings`), `remappings.txt`,
+and ancestor `node_modules`/`lib` directories automatically, selects the exact
+`solc-<version>` a `pragma solidity 0.8.16;` requires when it is installed, and
+names the compiler's own unresolved-import diagnostic on failure.
+
+`--ast` accepts a raw source-unit AST, a solc `--combined-json` payload, a
+Foundry build-info file (`output.sources[*].ast`), or a build-info directory. The AST path uses the
+compiler's resolved parameter and return types, struct fields, modifier names,
+bases and source offsets. It does not silently repair a
+node whose `src` cannot be resolved: that body stays empty and is reported as
+unmodelled. A missing compiler or an empty AST falls back to the lexer and the
+model stage names why.
+
 ## The rules and the categories they map to
 
 | rule | objective category | fires on |
@@ -76,9 +112,12 @@ bounded-exhaustive certifier on it.
 
 Two rules keep it honest:
 
-- **Only what it can read.** A tiny interpreter handles assignment, `+=`/`-=`,
-  mapping writes, and `require` / `if ... revert` guards. An operation with
-  anything else is marked *unmodelled* and its effects are **not** simulated.
+- **Only what it can read.** A tiny interpreter handles assignment, compound
+  assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, mapping
+  writes, `require` / `if ... revert` guards and literal-bound loops. An
+  operation with anything else is marked *unmodelled* and its effects are
+  **not** simulated. `--symbolic` splits conditional effects into true/false
+  paths rather than refusing the operation.
 - **Only the unprivileged attacker.** Actors are `attacker` and `victim`; the
   owner slot is a sentinel. A guarded function is unreachable until an
   *unguarded* function lets an actor take the slot — the bug the search exists
@@ -90,6 +129,50 @@ certified clean to the same depth.
 
 A violation is a **lead about the source** under the modelled subset. A clean
 result over an unmodelled contract is meaningless, and the report says so.
+
+The modelled subset now includes struct fields (flattened to `obj.field`),
+arrays with `push` and `.length`, inherited functions/state from contracts in
+the same scan, nested `if/else if/else`, and source-ordered `require`/`revert`
+(a `require` after a write reads the written state and rolls the whole call back
+on failure). Statement-level external calls are recorded on the operation and
+executed by `closure protocol`, which resolves the receiver through its declared
+type; a single-contract step does not pretend a cross-contract effect happened.
+Calls execute in source order, so an argument reads the caller state at the call
+site, and a single unconditional callee return value can be assigned in the
+caller. Still unmodelled: arrays of structs, mapping-to-struct field writes,
+multi-return or conditional returns, cross-contract reads, virtual dispatch,
+inline assembly and unbounded loops. The synthesized target also derives an
+`authorization:<owner>` invariant, so an unguarded write to the owner slot is a
+violation even when no conservation pair exists.
+
+## Symbolic reachability (`--symbolic`)
+
+```bash
+python3 -m blackheart ingest path/to/repo --synthesize --symbolic --json
+```
+
+With `--synthesize`, `--symbolic` asks a second question of the same model: not
+"can this sequence break an invariant?" but "which operations can an
+unprivileged actor reach, and with what input?". It converts the `OpModel`s into
+`blackheart.symbolic` operations and walks them breadth-first.
+
+- **Mapping reads and writes are modelled** when the key is concrete under the
+  current actor and state (`balances[msg.sender]` becomes `balances[attacker]`).
+  A symbolic key is reported `unsupported`; the operation is never half-applied.
+- **Numeric parameters stay symbolic** over their declared domain; an
+  address-like parameter is enumerated from its finite domain, because the
+  integer solver cannot reason about identities.
+- **A witness is a verified assignment** for the whole path. An `UNKNOWN` guard
+  is counted, never claimed; a path budget that runs out sets `exhausted: false`,
+  which is not a clean result.
+
+On the `Bank` fixture the pass reports `rescue` reachable only after
+`setOwner(attacker)` -- the same unguarded-owner-take the certifier finds. It is
+a **lead**, over the same subset the certifier uses: assignment, `+=`/`-=`,
+mapping writes and `require` / `if ... revert`.
+
+The output is additive: without `--symbolic`, the payload is unchanged.
+Acceptance bar: `tests/test_symbolic.py`, `tests/test_synthesize.py`.
 
 ## Gated execution (`blackheart.ingest.runner`)
 
@@ -156,3 +239,17 @@ its vulnerable shape and requires the guarded twin to be silent.
 
 Anything the scanner could not read is returned in `errors`, never dropped. A
 dispatchable it failed to recognise is a blind spot the caller must know about.
+
+## Taint leads (`blackheart dataflow`)
+
+The scanner produces a surface; `blackheart dataflow <path>` adds an SSA-lite
+def-use pass over the same source. It propagates parameters, `msg.sender`,
+`msg.value`, external-call returns and state through internal calls to a
+fixpoint, merges `if` branches with phi nodes, and reports a flow with its
+contract, function, source line, source-to-sink path and whether a recognised
+owner/admin guard protects it.
+
+A flow is a **lead**. It is not a finding, it does not execute the contract, and
+virtual dispatch, overloaded names, inline assembly and arbitrary data structures
+remain unresolved. `pipeline --source --dataflow` adds the same pass as a named
+lead stage before the certifier.

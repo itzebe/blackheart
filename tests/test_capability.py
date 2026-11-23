@@ -46,9 +46,12 @@ def test_the_hard_gaps_stay_named_and_no_gap_is_dressed_up():
     # cannot do: a status upgrade may not quietly drop the remaining gap.
     assert by_name["deployment-truth"].status == "partial"
     assert "verified source" in by_name["deployment-truth"].limitation
-    # The two gaps that are still entirely absent must not be dressed up.
-    assert by_name["closed-source-components"].status == "no"
-    assert by_name["economic-simulation-of-external-venues"].status == "no"
+    # The decompiler recovers a closed surface and the AMM prices one venue, so
+    # both are "partial" -- and each limitation must still name what is missing.
+    assert by_name["closed-source-components"].status == "partial"
+    assert "semantics" in by_name["closed-source-components"].limitation
+    assert by_name["economic-simulation-of-external-venues"].status == "partial"
+    assert "order-book" in by_name["economic-simulation-of-external-venues"].limitation.lower()
 
 
 def test_new_environments_are_claimed_with_their_limits():
@@ -86,3 +89,96 @@ def test_cli_capability_matches_the_module():
     assert payload["can_find_payable_bug_unaided"] is False
     assert len(payload["capabilities"]) == len(capability.CAPABILITIES)
     assert len(payload["diagnosis"]) == len(capability.DIAGNOSIS)
+
+
+def test_the_new_depth_is_claimed_with_its_remaining_blind_spot():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert by_name["witness-to-poc"].status == "partial"
+    assert "does not compile" in by_name["witness-to-poc"].limitation
+    assert by_name["storage-layout-diff"].status == "yes"
+    assert "does not fetch" in by_name["storage-layout-diff"].limitation
+    assert by_name["symbolic-256-bit-arithmetic"].status == "partial"
+    assert "MUL" in by_name["symbolic-256-bit-arithmetic"].limitation
+
+
+def test_source_symbolic_reachability_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["source-symbolic-reachability"]
+    assert cap.status == "partial"
+    assert "symbolic mapping key" in cap.limitation
+    assert "budget" in cap.limitation
+
+
+def test_sarif_interchange_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["sarif-interchange"]
+    assert cap.status == "yes"
+    assert "presentation hint" in cap.limitation
+    assert "properties" in cap.limitation
+
+
+def test_incremental_baseline_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["incremental-baseline"]
+    assert cap.status == "yes"
+    assert "moved root-cause line" in cap.limitation
+    assert "ingest flags" in cap.limitation
+
+
+def test_the_new_execution_and_minimization_depth_is_claimed_honestly():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert by_name["witness-poc-execution"].status == "partial"
+    assert "forge" in by_name["witness-poc-execution"].limitation
+    assert by_name["calldata-minimization"].status == "yes"
+    assert "not a proven minimal" in by_name["calldata-minimization"].limitation
+
+
+def test_close_the_loop_is_claimed_with_its_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["verified-source-to-finding"]
+    assert cap.status == "partial"
+    assert "model-level" in cap.limitation
+    assert "guarded control" in cap.limitation
+    assert "severity is unrated" in cap.limitation
+
+
+def test_the_closure_depth_is_claimed_with_its_remaining_blind_spot():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    for name in ("cross-contract-callgraph-inference", "deployment-planning",
+                 "semantic-equivalence-checks", "live-market-data",
+                 "multi-invariant-source-poc", "deployment-truth-join"):
+        assert by_name[name].status == "partial", name
+        assert by_name[name].limitation, name
+    assert "default is source-regex" in by_name[
+        "cross-contract-callgraph-inference"].limitation
+    assert "V3" in by_name["live-market-data"].limitation
+    for name in ("distributed-lease-queue", "local-reviewer-model"):
+        assert by_name[name].status == "yes", name
+        assert by_name[name].limitation, name
+
+
+def test_capability_claims_do_not_go_stale_after_a_feature_lands():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert "Only `conservation" not in by_name["source-level-foundry-poc"].limitation
+    assert "not inferred from external calls" not in by_name[
+        "multi-contract-composition"].limitation
+    assert "no live reserves" not in by_name["market-ordering-economics"].limitation
+    assert "no distributed scheduler or worker leases" not in by_name[
+        "bounded-parallel-corpus"].limitation
+    assert "there is no order book" not in by_name["amm-venue-simulation"].limitation
+    assert "Conditional effects are split" in by_name[
+        "source-symbolic-reachability"].what_it_does
+
+
+def test_the_new_analysis_and_execution_depth_is_claimed_honestly():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    assert by_name["whole-program-taint"].status == "partial"
+    assert "lead" in by_name["whole-program-taint"].limitation
+    assert by_name["real-evm-execution"].status == "partial"
+    assert "local fallback" in by_name["real-evm-execution"].limitation
+    assert by_name["smt-path-conditions"].status == "partial"
+    assert "optional" in by_name["smt-path-conditions"].limitation
+    assert by_name["witness-source-trace"].status == "yes"
+    assert "ambiguous" in by_name["witness-source-trace"].limitation
+    assert by_name["pipeline-ci-artifacts"].status == "yes"
+    assert "findings" in by_name["pipeline-ci-artifacts"].limitation

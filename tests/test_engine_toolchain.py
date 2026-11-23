@@ -382,6 +382,11 @@ def test_pinned_sha256_mismatch_fails_closed(tmp_path):
 def test_doctor_accounts_for_a_missing_bytecode_tool(monkeypatch, tmp_path):
     monkeypatch.setattr(tc, "BIN_ROOT", tmp_path / "bin")
     monkeypatch.setattr(tc, "VENV_ROOT", tmp_path / "venvs")
+    # Doctor deliberately agrees with PATH; isolate this test from a host that
+    # really has heimdall installed, or "missing" is not the condition under test.
+    empty_path = tmp_path / "empty-path"
+    empty_path.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path))
     manifest = {
         "schema_version": 1,
         "engines": {},

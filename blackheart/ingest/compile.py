@@ -30,6 +30,9 @@ class CompiledArtifact:
     abi: list[dict]
     bytecode: str = ""
     path: str = ""
+    runtime_bytecode: str = ""
+    storage_layout: dict = field(default_factory=dict)
+    ast: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -37,6 +40,9 @@ class CompiledArtifact:
             "path": self.path,
             "abi": list(self.abi),
             "bytecode_len": len(self.bytecode),
+            "runtime_bytecode_len": len(self.runtime_bytecode),
+            "storage_slots": len((self.storage_layout or {}).get("storage") or []),
+            "has_ast": bool(self.ast),
         }
 
 
@@ -77,7 +83,7 @@ def find_compiler() -> Optional[tuple[str, str]]:
     for tool in ("forge", "solc"):
         found = resolve_tool(tool)
         if found is not None:
-            return tool, found.path
+            return tool, found.binary
     return None
 
 
@@ -108,6 +114,9 @@ def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
     else:
         return out
     for key, art in items:
+        if isinstance(art, list):
+            art = next((item.get("contract") for item in art
+                        if isinstance(item, dict) and isinstance(item.get("contract"), dict)), art)
         if not isinstance(art, dict):
             continue
         abi = art.get("abi")
@@ -116,12 +125,18 @@ def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
         bytecode = art.get("bytecode")
         if isinstance(bytecode, dict):
             bytecode = bytecode.get("object", "")
+        deployed = art.get("deployedBytecode")
+        if isinstance(deployed, dict):
+            deployed = deployed.get("object", "")
         name = art.get("contractName") or (key.split(":")[-1] if ":" in key else key)
         out[str(name)] = CompiledArtifact(
             contract=str(name),
             abi=list(abi),
             bytecode=str(bytecode or ""),
             path=str(key),
+            runtime_bytecode=str(deployed or ""),
+            storage_layout=dict(art.get("storageLayout") or {}),
+            ast=dict(art.get("ast") or {}),
         )
     return out
 
@@ -134,6 +149,7 @@ def parse_solc_combined_json(payload: Any) -> dict[str, CompiledArtifact]:
     contracts = payload.get("contracts") or {}
     if not isinstance(contracts, dict):
         return out
+    sources = payload.get("sources") or {}
     for key, art in contracts.items():
         if not isinstance(art, dict):
             continue
@@ -143,8 +159,14 @@ def parse_solc_combined_json(payload: Any) -> dict[str, CompiledArtifact]:
         if not isinstance(abi, list):
             continue
         name = key.split(":")[-1]
+        source_name = key.split(":", 1)[0]
+        source = sources.get(source_name) if isinstance(sources, dict) else None
+        ast = source.get("AST") if isinstance(source, dict) else None
         out[name] = CompiledArtifact(
-            contract=name, abi=abi, bytecode=str(art.get("bin", "")), path=str(key)
+            contract=name, abi=abi, bytecode=str(art.get("bin", "")),
+            path=str(key), runtime_bytecode=str(art.get("bin-runtime", "")),
+            storage_layout=dict(art.get("storage-layout") or {}),
+            ast=dict(ast or {}),
         )
     return out
 
@@ -189,7 +211,8 @@ def compile_project(
             files = sorted(str(p) for p in root.rglob("*.sol"))
             if not files:
                 return CompileOutcome(tool, "INCOMPLETE", reason="no .sol files under root")
-            proc = subprocess.run([path, "--combined-json", "abi,bin", *files],
+            proc = subprocess.run([path, "--combined-json",
+                                   "abi,bin,bin-runtime,storage-layout,ast", *files],
                                   cwd=str(root), capture_output=True, text=True,
                                   timeout=timeout)
             artifacts = parse_solc_combined_json(_loads(proc.stdout or ""))

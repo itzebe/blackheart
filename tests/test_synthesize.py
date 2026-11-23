@@ -54,6 +54,10 @@ def _contract(src: str):
     return scan_source(src, "Bank.sol")[0]
 
 
+def _contracts(src: str):
+    return scan_source(src, "Bank.sol")
+
+
 def _certify(src: str, depth: int = 3):
     target, report = synthesize(_contract(src))
     return target, report, certify(target, CertifyConfig(max_depth=depth, price_findings=False))
@@ -66,9 +70,13 @@ def _certify(src: str, depth: int = 3):
 def test_vulnerable_contract_is_broken_within_depth_three():
     _, _, cert = _certify(VULNERABLE)
     assert cert.broke, cert.verdict_line()
-    sequence = cert.violations[0]["minimal_sequence"]
-    actions = [step["action"] for step in sequence]
-    assert "setOwner" in actions and "rescue" in actions
+    first = cert.violations[0]
+    assert first["invariant_id"] == "authorization:owner"
+    assert [step["action"] for step in first["minimal_sequence"]] == ["setOwner"]
+    conservation = [v for v in cert.violations
+                    if v["invariant_id"].startswith("conservation:")]
+    assert any("rescue" in [step["action"] for step in v["minimal_sequence"]]
+               for v in conservation)
 
 
 def test_guarded_twin_is_clean_to_the_same_depth():
@@ -93,7 +101,7 @@ pragma solidity 0.8.20;
 contract Opaque {
     uint256 public total;
     function bump() external {
-        for (uint256 i = 0; i < 3; i++) { total += 1; }
+        for (uint256 i = 0; i < total; i++) { total += 1; }
     }
 }
 """
@@ -157,3 +165,278 @@ def test_cli_synthesize_reports_a_broken_model(tmp_path):
     payload = json.loads(proc.stdout)
     assert payload["synthesis"][0]["broke"] is True
     assert payload["synthesis"][0]["modelled_ops"]
+
+
+def _loop_function(body: str):
+    from blackheart.ingest.solidity import FunctionSurface
+
+    return FunctionSurface(contract="C", name="f", signature="f()",
+                           visibility="external", mutability="nonpayable",
+                           modifiers=(), params=(), body=body, line=1)
+
+
+def test_a_bounded_loop_is_unrolled_into_its_effects():
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < 3; i++) { balances[msg.sender] += 1; }"), "owner")
+    assert model.modelled
+    assert len(model.effects) == 3
+
+
+def test_an_out_of_bound_loop_stays_unmodelled():
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < 100; i++) { balances[msg.sender] += 1; }"), "owner")
+    assert not model.modelled
+
+
+def test_a_loop_that_reads_its_index_stays_unmodelled():
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < 3; i++) { balances[msg.sender] += i; }"), "owner")
+    assert not model.modelled
+
+
+def test_cli_symbolic_reachability_finds_the_guarded_path(tmp_path):
+    target = tmp_path / "Bank.sol"
+    target.write_text(VULNERABLE)
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--synthesize", "--symbolic", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    item = payload["symbolic_reachability"][0]
+    assert "setOwner" in item["reachable"]
+    assert "rescue" in item["reachable"]
+    assert item["reachable"]["rescue"]["sequence"][0].startswith("setOwner")
+
+
+def test_symbolic_output_is_opt_in(tmp_path):
+    target = tmp_path / "Bank.sol"
+    target.write_text(VULNERABLE)
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--synthesize", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "symbolic_reachability" not in json.loads(proc.stdout)
+
+
+WIDE = """
+pragma solidity 0.8.20;
+contract Wide {
+    uint256 public x;
+    uint256 public y;
+    function math(uint256 a) external {
+        x *= 2;
+        x += a;
+        x++;
+        if (a > 1) { y = 5; } else { y = 7; }
+    }
+    function clear() external { delete y; }
+    function guarded(uint256 a) external {
+        if (a > 0) { x = 9; require(a < 5); }
+    }
+}
+"""
+
+
+def test_compound_assignment_unary_delete_and_branches_are_modelled():
+    target, report = synthesize(_contract(WIDE))
+    assert set(report.modelled_ops) == {"math", "clear", "guarded"}
+    state = target.reset()
+    target.step(state, "math", "attacker", {"a": 3})
+    assert state["x"] == 4  # 0 * 2 + 3 + 1
+    assert state["y"] == 5
+    target.step(state, "clear", "attacker", {})
+    assert state["y"] == 0
+
+
+def test_a_conditional_require_reverts_the_whole_call_atomically():
+    target, _ = synthesize(_contract(WIDE))
+    state = target.reset()
+    target.step(state, "guarded", "attacker", {"a": 6})
+    assert state["x"] == 0  # the branch's require failed; no half-applied write
+    target.step(state, "guarded", "attacker", {"a": 2})
+    assert state["x"] == 9
+
+
+ELSE_IF = """
+pragma solidity 0.8.20;
+contract ElseIf {
+    uint256 public total;
+    function choose(uint256 x) external {
+        if (x > 0) { total += 1; }
+        else if (x == 0) { total += 2; }
+    }
+}
+"""
+
+
+def test_else_if_is_modelled_instead_of_dropped():
+    target, report = synthesize(_contract(ELSE_IF))
+    assert report.modelled_ops == ("choose",)
+    model = target.op_models()[0]
+    assert model.modelled
+    assert model.has_conditional_effects
+    assert len(model.effects) == 2
+    state = target.reset()
+    target.step(state, "choose", "attacker", {"x": 0})
+    assert state["total"] == 2
+
+
+def test_cli_symbolic_handles_a_branch_gated_operation(tmp_path):
+    target = tmp_path / "ElseIf.sol"
+    target.write_text(ELSE_IF)
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--synthesize", "--symbolic", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    item = json.loads(proc.stdout)["symbolic_reachability"][0]
+    assert "choose" in item["reachable"]
+    assert item["unsupported"] == []
+
+
+SOURCE_ORDER = """
+pragma solidity 0.8.20;
+contract Ordered {
+    address public owner;
+    uint256 public x;
+    uint256 public y;
+    function guarded(uint256 a) external {
+        x = a;
+        require(x < 5);
+        y = 1;
+    }
+    function precondition() external {
+        require(msg.sender == owner);
+        x = 1;
+    }
+}
+"""
+
+
+def test_require_after_a_write_is_source_ordered_and_atomic():
+    target, _ = synthesize(_contract(SOURCE_ORDER))
+    state = target.reset()
+    target.step(state, "guarded", "attacker", {"a": 5})
+    assert state["x"] == 0 and state["y"] == 0
+    target.step(state, "guarded", "attacker", {"a": 4})
+    assert state["x"] == 4 and state["y"] == 1
+
+
+def test_a_leading_require_stays_a_reachability_guard():
+    target, _ = synthesize(_contract(SOURCE_ORDER))
+    model = next(m for m in target.op_models() if m.name == "precondition")
+    assert model.guard_text
+    assert all(e.kind != "require" for e in model.effects)
+
+
+SHAPES = """
+pragma solidity 0.8.20;
+contract Base {
+    uint256 public total;
+    function inherited(uint256 a) external { total += a; }
+}
+contract Shapes is Base {
+    struct Acct { uint256 bal; uint256 debt; }
+    Acct public acct;
+    uint256[] public arr;
+    function bump(uint256 a) external {
+        acct.bal += a;
+        arr.push(a);
+    }
+    function capped(uint256 a) external {
+        require(arr.length < 3);
+        arr.push(a);
+    }
+}
+"""
+
+
+def test_struct_fields_and_arrays_are_modelled():
+    contracts = {c.name: c for c in _contracts(SHAPES)}
+    target, report = synthesize(contracts["Shapes"], registry=contracts)
+    assert report.modelled_ops == ("inherited", "bump", "capped")
+    state = target.reset()
+    target.step(state, "bump", "attacker", {"a": 5})
+    assert state["acct.bal"] == 5
+    assert state["arr"] == {0: 5}
+    target.step(state, "capped", "attacker", {"a": 7})
+    target.step(state, "capped", "attacker", {"a": 8})
+    target.step(state, "capped", "attacker", {"a": 9})
+    assert state["arr"] == {0: 5, 1: 7, 2: 8}
+
+
+def test_inherited_functions_and_state_are_in_the_derived_model():
+    contracts = {c.name: c for c in _contracts(SHAPES)}
+    target, _ = synthesize(contracts["Shapes"], registry=contracts)
+    names = {model.name for model in target.op_models()}
+    assert {"inherited", "bump", "capped"} <= names
+    state = target.reset()
+    target.step(state, "inherited", "attacker", {"a": 4})
+    assert state["total"] == 4
+
+
+def test_an_unguarded_owner_write_breaks_the_authorization_invariant():
+    from blackheart.discovery.certify import certify_exhaustive
+
+    source = """
+    contract Vault {
+        address public owner;
+        function takeover() external { owner = msg.sender; }
+    }
+    """
+    contracts = {c.name: c for c in _contracts(source)}
+    target, report = synthesize(contracts["Vault"])
+    assert "authorization:owner" in report.invariants
+    cert = certify_exhaustive(target, max_depth=1)
+    assert cert.proven
+
+
+def test_an_only_owner_write_is_unreachable_for_an_unprivileged_actor():
+    from blackheart.discovery.certify import certify_exhaustive
+
+    source = """
+    contract Vault {
+        address public owner;
+        modifier onlyOwner() { require(msg.sender == owner); _; }
+        function takeover() external onlyOwner { owner = msg.sender; }
+    }
+    """
+    contracts = {c.name: c for c in _contracts(source)}
+    target, report = synthesize(contracts["Vault"])
+    assert "authorization:owner" in report.invariants
+    cert = certify_exhaustive(target, max_depth=1)
+    assert not cert.proven
+
+
+ARRAY_OF_STRUCTS = """
+pragma solidity 0.8.20;
+contract Pools {
+    struct Pool { uint256 amount; }
+    Pool[] public pools;
+    mapping(address => uint256) public balances;
+
+    function add(uint256 i, uint256 a) external { pools[i].amount += a; }
+    function take(uint256 i, uint256 a) external { pools[i].amount -= a; }
+    function deposit() external payable { balances[msg.sender] += msg.value; }
+}
+"""
+
+
+def test_array_of_struct_member_write_is_modelled_and_underflow_reverts():
+    target, report = synthesize(_contract(ARRAY_OF_STRUCTS))
+    assert {"add", "take", "deposit"} <= set(report.modelled_ops)
+    assert "pools[i].amount" not in " ".join(report.unmodelled_statements)
+
+    state = target.reset()
+    assert target.step(state, "add", "attacker", {"i": 1, "a": 5})
+    assert state["pools"] == {1: {"amount": 5}}
+    assert target.step(state, "take", "attacker", {"i": 1, "a": 3})
+    assert state["pools"] == {1: {"amount": 2}}
+    # Solidity 0.8 reverts on underflow; the model must not wrap to a huge value.
+    assert not target.step(state, "take", "attacker", {"i": 1, "a": 99})
+    assert state["pools"] == {1: {"amount": 2}}

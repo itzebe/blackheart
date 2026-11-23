@@ -308,6 +308,44 @@ class ChainClient:
             raise RpcUnavailable(f"{self.url}: RPC error {body['error']}")
         return body.get("result")
 
+    def batch_call(self, calls: list[tuple[str, list[Any]]]) -> list[Any]:
+        """Run independent JSON-RPC calls in one HTTP request, preserving order.
+
+        A batch is an optimization, not a different trust boundary: any missing
+        or errored response fails the whole batch, so a caller can never read a
+        partial snapshot as complete.
+        """
+        if not calls:
+            return []
+        start = self._id + 1
+        self._id += len(calls)
+        payload = json.dumps([
+            {"jsonrpc": "2.0", "id": start + index,
+             "method": method, "params": params}
+            for index, (method, params) in enumerate(calls)
+        ]).encode("utf-8")
+        req = urllib.request.Request(
+            self.url, data=payload,
+            headers={"content-type": "application/json", "user-agent": "blackheart/1"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise RpcUnavailable(f"{self.url}: {exc}") from exc
+        if not isinstance(body, list):
+            raise RpcUnavailable(f"{self.url}: batch RPC returned {body!r}")
+        by_id = {item.get("id"): item for item in body if isinstance(item, dict)}
+        results: list[Any] = []
+        for index in range(len(calls)):
+            item = by_id.get(start + index)
+            if item is None:
+                raise RpcUnavailable(f"{self.url}: batch response missing id {start + index}")
+            if item.get("error") is not None:
+                raise RpcUnavailable(f"{self.url}: RPC error {item['error']}")
+            results.append(item.get("result"))
+        return results
+
 
 def verify_contract(
     address: str,
