@@ -166,18 +166,22 @@ class EnvironmentRegistry:
                    for a in self.ready_adapters())
 
 
-def default_registry(root: str = "", *, allow_hosts: tuple[str, ...] = ()) -> EnvironmentRegistry:
+def default_registry(root: str = "", *, allow_hosts: tuple[str, ...] = (),
+                     devnet_compose: str = "") -> EnvironmentRegistry:
     """Build a registry of the real backends available without configuration.
 
     A source backend is registered only when a readable repository path is given;
     the HTTP backend is always registered (it needs no path). Neither is *probed*
     here -- the caller probes, so readiness reflects this host at run time.
     """
+    from .devnet import DevnetAdapter
     from .http_service import HttpServiceAdapter
     from .local_source import LocalSourceAdapter
 
     reg = EnvironmentRegistry()
     if root:
         reg.register(LocalSourceAdapter(root))
+    if devnet_compose:
+        reg.register(DevnetAdapter(devnet_compose))
     reg.register(HttpServiceAdapter(allow_hosts=allow_hosts))
     return reg
