@@ -40,3 +40,8 @@ WTN core value surface (interest, transfer sync, FIFO queue, referral payout, br
 commit, week settlement) all sound. Remaining unread: `CohortFlushPlanner` internals (832 lines of
 week/gap *planning* — a bug there would be a liveness/DoS, not theft, since settlement is
 idempotent) and admin rate caps. **No payable bug found in the core.**
+
+- **Planner budget** (`_planFlushEntry`/`_planFlushBatch`): each level is passed the *remaining*
+  budget (`_planWeeks` gets `weekBudget ≤ _workBudget`, `_planGaps` gets `_workBudget - plan.workUsed`),
+  so `entry.workUsed ≤ _workBudget` and `budget -= workUsed` cannot underflow. The batch cannot be
+  bricked by a single large entry.
