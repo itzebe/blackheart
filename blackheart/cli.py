@@ -355,6 +355,15 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     """
     from .invariants import coverage_report, coverage_summary
 
+    if getattr(args, "unified", False):
+        from .coverage_ledger import unified_coverage
+
+        payload = unified_coverage()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0 if payload["status"] == "COMPLETE" else 1
+
     report = [c.to_dict() for c in coverage_report()]
     summary = coverage_summary()
     if args.out:
@@ -5950,6 +5959,40 @@ def cmd_verified_model(args: argparse.Namespace) -> int:
     return 0 if result.status == "CERTIFIED" else 1
 
 
+def cmd_mission(args: argparse.Namespace) -> int:
+    """Run the source pipeline and leave a resumable mission artifact."""
+    from .mission import run_mission
+    from .pipeline import PipelineConfig
+
+    config = PipelineConfig(
+        source_path=args.source,
+        contract_name=args.contract or "",
+        max_depth=args.depth,
+        control_source=args.control_source or "",
+        control_contract=args.control_contract or "",
+        write_finding=not args.no_finding,
+        findings_root=args.findings,
+        evidence_root=args.evidence,
+        in_scope=True if args.in_scope else None,
+        authorization_gate_passed=True if args.authorized else None,
+        scope_reference=args.scope_reference or "",
+        run_poc=args.poc,
+        dataflow=args.dataflow,
+    )
+    try:
+        artifacts = run_mission(config, directory=args.out or None)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"mission failed: {exc}", file=sys.stderr)
+        return 2
+    payload = artifacts.to_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(artifacts.result.verdict_line())
+        print(f"artifacts: {artifacts.directory}")
+    return 1 if artifacts.result.status in {"BLOCKED", "ERROR", "UNMODELLED"} else 0
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     """Close the loop: verified deployment -> model -> price -> verify -> finding.
 
@@ -6386,7 +6429,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
         if kind == "market":
             from .value.market import (
                 BundleAuction, ConstantProductPool, LendingCurve, Level, OrderBook,
-                V3Pool, simulate_orderbook_sandwich, simulate_sandwich,
+                V3MultiPool, V3Pool, V3Range, simulate_orderbook_sandwich,
+                simulate_sandwich, simulate_v3_multi_sandwich,
                 simulate_v3_sandwich,
             )
             if args.model == "cp":
@@ -6414,6 +6458,20 @@ def cmd_closure(args: argparse.Namespace) -> int:
                               args.sqrt_lower or 1,
                               args.sqrt_upper or ((1 << 160) - 1))
                 result = simulate_v3_sandwich(
+                    pool, args.direction, victim_amount_in=args.victim,
+                    attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "v3-multi":
+                if not args.sqrt_price or not args.victim or not args.range:
+                    raise ValueError("--model v3-multi needs --sqrt-price, --range and --victim")
+                ranges = []
+                for item in args.range:
+                    parts = item.split(":")
+                    if len(parts) != 3:
+                        raise ValueError("--range must be LOWER:UPPER:LIQUIDITY")
+                    ranges.append(V3Range(int(parts[0]), int(parts[1]), int(parts[2])))
+                pool = V3MultiPool(args.sqrt_price, tuple(ranges), args.fee_pips)
+                result = simulate_v3_multi_sandwich(
                     pool, args.direction, victim_amount_in=args.victim,
                     attacker_amount_in=args.attacker)
                 return _closure_payload(args, result.to_dict())
@@ -6691,6 +6749,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="attack-class model coverage: which objective categories the engine can break",
     )
     cov.add_argument("--out")
+    cov.add_argument("--unified", action="store_true",
+                     help="join model, capability and taxonomy coverage into one ledger")
     cov.set_defaults(func=cmd_coverage)
 
     val = sub.add_parser(
@@ -8181,6 +8241,27 @@ def build_parser() -> argparse.ArgumentParser:
     vm.add_argument("--max-depth", type=int, default=4)
     vm.set_defaults(func=cmd_verified_model)
 
+    ms = sub.add_parser(
+        "mission",
+        help="run the source pipeline and write mission.json + MISSION.md",
+    )
+    ms.add_argument("--source", required=True, help="local Solidity file or tree")
+    ms.add_argument("--contract", default="")
+    ms.add_argument("--depth", type=int, default=4)
+    ms.add_argument("--control-source", default="")
+    ms.add_argument("--control-contract", default="")
+    ms.add_argument("--in-scope", action="store_true")
+    ms.add_argument("--authorized", action="store_true")
+    ms.add_argument("--scope-reference", default="")
+    ms.add_argument("--poc", action="store_true")
+    ms.add_argument("--dataflow", action="store_true")
+    ms.add_argument("--no-finding", action="store_true")
+    ms.add_argument("--findings", default="research/private/findings")
+    ms.add_argument("--evidence", default="research/private/evidence")
+    ms.add_argument("--out", default="")
+    ms.add_argument("--json", action="store_true")
+    ms.set_defaults(func=cmd_mission)
+
     pl = sub.add_parser(
         "pipeline",
         help="close the loop: verified source -> model -> price -> verify -> finding",
@@ -8426,7 +8507,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
     cmk.add_argument("--model",
-                     choices=["cp", "v3", "orderbook", "lending", "bundle", "live"],
+                     choices=["cp", "v3", "v3-multi", "orderbook", "lending",
+                              "bundle", "live"],
                      default="cp")
     cmk.add_argument("--pool-in", type=int, default=0)
     cmk.add_argument("--pool-out", type=int, default=0)
@@ -8436,6 +8518,8 @@ def build_parser() -> argparse.ArgumentParser:
     cmk.add_argument("--fee-pips", type=int, default=3000, help="V3: fee in pips")
     cmk.add_argument("--sqrt-lower", type=int, default=0, help="V3: lower sqrtPriceX96")
     cmk.add_argument("--sqrt-upper", type=int, default=0, help="V3: upper sqrtPriceX96")
+    cmk.add_argument("--range", action="append", default=[],
+                     help="v3-multi: LOWER:UPPER:LIQUIDITY (repeatable)")
     cmk.add_argument("--direction", choices=["token0->token1", "token1->token0"],
                      default="token0->token1", help="V3 swap direction")
     cmk.add_argument("--victim", type=int, default=0)

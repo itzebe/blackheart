@@ -35,6 +35,10 @@ blackheart pipeline --chain-id 1 --address 0x... --rpc https://... --block 19000
 blackheart pipeline --source ./src --contract Vault --max-depth 4 \
   --control-source ./fixed --control-contract VaultGuarded --poc --no-finding
 
+# The operator-facing wrapper: same pipeline, plus mission.json and MISSION.md
+blackheart mission --source ./src --contract Vault --depth 4 --poc --dataflow \
+  --control-source ./fixed --control-contract VaultGuarded --no-finding
+
 # Compose several contracts with explicit links, or infer unambiguous ones
 blackheart closure protocol --source ./src --link Vault.deposit=Token.mint --certify
 blackheart closure protocol --source ./src --infer --certify
@@ -87,6 +91,13 @@ blackheart closure market --model v3 \
   --fee-pips 3000 --sqrt-lower 79228162514264337593543950336 \
   --victim 10000000000000000000000 --attacker 100000000000000000000
 
+# Cross initialized ranges; repeat --range LOWER:UPPER:LIQUIDITY
+blackheart closure market --model v3-multi \
+  --sqrt-price 79228162514264337593543950336 --fee-pips 3000 \
+  --range 39614081257132168796771975168:79228162514264337593543950336:1000000000000000000 \
+  --range 79228162514264337593543950336:158456325028528675187087900672:2000000000000000000 \
+  --victim 100000000000000000000 --attacker 10000000000000000000
+
 # Durable, deduplicated corpus
 blackheart closure corpus --path corpus.jsonl --add '{"target":"A"}' --verdict PASS
 blackheart closure corpus --path corpus.jsonl --verify
@@ -115,14 +126,14 @@ blackheart closure review --prompt review.md
 
 | Area | What it does | What it still lacks |
 |---|---|---|
-| Solidity semantics | Compound assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, source-ordered `require`/revert, mapping and struct-field writes, arrays with `push`/`length`, inherited functions/state, literal-bound loops, statement-level external calls in source order, and a single unconditional callee return value assigned in the caller, with atomic rollback; symbolic execution splits conditional effects into true/false paths | A general Solidity interpreter: arrays of structs, mapping-to-struct field writes, multi-return or conditional return values, cross-contract reads, virtual dispatch, inline assembly and unbounded loops stay unmodelled, conditional paths are capped at 256 branches per operation, and unmodelled statements do not move state |
+| Solidity semantics | Compound assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, source-ordered `require`/revert, mapping and struct-field writes, arrays with `push`/`length`, array-of-struct member writes, inherited functions/state, literal-bound loops, statement-level external calls in source order, and a single unconditional callee return value assigned in the caller, with atomic rollback; symbolic execution splits conditional effects into true/false paths | A general Solidity interpreter: array-of-struct member writes are modelled by the source certifier but deliberately refused by the symbolic executor; mapping-to-struct field writes, multi-return or conditional return values, cross-contract reads, virtual dispatch, inline assembly and unbounded loops stay unmodelled, conditional paths are capped at 256 branches per operation, and unmodelled statements do not move state |
 | Compilation | Real `solc`/`forge` compile of verified source; runtime compared after metadata stripping | Compiler and imports must be available; a metadata match is not semantic equivalence |
 | Source PoC | Foundry test importing the real source and asserting conservation, authorization, solvency or a bounded field; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags | Four invariant forms only, on one contract surface; args/helpers must be supplied; the proxy has no admin semantics |
 | Protocol composition | Multiple contracts, namespaced state, explicit links, unambiguous inferred links, and statement-level external calls executed in source order against the receiver's synthesized model; a reverting callee rolls back the caller, and a single unconditional return value can be assigned in the caller | The default inference is source-regex; `--compiler-callgraph` uses Slither when installed, but virtual dispatch across interfaces outside the supplied set and inline assembly still stay unresolved. Cross-contract reads, multi-return/conditional returns and reentrancy are not modelled |
 | Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first | A test runner, not a semantics engine: the generated test is only as good as the renderable witness |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
-| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, and live V2 reserves with cross-pair quoting | Static order-book depth; no V3 ticks, queue position, latency or live bundle inclusion |
+| Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction, live V2 reserves with cross-pair quoting, and exact single- or multi-range Uniswap-V3 swaps with tick crossing | Static order-book depth; V3 ranges are supplied by the operator, not read live; no queue position, latency, cross-venue routing or live bundle inclusion |
 | Policy planning | Three-valued class eligibility from a normalized policy | Does not fetch or verify the policy; unverified policy is advisory |
 | Reviewer | Direct use of a resolved distinct, probed model, including a local Ollama provider | Requires a distinct local/remote model and a successful liveness probe; absent means `UNAVAILABLE`, never a fabricated review |
 | Corpus / parallel | Bounded thread pool, chained deduplicated store, resumable pending work, explicit invalidation, portable shard export/merge, and epoch-fenced worker leases | Leases are a shared-filesystem protocol, not a network service; the corpus stores results, it does not search |
@@ -141,9 +152,12 @@ blackheart closure review --prompt review.md
 - A semantic equivalence proof: ABI-selector evidence is stronger than a bytecode
   hash, but it is not an AST or storage-layout proof.
 - A compiler-grade cross-contract call graph; inference is source-regex and only
-  resolves unambiguous receivers.
-- Live MEV realism: V2 reserves are real, but V3 ticks, queue position, latency,
-  cross-venue routing and live bundle inclusion are not modelled.
+  resolves unambiguous receivers. Go now uses the exact `go.mod` import path, but
+  embedded interfaces, generics and method values remain unresolved.
+- Live MEV realism: V2 reserves are real and V3 tick ranges can be priced across
+  multiple initialized ranges, but the ranges are operator-supplied; queue
+  position, latency, cross-venue routing and live bundle inclusion are not
+  modelled.
 - A network work queue: leases are shared-filesystem only.
 - A reviewer with no provider at all: zero-provider mode still cannot be
   independent, though a local Ollama model can be.
