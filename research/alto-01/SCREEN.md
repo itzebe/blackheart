@@ -124,3 +124,49 @@ Both are disclosed and therefore not eligible.
 4. **Peg-responsive IRM chain** — `DusdPegCurveOracle` → `PegResponsiveExponentialIrm`
    → debt growth → liquidations. The only mechanism here that turns an oracle read
    into borrower losses.
+
+## Third pass — Convex credit line (item 1) closed, USMs surveyed
+
+### Convex credit line `0x6b3458c8…` — 1.5 M DUSD — NO UNPRIVILEGED PATH
+
+Live state: `creditAccount` = `0xa1148a1b…`, which is **171 bytes of code** and
+decodes to the Gnosis Safe proxy (`masterCopy()` selector `0xa619486e`). So the
+1.5 M DUSD facility is a single Safe position: the Safe deposits Curve LP collateral,
+which the market stakes in Convex (pool 565), and borrows DUSD, which the market
+**mints**.
+
+Authorization is `_isSenderAuthorized(owner) = msg.sender == owner || isAuthorized[owner][msg.sender]`,
+and the credit market overrides add `_requireCreditAccount` on `addCollateral`,
+`removeCollateral`, `borrow` and `repay`. `_liquidate` is hard-reverted; the only
+liquidation is `governanceLiquidate`, `onlyOwner`, gated on
+`_isLiquidatable` (LTV > `foreclosureLtv` = 90 %). `maxLtv` = 80 %.
+
+The two public functions are harmless: `claimInterest(interest)` mints at most
+`claimableFeesAssets` (2 145.87 DUSD today) to `feeRecipient`, and `claimRewards()`
+forwards Convex rewards to `rewardRecipient`. Both recipients are the same Safe.
+
+**Verdict:** no unprivileged caller can borrow, withdraw collateral, move value, or
+force a foreclosure. The 1.5 M DUSD is only at risk from the Safe's own keys or from
+an oracle mispricing that the Safe's own actions would have to exploit.
+
+### USMs — surveyed
+
+| USM | underlying liquidity | exposure cap | access |
+|---|---|---|---|
+| Permissionless frxUSD `0x7b9468fB…` | **0** | **0** | open but empty — cannot swap |
+| Advanced frxUSD `0xEb751831…` | 3 877.93 frxUSD | 5e9 | advanced permissions |
+| Permissioned frxUSD `0x1BD08B43…` | 223 113.44 frxUSD | 5e9 | mode 1 (permissioned) |
+| Permissioned USDC `0x2dE874B8…` | 0 USDC | 5e6 | mode 1 (permissioned) |
+
+The only permissionless USM has an exposure cap of zero, so it can neither buy nor
+sell. The remaining ~$227 k of underlying sits behind permissioned or
+advanced-permission paths. Low-value surface.
+
+### Where the unprivileged money actually is
+
+The **mint and borrow markets** are the only permissionless lending surface: anyone
+may `addSupply`, `addCollateral`, `borrow`, `repay` and `removeCollateral`. They hold
+~534 k DUSD of supply (excluding the credit line) with near-zero borrows. The share
+accounting (`AssetShareConversionMath`, virtual shares/assets, `_accrueInterest`,
+`_addSupply`/`_removeSupply` rounding) is the next target, and it is the same class
+of bug that has paid in this space.
