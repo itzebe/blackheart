@@ -154,6 +154,18 @@ subset. The fallback is selected by structure, never by a token name. It models
 address(this), assets)` and `asset.balanceOf(address(this))` read the right
 account.
 
+Every external call now has an explicit outcome: `RETURNED`, `REVERTED` or
+`UNMODELLED`. A `REVERTED` call restores the whole protocol snapshot. An
+`UNMODELLED` call aborts the path and records the reason in
+`ProtocolTarget.unmodelled_calls`; it is never treated as success. A `Link` can
+map differently named parameters (`param_map`) and assign a modelled callee
+return back into the caller (`return_map`). A link with a missing parameter or
+an unresolved receiver is `UNMODELLED`, not a fabricated zero. Nested external
+calls execute in the callee's sub-state, and a `nonReentrant` modifier refuses a
+recursive entry. An unguarded recursive call stops at a named depth limit rather
+than looping or reporting a clean result. Acceptance bar:
+`tests/test_protocol_semantics.py`.
+
 Still unmodelled: arrays of structs, mapping-to-struct field writes, virtual
 dispatch, inline assembly and unbounded loops. The synthesized target also
 derives an `authorization:<owner>` invariant, so an unguarded write to the owner

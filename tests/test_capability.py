@@ -154,6 +154,8 @@ def test_the_closure_depth_is_claimed_with_its_remaining_blind_spot():
     assert "three shapes" in by_name["generated-invariant-tests"].limitation
     assert "refused rather than fabricated" in by_name[
         "multi-contract-composition"].what_it_does
+    assert "UNMODELLED" in by_name["multi-contract-composition"].limitation
+    assert "bounded call stack" in by_name["multi-contract-composition"].limitation
     assert "default is source-regex" in by_name[
         "cross-contract-callgraph-inference"].limitation
     assert "V3" in by_name["live-market-data"].limitation
