@@ -129,6 +129,24 @@ def _field_types(types: tuple[GoType, ...]) -> dict[tuple[str, str], dict[str, s
     return out
 
 
+def _field_qualifiers(types: tuple[GoType, ...]) -> dict[tuple[str, str], dict[str, str]]:
+    """The package qualifier on a field type, e.g. ``keeper`` in ``keeper.Keeper``."""
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for typ in types:
+        fields: dict[str, str] = {}
+        for line in typ.fields:
+            line = line.split("//", 1)[0].strip()
+            if "`" in line:
+                line = line.split("`", 1)[0].strip()
+            parts = line.split()
+            if len(parts) >= 2:
+                raw = parts[1].replace("*", "").replace("[]", "")
+                if "." in raw:
+                    fields[parts[0]] = raw.rsplit(".", 1)[0]
+        out[(typ.package, typ.name)] = fields
+    return out
+
+
 class GoCallGraph:
     """Resolve the calls in a :class:`GoSurfaceReport` without guessing types."""
 
@@ -154,7 +172,9 @@ class GoCallGraph:
                     self.functions.setdefault((func.package, func.name), []).append(func)
                     self.function_index.setdefault(func.name, []).append(func)
                     self.package_functions.setdefault((pkg.path, func.name), []).append(func)
-        self.fields = _field_types(tuple(t for p in report.packages for t in p.types))
+        all_types = tuple(t for p in report.packages for t in p.types)
+        self.fields = _field_types(all_types)
+        self.field_qualifiers = _field_qualifiers(all_types)
         self._interfaces = {
             (pkg.name, typ.name)
             for pkg in report.packages for typ in pkg.types if typ.kind == "interface"
@@ -176,8 +196,20 @@ class GoCallGraph:
         return next((c for c in candidates if not c.stub), candidates[0])
 
     def _match_import(self, import_path: str) -> Optional[GoPackage]:
-        """Match an import path to a package actually scanned in this tree."""
+        """Match an import path to a package actually scanned in this tree.
+
+        The module-qualified path from ``go.mod`` is authoritative: it removes
+        the ambiguity two packages with the same trailing directory would
+        otherwise create. The suffix rule remains only for trees without a
+        manifest, and only when exactly one package matches.
+        """
         norm = import_path.strip("/")
+        exact = [pkg for pkg in self.report.packages
+                 if pkg.import_path.strip("/") == norm]
+        if len(exact) == 1:
+            return exact[0]
+        if exact:
+            return None
         matches = [
             pkg for pkg in self.report.packages
             if pkg.path.strip("/")
@@ -268,12 +300,34 @@ class GoCallGraph:
         method = parts[-1]
         candidates = self.methods.get((func.package, current, method), [])
         if not candidates:
-            # The receiver may be a type from an imported package. Use the
-            # global table only when exactly one scanned type declares it.
-            candidates = self.method_index.get((current, method), [])
-            unique = {(c.package, c.receiver, c.name) for c in candidates}
+            # A receiver field may name an imported type. The qualifier plus the
+            # exact go.mod import path selects that package; without both, the
+            # global table is used only when one *file* declares the method.
+            field_name = parts[1] if len(parts) >= 3 and parts[0] == recv_var else parts[0]
+            qualifier = self.field_qualifiers.get(
+                (func.package, recv_type), {}).get(field_name, "")
+            imported = self.imports.get((func.package, qualifier)) if qualifier else None
+            global_candidates = self.method_index.get((current, method), [])
+            if imported:
+                global_candidates = [
+                    c for c in global_candidates
+                    if c.path in (imported, imported + "/")
+                    or c.path.startswith(imported + "/")
+                    or c.path.startswith(imported + "\\")
+                ]
+                if len(global_candidates) == 1:
+                    return GoCallEdge(
+                        func, expression, global_candidates[0], "method",
+                        f"{current}.{method} (cross-package {imported})",
+                    )
+                if len(global_candidates) > 1:
+                    return GoCallEdge(
+                        func, expression, kind="unresolved",
+                        detail=f"{current}.{method} has {len(global_candidates)} candidates in {imported}",
+                    )
+            unique = {(c.package, c.path, c.receiver, c.name) for c in global_candidates}
             if len(unique) == 1:
-                candidates = list(candidates)
+                candidates = list(global_candidates)
             elif len(unique) > 1:
                 return GoCallEdge(
                     func, expression, kind="unresolved",

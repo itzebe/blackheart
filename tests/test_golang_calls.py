@@ -272,3 +272,25 @@ def test_cross_package_method_ambiguity_is_not_guessed(tmp_path):
     edge = next(e for e in graph.edges(handler) if e.expression == "s.keeper.Grant")
     assert edge.callee is None
     assert "candidates across packages" in edge.detail
+
+
+
+def test_module_path_resolves_an_otherwise_ambiguous_import(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/chain\n\ngo 1.23\n", encoding="utf-8")
+    msg = tmp_path / "x" / "amm" / "msg_server.go"
+    msg.parent.mkdir(parents=True)
+    msg.write_text(CROSS_PACKAGE.replace(
+        '"example.com/chain/x/amm/keeper"', '"example.com/chain/x/b/keeper"',
+    ), encoding="utf-8")
+    for name in ("a", "b"):
+        keeper = tmp_path / "x" / name / "keeper" / "keeper.go"
+        keeper.parent.mkdir(parents=True)
+        keeper.write_text(CROSS_KEEPER, encoding="utf-8")
+    report = ingest_go(tmp_path)
+    graph = GoCallGraph(report)
+    assert graph.imports[("amm", "keeper")] == "x/b/keeper"
+    handler = next(f for f in report.functions
+                   if f.name == "Grant" and f.receiver == "msgServer")
+    edge = next(e for e in graph.edges(handler) if e.expression == "s.keeper.Grant")
+    assert edge.callee is not None
+    assert edge.callee.path.startswith("x/b/keeper/")

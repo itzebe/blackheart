@@ -405,17 +405,19 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "market-ordering-economics",
         "partial",
-        "Prices a constant-product swap and sandwich, a single-tick-range Uniswap-V3 "
-        "exact-input swap and sandwich, a static order-book sandwich, a utilisation-driven "
+        "Prices a constant-product swap and sandwich, single- and multi-range "
+        "Uniswap-V3 exact-input swaps and sandwiches with tick crossing, a static "
+        "order-book sandwich, a utilisation-driven "
         "lending curve, a best-venue quote and a builder-bundle auction with gas, priority "
         "fee, bribe and inclusion probability; the live V2 path reads real reserves "
         "read-only, so a gross gain is not mistaken for a net profit.",
         "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
         "Order-book depth is static and does not model queue position or latency; the "
-        "lending curve is not a live oracle; live data is Uniswap-V2 reserves only. The V3 "
-        "model is exact inside one declared tick range and clamps at its boundary instead of "
-        "crossing a tick, so it is not a full V3 router. Cross-venue routing and live bundle "
-        "inclusion are not modelled. A profitable model is not a live opportunity.",
+        "lending curve is not a live oracle; live data is Uniswap-V2 reserves only. V3 "
+        "ranges are operator-supplied and the model crosses only the declared ticks; it "
+        "does not read a live tick bitmap, route through a V3 router, or model queue "
+        "position. Cross-venue routing and live bundle inclusion are not modelled. A "
+        "profitable model is not a live opportunity.",
     ),
     Capability(
         "policy-aware-planning",
@@ -927,7 +929,8 @@ def as_dict() -> dict:
             "(path-sensitive conditional effects, constant wrapping, opt-in 256-bit ADD/SUB "
             "overflow, SHA3 of concrete memory, linear pruning), renders and runs a Foundry "
             "PoC, diffs a storage layout, prices a multi-hop constant-product sandwich net "
-            "of gas, reads live V2 reserves, plans a deployment, infers unambiguous call "
+            "of gas, prices single- and multi-range V3 swaps with tick crossing, reads live "
+            "V2 reserves, plans a deployment, infers unambiguous call "
             "links (optionally from Slither's compiler graph) and leases work across "
             "workers, traces whole-program taint, routes bytecode to anvil with a "
             "labelled local fallback, and discharges symbolic paths with optional Z3. "

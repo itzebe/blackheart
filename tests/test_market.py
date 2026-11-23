@@ -126,3 +126,73 @@ def test_v3_sandwich_accounts_profit_and_victim_loss():
     assert result.victim_loss == result.victim_out_without - result.victim_out_with
     assert result.attacker_profit > 0
     assert result.profitable is True
+
+
+def test_v3_multi_crosses_down_into_the_next_range():
+    from blackheart.value.market import Q96, V3MultiPool, V3Range
+
+    pool = V3MultiPool(
+        Q96,
+        (V3Range(Q96 // 2, Q96, 10**18), V3Range(Q96, 2 * Q96, 2 * 10**18)),
+        fee_pips=0,
+    )
+    out = pool.swap_in("token0->token1", 10**18)
+    # At the boundary the downward direction uses the lower range; the full
+    # input moves the price from 1.0 to 0.5 and removes exactly that liquidity.
+    assert out == 5 * 10**17
+    assert pool.sqrt_price_x96 == Q96 // 2
+    assert pool.last_ticks_crossed == 1
+    assert pool.last_consumed_in == 10**18
+
+
+def test_v3_multi_crosses_up_into_the_next_range():
+    from blackheart.value.market import Q96, V3MultiPool, V3Range
+
+    pool = V3MultiPool(
+        Q96,
+        (V3Range(Q96 // 2, Q96, 10**18), V3Range(Q96, 2 * Q96, 2 * 10**18)),
+        fee_pips=0,
+    )
+    # 5e18 token1 crosses the upper boundary of the second range; the swap must
+    # stop at the global bound with unspent input rather than invent liquidity.
+    out = pool.swap_in("token1->token0", 5 * 10**18)
+    assert out > 0
+    assert pool.sqrt_price_x96 == 2 * Q96
+    assert pool.last_ticks_crossed == 1
+    assert 0 < pool.last_consumed_in < 5 * 10**18
+
+
+def test_v3_multi_sandwich_prices_crossing_and_keeps_attacker_spend_honest():
+    from blackheart.value.market import Q96, V3MultiPool, V3Range, simulate_v3_multi_sandwich
+
+    pool = V3MultiPool(
+        Q96,
+        (V3Range(Q96 // 2, Q96, 10**18), V3Range(Q96, 2 * Q96, 2 * 10**18)),
+        fee_pips=3_000,
+    )
+    result = simulate_v3_multi_sandwich(
+        pool, "token1->token0", victim_amount_in=10**20, attacker_amount_in=10**19)
+    assert result.attacker_spent <= result.attacker_in
+    assert result.attacker_profit == result.to_dict()["attacker_profit"]
+    assert result.victim_loss >= 0
+
+
+def test_v3_multi_continues_through_two_boundaries_with_new_liquidity():
+    from blackheart.value.market import Q96, V3MultiPool, V3Range
+
+    pool = V3MultiPool(
+        Q96,
+        (V3Range(Q96 // 2, Q96, 10**18), V3Range(Q96, 2 * Q96, 2 * 10**18),
+         V3Range(2 * Q96, 4 * Q96, 3 * 10**18)),
+        fee_pips=0,
+    )
+    # At a shared boundary only the range above it is active; the lower range's
+    # liquidity must not be double-counted.
+    assert pool.active_liquidity() == 2 * 10**18
+    # Start inside the second range and push upward with enough input to cross
+    # into the third range; the active liquidity must switch to 3e18.
+    out = pool.swap_in("token1->token0", 4 * 10**18)
+    assert out > 0
+    assert pool.sqrt_price_x96 > 2 * Q96
+    assert pool.last_ticks_crossed >= 1
+    assert pool.active_liquidity() == 3 * 10**18

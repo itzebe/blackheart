@@ -180,3 +180,15 @@ def test_unread_sources_names_go(tmp_path):
     )
     notes = unread_sources(root, "go")
     assert any("solidity" in note.lower() for note in notes)
+
+
+def test_go_scanner_uses_the_nearest_module_for_import_paths(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/root\n", encoding="utf-8")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "go.mod").write_text("module example.com/nested\n", encoding="utf-8")
+    (nested / "keeper.go").write_text(
+        "package nested\n\nfunc ExportGenesis() {}\n", encoding="utf-8")
+    report = ingest_go(tmp_path)
+    packages = {p.name: p for p in report.packages}
+    assert packages["nested"].import_path == "example.com/nested"
