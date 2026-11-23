@@ -440,3 +440,34 @@ def test_array_of_struct_member_write_is_modelled_and_underflow_reverts():
     # Solidity 0.8 reverts on underflow; the model must not wrap to a huge value.
     assert not target.step(state, "take", "attacker", {"i": 1, "a": 99})
     assert state["pools"] == {1: {"amount": 2}}
+
+
+def test_unchecked_wrapper_does_not_hide_state_writes():
+    contract = _contract("""
+pragma solidity 0.8.20;
+contract Counter {
+    uint256 public total;
+    function bump() external { unchecked { total += 1; } }
+}
+""")
+    func = next(f for f in contract.functions if f.name == "bump")
+    model = interpret(func, "owner")
+    assert not model.unmodelled
+    assert any(effect.kind == "add" and effect.target == "total"
+               for effect in model.effects)
+
+
+def test_assert_is_a_guard_like_require():
+    contract = _contract("""
+pragma solidity 0.8.20;
+contract Counter {
+    uint256 public total;
+    function reset() external { assert(total < 10); total = 0; }
+}
+""")
+    func = next(f for f in contract.functions if f.name == "reset")
+    model = interpret(func, "owner")
+    assert not model.unmodelled
+    assert model.guard_text
+    assert any(effect.kind == "assign" and effect.target == "total"
+               for effect in model.effects)

@@ -87,6 +87,9 @@ class PipelineConfig:
     compiler_ast: bool = False
     #: Explicit compiler binary for ``compiler_ast`` (forge, solc or a path).
     compiler: str = ""
+    #: Project root used to discover foundry.toml / remappings / libs. Empty
+    #: means walk up from the source to the nearest project manifest.
+    project_root: str = ""
     include_paths: tuple[str, ...] = ()
     remappings: tuple[str, ...] = ()
     control_address: str = ""
@@ -147,6 +150,7 @@ class PipelineConfig:
             "ast_path": self.ast_path,
             "compiler_ast": self.compiler_ast,
             "compiler": self.compiler,
+            "project_root": self.project_root,
             "include_paths": list(self.include_paths),
             "remappings": list(self.remappings),
             "control_source": self.control_source,
@@ -743,14 +747,61 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
 # Source-only pipeline
 # --------------------------------------------------------------------------- #
 
+def _project_root(source_path: str, explicit: str = "") -> Path:
+    """Find the nearest project manifest, not merely the file's parent.
+
+    A source at ``src/Vault.sol`` must discover ``foundry.toml`` at the project
+    root; otherwise its remappings and ``lib/`` dependencies are invisible and a
+    compilable project is reported as unresolved.
+    """
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    root = Path(source_path).expanduser().resolve()
+    start = root if root.is_dir() else root.parent
+    for candidate in (start, *start.parents):
+        for manifest in ("foundry.toml", "hardhat.config.js", "hardhat.config.ts"):
+            if (candidate / manifest).is_file():
+                return candidate
+    return start
+
+
 def _read_source_files(path: str) -> dict[str, str]:
-    """Read a local Solidity file or tree, using the same hygiene as ingest."""
+    """Read a local Solidity file or tree, using the same hygiene as ingest.
+
+    A single file is expanded through its relative imports. Without that, a
+    contract that imports ``./MockERC20.sol`` compiles alone in a temp tree and
+    the compiler path degrades to the lexer for a reason that is not the source's
+    fault. Absolute/package imports are left to the compiler's include paths.
+    """
     from .control import load_source_tree
 
     root = Path(path).expanduser()
-    if root.is_file():
-        return {root.name: root.read_text(encoding="utf-8", errors="replace")}
-    return load_source_tree(root)
+    if not root.is_file():
+        return load_source_tree(root)
+    import re
+
+    import_re = re.compile(
+        r"""import\s+(?:[^;"']*?\s+from\s+)?["']([^"']+)["']""")
+    files: dict[str, str] = {}
+    base = root.parent.resolve()
+    queue = [root.resolve()]
+    while queue:
+        current = queue.pop()
+        try:
+            key = str(current.relative_to(base)).replace("\\", "/")
+        except ValueError:
+            key = current.name
+        if key in files or not current.is_file():
+            continue
+        text = current.read_text(encoding="utf-8", errors="replace")
+        files[key] = text
+        for spec in import_re.findall(text):
+            if not spec.startswith("."):
+                continue
+            candidate = (current.parent / spec).resolve()
+            if candidate.is_file():
+                queue.append(candidate)
+    return files
 
 
 def _source_contracts(files: dict[str, str]):
@@ -760,37 +811,87 @@ def _source_contracts(files: dict[str, str]):
     )
 
 
-def _load_ast_roots(path: str) -> list[dict]:
-    """Read an AST file, or every JSON file in a Foundry build-info directory."""
+def _load_ast_units(path: str) -> list[tuple[str, dict]]:
+    """Read AST units as ``(source_path, ast)``, preserving source order.
+
+    A solc ``src`` field's third component is an index into the compilation's
+    source list. The path must travel with the AST, or a body is sliced from
+    whichever file happens to sort first.
+    """
     root_path = Path(path).expanduser()
     if root_path.is_dir():
-        roots: list[dict] = []
+        units: list[tuple[str, dict]] = []
         for candidate in sorted(root_path.glob("*.json")):
-            roots.extend(_load_ast_roots(str(candidate)))
-        return roots
+            units.extend(_load_ast_units(str(candidate)))
+        return units
     payload = json.loads(root_path.read_text(encoding="utf-8"))
-    roots: list[dict] = []
+    units: list[tuple[str, dict]] = []
     if isinstance(payload, dict) and isinstance(payload.get("nodes"), list):
-        roots.append(payload)
+        units.append(("", payload))
     elif isinstance(payload, dict) and isinstance(payload.get("AST"), dict):
-        roots.append(payload["AST"])
+        units.append(("", payload["AST"]))
     sources = payload.get("sources") if isinstance(payload, dict) else None
     if isinstance(sources, dict):
-        for source in sources.values():
+        for source_path, source in sources.items():
             if not isinstance(source, dict):
                 continue
             ast = source.get("AST") or source.get("ast")
             if isinstance(ast, dict) and isinstance(ast.get("nodes"), list):
-                roots.append(ast)
+                units.append((str(source_path), ast))
     # Foundry build-info: {"output": {"sources": {path: {"ast": {...}}}}}
     output = payload.get("output") if isinstance(payload, dict) else None
     build_sources = output.get("sources") if isinstance(output, dict) else None
     if isinstance(build_sources, dict):
-        for source in build_sources.values():
+        for source_path, source in build_sources.items():
             ast = source.get("ast") if isinstance(source, dict) else None
             if isinstance(ast, dict) and isinstance(ast.get("nodes"), list):
-                roots.append(ast)
-    return roots
+                units.append((str(source_path), ast))
+    return units
+
+
+def _load_ast_roots(path: str) -> list[dict]:
+    """Backward-compatible AST-only view used by callers that do not need paths."""
+    return [ast for _, ast in _load_ast_units(path)]
+
+
+def _source_text_for(source_path: str, files: dict[str, str]) -> str:
+    if source_path in files:
+        return files[source_path]
+    wanted = Path(source_path).name
+    for key, text in files.items():
+        if Path(key).name == wanted or key.endswith(source_path) or source_path.endswith(key):
+            return text
+    return ""
+
+
+def _ast_contracts_units(units: list[tuple[str, dict]], files: dict[str, str]):
+    from .ingest.ast_surface import surfaces_from_ast
+
+    named = [(path, ast) for path, ast in units if path]
+    texts = [_source_text_for(path, files) for path, _ in named]
+    contracts = []
+    for _, ast in units:
+        # A named unit belongs to the compilation's ordered source list. An
+        # unnamed unit is a single source unit, so the one text is its source.
+        contracts.extend(surfaces_from_ast(ast, texts if named else files))
+    return tuple(contracts)
+
+
+def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
+    """Map each compiled artifact's AST against the compiled source order."""
+    from .ingest.ast_surface import surfaces_from_ast
+
+    source_paths = sorted({
+        str(a.path).split(":", 1)[0]
+        for a in artifacts.values() if getattr(a, "ast", None)
+    })
+    texts = [_source_text_for(path, files) for path in source_paths]
+    contracts = []
+    for artifact in artifacts.values():
+        ast = getattr(artifact, "ast", None)
+        if ast:
+            contracts.extend(surfaces_from_ast(ast, texts))
+    return tuple(contracts)
 
 
 def _ast_contracts(roots: list[dict], files: dict[str, str]):
@@ -885,7 +986,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     contracts = ()
     if config.ast_path:
         try:
-            contracts = _ast_contracts(_load_ast_roots(config.ast_path), files)
+            contracts = _ast_contracts_units(_load_ast_units(config.ast_path), files)
         except (OSError, ValueError, TypeError) as exc:
             result.status = "ERROR"
             result.reasons = [f"could not read AST {config.ast_path!r}: {exc}"]
@@ -903,15 +1004,13 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         scanner_contracts = _source_contracts(files)
         target_surface = _pick_contract(scanner_contracts, config.contract_name)
         entry = (target_surface.path,) if target_surface is not None else ()
-        source_root = Path(config.source_path).expanduser()
-        project_root = source_root if source_root.is_dir() else source_root.parent
+        project_root = _project_root(config.source_path, config.project_root)
         compiled = compile_sources(
             files, compiler=config.compiler, entry_files=entry,
             include_paths=config.include_paths, remappings=config.remappings,
             project_root=project_root)
         if compiled.ok:
-            roots = [a.ast for a in compiled.artifacts.values() if a.ast]
-            contracts = _ast_contracts(roots, files)
+            contracts = _ast_contracts_from_artifacts(compiled.artifacts, files)
             if contracts:
                 surface_source = "ast"
             else:
