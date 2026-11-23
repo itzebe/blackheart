@@ -1,0 +1,41 @@
+# Ranked capability upgrades
+
+`blackheart improve` is the executable form of the ranked improvement list. Each
+entry is a real module with an acceptance test; nothing is a status page pretending
+to be a capability.
+
+```bash
+python3 -m blackheart improve status
+python3 -m blackheart improve status --json
+```
+
+| Key | What it does | Honest limit |
+|---|---|---|
+| `compiler-execution` | `improve execution` compiles a project behind the compatibility gate and returns the chosen contract's ABI-backed model. | A witness still needs a renderable invariant and a Foundry-compatible tree. |
+| `model-coverage` | `improve model-coverage` reports every modelled operation, every unmodelled operation and every unmodelled statement. | It measures the gap; it does not invent the missing semantics. |
+| `closed-source` | `improve closed` recovers a decompiled surface and optionally replays a concrete witness on the runtime. | A closed body's source semantics remain unavailable. |
+| `invariant-discovery` | `improve invariants` proposes conservation, authorization, reentrancy and timing candidates with `file:line` provenance. | Candidates are leads with confidence, never claims. |
+| `market-simulation` | `improve market` races declared searchers with latency and prices our expected value against the eligible ladder. | Builder policy, private order flow and bundle merging are unmodelled. |
+| `crosschain-oracle` | `improve crosschain` models bridge replay/authentication and oracle staleness/deviation. | It does not read live bridge or oracle state. |
+| `policy-payout` | `improve bounty` evaluates a finding, runs the official-policy gate and packages the payout and policy citations. | It prepares; it never submits. |
+| `independent-review` | `improve review` fails closed for a configured-but-unverified key or a same-model fallback. | A same-model review remains a recorded fallback, not independent verification. |
+| `scale-triage` | `improve scale` ingests independent paths in parallel and ranks results with a stable score. | Large repositories still need memory and a depth budget. |
+| `continuous-operation` | `improve continuous` runs one watch cycle and offers only recommended, non-blocked, above-threshold leads to an explicit enqueue callback. | The callback owns authorization; a lead is a candidate, not a verdict. |
+
+## Why these are separate from the engines
+
+Each module composes an existing engine rather than adding a parallel one:
+
+* compilation uses `blackheart.ingest.compile` and the same compatibility gate;
+* model coverage reads `blackheart.ingest.synthesize`'s own report;
+* closed-source analysis reads the decompiler surface and `blackheart.bytecode`;
+* invariant discovery reads `blackheart.solidity.extract` and adds source patterns;
+* market simulation reads `blackheart.value.orderflow`;
+* bounty packaging reads `blackheart.bounty` and `blackheart.program_intel`;
+* review gating reads `blackheart.providers.router`;
+* scaling reads `blackheart.parallel`;
+* continuous operation reads `blackheart.watch`.
+
+The acceptance bar is `tests/test_improve.py`. A change that weakens a limit
+statement or promotes a candidate to a finding fails the repository's capability
+and doctrine tests.

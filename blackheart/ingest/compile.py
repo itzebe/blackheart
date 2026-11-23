@@ -101,43 +101,49 @@ def _loads(text: str) -> Optional[Any]:
 def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
     """Parse ``forge build --json`` output into artifacts, defensively.
 
-    Foundry has emitted this as a mapping of ``"src/Foo.sol:Foo"`` to an artifact
-    object; a future version may emit a list. Both shapes are handled, and a value
-    without an ``abi`` is skipped rather than treated as a contract.
+    Foundry has emitted this as a flat mapping, as a mapping of source path to
+    contract name to a list of entries, and as a list. A recursive walk finds
+    every object carrying an ``abi``, so a shape change cannot silently produce
+    an empty build. An object without an ``abi`` is not a contract.
     """
     out: dict[str, CompiledArtifact] = {}
-    items: list[tuple[str, Any]]
-    if isinstance(payload, dict):
-        items = list(payload.items())
-    elif isinstance(payload, list):
-        items = [(str(i), v) for i, v in enumerate(payload)]
-    else:
-        return out
-    for key, art in items:
-        if isinstance(art, list):
-            art = next((item.get("contract") for item in art
-                        if isinstance(item, dict) and isinstance(item.get("contract"), dict)), art)
-        if not isinstance(art, dict):
-            continue
-        abi = art.get("abi")
-        if abi is None:
-            continue
-        bytecode = art.get("bytecode")
-        if isinstance(bytecode, dict):
-            bytecode = bytecode.get("object", "")
-        deployed = art.get("deployedBytecode")
-        if isinstance(deployed, dict):
-            deployed = deployed.get("object", "")
-        name = art.get("contractName") or (key.split(":")[-1] if ":" in key else key)
-        out[str(name)] = CompiledArtifact(
-            contract=str(name),
-            abi=list(abi),
-            bytecode=str(bytecode or ""),
-            path=str(key),
-            runtime_bytecode=str(deployed or ""),
-            storage_layout=dict(art.get("storageLayout") or {}),
-            ast=dict(art.get("ast") or {}),
-        )
+
+    def walk(node: Any, hint: str = "", path: str = "") -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item, hint, path)
+            return
+        if not isinstance(node, dict):
+            return
+        if "abi" in node:
+            abi = node.get("abi")
+            if abi is None:
+                return
+            bytecode = node.get("bytecode")
+            if isinstance(bytecode, dict):
+                bytecode = bytecode.get("object", "")
+            deployed = node.get("deployedBytecode")
+            if isinstance(deployed, dict):
+                deployed = deployed.get("object", "")
+            raw_name = node.get("contractName") or hint or path
+            name = str(raw_name).split(":")[-1] if raw_name else "contract"
+            out[name] = CompiledArtifact(
+                contract=name, abi=list(abi), bytecode=str(bytecode or ""),
+                path=path or hint, runtime_bytecode=str(deployed or ""),
+                storage_layout=dict(node.get("storageLayout") or {}),
+                ast=dict(node.get("ast") or {}),
+            )
+            return
+        for key, value in node.items():
+            text = str(key)
+            child_hint = hint if text in ("contract", "contracts") else text.split(":")[-1]
+            if text.endswith(".sol") or (not path and isinstance(value, (dict, list))):
+                child_path = text
+            else:
+                child_path = path
+            walk(value, child_hint, child_path)
+
+    walk(payload)
     return out
 
 
@@ -204,7 +210,11 @@ def compile_project(
 
     try:
         if tool == "forge":
-            proc = subprocess.run([path, "build", "--json"], cwd=str(root),
+            # ``forge build --json`` prints an empty contracts map when the
+            # cache is warm. A one-shot compile must ask for the artifacts, so
+            # force a rebuild rather than reporting a cached success as empty.
+            proc = subprocess.run([path, "build", "--force", "--json"],
+                                  cwd=str(root),
                                   capture_output=True, text=True, timeout=timeout)
             artifacts = parse_forge_artifacts(_loads(proc.stdout or ""))
         else:
