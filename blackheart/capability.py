@@ -187,15 +187,18 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "generated-invariant-tests",
         "partial",
-        "`ingest/generated_invariant.py` reads the recovered surface, deploys the "
-        "vault and its asset, and emits a complete Foundry invariant test whose "
-        "handler fuzzes mint/approve/deposit/donate/withdraw. It is the executable "
-        "form of the derived `erc4626:nonzero-shares` invariant, not a skeleton.",
+        "`ingest/generated_invariant.py` reads the recovered surface and emits a "
+        "complete Foundry invariant test whose handler fuzzes every state-changing "
+        "function it can model. It selects `erc4626:nonzero-shares`, an explicit-"
+        "owner `authorization:owner-unchanged` property, or a caller-supplied "
+        "Solidity body; the handler is generated, not a skeleton.",
         "`blackheart closure foundry --generate-invariant`; "
-        "tests/test_generated_invariant.py, tests/test_protocol_erc4626.py",
-        "The generator currently targets the ERC4626 share-dilution shape and "
-        "requires a constructor-supplied asset with a mint function. A holding "
-        "invariant is NO_FINDINGS, never a proof of safety.",
+        "tests/test_generated_invariant.py, tests/test_generated_invariant_general.py, "
+        "tests/test_protocol_erc4626.py",
+        "There are only three shapes. The ERC4626 shape needs a constructor-"
+        "supplied asset with a mint function; a generic body is supplied by the "
+        "operator, and a function whose parameters cannot be modelled is reported "
+        "in `skipped`. A holding invariant is NO_FINDINGS, never a proof of safety.",
     ),
     Capability(
         "source-symbolic-reachability",
@@ -388,14 +391,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Namespaces several synthesized contracts into one ProtocolTarget and applies "
         "explicit caller->callee links, or source-inferred links with `--infer`, using the "
         "same actor and shared parameters. Statement-level external calls run in source "
-        "order, a reverting callee reverts the caller, and a single unconditional callee "
-        "return value can be assigned in the caller.",
+        "order with the caller's context, a reverting callee reverts the caller, and a "
+        "single unconditional callee return value can be assigned in the caller. A "
+        "link with a missing callee parameter is refused rather than fabricated as zero.",
         "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
         "Inference is source-regex unless `--compiler-callgraph` is supplied: virtual "
         "dispatch, interfaces outside the supplied set and inline assembly are unresolved, "
         "and ambiguous receivers are reported rather than guessed. Reentrancy is not "
-        "modelled. A missing callee parameter becomes zero, and each contract keeps its "
-        "own unmodelled surface.",
+        "modelled, and each contract keeps its own unmodelled surface.",
     ),
     Capability(
         "guarded-control-automation",
@@ -776,6 +779,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         "tests/test_foundry_backend.py",
         "Only four invariant forms are rendered, on a single contract surface; a "
         "non-renderable invariant is UNSUPPORTED, never guessed.",
+    ),
+    Capability(
+        "deployment-binding",
+        "partial",
+        "One command resolves a live RPC, fetches the verified source, proves it is "
+        "bound to the deployed runtime, recovers the component surface, compiles the "
+        "source as a fail-closed smoke test and emits a complete compatibility record "
+        "plus a loadable record sidecar. A missing repository, commit, verified source, "
+        "component or passing smoke test blocks the record.",
+        "`blackheart deployment bind`; tests/test_deployment_binding.py",
+        "The binding proves the verified source reproduces this runtime and compiles; "
+        "it does not prove semantic equivalence, does not see inside a closed "
+        "implementation, and needs a native compiler on the host.",
     ),
     Capability(
         "deployment-truth-join",
