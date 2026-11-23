@@ -87,6 +87,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "proves a multi-transaction protocol exploit.",
     ),
     Capability(
+        "local-devnet-execution",
+        "partial",
+        "A local compose devnet backend that probes docker, reads the configured "
+        "compose file, and runs a fixed verb set (`up`/`down`/`ps`/`logs`, plus "
+        "opt-in `exec`) behind the central authorization gate. It is real local "
+        "execution, not a simulation, and it cannot reach a remote host.",
+        "`blackheart environment list --compose <file>`; tests/test_devnet.py",
+        "Requires docker and a compose file; there is no snapshot/rollback, no "
+        "transaction client, and no remote/testnet target. A QoreChain devnet "
+        "still needs its own compose definition and a chain-specific sequence.",
+    ),
+    Capability(
         "smt-path-conditions",
         "partial",
         "Optional Z3 discharge of the symbolic path conditions: a SAT model is "

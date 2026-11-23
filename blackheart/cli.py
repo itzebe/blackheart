@@ -463,6 +463,7 @@ def cmd_environment(args: argparse.Namespace) -> int:
     shows which backend would serve a given target-type + operation, or why none can.
     """
     from .environments import (
+        DevnetAdapter,
         EnvironmentRegistry,
         HttpServiceAdapter,
         LocalSourceAdapter,
@@ -472,6 +473,8 @@ def cmd_environment(args: argparse.Namespace) -> int:
     reg = EnvironmentRegistry()
     if args.root:
         reg.register(LocalSourceAdapter(args.root))
+    if getattr(args, "compose", ""):
+        reg.register(DevnetAdapter(args.compose, allow_exec=getattr(args, "allow_exec", False)))
     reg.register(HttpServiceAdapter(allow_hosts=tuple(args.allow_host or ())))
     if args.model:
         from .invariants.registry import make_target
@@ -7916,6 +7919,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="require this tool to be confirmed by the backend (e.g. go)")
     enr.set_defaults(func=cmd_environment)
     for env_parser in (envs.choices["list"], enr):
+        env_parser.add_argument("--compose", default="",
+                                help="probe a local compose devnet from this file")
+        env_parser.add_argument("--allow-exec", action="store_true",
+                                help="allow `exec` into a declared compose service")
         env_parser.add_argument("--root", default="",
                                 help="register a local-source backend at this path")
         env_parser.add_argument("--allow-host", action="append",
