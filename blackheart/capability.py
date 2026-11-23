@@ -224,14 +224,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         "go-cosmos-ingestion",
         "yes",
         "Scans a Go / Cosmos SDK module into packages, types, message handlers, "
-        "consensus entry points, cgo/FFI boundaries and build flavors. It reports "
+        "consensus entry points, cgo/FFI boundaries and build flavors. It follows a "
+        "handler's calls to the keeper that writes state (receiver fields, same-package "
+        "functions and a single concrete interface implementation), reports "
         "public-build stubs (`//go:build !full`) as stubs, never as the implementation "
         "the full build runs, and maps message handlers to a Cosmos surface.",
         "`blackheart ingest <path> --language go`, `blackheart cosmos from-go <path>`; "
-        "tests/test_golang_ingest.py, tests/test_cosmos.py",
-        "It is a scanner, not a compiler: macros, generics, build expressions beyond "
-        "`full`/`!full`, generated code and cgo semantics are unresolved. A message "
-        "surface is not a model of the handler's accounting.",
+        "tests/test_golang_ingest.py, tests/test_golang_calls.py, tests/test_cosmos.py",
+        "It is a scanner, not a compiler: cross-package imports, embedded interfaces, "
+        "generics, method values and build expressions beyond `full`/`!full` are "
+        "unresolved. A delegated write into a `!full` stub is a coverage gap, never a "
+        "clean result, and a message surface is not a model of the handler's accounting.",
     ),
     Capability(
         "language-coverage-gate",
@@ -881,9 +884,20 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "order book and an MEV bundle remain absent.",
     ),
     Diagnosis(
-        "Only two environments are scannable",
-        "Solidity and Rust/Substrate are ingested. Go, Move, Cairo and JavaScript "
-        "services are detected by `compat detect` but have no rule engine here.",
+        "Go handlers stopped at the handler body",
+        "A Cosmos message handler usually delegates its state write to a keeper, so a "
+        "body-only scan reported no write for the exact path an unprivileged account "
+        "reaches.",
+        "partial",
+        "`ingest/golang_calls.py` follows receiver fields, same-package functions and a "
+        "single concrete interface implementation to a bounded depth; cross-package "
+        "imports, embedded interfaces, generics and method values remain unresolved.",
+    ),
+    Diagnosis(
+        "Only three environments are scannable",
+        "Solidity, Rust/Substrate and Go/Cosmos are ingested. Vyper reaches the model "
+        "but has no rule engine; Move, Cairo and JavaScript services are detected by "
+        "`compat detect` but have no scanner here.",
         "open",
         "Add a scanner and a rule set per environment, reusing the flag and "
         "interrogation contracts so a new language cannot invent a new verdict.",
