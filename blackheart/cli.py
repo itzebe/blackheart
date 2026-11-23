@@ -6292,6 +6292,21 @@ def _closure_steps(path: str):
             for i, s in enumerate(payload)]
 
 
+def _parse_link_pairs(text: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Parse ``CALLER.OP=CALLEE.OP:a=b,c=d`` into a link key and pairs."""
+    key, _, raw = text.partition(":")
+    pairs: list[tuple[str, str]] = []
+    for item in raw.split(",") if raw else ():
+        item = item.strip()
+        if not item:
+            continue
+        left, sep, right = item.partition("=")
+        if not sep or not left.strip() or not right.strip():
+            raise SystemExit(f"link map must be source=target: {item!r}")
+        pairs.append((left.strip(), right.strip()))
+    return key.strip(), tuple(pairs)
+
+
 def _closure_payload(args, payload: dict) -> int:
     if getattr(args, "out", ""):
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -6307,12 +6322,24 @@ def cmd_closure(args: argparse.Namespace) -> int:
             from .ingest.protocol import Link, build_protocol
             from .discovery.certify import certify_exhaustive
             _files, surfaces = _closure_sources(args.source)
-            links = []
+            specs: dict[str, dict[str, tuple[tuple[str, str], ...]]] = {}
             for text in args.link or []:
+                key = text.split(":", 1)[0]
+                specs.setdefault(key, {"params": (), "returns": ()})
+            for text in getattr(args, "link_param", ()) or ():
+                key, pairs = _parse_link_pairs(text)
+                specs.setdefault(key, {"params": (), "returns": ()})["params"] = pairs
+            for text in getattr(args, "link_return", ()) or ():
+                key, pairs = _parse_link_pairs(text)
+                specs.setdefault(key, {"params": (), "returns": ()})["returns"] = pairs
+            links = []
+            for text, maps in specs.items():
                 left, right = text.split("=", 1)
                 caller, cop = left.split(".", 1)
                 callee, eop = right.split(".", 1)
-                links.append(Link(caller, cop, callee, eop))
+                links.append(Link(caller, cop, callee, eop,
+                                  param_map=maps["params"],
+                                  return_map=maps["returns"]))
             graph = None
             if getattr(args, "compiler_callgraph", False):
                 from .ingest.callgraph import infer_calls_compiler
@@ -8902,6 +8929,12 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("--source", required=True, help="source directory or one .sol file")
     cp.add_argument("--link", action="append", default=[],
                     help="CALLER.OP=CALLEE.OP (repeatable)")
+    cp.add_argument("--link-param", action="append", default=[],
+                    help="CALLER.OP=CALLEE.OP:caller_param=callee_param "
+                         "(repeatable; comma-separate multiple pairs)")
+    cp.add_argument("--link-return", action="append", default=[],
+                    help="CALLER.OP=CALLEE.OP:caller_field=callee_field "
+                         "(repeatable; comma-separate multiple pairs)")
     cp.add_argument("--name", default="protocol")
     cp.add_argument("--infer", action="store_true",
                     help="infer cross-contract links from source, resolving only uniquely")

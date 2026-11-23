@@ -265,7 +265,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   the owner slot. It derives conservation and `authorization:<owner>`
   invariants. A protocol composition applies recorded external calls in source
   order, rolls the caller back when a callee reverts, and assigns a single
-  unconditional return value; a single-contract step does not. `blackheart/ingest/runner.py` runs
+  unconditional return value; a call with no known outcome is `UNMODELLED` and
+  aborts the path, never treated as success. `Link` supports explicit
+  `param_map`/`return_map`, nested calls execute in the callee sub-state, and a
+  `nonReentrant` guard refuses recursive entry; an unguarded recursion stops at a
+  named depth limit. Acceptance bar: `tests/test_protocol_semantics.py`. A
+  single-contract step does not compose external state. `blackheart/ingest/runner.py` runs
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
 - **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,

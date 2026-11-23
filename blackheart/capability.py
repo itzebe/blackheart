@@ -394,11 +394,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         "order with the caller's context, a reverting callee reverts the caller, and a "
         "single unconditional callee return value can be assigned in the caller. A "
         "link with a missing callee parameter is refused rather than fabricated as zero.",
-        "`blackheart.ingest.protocol`, `blackheart closure protocol`; tests/test_protocol.py",
+        "`blackheart.ingest.protocol`, `blackheart closure protocol`; "
+        "tests/test_protocol.py, tests/test_protocol_semantics.py",
         "Inference is source-regex unless `--compiler-callgraph` is supplied: virtual "
         "dispatch, interfaces outside the supplied set and inline assembly are unresolved, "
-        "and ambiguous receivers are reported rather than guessed. Reentrancy is not "
-        "modelled, and each contract keeps its own unmodelled surface.",
+        "and ambiguous receivers are reported rather than guessed. A call with no known "
+        "outcome is `UNMODELLED` and aborts the path. Reentrancy is modelled only as a "
+        "`nonReentrant` guard and a bounded call stack; arbitrary callback ordering is "
+        "not explored. Each contract keeps its own unmodelled surface.",
     ),
     Capability(
         "guarded-control-automation",
