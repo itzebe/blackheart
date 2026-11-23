@@ -159,7 +159,8 @@ class RunResult:
 
 
 def run_sequence(
-    target: Target, sequence: Sequence[AttackStep], compatibility: object = None
+    target: Target, sequence: Sequence[AttackStep], compatibility: object = None,
+    *, repository: str = "", commit: str = "",
 ) -> RunResult:
     """Execute a concrete sequence from a fresh state and report violations.
 
@@ -168,8 +169,9 @@ def run_sequence(
     supplied here.
     """
     if compatibility is not None:
-        with guarded(compatibility, ExecutionTarget(name=str(getattr(target, "name", ""))),
-                     "invariants.run_sequence"):
+        with guarded(compatibility, ExecutionTarget(
+                name=str(getattr(target, "name", "")), repository=repository,
+                commit=commit), "invariants.run_sequence"):
             return _run_sequence(target, sequence)
     require_execution_authorized(str(getattr(target, "name", "")),
                                  "invariants.run_sequence")

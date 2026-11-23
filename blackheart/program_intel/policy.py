@@ -57,8 +57,8 @@ _BAND_SYNONYMS = {
     "medium": Band.MEDIUM, "moderate": Band.MEDIUM, "sev2": Band.MEDIUM,
     "s2": Band.MEDIUM, "p2": Band.MEDIUM,
     "low": Band.LOW, "sev3": Band.LOW, "s3": Band.LOW, "p3": Band.LOW, "minor": Band.LOW,
-    "info": Band.INFO, "informational": Band.INFO, "none": Band.INFO,
-    "note": Band.INFO, "trivial": Band.INFO,
+    "info": Band.INFO, "informational": Band.INFO, "insight": Band.INFO,
+    "none": Band.INFO, "note": Band.INFO, "trivial": Band.INFO,
 }
 
 
@@ -94,6 +94,11 @@ class ScopeEntry:
     #: Asset-specific conditions (e.g. "testnet only", "exclude staking contract").
     conditions: list[str] = field(default_factory=list)
     poc_required: Optional[bool] = None
+    #: Temporal scope, preserved exactly as published. Empty means not stated.
+    effective_from: str = ""
+    excluded_until: str = ""
+    #: active | under_remediation | staged | not_public | unknown
+    component_status: str = "unknown"
 
     def to_dict(self) -> dict:
         return {
@@ -101,6 +106,9 @@ class ScopeEntry:
             "classification": self.classification.value,
             "severity_notes": self.severity_notes,
             "conditions": list(self.conditions), "poc_required": self.poc_required,
+            "effective_from": self.effective_from,
+            "excluded_until": self.excluded_until,
+            "component_status": self.component_status,
         }
 
 
@@ -147,6 +155,9 @@ class NormalizedPolicy:
     poc_standard: str = ""
     known_issues: list[str] = field(default_factory=list)
     special_conditions: list[str] = field(default_factory=list)
+    #: Scope that begins later in the season, preserved as published.
+    scope_effective_from: str = ""
+    staged_components: list[str] = field(default_factory=list)
     uncertainties: list[str] = field(default_factory=list)
 
     # -- provenance ----------------------------------------------------- #
@@ -223,6 +234,8 @@ class NormalizedPolicy:
             "poc_standard": self.poc_standard,
             "known_issues": list(self.known_issues),
             "special_conditions": list(self.special_conditions),
+            "scope_effective_from": self.scope_effective_from,
+            "staged_components": list(self.staged_components),
             "uncertainties": list(self.uncertainties),
             "verified": self.is_verified(),
         }

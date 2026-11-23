@@ -25,15 +25,17 @@ _HEADER_NOISE = frozenset(
 )
 
 _CONTRACT_RE = re.compile(
-    r"\b(abstract\s+contract|contract|library|interface)\s+([A-Za-z_]\w*)[^{;]*\{"
+    r"\b(abstract\s+contract|contract|library|interface)\s+([A-Za-z_]\w*)"
+    r"([^{;]*)\{"
 )
 _FUNCTION_RE = re.compile(r"\bfunction\s+([A-Za-z_]\w*)\s*\(")
 _MODIFIER_RE = re.compile(r"\bmodifier\s+([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*\{")
 _STATE_RE = re.compile(
-    r"(?:mapping\s*\([^;]*\)|[A-Za-z_][\w\.\[\]]*)\s+"
+    r"((?:mapping\s*\([^;]*\)|[A-Za-z_][\w\.\[\]]*))\s+"
     r"(?:(?:public|private|internal|external|constant|immutable|override|virtual|transient)\s+)*"
     r"([A-Za-z_]\w*)\s*(?:=[^;]*)?;"
 )
+_STRUCT_RE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\s*\{")
 _STATE_SKIP = frozenset(
     {"event", "error", "using", "import", "pragma", "function", "modifier",
      "constructor", "struct", "enum", "type", "return", "emit", "require",
@@ -52,6 +54,10 @@ class FunctionSurface:
     params: tuple[str, ...]
     body: str
     line: int
+    returns: tuple[str, ...] = ()
+    #: True for an interface/abstract declaration with no body. It is an external
+    #: entry point and must be reported, but it is not an implementation to model.
+    declaration_only: bool = False
 
     @property
     def state_changing(self) -> bool:
@@ -71,6 +77,9 @@ class ContractSurface:
     functions: tuple[FunctionSurface, ...] = ()
     state_vars: tuple[str, ...] = ()
     modifiers_defined: tuple[str, ...] = ()
+    bases: tuple[str, ...] = ()
+    state_types: tuple[tuple[str, str], ...] = ()
+    structs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     @property
     def has_access_control(self) -> bool:
@@ -229,11 +238,15 @@ def _scan_functions(
         header_start = paren_close + 1
         brace = stripped.find("{", header_start)
         semi = stripped.find(";", header_start)
-        if brace == -1 or (semi != -1 and semi < brace):
-            continue  # abstract/interface declaration, no body
-        header = stripped[header_start:brace]
+        declaration_only = brace == -1 or (semi != -1 and semi < brace)
+        header_end = semi if declaration_only else brace
+        if header_end == -1:
+            continue
+        header = stripped[header_start:header_end]
+        returns_match = re.search(r"\breturns\s*\(([^)]*)\)", header)
+        returns = _split_params(returns_match.group(1)) if returns_match else ()
         visibility, mutability, modifiers = _parse_header(header)
-        close = _match_brace(stripped, brace)
+        body = "" if declaration_only else stripped[brace + 1:_match_brace(stripped, brace)]
         yield FunctionSurface(
             contract=contract,
             name=name,
@@ -242,13 +255,21 @@ def _scan_functions(
             mutability=mutability,
             modifiers=modifiers,
             params=params,
-            body=stripped[brace + 1:close],
+            body=body,
             line=line_of(stripped, body_start + m.start()),
+            returns=returns,
+            declaration_only=declaration_only,
         )
 
 
 def _scan_state_vars(stripped: str, body_start: int, body_end: int) -> tuple[str, ...]:
-    names: list[str] = []
+    return tuple(name for name, _typ in _scan_state_types(stripped, body_start, body_end))
+
+
+def _scan_state_types(
+    stripped: str, body_start: int, body_end: int
+) -> tuple[tuple[str, str], ...]:
+    out: list[tuple[str, str]] = []
     depth = 0
     stmt_start = body_start
     for i in range(body_start, body_end):
@@ -257,6 +278,8 @@ def _scan_state_vars(stripped: str, body_start: int, body_end: int) -> tuple[str
             depth += 1
         elif c == "}":
             depth -= 1
+            if depth == 0:
+                stmt_start = i + 1
         elif c == ";" and depth == 0:
             stmt = stripped[stmt_start:i + 1]
             stmt_start = i + 1
@@ -265,10 +288,53 @@ def _scan_state_vars(stripped: str, body_start: int, body_end: int) -> tuple[str
                 continue
             m = _STATE_RE.search(stmt)
             if m:
-                names.append(m.group(1))
+                out.append((m.group(2), m.group(1).strip()))
         elif c == ";" and depth < 0:
             depth = 0
-    return tuple(names)
+    return tuple(out)
+
+
+def _scan_structs(
+    stripped: str, body_start: int, body_end: int
+) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    out: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+    region = stripped[body_start:body_end]
+    for match in _STRUCT_RE.finditer(region):
+        open_brace = body_start + match.end() - 1
+        close = _match_brace(stripped, open_brace)
+        fields: list[tuple[str, str]] = []
+        inner = stripped[open_brace + 1:close]
+        for stmt in inner.split(";"):
+            m = _STATE_RE.search(stmt + ";")
+            if m:
+                fields.append((m.group(2), m.group(1).strip()))
+        out.append((match.group(1), tuple(fields)))
+    return tuple(out)
+
+
+def _parse_bases(tail: str) -> tuple[str, ...]:
+    text = tail.strip()
+    if not text.startswith("is "):
+        return ()
+    text = text[3:]
+    names: list[str] = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(text):
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "," and depth == 0:
+            names.append(text[start:i])
+            start = i + 1
+    names.append(text[start:])
+    out = []
+    for item in names:
+        m = re.match(r"\s*([A-Za-z_]\w*)", item)
+        if m:
+            out.append(m.group(1))
+    return tuple(out)
 
 
 def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]:
@@ -280,7 +346,8 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
         open_brace = m.end() - 1
         close = _match_brace(stripped, open_brace)
         functions = tuple(_scan_functions(stripped, name, open_brace + 1, close))
-        state_vars = _scan_state_vars(stripped, open_brace + 1, close)
+        state_types = _scan_state_types(stripped, open_brace + 1, close)
+        state_vars = tuple(var for var, _typ in state_types)
         mods = tuple(mm.group(1) for mm in _MODIFIER_RE.finditer(stripped[open_brace + 1:close]))
         contracts.append(
             ContractSurface(
@@ -291,6 +358,9 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 functions=functions,
                 state_vars=state_vars,
                 modifiers_defined=mods,
+                bases=_parse_bases(m.group(3)),
+                state_types=state_types,
+                structs=_scan_structs(stripped, open_brace + 1, close),
             )
         )
     return tuple(contracts)

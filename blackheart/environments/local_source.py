@@ -61,7 +61,14 @@ DEFAULT_COMMAND_ALLOWLIST: tuple[tuple[str, ...], ...] = (
     ("python3", "-m", "unittest"),
     ("npm", "test"),
     ("go", "test"),
+    ("go", "vet"),
+    ("go", "build"),
+    ("go", "list"),
+    ("go", "env"),
+    ("govulncheck",),
     ("cargo", "test"),
+    ("cargo", "clippy"),
+    ("cargo", "audit"),
     ("forge", "test"),
 )
 
@@ -76,7 +83,42 @@ _CODE_INJECTION_FLAGS = frozenset({"-c", "--eval", "-e", "--exec", "--command"})
 _ENV_ALLOWLIST = frozenset({
     "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP",
     "PYTHONPATH", "PYTHONHASHSEED", "VIRTUAL_ENV", "SYSTEMROOT", "TERM",
+    # Go build/test cache and module paths. These are build inputs, not secrets.
+    "GOCACHE", "GOPATH", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOROOT",
+    "CGO_ENABLED", "CC", "CXX", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH",
+    # Cargo build inputs.
+    "CARGO_HOME", "RUSTUP_HOME",
 })
+
+
+#: Tool directories a non-interactive process does not inherit from a login
+#: shell. Resolving them explicitly is what stops a host with every tool
+#: installed from reporting "not found" in the next process.
+_TOOL_DIRS: tuple[Path, ...] = (
+    Path.home() / ".foundry" / "bin",
+    Path.home() / "go" / "bin",
+    Path.home() / ".cargo" / "bin",
+    Path.home() / ".local" / "bin",
+    Path("/usr/local/go/bin"),
+    Path("/workspace/.tools/go/bin"),
+)
+
+
+def _which(tool: str) -> str:
+    found = shutil.which(tool)
+    if found:
+        return found
+    for directory in _TOOL_DIRS:
+        candidate = directory / tool
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return ""
+
+
+def _tool_path_env() -> str:
+    parts = [os.environ.get("PATH", "")]
+    parts.extend(str(d) for d in _TOOL_DIRS if d.is_dir())
+    return os.pathsep.join(p for p in parts if p)
 
 
 def _tree_digest(root: Path, limit: int = 5000) -> tuple[str, int]:
@@ -140,12 +182,19 @@ class LocalSourceAdapter(ExecutionAdapter):
                 state=AdapterState.MISSING,
                 detail=f"repository path does not exist or is not a directory: {self._root}",
             )
-        # Probe the only external tool this backend needs for `execute`.
-        pytest_present = bool(shutil.which("pytest")) or self._python_has_pytest()
+        # Probe every tool the allowlist can invoke. A missing tool narrows what
+        # `execute` can do; it is reported, never hidden behind a blanket READY.
+        tools = {
+            "pytest": bool(_which("pytest")) or self._python_has_pytest(),
+            "go": bool(_which("go")),
+            "govulncheck": bool(_which("govulncheck")),
+            "cargo": bool(_which("cargo")),
+            "forge": bool(_which("forge")),
+        }
         confirmed = Capabilities(
             target_types=self.declared.target_types,
             operations=self.declared.operations,
-            tools={"pytest": pytest_present},
+            tools=tools,
             network=False,
             state_control=False,
             transactions=False,
@@ -156,10 +205,11 @@ class LocalSourceAdapter(ExecutionAdapter):
             required_permissions=list(self.declared.required_permissions),
             safety_constraints=list(self.declared.safety_constraints),
         )
-        # If pytest is absent, `execute` is still usable for non-pytest allowlisted
-        # commands, but we record the narrowed capability instead of hiding it.
-        if not pytest_present:
-            confirmed.limitations.append("pytest not found on PATH (python3 fallback only)")
+        # If a tool is absent, `execute` is still usable for the other allowlisted
+        # commands, but the narrowed capability is recorded instead of hidden.
+        for tool, present in tools.items():
+            if not present:
+                confirmed.limitations.append(f"{tool} not found on PATH")
         return ProbeResult(state=AdapterState.READY, detail="local repository readable",
                            confirmed=confirmed)
 
@@ -241,6 +291,7 @@ class LocalSourceAdapter(ExecutionAdapter):
         # environment would hand every secret the operator holds to the target's
         # own code, which the target runs.
         env = {k: v for k, v in os.environ.items() if k in _ENV_ALLOWLIST}
+        env["PATH"] = _tool_path_env()
         try:
             proc = subprocess.run(
                 argv, cwd=str(self._root), capture_output=True,

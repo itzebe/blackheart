@@ -15,6 +15,8 @@ from blackheart.hypothesis.llm import (
     SYSTEM_PROMPT,
     as_generated_hypothesis,
     build_prompt,
+    grounding_from_witness,
+    grounding_lines,
     propose,
 )
 from blackheart.mindset import ATTACKER_QUESTION
@@ -52,6 +54,32 @@ def test_no_provider_is_reported_not_silently_empty():
     result = propose(_model(), provider=None)
     assert result.status == "NO_PROVIDER"
     assert result.proposals == []
+
+
+def test_grounding_is_in_the_prompt_the_provider_receives():
+    provider = _provider(_hypothesis())
+    fact = {"fact": "function mint is unguarded", "source": "Vault.sol:5",
+            "evidence": "no modifier"}
+    result = propose(_model(), provider=provider, grounding=[fact])
+    assert result.ok
+    prompt = provider.calls[0][0]
+    assert "VERIFIED GROUNDING" in prompt
+    assert "function mint is unguarded" in prompt
+    assert "Vault.sol:5" in prompt
+
+
+def test_a_solver_witness_becomes_a_grounding_fact():
+    fact = grounding_from_witness({"cd0": 800, "_halt": "revert", "_pc": 20},
+                                  target="Vault")
+    assert "cd0=800" in fact["fact"]
+    assert "revert" in fact["fact"]
+    assert fact["source"] == "symbolic-evm:Vault"
+    assert fact["evidence"] == "pc=20"
+
+
+def test_grounding_lines_skip_empty_and_render_sources():
+    assert grounding_lines(["a fact", {"fact": ""}, {"fact": "b", "source": "s"}]) == [
+        "- a fact", "- b [s]"]
 
 
 def test_a_grounded_complete_proposal_survives():

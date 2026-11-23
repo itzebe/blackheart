@@ -83,7 +83,7 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
 LIVE_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("ffuf", "web", ["ffuf", "-V"], ["ffuf", "-V"], "ffuf version",
              pinned="2.1.0", notes="content discovery / fuzzing"),
-    ToolSpec("gobuster", "web", ["gobuster", "--version"], ["gobuster", "--version"], "gobuster version",
+    ToolSpec("gobuster", "web", ["gobuster", "version"], ["gobuster", "version"], "3.",
              pinned="3.6.0", notes="directory/DNS/vhost brute forcing"),
     ToolSpec("dalfox", "web", ["dalfox", "version"], ["dalfox", "version"], "Dalfox",
              pinned="2.9.2", notes="XSS scanning (reflected/stored/DOM)"),

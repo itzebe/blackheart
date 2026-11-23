@@ -222,3 +222,152 @@ def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     lines.append("> " + DISCLAIMER)
     lines.append("")
     return "\n".join(lines)
+
+
+def go_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
+    """The machine-readable form of a Go / Cosmos surface scan."""
+    by_rule: dict[str, int] = {}
+    for flag in flags:
+        by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    from .golang_calls import GoCallGraph
+
+    graph_summary = GoCallGraph(report).summary()
+    return {
+        "language": "go",
+        "root": report.root,
+        "files_scanned": len(report.files),
+        "packages": len(report.packages),
+        "functions": len(report.functions),
+        "handlers": len(report.handlers),
+        "consensus_entry_points": len(report.consensus),
+        "stubs": len(report.stubs),
+        "build_flavors": dict(report.build_flavors),
+        "stub_files": list(report.stub_files),
+        "full_files": list(report.full_files),
+        "boundaries": [b.__dict__ for b in report.boundaries],
+        "leads": len(flags),
+        "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": list(report.errors),
+        "disclaimer": DISCLAIMER,
+        "surface": [
+            {
+                "package": pkg.name,
+                "path": pkg.path,
+                "files": list(pkg.files),
+                "types": [
+                    {"name": t.name, "kind": t.kind, "line": t.line}
+                    for t in pkg.types
+                ],
+                "handlers": [
+                    {"receiver": f.receiver, "name": f.name, "line": f.line,
+                     "path": f.path, "stub": f.stub, "build_flavor": f.build_flavor}
+                    for f in pkg.functions if f.is_handler or f.is_consensus
+                ],
+            }
+            for pkg in report.packages
+        ],
+        "call_graph": graph_summary.to_dict(),
+        "candidates": [flag.as_dict() for flag in flags],
+    }
+
+
+def render_go_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+    """The human-readable form of a Go / Cosmos surface scan."""
+    lines: list[str] = []
+    lines.append("# Attack-surface ingestion (Go / Cosmos SDK)")
+    lines.append("")
+    lines.append(f"- root: `{report.root}`")
+    lines.append(f"- files scanned: {len(report.files)}")
+    lines.append(f"- packages: {len(report.packages)}")
+    lines.append(f"- functions: {len(report.functions)}")
+    lines.append(f"- handlers / consensus entry points: {len(report.handlers)} / {len(report.consensus)}")
+    lines.append(f"- stub functions: {len(report.stubs)}")
+    lines.append(f"- build flavors: {dict(report.build_flavors)}")
+    lines.append(f"- leads: {len(flags)}")
+    from .golang_calls import GoCallGraph
+
+    graph_summary = GoCallGraph(report).summary()
+    lines.append(f"- call edges resolved / unresolved: {graph_summary.resolved} / {graph_summary.unresolved}")
+    lines.append("")
+
+    if report.stub_files:
+        lines.append("## Public-build stubs")
+        lines.append("")
+        lines.append(
+            "These files are behind a `!full` build tag (or named `*_stub.go`). "
+            "They are **not** the implementation the full build runs; a finding in "
+            "them does not establish a finding on the deployed chain."
+        )
+        lines.append("")
+        for path in report.stub_files[:80]:
+            lines.append(f"- `{path}`")
+        if len(report.stub_files) > 80:
+            lines.append(f"- … {len(report.stub_files) - 80} more")
+        lines.append("")
+
+    if report.boundaries:
+        lines.append("## Unmodelled language boundaries")
+        lines.append("")
+        for b in report.boundaries:
+            lines.append(f"- `{b.path}:{b.line}` {b.kind}: `{b.detail}`")
+        lines.append("")
+
+    if report.consensus:
+        lines.append("## Consensus and message entry points")
+        lines.append("")
+        lines.append("| package | receiver | function | path | build |")
+        lines.append("|---|---|---|---|---|")
+        for f in report.handlers + report.consensus:
+            lines.append(
+                f"| {f.package} | `{f.receiver or '—'}` | `{f.name}` | "
+                f"`{f.path}:{f.line}` | {f.build_flavor} |"
+            )
+        lines.append("")
+
+    if graph_summary.delegated_writes:
+        lines.append("## Delegated state writes")
+        lines.append("")
+        lines.append("| handler | delegated keeper method | location |")
+        lines.append("|---|---|---|")
+        for handler, callee, path, line in graph_summary.delegated_writes:
+            lines.append(f"| `{handler}` | `{callee}` | `{path}:{line}` |")
+        lines.append("")
+
+    if graph_summary.unresolved_dispatches:
+        lines.append("## Unresolved handler dispatches")
+        lines.append("")
+        lines.append("These calls are not declared in the scanned tree. They are a "
+                     "coverage gap, not a finding.")
+        lines.append("")
+        for handler, expression in graph_summary.unresolved_dispatches:
+            lines.append(f"- `{handler}` -> `{expression}`")
+        lines.append("")
+
+    if flags:
+        lines.append("## Candidate leads")
+        lines.append("")
+        lines.append("| severity | rule | category | function | location | evidence |")
+        lines.append("|---|---|---|---|---|---|")
+        for flag in flags:
+            evidence = flag.evidence.replace("|", "\\|")
+            lines.append(
+                f"| {flag.severity_hint} | `{flag.rule}` | {flag.category} | "
+                f"`{flag.contract}.{flag.function}` | {flag.path}:{flag.line} | `{evidence}` |"
+            )
+        lines.append("")
+        lines.append("### The question each lead asks")
+        lines.append("")
+        for flag in flags:
+            lines.append(f"- **{flag.rule}** ({flag.path}:{flag.line}) — {flag.question}")
+        lines.append("")
+
+    if report.errors:
+        lines.append("## What this scan could not read")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- {error}")
+        lines.append("")
+
+    lines.append("> " + DISCLAIMER)
+    lines.append("")
+    return "\n".join(lines)

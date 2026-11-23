@@ -43,6 +43,7 @@ from .capabilities import (
     Capabilities,
     validate_declaration,
 )
+from .devnet import DevnetAdapter
 from .http_service import HttpServiceAdapter
 from .local_source import LocalSourceAdapter
 from .registry import (
@@ -59,6 +60,7 @@ __all__ = [
     "AuthorizationDenied",
     "Capabilities",
     "CapabilityError",
+    "DevnetAdapter",
     "EnvironmentRegistry",
     "EVIDENCE_TIERS",
     "ExecutionAdapter",

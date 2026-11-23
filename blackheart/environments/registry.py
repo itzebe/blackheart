@@ -32,6 +32,7 @@ class RouteDecision:
 
     target_type: str
     operation: str
+    required_tool: str = ""
     chosen: str = ""
     reason: str = ""
     #: Every backend considered, and why it was rejected when it was.
@@ -44,6 +45,7 @@ class RouteDecision:
     def to_dict(self) -> dict:
         return {
             "target_type": self.target_type, "operation": self.operation,
+            "required_tool": self.required_tool,
             "chosen": self.chosen, "routed": self.routed, "reason": self.reason,
             "considered": list(self.considered),
         }
@@ -79,9 +81,16 @@ class EnvironmentRegistry:
 
     # -- routing ------------------------------------------------------- #
 
-    def route(self, target_type: str, operation: str) -> RouteDecision:
-        """Decide which backend should serve a probe, deterministically."""
-        decision = RouteDecision(target_type=target_type, operation=operation)
+    def route(self, target_type: str, operation: str, *,
+              required_tool: str = "") -> RouteDecision:
+        """Decide which backend should serve a probe, deterministically.
+
+        ``required_tool`` is the caller's declared dependency (for example
+        ``go``). A backend that did not confirm it on this host is rejected, so
+        a route cannot promise an execution the host cannot perform.
+        """
+        decision = RouteDecision(target_type=target_type, operation=operation,
+                                 required_tool=required_tool)
         for adapter in self._adapters:
             if adapter.name in self._disabled:
                 decision.considered.append(
@@ -104,6 +113,12 @@ class EnvironmentRegistry:
                     {"adapter": adapter.name, "rejected": f"no operation '{operation}'"}
                 )
                 continue
+            if required_tool and not caps.tools.get(required_tool):
+                decision.considered.append(
+                    {"adapter": adapter.name,
+                     "rejected": f"required tool '{required_tool}' not confirmed"}
+                )
+                continue
             decision.chosen = adapter.name
             decision.reason = (
                 f"{adapter.name} declares '{target_type}' + '{operation}' "
@@ -115,9 +130,10 @@ class EnvironmentRegistry:
         )
         return decision
 
-    def resolve(self, target_type: str, operation: str) -> ExecutionAdapter:
+    def resolve(self, target_type: str, operation: str, *,
+                required_tool: str = "") -> ExecutionAdapter:
         """Return the chosen backend or raise :class:`Unroutable` with the reason."""
-        decision = self.route(target_type, operation)
+        decision = self.route(target_type, operation, required_tool=required_tool)
         if not decision.routed:
             reachable = sorted(a.name for a in self.ready_adapters())
             raise Unroutable(
@@ -150,18 +166,22 @@ class EnvironmentRegistry:
                    for a in self.ready_adapters())
 
 
-def default_registry(root: str = "", *, allow_hosts: tuple[str, ...] = ()) -> EnvironmentRegistry:
+def default_registry(root: str = "", *, allow_hosts: tuple[str, ...] = (),
+                     devnet_compose: str = "") -> EnvironmentRegistry:
     """Build a registry of the real backends available without configuration.
 
     A source backend is registered only when a readable repository path is given;
     the HTTP backend is always registered (it needs no path). Neither is *probed*
     here -- the caller probes, so readiness reflects this host at run time.
     """
+    from .devnet import DevnetAdapter
     from .http_service import HttpServiceAdapter
     from .local_source import LocalSourceAdapter
 
     reg = EnvironmentRegistry()
     if root:
         reg.register(LocalSourceAdapter(root))
+    if devnet_compose:
+        reg.register(DevnetAdapter(devnet_compose))
     reg.register(HttpServiceAdapter(allow_hosts=allow_hosts))
     return reg

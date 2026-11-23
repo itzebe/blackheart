@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
@@ -44,7 +44,7 @@ _IGNORED = ("emit", "return", "//", "/*")
 # A tiny expression language: tokenise, parse, evaluate
 # --------------------------------------------------------------------------- #
 
-_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),])")
+_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.])")
 
 
 def _tokenize(text: str) -> list[str]:
@@ -150,15 +150,24 @@ class _Parser:
         if re.fullmatch(r"[A-Za-z_]\w*", tok):
             name = self._eat()
             if name == "__sender__":
-                return ("sender",)
-            if name == "__value__":
-                return ("num", 0)
-            if self._peek() == "[":
-                self._eat("[")
-                idx = self._or()
-                self._eat("]")
-                return ("index", name, idx)
-            return ("id", name)
+                node: tuple = ("sender",)
+            elif name == "__value__":
+                node = ("num", 0)
+            else:
+                node = ("id", name)
+            while True:
+                if self._peek() == "[":
+                    self._eat("[")
+                    idx = self._or()
+                    self._eat("]")
+                    node = ("index", node, idx)
+                elif self._peek() == ".":
+                    self._eat(".")
+                    field = self._eat()
+                    node = ("member", node, field)
+                else:
+                    break
+            return node
         raise ValueError(f"unexpected token {tok!r}")
 
 
@@ -178,10 +187,44 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
             return params[name]
         if name in state:
             return state[name]
+        prefix = name + "."
+        fields = {key[len(prefix):]: value for key, value in state.items()
+                  if key.startswith(prefix)}
+        if fields:
+            return fields
         raise ValueError(f"unknown identifier {name!r}")
     if kind == "index":
-        mapping = state[node[1]]
-        return mapping.get(_eval(node[2], state, actor, params), 0)
+        base = state[node[1]] if isinstance(node[1], str) else _eval(
+            node[1], state, actor, params)
+        key = _eval(node[2], state, actor, params)
+        return base.get(key, 0) if isinstance(base, dict) else 0
+    if kind == "member":
+        base_node, field = node[1], node[2]
+        if base_node[0] == "id":
+            name = base_node[1]
+            flat = f"{name}.{field}"
+            if flat in state:
+                return state[flat]
+            if name in state:
+                base = state[name]
+            else:
+                prefix = name + "."
+                base = {key[len(prefix):]: value for key, value in state.items()
+                        if key.startswith(prefix)}
+                if not base:
+                    raise ValueError(f"unknown identifier {name!r}")
+        else:
+            base = _eval(base_node, state, actor, params)
+        if isinstance(base, dict):
+            if field in base:
+                return base[field]
+            if field == "length":
+                keys = [int(key) for key in base if isinstance(key, int)]
+                return max(keys) + 1 if keys else 0
+            return 0
+        if field == "length" and isinstance(base, list):
+            return len(base)
+        raise ValueError(f"cannot read .{field} from {base!r}")
     if kind == "not":
         return not _eval(node[1], state, actor, params)
     if kind == "neg":
@@ -229,10 +272,26 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
 
 @dataclass(frozen=True)
 class _Effect:
-    kind: str                      # assign | add | sub
+    kind: str                      # assign | add | sub | mul | div | mod | require
     target: str
     index: Optional[tuple]
     value: tuple
+    #: A branch condition. ``None`` means the effect always applies after the
+    #: operation's top-level guards; otherwise it applies only when true.
+    condition: Optional[tuple] = None
+    #: For ``pools[i].amount``: the struct member written inside the mapping
+    #: entry. Empty for a scalar or a whole mapping element.
+    member: str = ""
+
+
+@dataclass(frozen=True)
+class _Call:
+    """A statement-level external call, kept separate from local effects."""
+    receiver: str
+    op: str
+    args: tuple[tuple, ...] = ()
+    condition: Optional[tuple] = None
+    assign_to: str = ""
 
 
 @dataclass
@@ -243,11 +302,42 @@ class OpModel:
     guard_text: tuple[str, ...] = ()
     guards: tuple[tuple, ...] = ()
     effects: tuple[_Effect, ...] = ()
+    calls: tuple[_Call, ...] = ()
+    #: Local effects and calls in source order. ``effects`` and ``calls`` stay
+    #: available for callers that only need one kind; protocol execution uses
+    #: this list so a write after a call is not silently moved before it.
+    ordered: tuple[_Effect | _Call, ...] = ()
+    return_expr: Optional[tuple] = None
+    return_text: str = ""
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
 
+    @property
+    def has_conditional_effects(self) -> bool:
+        return any(effect.condition is not None for effect in self.effects)
 
-_ASSIGN_RE = re.compile(r"^([A-Za-z_]\w*)\s*(\[[^\]]+\])?\s*(\+=|-=|=)\s*(.+)$", re.S)
+
+_LVALUE = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+#: ``pools[i].amount`` is an array-of-struct element write. Keep the base,
+#: index and member separate so the model can write the member without
+#: pretending the whole struct is a scalar.
+_ASSIGN_RE = re.compile(
+    r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
+    re.S)
+_UNARY_RE = re.compile(
+    r"^(?:(\+\+|--)\s*(" + _LVALUE + r")|(" + _LVALUE + r")\s*(\+\+|--))$")
+_DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
+_PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
+_CALL_STMT_RE = re.compile(
+    r"^([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_CALL_ASSIGN_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_IGNORED_CALL_RECEIVERS = frozenset({
+    "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
+})
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 
@@ -264,12 +354,347 @@ def _first_arg(text: str) -> str:
     return text
 
 
+def _split_args(text: str) -> tuple[str, ...]:
+    text = text.strip()
+    if not text:
+        return ()
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return tuple(part.strip() for part in parts if part.strip())
+
+
+def _match_paren(text: str, start: int) -> int:
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text) - 1
+
+
+def _match_brace(text: str, start: int) -> int:
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text) - 1
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _statement_end(text: str, start: int) -> int:
+    """Return the index just past one statement, including a nested ``else``."""
+    i = _skip_ws(text, start)
+    if text.startswith("if", i) and (i + 2 >= len(text)
+                                     or not (text[i + 2].isalnum() or text[i + 2] == "_")):
+        j = _skip_ws(text, i + 2)
+        if j < len(text) and text[j] == "(":
+            close = _match_paren(text, j)
+            k = _skip_ws(text, close + 1)
+            if k < len(text) and text[k] == "{":
+                end = _match_brace(text, k) + 1
+            else:
+                end = _semicolon_end(text, k)
+            m = _skip_ws(text, end)
+            if text.startswith("else", m):
+                return _statement_end(text, m + 4)
+            return end
+    return _semicolon_end(text, i)
+
+
+def _semicolon_end(text: str, start: int) -> int:
+    depth = 0
+    for j in range(start, len(text)):
+        if text[j] in "([{":
+            depth += 1
+        elif text[j] in ")]}":
+            depth -= 1
+        elif text[j] == ";" and depth == 0:
+            return j + 1
+    return len(text)
+
+
+def _parse_statements(text: str) -> list[tuple]:
+    """Split a block into simple statements and ``if``/``else`` constructs."""
+    out: list[tuple] = []
+    i, n = 0, len(text)
+    while i < n:
+        i = _skip_ws(text, i)
+        if i >= n:
+            break
+        if text.startswith("if", i) and (i + 2 >= n or not (text[i + 2].isalnum() or text[i + 2] == "_")):
+            j = _skip_ws(text, i + 2)
+            if j < n and text[j] == "(":
+                close = _match_paren(text, j)
+                condition = text[j + 1:close]
+                k = _skip_ws(text, close + 1)
+                if k < n and text[k] == "{":
+                    end = _match_brace(text, k)
+                    then = text[k + 1:end]
+                    m = _skip_ws(text, end + 1)
+                    otherwise = ""
+                    if text.startswith("else", m):
+                        e = _skip_ws(text, m + 4)
+                        if e < n and text[e] == "{":
+                            eend = _match_brace(text, e)
+                            otherwise = text[e + 1:eend]
+                            i = eend + 1
+                        else:
+                            eend = _statement_end(text, e)
+                            otherwise = text[e:eend]
+                            i = eend
+                    else:
+                        i = end + 1
+                    out.append(("if", condition, then, otherwise))
+                    continue
+        j, depth = i, 0
+        while j < n:
+            c = text[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == ";" and depth == 0:
+                break
+            j += 1
+        out.append(("simple", text[i:j]))
+        i = j + 1
+    return out
+
+
+def _parse_simple(stmt: str, condition: Optional[tuple],
+                  guards: list[tuple], guard_text: list[str],
+                  effects: list[_Effect], calls: list[_Call],
+                  ordered: list[_Effect | _Call], unmodelled: list[str],
+                  *, allow_guard: bool = True) -> bool:
+    """Interpret one simple statement; return whether it can change state.
+
+    A top-level ``require`` before any state write is a precondition and stays a
+    guard. Once a statement can move state, a later ``require`` is emitted as an
+    ordered effect: it must read the state produced by the statements before it,
+    and a failure must roll the whole call back. That distinction is what makes
+    ``x += 1; require(x < 5);`` mean what Solidity means.
+    """
+    stmt = " ".join(stmt.split())
+    if not stmt or stmt.startswith(_IGNORED):
+        return False
+    if "{" in stmt or "}" in stmt:
+        unmodelled.append(stmt)
+        return False
+    m = _REQUIRE_RE.match(stmt)
+    if m:
+        cond_text = _first_arg(m.group(1))
+        try:
+            cond = parse_expression(cond_text)
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        if condition is None and allow_guard:
+            guards.append(cond)
+            guard_text.append(f"require({cond_text.strip()})")
+        else:
+            effect = _Effect("require", "", None, cond, condition)
+            effects.append(effect)
+            ordered.append(effect)
+        return True
+    m = _IF_REVERT_RE.match(stmt)
+    if m:
+        try:
+            cond = parse_expression(_first_arg(m.group(1)))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        if condition is None and allow_guard:
+            guards.append(("not", cond))
+            guard_text.append(f"if ({m.group(1).strip()}) revert")
+        else:
+            effect = _Effect("require", "", None, ("not", cond), condition)
+            effects.append(effect)
+            ordered.append(effect)
+        return True
+    m = _CALL_ASSIGN_RE.match(stmt)
+    if m:
+        assign_to, receiver, op, args_text = m.groups()
+        if receiver in _IGNORED_CALL_RECEIVERS:
+            unmodelled.append(stmt)
+            return False
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(receiver, op, args, condition, assign_to)
+        calls.append(call)
+        ordered.append(call)
+        return True
+    m = _PUSH_RE.match(stmt)
+    if m:
+        target, value_text = m.groups()
+        try:
+            value = parse_expression(_first_arg(value_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        effect = _Effect("push", target, None, value, condition)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
+    m = _CALL_STMT_RE.match(stmt)
+    if m:
+        receiver, op, args_text = m.groups()
+        if receiver in _IGNORED_CALL_RECEIVERS:
+            unmodelled.append(stmt)
+            return False
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(receiver, op, args, condition)
+        calls.append(call)
+        ordered.append(call)
+        return True
+    m = _DELETE_RE.match(stmt)
+    if m:
+        target, index_text = m.groups()
+        try:
+            index = parse_expression(index_text[1:-1]) if index_text else None
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        effect = _Effect("assign", target, index, ("num", 0), condition)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
+    m = _UNARY_RE.match(stmt)
+    if m:
+        target = m.group(2) or m.group(3)
+        op = m.group(1) or m.group(4)
+        kind = "add" if op == "++" else "sub"
+        effect = _Effect(kind, target, None, ("num", 1), condition)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
+    m = _ASSIGN_RE.match(stmt)
+    if m:
+        base, index_text, member, op, value_text = m.groups()
+        target = base if index_text else (f"{base}.{member}" if member else base)
+        try:
+            value = parse_expression(value_text)
+            index = parse_expression(index_text) if index_text else None
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
+                "/=": "div", "%=": "mod"}[op]
+        effect = _Effect(kind, target, index, value, condition,
+                         member if index_text and member else "")
+        effects.append(effect)
+        ordered.append(effect)
+        return True
+    unmodelled.append(stmt)
+    return False
+
+
+def _parse_block(text: str, condition: Optional[tuple],
+                 guards: list[tuple], guard_text: list[str],
+                 effects: list[_Effect], calls: list[_Call],
+                 ordered: list[_Effect | _Call], unmodelled: list[str],
+                 *, allow_guards: bool = True) -> bool:
+    """Parse a block; return whether any statement in it can move state."""
+    wrote = False
+    for item in _parse_statements(text):
+        if item[0] == "simple":
+            if _parse_simple(item[1], condition, guards, guard_text, effects,
+                             calls, ordered, unmodelled,
+                             allow_guard=allow_guards and not wrote):
+                wrote = True
+            continue
+        _kind, cond_text, then, otherwise = item
+        try:
+            cond = parse_expression(cond_text)
+        except ValueError:
+            unmodelled.append(f"if ({cond_text})")
+            continue
+        combined = cond if condition is None else ("bin", "&&", condition, cond)
+        if _parse_block(then, combined, guards, guard_text, effects, calls,
+                        ordered, unmodelled, allow_guards=False):
+            wrote = True
+        if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
+                                      effects, calls, ordered, unmodelled,
+                                      allow_guards=False):
+            wrote = True
+    return wrote
+
+
+_LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
+_LOOP_VAR_RE = re.compile(r"for\s*\(\s*(?:uint\d*|int\d*)?\s*([A-Za-z_]\w*)\s*=")
+_BOUND_RE = re.compile(r"<\s*(\d+)")
+MAX_UNROLL = 8
+
+
+def _unroll(body: str) -> tuple[str, bool]:
+    """Unroll one bounded, loop-variable-free ``for`` loop, or leave it alone.
+
+    A loop is only unrolled when its bound is a literal within ``MAX_UNROLL`` and
+    its body never reads the index. Anything else is left for ``interpret`` to
+    mark unmodelled -- a half-unrolled loop would be a wrong model, not a partial
+    one.
+    """
+    match = _LOOP_RE.search(body)
+    if not match:
+        return body, False
+    header, inner = match.group(2), match.group(3)
+    variable = _LOOP_VAR_RE.search(f"for ({header})")
+    if not variable:
+        return body, False
+    if re.search(rf"\b{re.escape(variable.group(1))}\b", inner):
+        return body, False
+    bound = _BOUND_RE.search(header)
+    if not bound:
+        return body, False
+    count = int(bound.group(1))
+    if count < 0 or count > MAX_UNROLL:
+        return body, False
+    repeated = " ".join([inner.strip()] * count)
+    return body[:match.start()] + repeated + body[match.end():], True
+
+
 def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
     effects: list[_Effect] = []
+    calls: list[_Call] = []
+    ordered: list[_Effect | _Call] = []
     unmodelled: list[str] = []
+
+    body = func.body
+    if "{" in body:
+        body, unrolled = _unroll(body)
+        if unrolled:
+            func = replace(func, body=body)
 
     for mod in func.modifiers:
         if mod.startswith("only"):
@@ -278,37 +703,19 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
-    for raw in func.body.split(";"):
-        stmt = " ".join(raw.split())
-        if not stmt or stmt.startswith(_IGNORED):
-            continue
-        if "{" in stmt or "}" in stmt:
-            unmodelled.append(stmt)
-            continue
-        m = _REQUIRE_RE.match(stmt)
-        if m:
-            cond = _first_arg(m.group(1))
-            guards.append(parse_expression(cond))
-            guard_text.append(f"require({cond.strip()})")
-            continue
-        m = _IF_REVERT_RE.match(stmt)
-        if m:
-            guards.append(("not", parse_expression(_first_arg(m.group(1)))))
-            guard_text.append(f"if ({m.group(1).strip()}) revert")
-            continue
-        m = _ASSIGN_RE.match(stmt)
-        if m:
-            target, index_text, op, value_text = m.groups()
-            try:
-                value = parse_expression(value_text)
-                index = parse_expression(index_text[1:-1]) if index_text else None
-            except ValueError:
-                unmodelled.append(stmt)
-                continue
-            kind = {"=": "assign", "+=": "add", "-=": "sub"}[op]
-            effects.append(_Effect(kind, target, index, value))
-            continue
-        unmodelled.append(stmt)
+    _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
+                 unmodelled)
+
+    return_text = ""
+    return_expr = None
+    returns = [item[1].strip() for item in _parse_statements(func.body)
+               if item[0] == "simple" and item[1].strip().startswith("return ")]
+    if len(returns) == 1:
+        try:
+            return_expr = parse_expression(returns[0][len("return "):].strip())
+            return_text = returns[0][len("return "):].strip()
+        except ValueError:
+            return_expr = None
 
     return OpModel(
         name=func.name,
@@ -317,6 +724,10 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
         guard_text=tuple(guard_text),
         guards=tuple(guards),
         effects=tuple(effects),
+        calls=tuple(calls),
+        ordered=tuple(ordered),
+        return_expr=return_expr,
+        return_text=return_text,
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
     )
@@ -353,6 +764,7 @@ class SynthesisReport:
     unmodelled_statements: tuple[str, ...]
     invariants: tuple[str, ...]
     notes: tuple[str, ...] = field(default_factory=tuple)
+    external_calls: tuple[str, ...] = ()
 
 
 class SynthesizedTarget(Target, PureState):
@@ -385,6 +797,22 @@ class SynthesizedTarget(Target, PureState):
                                 description="ingested contract function"))
         return specs
 
+    def op_models(self) -> tuple[OpModel, ...]:
+        """The interpreted operations, for a symbolic pass over the same model."""
+        return tuple(self._op_models.values())
+
+    def op_model(self, name: str) -> Optional[OpModel]:
+        return self._op_models.get(name)
+
+    def fresh_instance(self) -> "SynthesizedTarget":
+        """A new target with the same surface and no shared mutable state.
+
+        The independent verifier requires a fresh instance, not a reset of the
+        instance that produced the witness.
+        """
+        return type(self)(self.contract, self.op_models(), tuple(self.invariants()),
+                          self._owner_var, self._mappings, self._scalars)
+
     def invariants(self) -> list[InvariantSpec]:
         return list(self._invariants)
 
@@ -394,40 +822,95 @@ class SynthesizedTarget(Target, PureState):
             snap[key] = dict(sorted(value.items())) if isinstance(value, dict) else value
         return snap
 
-    def step(self, state: dict, op_name: str, actor: str, params: dict[str, Any]) -> None:
-        model = self._op_models.get(op_name)
+    def apply_ordered(self, state: dict, model: Optional[OpModel], actor: str,
+                      params: dict[str, Any], *,
+                      on_call: Optional[Any] = None) -> bool:
+        """Apply guards and source-ordered effects, delegating calls to ``on_call``.
+
+        ``on_call(call, caller_state)`` returns whether the external call
+        succeeded. With no handler a call is skipped: a single-contract model
+        must not pretend another contract's state moved. Local effects after a
+        skipped call still apply, and the report names the recorded call.
+        """
         if model is None or not model.modelled:
-            return  # unmodelled operations do not move state
+            return False
         for guard in model.guards:
             try:
                 if not _eval(guard, state, actor, params):
-                    return  # the call reverts
+                    return False
             except (ValueError, TypeError, KeyError):
-                return
-        for effect in model.effects:
+                return False
+        candidate = copy.deepcopy(state)
+        items = model.ordered or (tuple(model.effects) + tuple(model.calls))
+        for item in items:
+            if isinstance(item, _Call):
+                if on_call is not None and not on_call(item, candidate):
+                    return False
+                continue
             try:
-                self._apply(state, effect, actor, params)
-            except (ValueError, TypeError, KeyError):
-                return  # revert mid-way: the model does not half-apply
+                if item.condition is not None and not _eval(
+                        item.condition, candidate, actor, params):
+                    continue
+                self._apply(candidate, item, actor, params)
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                return False
+        state.clear()
+        state.update(candidate)
+        return True
+
+    def step(self, state: dict, op_name: str, actor: str,
+             params: dict[str, Any]) -> bool:
+        """Apply one operation; return whether it completed without reverting."""
+        return self.apply_ordered(state, self._op_models.get(op_name), actor, params)
 
     def _apply(self, state: dict, effect: _Effect, actor: str, params: dict) -> None:
         value = _eval(effect.value, state, actor, params)
+        if effect.kind == "require":
+            if not value:
+                raise ValueError("require failed")
+            return
+        if effect.kind == "push":
+            container = state.setdefault(effect.target, {})
+            keys = [int(key) for key in container if isinstance(key, int)]
+            container[max(keys) + 1 if keys else 0] = value
+            return
         if effect.index is not None:
             key = _eval(effect.index, state, actor, params)
             container = state.setdefault(effect.target, {})
-            current = container.get(key, 0)
+            if effect.member:
+                entry = container.get(key, {})
+                current = entry.get(effect.member, 0) if isinstance(entry, dict) else 0
+            else:
+                current = container.get(key, 0)
         else:
             current = state.get(effect.target, 0)
         if effect.kind == "assign":
             result = value
         elif effect.kind == "add":
             result = current + value
-        else:
+        elif effect.kind == "sub":
             result = current - value
             if result < 0:
                 raise ValueError("underflow")
+        elif effect.kind == "mul":
+            result = current * value
+        elif effect.kind == "div":
+            if value == 0:
+                raise ValueError("division by zero")
+            result = current // value
+        elif effect.kind == "mod":
+            if value == 0:
+                raise ValueError("modulo by zero")
+            result = current % value
+        else:
+            raise ValueError(f"unknown effect kind {effect.kind!r}")
         if effect.index is not None:
-            state[effect.target][key] = result
+            if effect.member:
+                entry = dict(state[effect.target].get(key, {}) or {})
+                entry[effect.member] = result
+                state[effect.target][key] = entry
+            else:
+                state[effect.target][key] = result
         else:
             state[effect.target] = result
 
@@ -439,12 +922,84 @@ def _owner_var(contract: ContractSurface) -> str:
     return "owner"
 
 
+def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Flatten struct fields and classify arrays/mappings, without guessing."""
+    structs = dict(contract.structs)
+    if not contract.state_types:
+        mappings = []
+        for var in contract.state_vars:
+            if any(re.search(rf"\b{re.escape(var)}\s*\[", f.body)
+                   for f in contract.functions):
+                mappings.append(var)
+        return tuple(mappings), tuple(v for v in contract.state_vars if v not in mappings)
+    mappings: list[str] = []
+    scalars: list[str] = []
+    for var, typ in contract.state_types:
+        typ = typ.strip()
+        if typ.startswith("mapping") or typ.endswith("]"):
+            mappings.append(var)
+        elif typ in structs:
+            for fname, ftype in structs[typ]:
+                key = f"{var}.{fname}"
+                if ftype.startswith("mapping") or ftype.endswith("]"):
+                    mappings.append(key)
+                else:
+                    scalars.append(key)
+        else:
+            scalars.append(var)
+    return tuple(mappings), tuple(scalars)
+
+
 def _mappings(contract: ContractSurface) -> tuple[str, ...]:
-    found = []
+    return _state_shape(contract)[0]
+
+
+def _resolve_inheritance(contract: ContractSurface,
+                         registry: dict[str, ContractSurface],
+                         seen: tuple[str, ...] = ()) -> ContractSurface:
+    """Merge inherited functions, state and modifiers; a derived signature wins."""
+    if not contract.bases or not registry or contract.name in seen:
+        return contract
+    functions: dict[str, FunctionSurface] = {}
+    state_types: dict[str, str] = {}
+    modifiers: list[str] = []
+    structs: dict[str, tuple[tuple[str, str], ...]] = {}
+    for base_name in contract.bases:
+        base = registry.get(base_name)
+        if base is None:
+            continue
+        base = _resolve_inheritance(base, registry, seen + (contract.name,))
+        for func in base.functions:
+            functions.setdefault(func.signature, func)
+        for var, typ in (base.state_types or ()):
+            state_types.setdefault(var, typ)
+        for var in base.state_vars:
+            state_types.setdefault(var, "uint256")
+        for mod in base.modifiers_defined:
+            if mod not in modifiers:
+                modifiers.append(mod)
+        for name, fields in base.structs:
+            structs.setdefault(name, fields)
+    for func in contract.functions:
+        functions[func.signature] = func
+    for var, typ in contract.state_types:
+        state_types[var] = typ
     for var in contract.state_vars:
-        if any(re.search(rf"\b{re.escape(var)}\s*\[", f.body) for f in contract.functions):
-            found.append(var)
-    return tuple(found)
+        state_types.setdefault(var, "uint256")
+    for mod in contract.modifiers_defined:
+        if mod not in modifiers:
+            modifiers.append(mod)
+    for name, fields in contract.structs:
+        structs[name] = fields
+    merged_types = tuple(state_types.items())
+    return replace(
+        contract,
+        functions=tuple(functions.values()),
+        state_vars=tuple(var for var, _typ in merged_types),
+        state_types=merged_types,
+        modifiers_defined=tuple(modifiers),
+        structs=tuple(structs.items()),
+    )
 
 
 def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
@@ -462,24 +1017,50 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
     return specs
 
 
+def _authorization_invariants(owner_var: str,
+                              scalars: tuple[str, ...]) -> list[InvariantSpec]:
+    """The owner slot is a trust root: an unprivileged call must not move it.
+
+    The reset state uses :data:`OWNER_SENTINEL`, which is deliberately not an
+    actor. An unguarded write to the owner slot is therefore a real violation,
+    while an ``onlyOwner`` path stays unreachable for the unprivileged actors
+    the model explores.
+    """
+    if owner_var not in scalars:
+        return []
+    return [InvariantSpec(
+        f"authorization:{owner_var}",
+        f"{owner_var} only changes through an authorized operation",
+        lambda state: state.get(owner_var) == OWNER_SENTINEL,
+        severity_if_broken="high",
+    )]
+
+
 def _make_conservation(mapping: str, total: str):
     def predicate(state: dict) -> bool:
         return sum(state.get(mapping, {}).values()) == state.get(total, 0)
     return predicate
 
 
-def synthesize(contract: ContractSurface) -> tuple[SynthesizedTarget, SynthesisReport]:
+def synthesize(contract: ContractSurface, *,
+               registry: Optional[dict[str, ContractSurface]] = None
+               ) -> tuple[SynthesizedTarget, SynthesisReport]:
+    contract = _resolve_inheritance(contract, registry or {})
     owner_var = _owner_var(contract)
-    mappings = _mappings(contract)
-    scalars = tuple(v for v in contract.state_vars if v not in mappings)
+    mappings, scalars = _state_shape(contract)
 
     models: list[OpModel] = []
+    declarations: list[str] = []
     for func in contract.functions:
         if not func.externally_callable:
+            continue
+        if func.declaration_only:
+            declarations.append(func.name)
             continue
         models.append(interpret(func, owner_var))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    invariants.extend(_authorization_invariants(owner_var, scalars))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars)
 
@@ -490,9 +1071,20 @@ def synthesize(contract: ContractSurface) -> tuple[SynthesizedTarget, SynthesisR
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")
+    if declarations:
+        notes.append(
+            f"{len(declarations)} interface declaration(s) have no body and are not "
+            f"modelled: {', '.join(declarations)}"
+        )
     if unmodelled:
         notes.append(f"{len(unmodelled)} operation(s) are unmodelled and do not move "
                      "state; their reachability is not explored")
+    external_calls = tuple(f"{m.name}->{c.receiver}.{c.op}"
+                           for m in models for c in m.calls)
+    if external_calls:
+        notes.append(f"{len(external_calls)} external call(s) recorded; their effects "
+                     "are applied only by a protocol composition, never by a "
+                     "single-contract step")
     report = SynthesisReport(
         contract=contract.name,
         path=contract.path,
@@ -501,5 +1093,6 @@ def synthesize(contract: ContractSurface) -> tuple[SynthesizedTarget, SynthesisR
         unmodelled_statements=statements,
         invariants=tuple(i.inv_id for i in invariants),
         notes=tuple(notes),
+        external_calls=external_calls,
     )
     return target, report

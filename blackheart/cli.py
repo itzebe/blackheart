@@ -29,6 +29,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Optional
 
+from . import __version__
 from .authz import authorize_active_testing
 from .campaign import Campaign
 from .chains import generate_chains
@@ -354,6 +355,15 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     """
     from .invariants import coverage_report, coverage_summary
 
+    if getattr(args, "unified", False):
+        from .coverage_ledger import unified_coverage
+
+        payload = unified_coverage()
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0 if payload["status"] == "COMPLETE" else 1
+
     report = [c.to_dict() for c in coverage_report()]
     summary = coverage_summary()
     if args.out:
@@ -462,6 +472,7 @@ def cmd_environment(args: argparse.Namespace) -> int:
     shows which backend would serve a given target-type + operation, or why none can.
     """
     from .environments import (
+        DevnetAdapter,
         EnvironmentRegistry,
         HttpServiceAdapter,
         LocalSourceAdapter,
@@ -471,6 +482,8 @@ def cmd_environment(args: argparse.Namespace) -> int:
     reg = EnvironmentRegistry()
     if args.root:
         reg.register(LocalSourceAdapter(args.root))
+    if getattr(args, "compose", ""):
+        reg.register(DevnetAdapter(args.compose, allow_exec=getattr(args, "allow_exec", False)))
     reg.register(HttpServiceAdapter(allow_hosts=tuple(args.allow_host or ())))
     if args.model:
         from .invariants.registry import make_target
@@ -482,7 +495,8 @@ def cmd_environment(args: argparse.Namespace) -> int:
         if not args.target_type or not args.operation:
             print("route requires --target-type and --operation")
             return 2
-        decision = reg.route(args.target_type, args.operation)
+        decision = reg.route(args.target_type, args.operation,
+                             required_tool=getattr(args, "tool", "") or "")
         print(json.dumps(decision.to_dict(), indent=2))
         return 0 if decision.routed else 1
 
@@ -993,6 +1007,89 @@ def cmd_threatintel(args: argparse.Namespace) -> int:
     for skip in result.skipped:
         print(f"  skipped #{skip['index']}: {skip['reason']}")
     return 0
+
+
+def cmd_cosmos(args: argparse.Namespace) -> int:
+    """Cosmos reference model, Go message surface, and bounded certification."""
+    import json
+
+    from .assurance import CertifyConfig, certify
+    from .cosmos import COSMOS_OPS, UNMODELLED, CosmosTarget, model_from_go
+    from .ingest.golang import ingest_go
+
+    if args.cosmos_command == "model":
+        payload = {
+            "name": CosmosTarget.name,
+            "operations": [
+                {"name": o.name, "actors": list(o.actors), "params": list(o.params),
+                 "description": o.description}
+                for o in COSMOS_OPS
+            ],
+            "invariants": [i.inv_id for i in CosmosTarget().invariants()],
+            "unmodelled": list(UNMODELLED),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("Cosmos reference model: " + payload["name"])
+            for o in payload["operations"]:
+                print(f"  {o['name']:18} actors={','.join(o['actors'])} params={','.join(o['params'])}")
+            print("invariants:")
+            for inv in payload["invariants"]:
+                print(f"  {inv}")
+            print("not modelled:")
+            for item in payload["unmodelled"]:
+                print(f"  - {item}")
+        return 0
+
+    if args.cosmos_command == "from-go":
+        report = ingest_go(args.path)
+        surface = model_from_go(report)
+        payload = surface.to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Go / Cosmos surface: {surface.root}")
+            print(f"  handlers: {len(surface.handlers)}  stubs: {surface.stubs}")
+            for h in surface.handlers:
+                guard = "guarded" if h.guarded else "NO-GUARD"
+                print(f"  {h.path}:{h.line} {h.receiver}.{h.name} -> {h.message} ({guard})")
+                if h.reason:
+                    print(f"    {h.reason}")
+            if surface.boundaries:
+                print("  boundaries:")
+                for b in surface.boundaries:
+                    print(f"    - {b}")
+            print("  not modelled:")
+            for item in surface.unmodelled:
+                print(f"    - {item}")
+        return 0
+
+    target = CosmosTarget(vulnerable=args.vulnerable)
+    cert = certify(target, CertifyConfig(
+        max_depth=args.depth, max_sequences=args.max_sequences,
+        price_findings=False,
+    ))
+    payload = cert.to_dict()
+    payload["target_kind"] = "vulnerable" if args.vulnerable else "guarded"
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"cosmos certify target={payload['target_kind']} depth={cert.max_depth} "
+              f"alphabet={cert.alphabet_size} tested={cert.sequences_tested} "
+              f"exhaustive={cert.exhaustive}")
+        for v in cert.violations[:5]:
+            seq = " -> ".join(f"{s['actor']}.{s['action']}({s['params']})"
+                              for s in v.get("minimal_sequence", []))
+            print(f"  BROKEN {v['invariant_id']}: {seq}")
+        if not cert.violations:
+            print("  no declared invariant broken within the bound")
+        if cert.unevaluable:
+            print("  unevaluable: " + ", ".join(cert.unevaluable))
+    if args.expect == "vulnerable":
+        return 0 if cert.violations else 1
+    if args.expect == "guarded":
+        return 0 if not cert.violations else 1
 
 
 def cmd_adversary(args: argparse.Namespace) -> int:
@@ -1682,6 +1779,137 @@ def cmd_watch_selftest(args: argparse.Namespace) -> int:
     return 0 if state == "PASS" else 2
 
 
+def cmd_version(args: argparse.Namespace) -> int:
+    """The installed version, interpreter and package root."""
+    import platform
+
+    payload = {
+        "name": "blackheart",
+        "version": __version__,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "executable": sys.executable,
+        "root": str(Path(__file__).resolve().parent.parent),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"blackheart {payload['version']} (python {payload['python']}, {payload['platform']})")
+    return 0
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    """A compact product summary: counts, capability headline and paths."""
+    import platform
+
+    from .capability import CAPABILITIES, as_dict
+    from .invariants import TARGET_SPECS
+    from .objectives import _OBJECTIVE_CATALOG
+
+    parser = build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    caps = as_dict()
+    counts = {status: sum(1 for c in CAPABILITIES if c.status == status)
+              for status in ("yes", "partial", "no")}
+    payload = {
+        "name": "blackheart",
+        "version": __version__,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "root": str(Path(__file__).resolve().parent.parent),
+        "commands": len(sub.choices),
+        "objective_categories": len(_OBJECTIVE_CATALOG),
+        "executable_targets": len(TARGET_SPECS),
+        "capabilities": {"total": len(CAPABILITIES), **counts},
+        "can_find_payable_bug_unaided": caps["can_find_payable_bug_unaided"],
+        "paths": {
+            "findings": str(Path.cwd() / "research/private/findings"),
+            "evidence": str(Path.cwd() / "research/private/evidence"),
+            "reports": str(Path.cwd() / "research/private/reports"),
+        },
+        "docs": {
+            name: (
+                str(path) if path.is_file()
+                else f"https://github.com/itzebe/blackheart/blob/main/docs/{path.name}"
+            )
+            for name, path in (
+                ("quickstart", Path(__file__).resolve().parent.parent / "docs/QUICKSTART.md"),
+                ("capabilities", Path(__file__).resolve().parent.parent / "docs/CAPABILITIES.md"),
+                ("doctrine", Path(__file__).resolve().parent.parent / "docs/DOCTRINE.md"),
+            )
+        },
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"BLACKHEART {payload['version']}  (python {payload['python']})")
+        print(f"root: {payload['root']}")
+        print(f"{payload['commands']} commands | {payload['objective_categories']} objective "
+              f"categories | {payload['executable_targets']} executable targets")
+        print(f"capabilities: {counts['yes']} yes, {counts['partial']} partial, {counts['no']} no")
+        print("Can it find a payable bug unaided? "
+              f"{'Yes' if payload['can_find_payable_bug_unaided'] else 'No'}")
+        print(f"findings: {payload['paths']['findings']}")
+        print("next: blackheart guide | blackheart doctor | blackheart demo")
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Scaffold a workspace whose authorization record fails closed."""
+    from .product import scaffold
+
+    result = scaffold(args.dir, force=args.force)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"workspace: {result['root']}")
+        if result["created"]:
+            print("created: " + ", ".join(result["created"]))
+        if result["kept"]:
+            print("kept (use --force to replace): " + ", ".join(result["kept"]))
+        print("next:")
+        for step in result["next"]:
+            print(f"  - {step}")
+    return 0
+
+
+@_fixture_command
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Run the offline reference pipeline: fuzz -> finding -> SARIF -> baseline."""
+    from .product import run_demo
+
+    result = run_demo(args.dir, runs=args.runs, steps=args.steps)
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+    elif result.get("ok"):
+        print(f"demo: {result['root']}")
+        print(f"  finding: {result['finding_id']} [{result['verdict']}]")
+        print(f"  sequence: {' -> '.join(result['sequence'])}")
+        print(f"  guarded twin failures: {result['guarded_failures']}")
+        print(f"  SARIF: {result['sarif']}")
+        print(f"  baseline: {result['baseline']} ({result['diff']})")
+    else:
+        print(f"demo failed: {result.get('reason')}", file=sys.stderr)
+        for error in result.get("errors") or []:
+            print(f"  - {error}", file=sys.stderr)
+    return 0 if result.get("ok") else 1
+
+
+def cmd_guide(args: argparse.Namespace) -> int:
+    """Grouped command list, so the large command surface is navigable."""
+    from .product import render_guide
+
+    parser = build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    helps = {
+        action.dest: (action.help or "")
+        for action in getattr(sub, "_choices_actions", [])
+        if getattr(action, "dest", None)
+    }
+    print(render_guide(helps))
+    return 0
+
+
 @_fixture_command
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Portability and health check: python, package, agents/skills, forge, registry."""
@@ -1794,8 +2022,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("fork source fetched", fetched == len(FORK_TARGETS),
                    f"{fetched}/{len(FORK_TARGETS)} (run: blackheart fork fetch)"))
 
-    forge = shutil.which("forge")
-    checks.append(("forge on PATH", bool(forge), forge or "not found (install.sh --core)"))
+    from .engines.solidity.base import resolve_tool
+
+    forge_paths = resolve_tool("forge")
+    checks.append(("forge on PATH", forge_paths is not None,
+                   forge_paths.binary if forge_paths else "not found (install.sh --core)"))
 
     # External intelligence is how a mission finds the RPC and address of a live
     # target. You.com is the primary, structured provider; the keyless
@@ -1836,13 +2067,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         checks.append(("toolchain registry present", False, f"{reg_path} (run: tools verify)"))
 
+    payload = [{"check": c, "ok": ok, "detail": d} for c, ok, d in checks]
     if args.out:
-        Path(args.out).write_text(
-            json.dumps([{"check": c, "ok": ok, "detail": d} for c, ok, d in checks], indent=2),
-            encoding="utf-8",
-        )
-    for name, ok, detail in checks:
-        print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     # Hard failures are things that make the *engine itself* unusable and cannot
     # be explained by a setup step. The discovery layout is created by install.sh /
     # `blackheart provision`, and forge/registry/fork source are post-install
@@ -1853,16 +2080,30 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
     pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
+    status = "unhealthy" if hard else ("setup_incomplete" if pending else "healthy")
+
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "status": status,
+            "hard": hard,
+            "pending": pending,
+            "checks": payload,
+        }, indent=2))
+    else:
+        for name, ok, detail in checks:
+            print(f"  [{'ok' if ok else '!!'}] {name:26} {detail}")
+        if hard:
+            print(f"\nissues: {', '.join(hard)}")
+        elif pending:
+            # Never print a bare "healthy" when setup steps are still outstanding --
+            # that would falsely report a ready installation.
+            print(f"\nengine healthy; setup incomplete: {', '.join(pending)}")
+            print("run `blackheart provision` and `install.sh --core` to finish setup")
+        else:
+            print("\nhealthy")
+
     if hard:
-        print(f"\nissues: {', '.join(hard)}")
         return 1
-    if pending:
-        # Never print a bare "healthy" when setup steps are still outstanding --
-        # that would falsely report a ready installation.
-        print(f"\nengine healthy; setup incomplete: {', '.join(pending)}")
-        print("run `blackheart provision` and `install.sh --core` to finish setup")
-        return 0
-    print("\nhealthy")
     return 0
 
 
@@ -2310,6 +2551,58 @@ def cmd_capability(args: argparse.Namespace) -> int:
     return 0
 
 
+def _render_symbolic_reachability(items: list[dict]) -> str:
+    lines = ["## Symbolic reachability", ""]
+    for item in items:
+        lines.append(f"### {item['contract']}")
+        reachable = item.get("reachable") or {}
+        if reachable:
+            for name, info in reachable.items():
+                lines.append(f"- `{name}` by {info['actor']}: "
+                             + " -> ".join(info["sequence"]))
+        else:
+            lines.append("- no operation reached within the bound")
+        notes = (list(item.get("conversion_unsupported") or [])
+                 + list(item.get("unsupported") or []))
+        for note in notes:
+            lines.append(f"- not modelled: {note}")
+        if not item.get("exhausted", True):
+            lines.append("- the path budget was exhausted; this is not a clean result")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def cmd_dataflow(args: argparse.Namespace) -> int:
+    """Run SSA-lite whole-program taint/dataflow over local Solidity source."""
+    from .dataflow import analyse_source
+    from .pipeline import _read_source_files
+
+    files = _read_source_files(args.path)
+    if not files:
+        print(f"no Solidity source found at {args.path!r}", file=sys.stderr)
+        return 2
+    result = analyse_source(files, contract_name=args.contract)
+    payload = result.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    print(f"dataflow contracts={len(result.contracts)} functions={result.functions} "
+          f"ssa_nodes={result.ssa_nodes} flows={len(result.flows)} "
+          f"unprivileged={len(result.unprivileged)}")
+    for flow in result.flows[:args.limit]:
+        mark = "UNPRIVILEGED" if flow.unprivileged else "guarded"
+        print(f"  [{mark}] {flow.contract}.{flow.function}:{flow.line} "
+              f"{flow.source} -> {flow.sink} ({flow.sink_kind})")
+        if flow.guard:
+            print(f"      guard: {flow.guard}")
+    if result.unsupported:
+        print(f"  unsupported statements: {len(result.unsupported)} "
+              f"(first: {result.unsupported[0][:100]})")
+    return 0
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -2319,12 +2612,48 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     under the self-test authority rather than a target-bound compatibility record.
     """
     from .ingest import (
-        as_dict, detect_language, evaluate, ingest, render_markdown, unread_sources,
+        as_dict, assess_coverage, detect_language, evaluate, ingest, render_markdown,
+        unread_sources,
     )
 
     language = getattr(args, "language", "auto")
     if language == "auto":
         language = detect_language(args.path)
+
+    coverage = assess_coverage(
+        args.path, language,
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if coverage.blocked:
+        print(coverage.block_message(), file=sys.stderr)
+        return 2
+
+    if language == "go":
+        from .ingest import evaluate_go, ingest_go
+        from .ingest.report import go_as_dict, render_go_markdown
+
+        go_report = ingest_go(args.path)
+        go_flags = evaluate_go(go_report)
+        payload = go_as_dict(go_report, go_flags)
+        payload["language_coverage"] = coverage.to_dict()
+        text = render_go_markdown(go_report, go_flags)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        not_read = tuple(
+            n for n in unread_sources(args.path, "go")
+            if not any(a in n.casefold() for a in allowed)
+        )
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 1 if go_report.errors else 0
 
     if language == "rust":
         from .ingest import evaluate_rust, ingest_rust
@@ -2333,6 +2662,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         rust_report = ingest_rust(args.path)
         rust_flags = evaluate_rust(rust_report)
         payload = rust_as_dict(rust_report, rust_flags)
+        payload["language_coverage"] = coverage.to_dict()
         text = render_rust_markdown(rust_report, rust_flags)
         not_read = unread_sources(args.path, "rust")
         if not_read:
@@ -2359,7 +2689,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for path in files:
             report = scan_vyper(path.read_text(encoding="utf-8", errors="replace"), str(path))
             pairs.append((report, evaluate_vyper(report)))
-        payload = {"surfaces": [vyper_as_dict(r, f) for r, f in pairs]}
+        payload = {"surfaces": [vyper_as_dict(r, f) for r, f in pairs],
+                   "language_coverage": coverage.to_dict()}
         text = "\n\n".join(render_vyper_markdown(r, f) for r, f in pairs) \
             or f"no .vy files found under {args.path!r}"
         if args.json:
@@ -2389,6 +2720,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     report = ingest(args.path)
     flags = evaluate(report)
     payload = as_dict(report, flags)
+    payload["language_coverage"] = coverage.to_dict()
     text = render_markdown(report, flags)
     not_read = unread_sources(args.path, "solidity")
     if not_read:
@@ -2402,15 +2734,53 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         from .toolchain.enforce import self_test_authority
 
         results = []
+        symbolic: list[dict] = []
+        registry = {c.name: c for c in report.contracts}
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
-                target, srep = synthesize(contract)
+                target, srep = synthesize(contract, registry=registry)
                 if not target.ops():
                     continue
                 cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
                 results.append((srep, cert))
+                if getattr(args, "symbolic", False):
+                    from .symbolic.executor import from_op_models, reachable_operations
+
+                    sym_ops, sym_unsupported = from_op_models(target.op_models())
+                    domains: dict[str, tuple[int, int]] = {}
+                    values: dict[str, tuple] = {}
+                    for spec in target.ops():
+                        for name, vals in spec.param_domain.items():
+                            if vals and all(isinstance(v, int) for v in vals):
+                                lo, hi = min(vals), max(vals)
+                                if name in domains:
+                                    lo = min(lo, domains[name][0])
+                                    hi = max(hi, domains[name][1])
+                                domains[name] = (lo, hi)
+                            else:
+                                values[name] = tuple(vals)
+                    import contextlib
+
+                    from .symbolic.smt import use_smt
+
+                    smt_context = (use_smt(True) if getattr(args, "smt", False)
+                                   else contextlib.nullcontext())
+                    with smt_context:
+                        reach = reachable_operations(
+                            sym_ops, domains=domains, values=values,
+                            max_depth=getattr(args, "symbolic_depth", 0) or args.depth,
+                            max_paths=args.symbolic_paths,
+                        )
+                    symbolic.append({
+                        "contract": contract.name,
+                        **reach.to_dict(),
+                        "conversion_unsupported": sym_unsupported,
+                    })
         payload["synthesis"] = synthesis_as_dict(results)
         text = text + "\n" + render_synthesis(results)
+        if symbolic:
+            payload["symbolic_reachability"] = symbolic
+            text = text + "\n" + _render_symbolic_reachability(symbolic)
 
     compile_status = "OK"
     if getattr(args, "compile", False):
@@ -2473,15 +2843,31 @@ def cmd_interrogate(args: argparse.Namespace) -> int:
     never silently dropped: it is falsified, survived-within-this-check, or
     explicitly untestable, and every verdict names what it could not see.
     """
-    from .ingest import unread_sources
+    from .ingest import assess_coverage, detect_language, unread_sources
     from .interrogate import as_dict, interrogate, render_markdown
 
-    verdicts, language, errors = interrogate(args.path, args.language)
-    if language in ("solidity", "rust"):
+    # The coverage gate runs before the scanner, so a partial scan is refused
+    # rather than performed and then labelled.
+    declared = getattr(args, "language", "auto")
+    language = detect_language(args.path) if declared == "auto" else declared
+    coverage = assess_coverage(
+        args.path, language,
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if coverage.blocked:
+        print(coverage.block_message(), file=sys.stderr)
+        return 2
+    verdicts, language, errors = interrogate(args.path, declared)
+    if language in ("solidity", "rust", "go"):
         # A mixed tree is the easiest way to believe the ledger covered more than
         # it did; name the part that was not interrogated.
-        errors = errors + unread_sources(args.path, language)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        errors = errors + tuple(
+            n for n in unread_sources(args.path, language)
+            if not any(a in n.casefold() for a in allowed)
+        )
     payload = as_dict(verdicts, language, errors)
+    payload["language_coverage"] = coverage.to_dict()
     text = render_markdown(verdicts, language, errors)
 
     if args.json:
@@ -3085,7 +3471,33 @@ def cmd_findings(args: argparse.Namespace) -> int:
         if rec is None:
             print(f"no finding {args.finding!r}", file=sys.stderr)
             return 2
-        text = repo.export_json(rec) if args.format == "json" else repo.export_markdown(rec)
+        if args.format == "json":
+            text = repo.export_json(rec)
+        elif args.format == "sarif":
+            from .findings.sarif import dumps, to_sarif, validate
+            document = to_sarif([rec])
+            errors = validate(document)
+            if errors:
+                print(json.dumps({"valid": False, "errors": errors}, indent=2))
+                return 1
+            text = dumps(document)
+        else:
+            text = repo.export_markdown(rec)
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+
+    if args.sub == "sarif":
+        from .findings.sarif import dumps, to_sarif, validate
+        document = to_sarif(repo.all())
+        errors = validate(document)
+        if errors:
+            print(json.dumps({"valid": False, "errors": errors}, indent=2))
+            return 1
+        text = dumps(document)
         if args.out:
             Path(args.out).write_text(text, encoding="utf-8")
             print(f"wrote {args.out}")
@@ -3113,6 +3525,45 @@ def cmd_findings(args: argparse.Namespace) -> int:
         return 0 if result["ok"] else 1
 
     print("unknown findings subcommand", file=sys.stderr)
+    return 2
+
+
+# --------------------------------------------------------------------------- #
+# Incremental finding baseline
+# --------------------------------------------------------------------------- #
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """Create or compare a content-addressed finding baseline."""
+    from .baseline import compare, create, dumps, render_markdown
+    from .findings import FindingRepository
+
+    repo = FindingRepository(args.findings, args.name)
+
+    if args.sub == "create":
+        text = dumps(create(repo.all()))
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
+
+    if args.sub == "compare":
+        try:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+            diff = compare(baseline, repo.all())
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"baseline error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(diff.to_dict(), indent=2))
+        else:
+            print(render_markdown(diff))
+        if args.fail_on_new and diff.has_new:
+            return 1
+        return 0
+
+    print("unknown baseline subcommand", file=sys.stderr)
     return 2
 
 
@@ -5369,8 +5820,821 @@ def cmd_continuous(args: argparse.Namespace) -> int:
     return 0 if result.status == "COMPLETE" and not diff.get("regressions") else 1
 
 
+def _read_hex(path: str) -> bytes:
+    text = Path(path).read_text().strip()
+    if text.startswith(("0x", "0X")):
+        text = text[2:]
+    return bytes.fromhex("".join(text.split()))
+
+
+def cmd_symbolic_evm(args: argparse.Namespace) -> int:
+    """Bounded symbolic execution over real runtime bytecode."""
+    from dataclasses import replace
+
+    from .symbolic.evm import explore, find_witness
+    from .symbolic.poc import calldata_from_witness, witness_poc
+
+    inputs: dict[str, tuple[int, int]] = {}
+    for item in args.input:
+        name, _, span = item.partition("=")
+        lo, _, hi = span.partition("..")
+        inputs[name] = (int(lo, 0), int(hi, 0) if hi else int(lo, 0))
+    code = _read_hex(args.code)
+    import contextlib
+
+    from .symbolic.smt import use_smt
+
+    smt_context = use_smt(True) if getattr(args, "smt", False) else contextlib.nullcontext()
+    with smt_context:
+        result = explore(code, inputs=inputs or None,
+                         max_paths=args.max_paths, max_steps=args.max_steps,
+                         wrap_symbolic=args.wrap)
+    payload = result.to_dict()
+    payload["paths_detail"] = [p.to_dict() for p in result.paths[:args.limit]]
+
+    witnesses = None
+    if args.poc_out or args.minimize:
+        witnesses = (find_witness(result, reverted=True)
+                     or find_witness(result, reverted=False))
+    witness = witnesses[0] if witnesses else None
+    minimized = None
+    if args.minimize and witness:
+        from .evm_fuzz import run_bytecode
+        from .symbolic.minimize import minimize_calldata
+
+        original = calldata_from_witness(witness)
+        expected_ok = witness.get("_halt") != "revert"
+        minimized = minimize_calldata(
+            original, lambda data: run_bytecode(code, data).succeeded == expected_ok)
+        payload["minimized_calldata"] = "0x" + minimized.minimized.hex()
+        payload["minimization"] = minimized.to_dict()
+    if args.poc_out:
+        if witness:
+            poc = witness_poc(code, witness)
+            if minimized is not None:
+                poc = replace(poc, calldata=minimized.minimized)
+            Path(args.poc_out).write_text(poc.render(), encoding="utf-8")
+            payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
+        else:
+            payload["poc"] = None
+    print(json.dumps(payload, indent=2))
+    return 1 if result.reverted_paths else 0
+
+
+def cmd_layout_diff(args: argparse.Namespace) -> int:
+    """Compare two solc storage layouts; a moved slot is a compatibility break."""
+    from .ingest.storage_layout import diff_layouts, parse_layout
+
+    before = parse_layout(Path(args.before).read_text(encoding="utf-8"))
+    after = parse_layout(Path(args.after).read_text(encoding="utf-8"))
+    diff = diff_layouts(before, after)
+    print(json.dumps(diff.to_dict(), indent=2))
+    return 0 if diff.compatible else 1
+
+
+def cmd_layout_extract(args: argparse.Namespace) -> int:
+    """Pull storage layouts out of a Foundry build-info or solc combined JSON."""
+    from .ingest.storage_layout import layouts_from_build_info
+
+    try:
+        layouts = layouts_from_build_info(Path(args.build_info).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"could not read build info: {exc}", file=sys.stderr)
+        return 2
+    if not layouts:
+        print("no storageLayout found; compile with --storage-layout solc option",
+              file=sys.stderr)
+        return 2
+
+    if args.contract:
+        matches = {key: value for key, value in layouts.items()
+                   if key == args.contract or key.rsplit(":", 1)[-1] == args.contract}
+        if not matches:
+            print("contract not found; available: " + ", ".join(sorted(layouts)),
+                  file=sys.stderr)
+            return 2
+        if len(matches) > 1:
+            print("contract name is ambiguous; use a source-qualified key: "
+                  + ", ".join(sorted(matches)), file=sys.stderr)
+            return 2
+        payload = [entry.to_dict() for entry in next(iter(matches.values()))]
+    else:
+        payload = {key: [entry.to_dict() for entry in value]
+                   for key, value in sorted(layouts.items())}
+
+    text = json.dumps(payload, indent=2)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(args.out)
+    else:
+        print(text)
+    return 0
+
+
+def cmd_poc_run(args: argparse.Namespace) -> int:
+    """Run one generated PoC under the compatibility gate."""
+    from .symbolic.poc_runner import run_poc_text
+    from .toolchain.enforce import load_record
+
+    try:
+        solidity = Path(args.file).read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"could not read the PoC: {exc}", file=sys.stderr)
+        return 2
+    test_name = args.test_name or (
+        "test_divergence" if "test_divergence" in solidity else "test_witness")
+    record = None
+    if args.compatibility:
+        try:
+            record = load_record(args.compatibility)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"could not load compatibility record: {exc}", file=sys.stderr)
+            return 2
+    outcome = run_poc_text(
+        solidity, test_name=test_name, compatibility=record,
+        target_component=args.target_component, repository=args.repository,
+        commit=args.commit, timeout=args.timeout, keep_dir=args.keep_dir,
+    )
+    print(json.dumps(outcome.as_dict(), indent=2))
+    return {"PASS": 1, "FAIL": 0, "BLOCKED": 2, "INCOMPLETE": 3}[outcome.status]
+
+
+def cmd_evm_diff(args: argparse.Namespace) -> int:
+    """Run the same calldata against two runtime bytecodes and report divergence."""
+    from .evm_fuzz import calldata_words, differential_fuzz
+    from .symbolic.poc import DivergencePoc
+
+    calldatas = [bytes.fromhex(c[2:] if c.startswith("0x") else c) for c in args.calldata]
+    if args.words:
+        calldatas.extend(calldata_words(int(w, 0) for w in args.words.split(",")))
+    vulnerable, guarded = _read_hex(args.vulnerable), _read_hex(args.guarded)
+    report = differential_fuzz(vulnerable, guarded, calldatas)
+    payload = report.to_dict()
+
+    original = None
+    if report.divergences:
+        raw = report.divergences[0].calldata
+        original = bytes.fromhex(raw[2:] if raw.startswith("0x") else raw)
+    minimized = None
+    if args.minimize and original is not None:
+        from .symbolic.minimize import minimize_calldata
+
+        minimized = minimize_calldata(
+            original,
+            lambda data: differential_fuzz(vulnerable, guarded, [data]).found)
+        payload["minimization"] = minimized.to_dict()
+
+    if args.poc_out and original is not None:
+        data = minimized.minimized if minimized is not None else original
+        poc = DivergencePoc(vulnerable, guarded, data)
+        Path(args.poc_out).write_text(poc.render(), encoding="utf-8")
+        payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
+    elif args.poc_out:
+        payload["poc"] = None
+    print(json.dumps(payload, indent=2))
+    return 1 if report.found else 0
+
+
+def cmd_evm_fuzz(args: argparse.Namespace) -> int:
+    """Coverage-guided fuzzing of one runtime bytecode."""
+    from .evm_fuzz import coverage_fuzz
+
+    seeds = [bytes.fromhex(s[2:] if s.startswith("0x") else s) for s in args.seed_calldata]
+    report = coverage_fuzz(_read_hex(args.code), seeds, iterations=args.iterations, seed=args.seed)
+    print(json.dumps(report.to_dict(), indent=2))
+    return 0
+
+
+def cmd_evm_exec(args: argparse.Namespace) -> int:
+    """Execute bytecode on anvil when available, otherwise the local EVM."""
+    from .execution import run_routed
+
+    calldata = bytes.fromhex(args.calldata[2:] if args.calldata.startswith("0x")
+                             else args.calldata) if args.calldata else b""
+    routed = run_routed(_read_hex(args.code), calldata, prefer=args.engine,
+                        address=int(args.address, 0), caller=int(args.caller, 0),
+                        value=int(args.value, 0))
+    payload = routed.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        result = routed.result
+        print(f"engine={routed.engine} requested={routed.requested}")
+        print(f"  reason: {routed.reason}")
+        print(f"  succeeded={result.get('succeeded')} halt={result.get('halt')}")
+        print(f"  return_data={result.get('return_data', '')[:74]}")
+    return 0 if routed.result.get("succeeded") else 1
+
+
+def cmd_verified_model(args: argparse.Namespace) -> int:
+    """Attest a deployment, model its source, and certify it -- or model a surface."""
+    from .ingest.verified import build_decompiled_model, build_verified_model
+
+    if args.decompiled:
+        result = build_decompiled_model(Path(args.decompiled).read_text(), name=args.name)
+    else:
+        runtime = _read_hex(args.runtime) if args.runtime else None
+        result = build_verified_model(args.chain_id, args.address,
+                                      runtime_code=runtime, max_depth=args.max_depth)
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.status == "CERTIFIED" else 1
+
+
+def cmd_mission(args: argparse.Namespace) -> int:
+    """Run the source pipeline and leave a resumable mission artifact."""
+    from .mission import run_mission
+    from .pipeline import PipelineConfig
+
+    config = PipelineConfig(
+        source_path=args.source,
+        contract_name=args.contract or "",
+        max_depth=args.depth,
+        control_source=args.control_source or "",
+        control_contract=args.control_contract or "",
+        write_finding=not args.no_finding,
+        findings_root=args.findings,
+        evidence_root=args.evidence,
+        in_scope=True if args.in_scope else None,
+        authorization_gate_passed=True if args.authorized else None,
+        scope_reference=args.scope_reference or "",
+        run_poc=args.poc,
+        dataflow=args.dataflow,
+    )
+    try:
+        artifacts = run_mission(config, directory=args.out or None)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"mission failed: {exc}", file=sys.stderr)
+        return 2
+    payload = artifacts.to_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(artifacts.result.verdict_line())
+        print(f"artifacts: {artifacts.directory}")
+    return 1 if artifacts.result.status in {"BLOCKED", "ERROR", "UNMODELLED"} else 0
+
+
+def cmd_pipeline(args: argparse.Namespace) -> int:
+    """Close the loop: verified deployment -> model -> price -> verify -> finding.
+
+    ``--source`` runs the same loop on a local tree with no attestation: the
+    certifier supplies the hypothesis, the value engine prices it, a fresh model
+    independently re-runs it, and an optional Foundry PoC proves it. A local run
+    never claims a deployment binding.
+    """
+    from .pipeline import PipelineConfig, run_pipeline, run_source_pipeline
+    from .toolchain.enforce import load_record
+
+    record = None
+    if args.compatibility:
+        try:
+            record = load_record(args.compatibility)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"could not load compatibility record: {exc}", file=sys.stderr)
+            return 2
+    try:
+        constructor_args = (json.loads(args.constructor_args)
+                            if getattr(args, "constructor_args", "") else [])
+        if not isinstance(constructor_args, list):
+            raise ValueError("--constructor-args must be a JSON list")
+    except (ValueError, TypeError) as exc:
+        print(f"invalid --constructor-args: {exc}", file=sys.stderr)
+        return 2
+    if not getattr(args, "source", ""):
+        if args.chain_id is None or not args.address:
+            print("pipeline needs either --source PATH or --chain-id and --address",
+                  file=sys.stderr)
+            return 2
+    config = PipelineConfig(
+        chain_id=args.chain_id or 0,
+        address=args.address or "",
+        source_path=getattr(args, "source", "") or "",
+        contract_name=getattr(args, "contract", "") or "",
+        ast_path=getattr(args, "ast", "") or "",
+        compiler_ast=getattr(args, "compiler_ast", False),
+        compiler=getattr(args, "compiler", "") or "",
+        include_paths=tuple(getattr(args, "include_path", []) or ()),
+        remappings=tuple(getattr(args, "remapping", []) or ()),
+        control_source=getattr(args, "control_source", "") or "",
+        control_contract=getattr(args, "control_contract", "") or "",
+        control_address=args.control_address or "",
+        max_depth=args.max_depth,
+        repository=args.repository,
+        commit=args.commit,
+        findings_root=args.findings,
+        evidence_root=args.evidence,
+        reports_root=args.reports,
+        write_finding=not args.no_finding,
+        write_report=args.report,
+        reviewer=args.reviewer,
+        in_scope=True if args.in_scope else None,
+        authorization_gate_passed=True if args.authorized else None,
+        scope_reference=args.scope_reference or "",
+        compatibility=record,
+        rpc=getattr(args, "rpc", "") or "",
+        block=getattr(args, "block", None),
+        run_poc=getattr(args, "poc", False),
+        run_mutation_audit=getattr(args, "mutation_audit", False),
+        mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
+        dataflow=getattr(args, "dataflow", False),
+        constructor_args=constructor_args,
+        proxy=getattr(args, "proxy", False),
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    result = (run_source_pipeline(config) if config.source_path
+              else run_pipeline(config))
+    payload = result.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        where = (f"source={config.source_path} contract={config.contract_name or result.target}"
+                 if config.source_path else
+                 f"chain={result.chain_id} address={result.address}")
+        print(f"pipeline {where} status={result.status}")
+        for stage in result.stages:
+            print(f"  {stage.stage:9} {stage.status:18} {stage.summary}")
+        print(result.verdict_line())
+        if result.finding_id:
+            print(f"  finding: {result.finding_id} ({result.finding_status})")
+        if result.report_path:
+            print(f"  report: {result.report_path}")
+
+    if getattr(args, "sarif", "") or getattr(args, "baseline", "") or getattr(args, "write_baseline", ""):
+        from .baseline import compare, create, dumps as baseline_dumps
+        from .findings import FindingRepository
+        from .findings.sarif import dumps as sarif_dumps, to_sarif, validate
+
+        records = FindingRepository(args.findings).all()
+        if getattr(args, "sarif", ""):
+            document = to_sarif(records)
+            errors = validate(document)
+            if errors:
+                print("SARIF validation failed: " + "; ".join(errors), file=sys.stderr)
+                return 2
+            Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.sarif).write_text(sarif_dumps(document), encoding="utf-8")
+            print(f"  SARIF: {args.sarif} ({len(records)} finding(s))")
+        if getattr(args, "write_baseline", ""):
+            Path(args.write_baseline).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.write_baseline).write_text(
+                baseline_dumps(create(records)), encoding="utf-8")
+            print(f"  baseline: {args.write_baseline} ({len(records)} finding(s))")
+        if getattr(args, "baseline", ""):
+            diff = compare(json.loads(Path(args.baseline).read_text(encoding="utf-8")), records)
+            print(f"  baseline diff: {len(diff.new)} new, {len(diff.resolved)} resolved, "
+                  f"{len(diff.changed)} changed, {len(diff.unchanged)} unchanged")
+            if diff.new and getattr(args, "fail_on_new", False):
+                return 1
+    return {
+        "VERIFIED": 0, "REPRODUCED": 0, "NO_VIOLATION": 0,
+        "CERTIFIED_LEAD": 1, "ERROR": 1,
+        "BLOCKED": 2, "NOT_VERIFIED": 3, "UNMODELLED": 3,
+    }.get(result.status, 1)
+
+
+def _closure_record(path: str):
+    from .toolchain.enforce import load_record
+    if not path:
+        return None
+    try:
+        return load_record(path)
+    except (OSError, ValueError, TypeError) as exc:
+        raise SystemExit(f"could not load compatibility record: {exc}")
+
+
+def _closure_sources(path: str):
+    from .control import load_source_tree
+    from .ingest.solidity import scan_source
+    from pathlib import Path as _Path
+    root = _Path(path)
+    files = load_source_tree(root) if root.is_dir() else {root.name: root.read_text(encoding="utf-8")}
+    surfaces = {}
+    for name, text in files.items():
+        for contract in scan_source(text, name):
+            surfaces[contract.name] = contract
+    return files, surfaces
+
+
+def _closure_steps(path: str):
+    from .models import AttackStep
+    candidate = Path(path)
+    text = candidate.read_text(encoding="utf-8") if candidate.exists() else path
+    payload = json.loads(text)
+    if not isinstance(payload, list):
+        raise SystemExit("steps JSON must be a list")
+    return [AttackStep(index=i, actor=str(s.get("actor", "attacker")),
+                       action=str(s["action"]), params=dict(s.get("params") or {}),
+                       target_contract=str(s.get("target_contract", "")))
+            for i, s in enumerate(payload)]
+
+
+def _closure_payload(args, payload: dict) -> int:
+    if getattr(args, "out", ""):
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_closure(args: argparse.Namespace) -> int:
+    """The additive closure surface: protocol, control, bytecode, mutation, plan, corpus, review, poc, market."""
+    kind = args.closure_cmd
+    try:
+        if kind == "protocol":
+            from .ingest.protocol import Link, build_protocol
+            from .discovery.certify import certify_exhaustive
+            _files, surfaces = _closure_sources(args.source)
+            links = []
+            for text in args.link or []:
+                left, right = text.split("=", 1)
+                caller, cop = left.split(".", 1)
+                callee, eop = right.split(".", 1)
+                links.append(Link(caller, cop, callee, eop))
+            graph = None
+            if getattr(args, "compiler_callgraph", False):
+                from .ingest.callgraph import infer_calls_compiler
+                graph = infer_calls_compiler(args.source, surfaces)
+            target, report = build_protocol(surfaces, links=tuple(links),
+                                            name=args.name,
+                                            infer_links=getattr(args, "infer", False),
+                                            graph=graph)
+            payload = {"target": target.to_dict(), "report": report.to_dict()}
+            if args.certify:
+                cert = certify_exhaustive(target, max_depth=args.max_depth)
+                payload["certificate"] = cert.to_dict()
+            return _closure_payload(args, payload)
+
+        if kind == "control":
+            from .control import build_control, compare_sequence, discover_control_commit
+            _tf, target_surfaces = _closure_sources(args.target_source)
+            control_files = {}
+            discovered = None
+            if args.control_source:
+                control_files = _closure_sources(args.control_source)[0]
+            elif args.repo and args.vulnerable_commit:
+                dest = Path(args.control_dest) / args.vulnerable_commit[:12]
+                discovered = discover_control_commit(
+                    args.repo, args.vulnerable_commit, dest,
+                    paths=tuple(args.path or ()), depth=args.depth)
+                if discovered.status != "FETCHED":
+                    return _closure_payload(args, {"control_source": discovered.to_dict(),
+                                                   "differential": {"status": "BLOCKED",
+                                                                    "reason": discovered.reason}})
+                control_files = discovered.files
+            else:
+                raise ValueError("supply --control-source or --repo with --vulnerable-commit")
+            control = build_control(control_files, contract_name=args.contract)
+            chosen = (target_surfaces.get(args.contract) if args.contract
+                      else next(iter(target_surfaces.values()), None))
+            if chosen is None:
+                raise SystemExit("target contract not found")
+            from .ingest.synthesize import synthesize
+            target, _ = synthesize(chosen)
+            result = compare_sequence(target, control, _closure_steps(args.steps),
+                                      compatibility=_closure_record(args.compatibility),
+                                      repository=args.repository, commit=args.commit)
+            payload = {"control": control.to_dict(),
+                       "differential": result.to_dict()}
+            if discovered is not None:
+                payload["control_source"] = discovered.to_dict()
+            return _closure_payload(args, payload)
+
+        if kind == "bytecode":
+            from .bytecode import verify_runtime_hex
+            text = Path(args.runtime).read_text(encoding="utf-8").strip()
+            witness = json.loads(Path(args.witness).read_text(encoding="utf-8"))
+            storage = {}
+            for item in args.storage or []:
+                key, value = item.split("=", 1)
+                storage[int(key, 0)] = int(value, 0)
+            result = verify_runtime_hex(text, witness, expect_revert=args.expect_revert,
+                                        expected_storage=storage or None)
+            return _closure_payload(args, result.to_dict())
+
+        if kind == "mutate":
+            from .assurance.mutation import audit_mutations
+            from .ingest.synthesize import synthesize
+            _files, surfaces = _closure_sources(args.source)
+            chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
+            if chosen is None:
+                raise SystemExit("contract not found")
+            target, _ = synthesize(chosen)
+            audit = audit_mutations(target, classes=tuple(args.mutation_class or ()),
+                                    max_depth=args.max_depth)
+            return _closure_payload(args, audit.to_dict())
+
+        if kind == "plan":
+            from .planning import plan_from_policy
+            from .objectives import TargetProfile
+            from .program_intel.normalize import PolicyNormalizer
+            policy = PolicyNormalizer().normalize(
+                Path(args.policy).read_text(encoding="utf-8"),
+                program=args.program, source_url=args.source_url)
+            profile = TargetProfile(**json.loads(Path(args.profile).read_text(encoding="utf-8")))
+            return _closure_payload(args, plan_from_policy(policy, profile).to_dict())
+
+        if kind == "corpus":
+            from .corpus import CorpusStore
+            if (args.queue_claim or args.queue_complete or args.queue_fail
+                    or args.queue_recover):
+                from .distributed import LeaseQueue
+                queue = LeaseQueue(args.queue or (args.path + ".queue"),
+                                   ttl=args.ttl)
+                keys = json.loads(args.keys) if args.keys else []
+                if args.queue_recover:
+                    return _closure_payload(args, queue.recover_stale(keys))
+                if args.queue_claim:
+                    if not args.worker:
+                        raise ValueError("--worker is required to claim")
+                    return _closure_payload(args, {
+                        "leases": [l.to_dict() for l in queue.claim(
+                            args.worker, keys, limit=args.limit)],
+                        "stats": queue.stats().to_dict()})
+                if args.queue_complete:
+                    if not args.worker:
+                        raise ValueError("--worker is required to complete")
+                    return _closure_payload(args, queue.complete(
+                        args.worker, args.queue_complete, args.epoch,
+                        verdict=args.verdict or "DONE",
+                        result=json.loads(args.result) if args.result else None))
+                return _closure_payload(args, queue.fail(
+                    args.worker, args.queue_fail, args.epoch,
+                    error=args.error or "worker reported failure"))
+            store = CorpusStore(args.path)
+            if args.invalidate:
+                entry = store.invalidate(json.loads(args.invalidate),
+                                         reason=args.reason or "operator invalidated")
+                return _closure_payload(args, entry.to_dict())
+            if args.pending:
+                return _closure_payload(args, {"pending": store.pending(json.loads(args.pending))})
+            if args.export_shard:
+                return _closure_payload(args, store.export_shard(args.export_shard))
+            if args.merge_shard:
+                return _closure_payload(args, store.merge_shard(args.merge_shard))
+            if args.add:
+                entry = store.add(json.loads(args.add), verdict=args.verdict,
+                                  result=json.loads(args.result) if args.result else None)
+                return _closure_payload(args, entry.to_dict())
+            if args.verify:
+                return _closure_payload(args, store.verify_integrity())
+            return _closure_payload(args, {"entries": [e.to_dict() for e in store.all()]})
+
+        if kind == "review":
+            from .providers.router import build_router
+            from .reviewer import independent_review
+            prompt = Path(args.prompt).read_text(encoding="utf-8")
+            router = build_router()
+            outcome = independent_review(router, prompt, primary=args.primary,
+                                         probe=not args.no_probe)
+            return _closure_payload(args, outcome.to_dict())
+
+        if kind == "poc":
+            from .ingest.deploy import plan_deployment
+            from .pocgen import PocCandidate, execute_source_poc, render_source_poc
+            files, surfaces = _closure_sources(args.source)
+            chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
+            if chosen is None:
+                raise SystemExit("contract not found")
+            helpers = []
+            for item in args.helper or []:
+                name, _, raw = item.partition("=")
+                helpers.append((name, json.loads(raw or "[]")))
+            constructor_args = (json.loads(args.constructor_args)
+                                if args.constructor_args else None)
+            deployment = plan_deployment(
+                files, chosen.name, constructor_args=constructor_args,
+                proxy=args.proxy, helper_deployments=tuple(helpers))
+            if deployment.ready:
+                candidate = render_source_poc(
+                    files, chosen.name, chosen.path, _closure_steps(args.steps),
+                    args.invariant, constructor_args=constructor_args,
+                    deployed_address=args.deployed_address,
+                    proxy=args.proxy, helper_deployments=tuple(helpers))
+            else:
+                candidate = PocCandidate(
+                    "UNSUPPORTED", invariant_id=args.invariant,
+                    reason="deployment plan is BLOCKED: " + "; ".join(
+                        step.reason for step in deployment.steps if not step.ready))
+            outcome = execute_source_poc(
+                candidate, compatibility=_closure_record(args.compatibility),
+                target_component=f"ingest:{chosen.name}", repository=args.repository,
+                commit=args.commit, fork_url=args.fork_url,
+                fork_block=args.fork_block)
+            return _closure_payload(args, {"candidate": candidate.to_dict(),
+                                           "deployment": deployment.to_dict(),
+                                           "run": outcome.as_dict()})
+
+        if kind == "truth":
+            from .ingest.truth import deployment_truth
+            from .rpc import resolve_rpc
+            rpc = args.rpc or resolve_rpc("mainnet").url
+            if not rpc:
+                raise ValueError("no live RPC endpoint resolved; pass --rpc")
+            return _closure_payload(args, deployment_truth(
+                args.address, rpc, at_block=args.block).to_dict())
+
+        if kind == "equivalence":
+            from .ingest.equivalence import check_equivalence
+            files, _surfaces = _closure_sources(args.source)
+            runtime = bytes.fromhex(Path(args.runtime).read_text(encoding="utf-8").strip()
+                                    .removeprefix("0x"))
+            expected_abi = (json.loads(Path(args.abi).read_text(encoding="utf-8"))
+                            if args.abi else None)
+            expected_layout = (json.loads(Path(args.storage_layout).read_text(
+                encoding="utf-8")) if args.storage_layout else None)
+            expected_ast = (json.loads(Path(args.ast).read_text(encoding="utf-8"))
+                            if args.ast else None)
+            report = check_equivalence(files, runtime, compiler=args.compiler,
+                                       expected_abi=expected_abi,
+                                       expected_storage_layout=expected_layout,
+                                       expected_ast=expected_ast)
+            return _closure_payload(args, report.to_dict())
+
+        if kind == "deploy-plan":
+            from .ingest.deploy import plan_deployment
+            files, surfaces = _closure_sources(args.source)
+            chosen = surfaces.get(args.contract) if args.contract else next(iter(surfaces.values()), None)
+            if chosen is None:
+                raise ValueError("contract not found")
+            helpers = []
+            for item in args.helper or []:
+                name, _, raw = item.partition("=")
+                helpers.append((name, json.loads(raw or "[]")))
+            plan = plan_deployment(
+                files, chosen.name,
+                constructor_args=(json.loads(args.constructor_args)
+                                  if args.constructor_args else None),
+                proxy=args.proxy, helper_deployments=tuple(helpers))
+            return _closure_payload(args, plan.to_dict())
+
+        if kind == "foundry":
+            from .ingest.foundry import run_foundry_test
+            files, surfaces = _closure_sources(args.source)
+            if args.auto:
+                from .pocgen import execute_source_poc, render_source_poc
+                chosen = (surfaces.get(args.contract) if args.contract
+                          else next(iter(surfaces.values()), None))
+                if chosen is None:
+                    raise ValueError("contract not found")
+                helpers = []
+                for item in args.helper or []:
+                    name, _, raw = item.partition("=")
+                    helpers.append((name, json.loads(raw or "[]")))
+                candidate = render_source_poc(
+                    files, chosen.name, chosen.path, _closure_steps(args.steps),
+                    args.invariant,
+                    constructor_args=(json.loads(args.constructor_args)
+                                      if args.constructor_args else None),
+                    deployed_address=args.deployed_address, proxy=args.proxy,
+                    helper_deployments=tuple(helpers))
+                outcome = execute_source_poc(
+                    candidate, compatibility=_closure_record(args.compatibility),
+                    target_component=(args.target_component or chosen.name),
+                    repository=args.repository, commit=args.commit,
+                    fork_url=args.fork_url, fork_block=args.fork_block)
+                return _closure_payload(args, {"candidate": candidate.to_dict(),
+                                               "run": outcome.as_dict()})
+            if not args.test:
+                raise ValueError("--test is required unless --auto is set")
+            test_source = Path(args.test).read_text(encoding="utf-8")
+            result = run_foundry_test(
+                files, test_source, compatibility=_closure_record(args.compatibility),
+                target_component=(args.target_component
+                                  or Path(args.source).stem or "source"),
+                repository=args.repository, commit=args.commit,
+                test_name=args.test_name, fork_url=args.fork_url,
+                fork_block=args.fork_block)
+            return _closure_payload(args, result.to_dict())
+
+        if kind == "market":
+            from .value.market import (
+                BundleAuction, ConstantProductPool, LendingCurve, Level, OrderBook,
+                V3MultiPool, V3Pool, V3Range, simulate_orderbook_sandwich,
+                simulate_sandwich, simulate_v3_multi_sandwich,
+                simulate_v3_sandwich,
+            )
+            if args.model == "cp":
+                if not args.pool_in or not args.pool_out or not args.victim:
+                    raise ValueError("--model cp needs --pool-in, --pool-out and --victim")
+                pool = ConstantProductPool(args.pool_in, args.pool_out, args.fee_bps)
+                result = simulate_sandwich(pool, victim_amount_in=args.victim,
+                                           attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "orderbook":
+                asks = [Level(int(p), int(s)) for p, s in json.loads(args.asks or "[]")]
+                bids = [Level(int(p), int(s)) for p, s in json.loads(args.bids or "[]")]
+                result = simulate_orderbook_sandwich(
+                    OrderBook(asks, bids), victim_amount_in=args.victim,
+                    attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "lending":
+                result = LendingCurve(args.total_supply, args.total_borrow,
+                                      args.base_rate_bps, args.slope_bps)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "v3":
+                if not args.sqrt_price or not args.liquidity or not args.victim:
+                    raise ValueError("--model v3 needs --sqrt-price, --liquidity and --victim")
+                pool = V3Pool(args.sqrt_price, args.liquidity, args.fee_pips,
+                              args.sqrt_lower or 1,
+                              args.sqrt_upper or ((1 << 160) - 1))
+                result = simulate_v3_sandwich(
+                    pool, args.direction, victim_amount_in=args.victim,
+                    attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "v3-multi":
+                if not args.sqrt_price or not args.victim or not args.range:
+                    raise ValueError("--model v3-multi needs --sqrt-price, --range and --victim")
+                ranges = []
+                for item in args.range:
+                    parts = item.split(":")
+                    if len(parts) != 3:
+                        raise ValueError("--range must be LOWER:UPPER:LIQUIDITY")
+                    ranges.append(V3Range(int(parts[0]), int(parts[1]), int(parts[2])))
+                pool = V3MultiPool(args.sqrt_price, tuple(ranges), args.fee_pips)
+                result = simulate_v3_multi_sandwich(
+                    pool, args.direction, victim_amount_in=args.victim,
+                    attacker_amount_in=args.attacker)
+                return _closure_payload(args, result.to_dict())
+            if args.model == "live-v3":
+                from .deployed import RpcUnavailable
+                from .value.live_v3 import (
+                    fetch_live_v3_pool, live_v3_sandwich, search_live_v3_sandwich,
+                )
+                if not args.pair or not args.pair[0]:
+                    raise ValueError("--model live-v3 needs --pair ADDRESS[:LABEL]")
+                if not args.rpc:
+                    return _closure_payload(args, {
+                        "status": "UNAVAILABLE",
+                        "reason": "no RPC endpoint was supplied",
+                        "note": "live-v3 reads slot0, liquidity and the tick bitmap",
+                    })
+                address, _, label = args.pair[0].partition(":")
+                try:
+                    pool = fetch_live_v3_pool(
+                        args.rpc, address, block=args.block,
+                        max_words=args.max_words, label=label)
+                except RpcUnavailable as exc:
+                    return _closure_payload(args, {
+                        "status": "UNAVAILABLE", "address": address,
+                        "reason": f"RPC unavailable: {exc}",
+                    })
+                payload = pool.to_dict()
+                if args.optimize:
+                    if not args.victim:
+                        payload["sandwich_error"] = "--optimize needs --victim"
+                    else:
+                        try:
+                            search = search_live_v3_sandwich(
+                                pool, args.direction,
+                                victim_amount_in=args.victim)
+                            payload["sandwich_search"] = search.to_dict()
+                            if search.best:
+                                payload["sandwich"] = search.best.to_dict()
+                        except ValueError as exc:
+                            payload["sandwich_error"] = str(exc)
+                elif args.victim and args.attacker:
+                    try:
+                        payload["sandwich"] = live_v3_sandwich(
+                            pool, args.direction, victim_amount_in=args.victim,
+                            attacker_amount_in=args.attacker).to_dict()
+                    except ValueError as exc:
+                        payload["sandwich_error"] = str(exc)
+                return _closure_payload(args, payload)
+            if args.model == "live":
+                from .value.live import fetch_live_market, live_sandwich
+                pairs = []
+                for item in args.pair:
+                    parts = item.split(":")
+                    if not parts or not parts[0]:
+                        raise ValueError("--pair needs an address")
+                    fee = int(parts[1]) if len(parts) > 1 and parts[1] else 30
+                    label = parts[2] if len(parts) > 2 else parts[0]
+                    pairs.append((parts[0], fee, label))
+                amount = args.victim or args.attacker or 1
+                report = fetch_live_market(args.rpc, pairs, amount_in=amount,
+                                           block=args.block)
+                payload = report.to_dict()
+                if args.victim and args.attacker and report.pools:
+                    payload["sandwich"] = live_sandwich(
+                        report.pools[0], victim_amount_in=args.victim,
+                        attacker_amount_in=args.attacker).to_dict()
+                return _closure_payload(args, payload)
+            result = BundleAuction(args.gross, args.gas, args.priority_fee,
+                                   args.bribe, args.inclusion_bps)
+            return _closure_payload(args, result.to_dict())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"closure {kind} failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"unknown closure command {kind!r}", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     t = sub.add_parser("tools", help="toolchain registry")
@@ -5511,20 +6775,43 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--json", action="store_true", help="emit the matrix as JSON")
     cap.set_defaults(func=cmd_capability)
 
+    dfl = sub.add_parser(
+        "dataflow",
+        help="SSA-lite whole-program taint/dataflow over Solidity source",
+    )
+    dfl.add_argument("path", help="a .sol file or a directory")
+    dfl.add_argument("--contract", default="", help="restrict to one contract")
+    dfl.add_argument("--limit", type=int, default=50, help="flows to print")
+    dfl.add_argument("--json", action="store_true")
+    dfl.add_argument("--out")
+    dfl.set_defaults(func=cmd_dataflow)
+
     ing = sub.add_parser(
         "ingest",
         help="scan a Solidity or Rust/Substrate tree into an attack surface and candidate leads",
     )
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
-    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper"],
+    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
                      default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
+    ing.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG",
+                     help="record an explicit partial-coverage exception for LANG "
+                          "(repeatable; never a clean-coverage claim)")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
     ing.add_argument("--depth", type=int, default=3,
                      help="certifier depth for --synthesize (default 3)")
+    ing.add_argument("--symbolic", action="store_true",
+                     help="with --synthesize, ask symbolic reachability per operation")
+    ing.add_argument("--symbolic-depth", type=int, default=0,
+                     help="reachability depth (default: --depth)")
+    ing.add_argument("--symbolic-paths", type=int, default=1000,
+                     help="reachability path budget (default 1000)")
+    ing.add_argument("--smt", action="store_true",
+                     help="with --symbolic, use the optional Z3 backend when installed")
     ing.add_argument("--compile", action="store_true",
                      help="compile with forge/solc and emit the ABI-derived model "
                           "(requires --compatibility)")
@@ -5543,8 +6830,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="derive the claims the code makes and try to falsify each one",
     )
     itg.add_argument("path", help="a .sol/.rs file or a directory to interrogate")
-    itg.add_argument("--language", choices=["auto", "solidity", "rust"], default="auto",
+    itg.add_argument("--language", choices=["auto", "solidity", "rust", "go"], default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
+    itg.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG",
+                     help="record an explicit partial-coverage exception for LANG "
+                          "(repeatable; never a clean-coverage claim)")
     itg.add_argument("--json", action="store_true", help="emit the ledger as JSON")
     itg.add_argument("--out", help="write interrogation.md (or .json) into this directory")
     itg.set_defaults(func=cmd_interrogate)
@@ -5586,6 +6877,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="attack-class model coverage: which objective categories the engine can break",
     )
     cov.add_argument("--out")
+    cov.add_argument("--unified", action="store_true",
+                     help="join model, capability and taxonomy coverage into one ledger")
     cov.set_defaults(func=cmd_coverage)
 
     val = sub.add_parser(
@@ -6161,11 +7454,15 @@ def build_parser() -> argparse.ArgumentParser:
     fk.add_argument("--duplicate", action="store_true", help="record a duplicate relationship")
     fk.set_defaults(func=cmd_findings)
 
-    fe = fsub.add_parser("export", help="export one finding as Markdown or JSON")
+    fe = fsub.add_parser("export", help="export one finding as Markdown, JSON or SARIF")
     fe.add_argument("--finding", required=True)
-    fe.add_argument("--format", choices=["md", "json"], default="md")
+    fe.add_argument("--format", choices=["md", "json", "sarif"], default="md")
     fe.add_argument("--out")
     fe.set_defaults(func=cmd_findings)
+
+    fsar = fsub.add_parser("sarif", help="export the whole repository as SARIF 2.1.0")
+    fsar.add_argument("--out")
+    fsar.set_defaults(func=cmd_findings)
 
     fr = fsub.add_parser("report", help="consolidated research report over all findings")
     fr.add_argument("--out")
@@ -6176,9 +7473,51 @@ def build_parser() -> argparse.ArgumentParser:
     fi.add_argument("--require-signatures", action="store_true")
     fi.set_defaults(func=cmd_findings)
 
+    bl = sub.add_parser(
+        "baseline",
+        help="content-addressed finding baseline (new/resolved/changed)",
+    )
+    bl.add_argument("--findings", default="research/private/findings")
+    bl.add_argument("--name", default="findings")
+    bsub = bl.add_subparsers(dest="sub", required=True)
+    bc = bsub.add_parser("create", help="write a baseline JSON document")
+    bc.add_argument("--out", required=True)
+    bc.set_defaults(func=cmd_baseline)
+    bd = bsub.add_parser("compare", help="compare the repository against a baseline")
+    bd.add_argument("--baseline", required=True)
+    bd.add_argument("--json", action="store_true")
+    bd.add_argument("--fail-on-new", action="store_true",
+                    help="exit 1 when a new finding appears")
+    bd.set_defaults(func=cmd_baseline)
+
+    vr = sub.add_parser("version", help="installed version, interpreter and package root")
+    vr.add_argument("--json", action="store_true")
+    vr.set_defaults(func=cmd_version)
+
+    inf = sub.add_parser("info", help="product summary: counts, capability headline and paths")
+    inf.add_argument("--json", action="store_true")
+    inf.set_defaults(func=cmd_info)
+
+    ini = sub.add_parser("init", help="scaffold a workspace (authorization fails closed)")
+    ini.add_argument("dir", nargs="?", default=".", help="workspace directory (default: .)")
+    ini.add_argument("--force", action="store_true", help="replace generated files")
+    ini.add_argument("--json", action="store_true")
+    ini.set_defaults(func=cmd_init)
+
+    dem = sub.add_parser("demo", help="offline reference pipeline: fuzz -> finding -> SARIF -> baseline")
+    dem.add_argument("--dir", default="research/private/demo", help="demo workspace")
+    dem.add_argument("--runs", type=int, default=300)
+    dem.add_argument("--steps", type=int, default=10)
+    dem.add_argument("--json", action="store_true")
+    dem.set_defaults(func=cmd_demo)
+
+    gui = sub.add_parser("guide", help="grouped command list")
+    gui.set_defaults(func=cmd_guide)
+
     dr = sub.add_parser("doctor", help="portability and health check")
     dr.add_argument("--registry", default=str(Path.home() / ".blackheart/tools/registry.json"))
     dr.add_argument("--out")
+    dr.add_argument("--json", action="store_true", help="print the checks as JSON")
     dr.set_defaults(func=cmd_doctor)
 
     # -- engine integration layer (Strix / Shannon / PentAGI) ------------- #
@@ -6775,8 +8114,14 @@ def build_parser() -> argparse.ArgumentParser:
     enr = envs.add_parser("route", help="show which backend would serve a probe")
     enr.add_argument("--target-type", required=True)
     enr.add_argument("--operation", required=True)
+    enr.add_argument("--tool", default="",
+                     help="require this tool to be confirmed by the backend (e.g. go)")
     enr.set_defaults(func=cmd_environment)
     for env_parser in (envs.choices["list"], enr):
+        env_parser.add_argument("--compose", default="",
+                                help="probe a local compose devnet from this file")
+        env_parser.add_argument("--allow-exec", action="store_true",
+                                help="allow `exec` into a declared compose service")
         env_parser.add_argument("--root", default="",
                                 help="register a local-source backend at this path")
         env_parser.add_argument("--allow-host", action="append",
@@ -6969,6 +8314,420 @@ def build_parser() -> argparse.ArgumentParser:
     ti.add_argument("--allow-network", action="store_true")
     ti.add_argument("--out", help="write regression fixtures into this directory")
     ti.set_defaults(func=cmd_threatintel)
+
+    sym = sub.add_parser("symbolic-evm",
+                         help="bounded symbolic execution over runtime bytecode")
+    sym.add_argument("code", help="hex runtime bytecode file")
+    sym.add_argument("--input", action="append", default=[],
+                     help="symbolic calldata word as name=lo..hi (repeatable)")
+    sym.add_argument("--max-paths", type=int, default=64)
+    sym.add_argument("--max-steps", type=int, default=2000)
+    sym.add_argument("--limit", type=int, default=32, help="paths to print in detail")
+    sym.add_argument("--wrap", action="store_true",
+                     help="fork symbolic ADD/SUB on 256-bit overflow/underflow")
+    sym.add_argument("--smt", action="store_true",
+                     help="use the optional Z3 backend for path conditions")
+    sym.add_argument("--poc-out", help="write a Foundry test from the first witness")
+    sym.add_argument("--minimize", action="store_true",
+                     help="shrink the witness calldata while it still reproduces")
+    sym.set_defaults(func=cmd_symbolic_evm)
+
+    lay = sub.add_parser("layout", help="extract or compare solc storage layouts")
+    lays = lay.add_subparsers(dest="sub", required=True)
+    ld = lays.add_parser("diff", help="diff two storageLayout JSON files")
+    ld.add_argument("before", help="old storageLayout JSON")
+    ld.add_argument("after", help="new storageLayout JSON")
+    ld.set_defaults(func=cmd_layout_diff)
+    le = lays.add_parser("extract",
+                         help="extract storage layouts from build-info / solc JSON")
+    le.add_argument("build_info", help="Foundry build-info or solc combined JSON")
+    le.add_argument("--contract", help="contract name or source-qualified key")
+    le.add_argument("-o", "--out", help="write the layout to this file")
+    le.set_defaults(func=cmd_layout_extract)
+
+    poc = sub.add_parser("poc", help="run a generated witness PoC under the gate")
+    pocs = poc.add_subparsers(dest="sub", required=True)
+    pr = pocs.add_parser("run", help="write and run one generated PoC")
+    pr.add_argument("file", help="generated Solidity PoC")
+    pr.add_argument("--compatibility", metavar="RECORD",
+                    help="compatibility record JSON; without it the run is BLOCKED")
+    pr.add_argument("--target-component", required=True,
+                    help="component the record must bind to")
+    pr.add_argument("--repository", required=True,
+                    help="repository the record must bind to")
+    pr.add_argument("--commit", default="")
+    pr.add_argument("--test-name", default="",
+                    help="test function (default: detect test_witness/test_divergence)")
+    pr.add_argument("--timeout", type=int, default=600)
+    pr.add_argument("--keep-dir", help="keep the generated Foundry project here")
+    pr.set_defaults(func=cmd_poc_run)
+
+    ed = sub.add_parser("evm-diff", help="differential fuzz two runtime bytecodes")
+    ed.add_argument("vulnerable", help="hex runtime bytecode file")
+    ed.add_argument("guarded", help="hex runtime bytecode file")
+    ed.add_argument("--calldata", action="append", default=[],
+                    help="hex calldata (repeatable)")
+    ed.add_argument("--words", help="comma-separated integers, one ABI word each")
+    ed.add_argument("--poc-out", help="write a Foundry test from the first divergence")
+    ed.add_argument("--minimize", action="store_true",
+                    help="shrink the divergent calldata while it still diverges")
+    ed.set_defaults(func=cmd_evm_diff)
+
+    ef = sub.add_parser("evm-fuzz", help="coverage-guided fuzzing of one runtime bytecode")
+    ef.add_argument("code", help="hex runtime bytecode file")
+    ef.add_argument("--seed-calldata", action="append", default=[],
+                    help="initial calldata in hex (repeatable)")
+    ef.add_argument("--iterations", type=int, default=500)
+    ef.add_argument("--seed", type=int, default=0)
+    ef.set_defaults(func=cmd_evm_fuzz)
+
+    ee = sub.add_parser("evm-exec",
+                        help="execute bytecode on anvil when available, else the local EVM")
+    ee.add_argument("code", help="hex runtime bytecode file")
+    ee.add_argument("--calldata", default="", help="hex calldata (default: empty)")
+    ee.add_argument("--engine", choices=["auto", "anvil", "local", "revm"],
+                    default="auto", help="execution engine (default: auto)")
+    ee.add_argument("--address", default="0xC0DE")
+    ee.add_argument("--caller", default="0xA11CE")
+    ee.add_argument("--value", default="0")
+    ee.add_argument("--json", action="store_true")
+    ee.add_argument("--out")
+    ee.set_defaults(func=cmd_evm_exec)
+
+    vm = sub.add_parser("verified-model",
+                        help="attest a deployment, model its source, certify it")
+    vm.add_argument("chain_id", type=int)
+    vm.add_argument("address")
+    vm.add_argument("--runtime", help="deployed runtime bytecode hex file")
+    vm.add_argument("--decompiled", help="decompiler text for a closed component")
+    vm.add_argument("--name", default="Decompiled")
+    vm.add_argument("--max-depth", type=int, default=4)
+    vm.set_defaults(func=cmd_verified_model)
+
+    ms = sub.add_parser(
+        "mission",
+        help="run the source pipeline and write mission.json + MISSION.md",
+    )
+    ms.add_argument("--source", required=True, help="local Solidity file or tree")
+    ms.add_argument("--contract", default="")
+    ms.add_argument("--depth", type=int, default=4)
+    ms.add_argument("--control-source", default="")
+    ms.add_argument("--control-contract", default="")
+    ms.add_argument("--in-scope", action="store_true")
+    ms.add_argument("--authorized", action="store_true")
+    ms.add_argument("--scope-reference", default="")
+    ms.add_argument("--poc", action="store_true")
+    ms.add_argument("--dataflow", action="store_true")
+    ms.add_argument("--no-finding", action="store_true")
+    ms.add_argument("--findings", default="research/private/findings")
+    ms.add_argument("--evidence", default="research/private/evidence")
+    ms.add_argument("--out", default="")
+    ms.add_argument("--json", action="store_true")
+    ms.set_defaults(func=cmd_mission)
+
+    pl = sub.add_parser(
+        "pipeline",
+        help="close the loop: verified source -> model -> price -> verify -> finding",
+    )
+    pl.add_argument("--source", default="",
+                    help="a local .sol file or tree; runs the source-only loop with "
+                         "no attestation and no deployment claim")
+    pl.add_argument("--contract", default="",
+                    help="with --source, the contract to model (default: best surface)")
+    pl.add_argument("--ast", default="",
+                    help="with --source, a solc source-unit AST or combined-json file "
+                         "to build the surface from instead of the lexer")
+    pl.add_argument("--compiler-ast", action="store_true",
+                    help="with --source, compile locally and use solc's AST; falls back "
+                         "to the lexer with the compiler's reason when unavailable")
+    pl.add_argument("--compiler", default="",
+                    help="with --compiler-ast, the compiler binary (forge, solc or a path)")
+    pl.add_argument("--include-path", action="append", default=[],
+                    help="with --compiler-ast, an import root (repeatable)")
+    pl.add_argument("--remapping", action="append", default=[],
+                    help="with --compiler-ast, a solc remapping PREFIX=TARGET (repeatable)")
+    pl.add_argument("--control-source", default="",
+                    help="with --source, a guarded source tree/file for the control")
+    pl.add_argument("--control-contract", default="",
+                    help="with --control-source, the guarded contract to use")
+    pl.add_argument("--chain-id", type=int, default=None)
+    pl.add_argument("--address", default="")
+    pl.add_argument("--control-address", default="",
+                    help="guarded twin deployment; without it a finding stays "
+                         "STRONGLY_SUPPORTED, never CONFIRMED")
+    pl.add_argument("--max-depth", type=int, default=4,
+                    help="bounded-exhaustive certifier depth over the source model")
+    pl.add_argument("--repository", default="",
+                    help="identity the compatibility record is bound to "
+                         "(default: sourcify:<chain>:<address>)")
+    pl.add_argument("--commit", default="",
+                    help="identity the compatibility record is bound to "
+                         "(default: the verified source fingerprint)")
+    pl.add_argument("--findings", default="research/private/findings")
+    pl.add_argument("--evidence", default="research/private/evidence")
+    pl.add_argument("--reports", default="research/private/reports")
+    pl.add_argument("--no-finding", action="store_true",
+                    help="run the loop but do not write a findings record")
+    pl.add_argument("--report", action="store_true", help="also render a Markdown report")
+    pl.add_argument("--reviewer", default="deterministic-verifier")
+    pl.add_argument("--in-scope", action="store_true",
+                    help="the target asset is within an authorized program scope")
+    pl.add_argument("--authorized", action="store_true",
+                    help="active testing was authorized by the scope gate")
+    pl.add_argument("--scope-reference", default="")
+    pl.add_argument("--compatibility", metavar="RECORD",
+                    help="language-aware compatibility record (JSON) bound to this target")
+    pl.add_argument("--json", action="store_true")
+    pl.add_argument("--out")
+    pl.add_argument("--sarif", default="",
+                    help="export the findings repository as SARIF 2.1.0")
+    pl.add_argument("--baseline", default="",
+                    help="compare the findings repository against a baseline JSON")
+    pl.add_argument("--write-baseline", default="",
+                    help="write the current findings repository as a baseline JSON")
+    pl.add_argument("--fail-on-new", action="store_true",
+                    help="with --baseline, exit 1 when the diff contains a new finding")
+    pl.add_argument("--rpc", default="", help="RPC endpoint; fetch the deployed runtime and bind the source to it")
+    pl.add_argument("--block", type=int, default=None)
+    pl.add_argument("--poc", action="store_true", help="render and run a source-level Foundry PoC")
+    pl.add_argument("--constructor-args", default="",
+                    help="JSON list of source PoC constructor arguments")
+    pl.add_argument("--proxy", action="store_true",
+                    help="deploy the source PoC behind a minimal delegatecall proxy")
+    pl.add_argument("--mutation-audit", action="store_true", help="mutation-test the invariant set")
+    pl.add_argument("--mutation-class", action="append", default=[],
+                    help="class-specific mutation family (repeatable)")
+    pl.add_argument("--dataflow", action="store_true",
+                    help="with --source, add SSA-lite whole-program taint leads")
+    pl.add_argument("--allow-unscanned", action="append", default=[],
+                    metavar="LANG",
+                    help="with --source, record an explicit partial-coverage exception "
+                         "for LANG (repeatable)")
+    pl.set_defaults(func=cmd_pipeline)
+
+    cl = sub.add_parser(
+        "closure",
+        help="the closure surface: protocol, control, bytecode, mutation, plan, corpus, review, poc, market",
+    )
+    csub = cl.add_subparsers(dest="closure_cmd", required=True)
+
+    cp = csub.add_parser("protocol", help="compose several contracts into one target")
+    cp.add_argument("--source", required=True, help="source directory or one .sol file")
+    cp.add_argument("--link", action="append", default=[],
+                    help="CALLER.OP=CALLEE.OP (repeatable)")
+    cp.add_argument("--name", default="protocol")
+    cp.add_argument("--infer", action="store_true",
+                    help="infer cross-contract links from source, resolving only uniquely")
+    cp.add_argument("--compiler-callgraph", action="store_true",
+                    help="use Slither's compiler call graph instead of source regex")
+    cp.add_argument("--certify", action="store_true")
+    cp.add_argument("--max-depth", type=int, default=2)
+    cp.add_argument("--out")
+    cp.set_defaults(func=cmd_closure)
+
+    cc = csub.add_parser("control", help="compare a witness against a fetched/patched control")
+    cc.add_argument("--target-source", required=True)
+    cc.add_argument("--control-source", default="")
+    cc.add_argument("--repo", default="", help="repository URL for automatic control discovery")
+    cc.add_argument("--vulnerable-commit", default="")
+    cc.add_argument("--path", action="append", default=[],
+                    help="source path touched by the fix (repeatable)")
+    cc.add_argument("--control-dest", default="research/private/controls")
+    cc.add_argument("--depth", type=int, default=200)
+    cc.add_argument("--contract", default="")
+    cc.add_argument("--steps", required=True, help="JSON list of witness steps")
+    cc.add_argument("--compatibility", default="")
+    cc.add_argument("--repository", default="")
+    cc.add_argument("--commit", default="")
+    cc.add_argument("--out")
+    cc.set_defaults(func=cmd_closure)
+
+    cb = csub.add_parser("bytecode", help="replay a symbolic witness on runtime bytecode")
+    cb.add_argument("--runtime", required=True, help="file containing hex runtime code")
+    cb.add_argument("--witness", required=True, help="JSON witness")
+    cb.add_argument("--expect-revert", action="store_true", default=None)
+    cb.add_argument("--storage", action="append", default=[],
+                    help="slot=value (repeatable)")
+    cb.add_argument("--out")
+    cb.set_defaults(func=cmd_closure)
+
+    cm = csub.add_parser("mutate", help="audit invariant strength by mutation")
+    cm.add_argument("--source", required=True)
+    cm.add_argument("--contract", default="")
+    cm.add_argument("--class", action="append", dest="mutation_class", default=[],
+                    help="class-specific mutation family (repeatable)")
+    cm.add_argument("--max-depth", type=int, default=2)
+    cm.add_argument("--out")
+    cm.set_defaults(func=cmd_closure)
+
+    cplan = csub.add_parser("plan", help="filter objectives through a program policy")
+    cplan.add_argument("--policy", required=True, help="policy text file")
+    cplan.add_argument("--program", required=True)
+    cplan.add_argument("--source-url", default="")
+    cplan.add_argument("--profile", required=True, help="JSON TargetProfile")
+    cplan.add_argument("--out")
+    cplan.set_defaults(func=cmd_closure)
+
+    ccor = csub.add_parser("corpus", help="durable deduplicated research corpus")
+    ccor.add_argument("--path", required=True)
+    ccor.add_argument("--add", help="JSON input payload to add")
+    ccor.add_argument("--verdict", default="")
+    ccor.add_argument("--result", help="JSON result payload")
+    ccor.add_argument("--verify", action="store_true")
+    ccor.add_argument("--invalidate", help="JSON input payload to invalidate")
+    ccor.add_argument("--reason", default="")
+    ccor.add_argument("--pending", help="JSON list of inputs; print the unseen subset")
+    ccor.add_argument("--export-shard", default="")
+    ccor.add_argument("--merge-shard", default="")
+    ccor.add_argument("--queue", default="", help="lease-queue path (default: <path>.queue)")
+    ccor.add_argument("--worker", default="")
+    ccor.add_argument("--keys", default="", help="JSON list of keys for queue operations")
+    ccor.add_argument("--limit", type=int, default=1)
+    ccor.add_argument("--ttl", type=float, default=300.0)
+    ccor.add_argument("--epoch", type=int, default=0)
+    ccor.add_argument("--queue-claim", action="store_true")
+    ccor.add_argument("--queue-complete", default="")
+    ccor.add_argument("--queue-fail", default="")
+    ccor.add_argument("--queue-recover", action="store_true")
+    ccor.add_argument("--error", default="")
+    ccor.add_argument("--out")
+    ccor.set_defaults(func=cmd_closure)
+
+    crev = csub.add_parser("review", help="use a verified independent reviewer model")
+    crev.add_argument("--prompt", required=True, help="prompt file")
+    crev.add_argument("--primary", default="")
+    crev.add_argument("--no-probe", action="store_true")
+    crev.add_argument("--out")
+    crev.set_defaults(func=cmd_closure)
+
+    cpoc = csub.add_parser("poc", help="render and run a source-level Foundry PoC")
+    cpoc.add_argument("--source", required=True)
+    cpoc.add_argument("--contract", default="")
+    cpoc.add_argument("--steps", required=True, help="JSON list of witness steps")
+    cpoc.add_argument("--invariant", required=True)
+    cpoc.add_argument("--compatibility", default="")
+    cpoc.add_argument("--repository", default="")
+    cpoc.add_argument("--commit", default="")
+    cpoc.add_argument("--constructor-args", default="", help="JSON list")
+    cpoc.add_argument("--deployed-address", default="", help="target an existing address on a fork")
+    cpoc.add_argument("--proxy", action="store_true")
+    cpoc.add_argument("--helper", action="append", default=[],
+                      help="NAME=JSON_ARGS helper deployment (repeatable)")
+    cpoc.add_argument("--fork-url", default="")
+    cpoc.add_argument("--fork-block", type=int, default=None)
+    cpoc.add_argument("--out")
+    cpoc.set_defaults(func=cmd_closure)
+
+    ctr = csub.add_parser("truth", help="join chain facts, proxy and verified source")
+    ctr.add_argument("--address", required=True)
+    ctr.add_argument("--rpc", default="")
+    ctr.add_argument("--block", type=int, default=None)
+    ctr.add_argument("--out")
+    ctr.set_defaults(func=cmd_closure)
+
+    ceq = csub.add_parser("equivalence", help="check source ABI/runtime against a deployment")
+    ceq.add_argument("--source", required=True)
+    ceq.add_argument("--runtime", required=True, help="file containing hex runtime code")
+    ceq.add_argument("--compiler", default="")
+    ceq.add_argument("--abi", default="", help="expected ABI JSON file")
+    ceq.add_argument("--storage-layout", default="",
+                     help="expected solc storage-layout JSON file")
+    ceq.add_argument("--ast", default="", help="expected solc AST JSON file")
+    ceq.add_argument("--out")
+    ceq.set_defaults(func=cmd_closure)
+
+    cdp = csub.add_parser("deploy-plan", help="plan a target/helper/proxy deployment")
+    cdp.add_argument("--source", required=True)
+    cdp.add_argument("--contract", default="")
+    cdp.add_argument("--constructor-args", default="", help="JSON list")
+    cdp.add_argument("--proxy", action="store_true")
+    cdp.add_argument("--helper", action="append", default=[],
+                     help="NAME=JSON_ARGS helper deployment (repeatable)")
+    cdp.add_argument("--out")
+    cdp.set_defaults(func=cmd_closure)
+
+    cf = csub.add_parser("foundry", help="run a caller-supplied Foundry test against source")
+    cf.add_argument("--source", required=True)
+    cf.add_argument("--test", default="", help="Foundry test source file (or use --auto)")
+    cf.add_argument("--test-name", default="test_witness")
+    cf.add_argument("--target-component", default="")
+    cf.add_argument("--compatibility", default="")
+    cf.add_argument("--repository", default="")
+    cf.add_argument("--commit", default="")
+    cf.add_argument("--fork-url", default="")
+    cf.add_argument("--fork-block", type=int, default=None)
+    cf.add_argument("--auto", action="store_true",
+                    help="generate the test from --contract/--steps/--invariant")
+    cf.add_argument("--contract", default="")
+    cf.add_argument("--steps", default="[]", help="JSON witness steps for --auto")
+    cf.add_argument("--invariant", default="")
+    cf.add_argument("--constructor-args", default="", help="JSON list")
+    cf.add_argument("--proxy", action="store_true")
+    cf.add_argument("--deployed-address", default="")
+    cf.add_argument("--helper", action="append", default=[])
+    cf.add_argument("--out")
+    cf.set_defaults(func=cmd_closure)
+
+    cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
+    cmk.add_argument("--model",
+                     choices=["cp", "v3", "v3-multi", "orderbook", "lending",
+                              "bundle", "live", "live-v3"],
+                     default="cp")
+    cmk.add_argument("--pool-in", type=int, default=0)
+    cmk.add_argument("--pool-out", type=int, default=0)
+    cmk.add_argument("--fee-bps", type=int, default=30)
+    cmk.add_argument("--sqrt-price", type=int, default=0, help="V3: sqrtPriceX96")
+    cmk.add_argument("--liquidity", type=int, default=0, help="V3: L")
+    cmk.add_argument("--fee-pips", type=int, default=3000, help="V3: fee in pips")
+    cmk.add_argument("--sqrt-lower", type=int, default=0, help="V3: lower sqrtPriceX96")
+    cmk.add_argument("--sqrt-upper", type=int, default=0, help="V3: upper sqrtPriceX96")
+    cmk.add_argument("--range", action="append", default=[],
+                     help="v3-multi: LOWER:UPPER:LIQUIDITY (repeatable)")
+    cmk.add_argument("--direction", choices=["token0->token1", "token1->token0"],
+                     default="token0->token1", help="V3 swap direction")
+    cmk.add_argument("--victim", type=int, default=0)
+    cmk.add_argument("--attacker", type=int, default=0)
+    cmk.add_argument("--asks", default="", help="JSON [[price,size],...]")
+    cmk.add_argument("--bids", default="", help="JSON [[price,size],...]")
+    cmk.add_argument("--total-supply", type=int, default=0)
+    cmk.add_argument("--total-borrow", type=int, default=0)
+    cmk.add_argument("--base-rate-bps", type=int, default=0)
+    cmk.add_argument("--slope-bps", type=int, default=8000)
+    cmk.add_argument("--gross", type=int, default=0)
+    cmk.add_argument("--gas", type=int, default=0)
+    cmk.add_argument("--priority-fee", type=int, default=0)
+    cmk.add_argument("--bribe", type=int, default=0)
+    cmk.add_argument("--inclusion-bps", type=int, default=10000)
+    cmk.add_argument("--rpc", default="", help="live model: JSON-RPC endpoint")
+    cmk.add_argument("--pair", action="append", default=[],
+                     help="live/live-v3: ADDRESS[:FEE_BPS[:LABEL]] for live; "
+                          "ADDRESS[:LABEL] for live-v3 (repeatable)")
+    cmk.add_argument("--max-words", type=int, default=16,
+                     help="live-v3: bitmap words scanned on each side (default 16)")
+    cmk.add_argument("--optimize", action="store_true",
+                     help="live-v3: search attacker sizes for maximum profit "
+                          "(needs --victim; ignores --attacker)")
+    cmk.add_argument("--block", type=int, default=None)
+    cmk.add_argument("--out")
+    cmk.set_defaults(func=cmd_closure)
+
+    csp = sub.add_parser("cosmos", help="Cosmos SDK reference model and message surface")
+    csp_sub = csp.add_subparsers(dest="cosmos_command", required=True)
+    csp_model = csp_sub.add_parser("model", help="print the reference operations and invariants")
+    csp_model.add_argument("--json", action="store_true")
+    csp_model.set_defaults(func=cmd_cosmos)
+    csp_go = csp_sub.add_parser("from-go", help="recover MsgServer handlers from Go source")
+    csp_go.add_argument("path")
+    csp_go.add_argument("--json", action="store_true")
+    csp_go.set_defaults(func=cmd_cosmos)
+    csp_cert = csp_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
+    csp_cert.add_argument("--vulnerable", action="store_true",
+                          help="run the deliberate double-credit twin")
+    csp_cert.add_argument("--depth", type=int, default=3)
+    csp_cert.add_argument("--max-sequences", type=int, default=50_000)
+    csp_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
+    csp_cert.add_argument("--json", action="store_true")
+    csp_cert.set_defaults(func=cmd_cosmos)
 
     return p
 

@@ -116,6 +116,22 @@ evidence-gated: a finding cannot become `CONFIRMED` without evidence, an
 independent verification result, and a named reviewer, and the CLI's only path to
 `CONFIRMED` resolves every evidence reference against the evidence store.
 
+The repository exports **SARIF 2.1.0** (`blackheart findings sarif`,
+`findings export --format sarif`). The result `level` is only a presentation
+hint: the record's verdict and the **evidence-gated** `confirmed` answer travel
+in `properties`, the full A-J record is embedded for a lossless round-trip, and
+`from_sarif` re-applies the confirmation gate and checks the record digest, so a
+hand-edited log cannot launder a `CONFIRMED` claim. Acceptance bar:
+`tests/test_sarif.py`; see `docs/SARIF.md`.
+
+The **incremental baseline** (`blackheart/baseline.py`, `blackheart baseline`)
+stores each finding's content fingerprint -- the same one SARIF emits -- and
+compares a fresh repository against it as **new / resolved / changed /
+unchanged**. A re-recorded finding with a new id or title is unchanged; a verdict
+or severity move is changed, not new; `--fail-on-new` exits 1 for CI. It covers
+findings, not raw ingest flags, and a moved root-cause line is a new identity.
+Acceptance bar: `tests/test_baseline.py`; see `docs/BASELINE.md`.
+
 **Reviewer-model support is optional, never a hard dependency.** Gate 6 of the
 verifier records the reviewer's real provenance
 (`ReviewIndependence.INDEPENDENT_MODEL` / `SAME_MODEL` / `UNRECORDED`) and refuses
@@ -155,7 +171,11 @@ assumption may decide eligibility** — `research_score` is prioritisation metad
 the gate never reads, and `assert_submission_ready` is the single enforcement
 point. If the official policy cannot be retrieved or verified the answer is
 `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the finding may stay documented
-while its bounty eligibility is blocked. The rule lives in
+while its bounty eligibility is blocked. A policy's **second scope window**
+(`In scope from ...`) and its **staged components** ("under active remediation")
+are preserved by `program_intel` and checked by the gate: a staged component is
+`VALID_NOT_PAYABLE`, and an unverified effective date is `POTENTIALLY_PAYABLE`.
+Acceptance bar: `tests/test_policy_temporal.py`. The rule lives in
 `blackheart/doctrine.py` (`BOUNTY_GATE_RULE`, `BOUNTY_GATES`,
 `BOUNTY_DISPOSITIONS`, `BOUNTY_POLICY_UNVERIFIED`) and is rendered into every role
 prompt. Acceptance bar: `tests/test_bounty_gate.py`.
@@ -194,18 +214,39 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Skills** live in `skills/` (Markdown + YAML frontmatter). **Agents** live in
   `agents/`. `blackheart provision` links both into `.openhands/{skills,agents}`
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
+- **Product surface**: `blackheart version` (and global `--version`),
+  `blackheart info`, `blackheart guide`, `blackheart init`, `blackheart demo`,
+  and `blackheart doctor --json`. `blackheart/product.py` holds the scaffold, the
+  offline demo and `COMMAND_GROUPS`; `tests/test_product_cli.py` fails if the
+  guide stops naming every command, if the authorization template stops failing
+  closed, or if the demo's guarded twin breaks. First-run walkthrough:
+  `docs/QUICKSTART.md`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `schedule`, `compat`.
-- **Docs**: `README.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
+- **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
+  metadata, a tag-triggered `.github/workflows/release.yml` that builds and
+  smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and
+  `docs/RELEASE.md`. Version lives in `blackheart/__init__.py` and must match
+  `pyproject.toml`. `CONTRIBUTING.md` and `SECURITY.md` are the public process.
+- **Docs**: `README.md`, `docs/QUICKSTART.md`, `docs/RELEASE.md`, `docs/ARCHITECTURE.md`, `docs/PORTABILITY.md`,
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`.
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
-  `blackheart ingest <path>`. It removes the hand-transcription step that opened
-  every earlier mission: a lexer-grade Solidity scanner recovers contracts,
+  `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`
+  maps a solc source-unit AST or combined-json payload into the same
+  `ContractSurface` model, used by `pipeline --source --ast FILE` and
+  `--compiler-ast` (pin the binary with `--compiler PATH`; `--include-path` and
+  `--remapping` extend discovery). The compile is narrowed to the target's
+  import closure, and Foundry `foundry.toml`/`remappings.txt` plus ancestor
+  `node_modules` are discovered automatically. `--ast` accepts a source-unit
+  AST, combined-json payload, Foundry build-info file or build-info directory.
+  The AST path never repairs an unresolvable body: it stays
+  empty and unmodelled. Acceptance bar: `tests/test_ast_surface.py`.
+  Ingestion removes the hand-transcription step that opened every earlier mission: a lexer-grade Solidity scanner recovers contracts,
   functions (visibility, mutability, modifiers, params, line, body), state
   variables and declared modifiers, then twelve rules emit `CandidateFlag`s with
   the exact `file:line` as evidence. Every rule maps to a category in
@@ -213,16 +254,70 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   taxonomy and the rules cannot drift. Test/snapshot/script trees are excluded by
   default. **A flag is a lead, never a finding** — the guarded twin must not fire,
   and `tests/test_ingest.py` pins that. `ingest --synthesize` builds a `Target`
-  from a contract's own functions (a fixed statement subset: assignment,
-  `+=`/`-=`, mapping writes, `require`/`if-revert`; anything else is marked
-  unmodelled and not simulated) and runs the certifier on it — scoped to
-  unprivileged actors only, so a guarded function is unreachable until an
-  unguarded one takes the owner slot. `blackheart/ingest/runner.py` runs
+  from a contract's own functions (a source-ordered statement subset:
+  assignment and compound assignment, unary inc/dec, `delete`, mapping and
+  struct-field writes, arrays with `push`/`length`, nested `if/else if/else`,
+  `require`/`if-revert` in source order, inherited functions/state,
+  literal-bound loops, statement-level external calls in source order, and a
+  single unconditional call return value; anything else is marked unmodelled
+  and not simulated) and runs the certifier on it — scoped to unprivileged
+  actors only, so a guarded function is unreachable until an unguarded one takes
+  the owner slot. It derives conservation and `authorization:<owner>`
+  invariants. A protocol composition applies recorded external calls in source
+  order, rolls the caller back when a callee reverts, and assigns a single
+  unconditional return value; a single-contract step does not. `blackheart/ingest/runner.py` runs
   `forge test` behind the compatibility gate, fail-closed (a blocked run never
   invokes the tool). See `docs/INGEST.md`.
-- **Two environments are ingested, not one.** `blackheart ingest` detects the
+- **Bytecode, deployment and venue depth** lives in `blackheart/symbolic/`,
+  `blackheart/evm_fuzz.py`, `blackheart/ingest/verified.py`,
+  `blackheart/ingest/storage_layout.py` and `blackheart/venues/amm.py`, driven by
+  `symbolic-evm`, `evm-diff`, `evm-fuzz`, `verified-model`, `layout diff`,
+  `layout extract` and `poc run`. The symbolic EVM wraps constants at 256 bits,
+  folds shifts / `SIGNEXTEND` / `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of
+  concrete memory, and prunes with the linear solver. `--wrap` forks symbolic
+  ADD/SUB on overflow/underflow; symbolic MUL/EXP stay unbounded. A witness or a
+  differential divergence becomes a runnable Foundry test with `--poc-out`
+  (`symbolic/poc.py`); `poc run` writes it into a minimal Foundry project and
+  runs `forge test` only after the compatibility gate admits the target (a
+  blocked run never invokes forge), and `--minimize` shrinks the calldata while
+  the divergence or terminal outcome still holds (`symbolic/minimize.py`). A
+  verified source is rebound to the deployed runtime (metadata stripped, proxy
+  resolved) only when the caller supplies a recompiler; a decompiler's surface is
+  parsed with every body unmodelled; a storage-layout diff refuses a moved or
+  type-changed variable; the AMM prices a multi-hop constant-product sandwich net
+  of gas.
+  Honest limits:
+  `docs/EVM_DEPTH.md`; acceptance bars: `tests/test_symbolic_evm.py`,
+  `tests/test_poc.py`, `tests/test_poc_runner.py`, `tests/test_minimize.py`,
+  `tests/test_evm_fuzz.py`, `tests/test_verified_pipeline.py`,
+  `tests/test_decompiled_ingest.py`,
+  `tests/test_storage_layout.py`, `tests/test_venues_amm.py`,
+  `tests/test_cli_evm.py`.
+- **Three environments are ingested, not one.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
-  `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it).
+  `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it), and
+  `blackheart/ingest/golang.py` for Go / Cosmos SDK (`--language go`). The Go
+  scanner recovers packages, functions, receivers, message handlers, consensus
+  entry points, cgo/FFI boundaries, build flavors (`community` / `full` /
+  `unconditional`) and **stubs** (`//go:build !full`, `ErrNotImplemented`), so a
+  public build that omits a module is reported as a stub, never as the full
+  build's implementation. `ingest/golang_flags.py` turns the reachable surface
+  into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
+- **Language coverage is fail-closed.** `blackheart/ingest/coverage.py` compares
+  the production languages detected in a tree against the scanner that actually
+  ran. `FULL` means every language carrying production code was opened; a tree
+  with Go plus an unscanned Solidity/C surface is `BLOCKED`, never "clean".
+  `--allow-unscanned LANG` records an explicit partial exception. The gate is
+  wired into `ingest`, `interrogate` and `pipeline --source`.
+- **A Cosmos chain now has a reference model, not only a scanner.**
+  `blackheart/cosmos/` supplies an executable accounting target (send, delegate,
+  undelegate, redelegate, governance deposit/withdraw, lock/unlock, slash) with
+  supply, non-negative-balance, self-bond and locked-coin invariants and a
+  deliberate double-credit vulnerable twin. `blackheart cosmos model|certify|
+  from-go` drives it. It is a model of the accounting shape, not a devnet: IBC,
+  BeginBlock/EndBlock, governance execution, the EVM lane, cgo/FFI and slashing
+  rounding are declared unmodelled. Acceptance bar: `tests/test_cosmos.py`; see
+  `docs/GO_COSMOS.md`.
   The Rust scanner recovers pallets, dispatchables, weights, storage items and
   bodies, and `ingest/rust_flags.py` turns them into category-linked leads. It
   must handle **both** `#[pallet::call]` and
@@ -248,6 +343,22 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   capability carries its evidence and its limitation, and the diagnosis keeps both
   fixed and open gaps. Read it before claiming coverage; `tests/test_capability.py`
   keeps it from being quietly softened.
+- **Close-the-loop pipeline** lives in `blackheart/pipeline.py` and is driven by
+  `blackheart pipeline`. It has two entry points: `run_pipeline` for a verified
+  deployment and `run_source_pipeline` for a local `.sol` tree. The source-only
+  path needs no address and no hand-written hypothesis: the certifier enumerates
+  every declared invariant, the value engine ranks the witnesses, a fresh model
+  re-runs the selected one, an optional guarded source contract supplies the
+  control, and `--poc` can render and run a Foundry test. It never claims a
+  deployment binding, and scope/authorization remain operator declarations.
+  Acceptance bars: `tests/test_pipeline.py`, `tests/test_pipeline_source.py`.
+  It composes the verified-source attestation, source
+  synthesis, bounded-exhaustive certifier, value engine, independent verifier,
+  evidence store and findings repository into one operation. A finding is
+  `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
+  **and** the caller established scope/authorization; otherwise it is
+  `STRONGLY_SUPPORTED`. The reproduction is model-level, not a Foundry PoC, and
+  the result says so. Acceptance bar: `tests/test_pipeline.py`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
@@ -290,6 +401,36 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   report "not found" on a host where all of them were installed. Acceptance bar:
   `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
   A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
+- **Whole-program taint** lives in `blackheart/dataflow/` and is driven by
+  `blackheart dataflow <path>`. It is an SSA-lite def-use pass over the scanner's
+  statement subset: parameters, `msg.sender`/`msg.value`, external-call returns
+  and state are propagated through internal calls to a fixpoint, `if` branches
+  merge with phi nodes, and a flow carries its function path and source line. A
+  recognised owner/admin guard is recorded on the flow rather than hidden. A
+  flow is a **lead**, never a finding; acceptance bar `tests/test_dataflow.py`.
+  `pipeline --source --dataflow` adds the lead stage to the loop.
+- **Execution routing** lives in `blackheart/execution/route.py` and is driven
+  by `blackheart evm-exec`. It runs one bytecode message on a real ephemeral
+  `anvil` node through `eth_call` when Foundry is installed, and otherwise on the
+  local `evmworld` interpreter. The engine and the fallback reason are carried
+  with the result, so a local model run is never labelled as a chain run. `revm`
+  is detected but has no stable CLI contract here. Acceptance bar
+  `tests/test_execution_route.py`.
+- **SMT path conditions** are optional in `blackheart/symbolic/smt.py` and
+  selected with `--smt` on `symbolic-evm` / `ingest --symbolic`. Z3 is not a
+  dependency: when absent the answer is an explicit `UNKNOWN` with a reason; a
+  SAT model is re-evaluated against every constraint and declared domain, and
+  UNSAT is accepted only over those finite domains. Acceptance bar
+  `tests/test_smt.py`.
+- **Witness source mapping** lives in `blackheart/witness.py`: a certified step
+  maps to its contract, function, source line and statement, and an unmapped step
+  says why. `pipeline --source` carries the trace; acceptance bar
+  `tests/test_witness.py`.
+- **CI artifacts** are wired into `blackheart pipeline`: `--sarif` exports the
+  findings repository as SARIF 2.1.0, `--write-baseline` / `--baseline` /
+  `--fail-on-new` give a content-addressed regression gate. The existing
+  `blackheart baseline` and `blackheart findings sarif` commands remain the
+  lower-level entry points.
 - **Bytecode tools** are pinned in the `bytecode_tools` section of
   `blackheart/engines/toolchain.json` and installed/verified by the same
   `engines bootstrap` / `engines doctor` machinery as the source engines —
@@ -329,7 +470,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
     taxonomy link must resolve to a **modelled** objective category, and every
     modelled category must be nameable by the taxonomy.
   * `blackheart/environments/` (`blackheart environment {list,route}`) — pluggable
-    execution backends (local source, HTTP service, sequence model) that declare
+    execution backends (local source, HTTP service, sequence model, and a bounded
+    local compose devnet) that declare
     only capabilities **probed on this host**, behind a **single central
     authorization gate an adapter may not override**. Evidence tier is carried and
     never upgraded.
@@ -465,10 +607,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   every engine uses — so thinking is free and execution is gated. Acceptance bar:
   `tests/test_adversary.py`. See `docs/ADVERSARY.md`.
 - **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the
-  differential corpus at stated budgets (9/27 at 1×2, 23/27 at 12×8, 26/27 at
-  60×14, 27/27 at the default budget; 26/27 certifier-only at depth 4, 27/27 at
-  depth 6), the gap analysis against Slither / Echidna / Medusa / Halmos / CodeQL /
-  Semgrep, and the ranked gap list with an acceptance bar per gap. The
+  27-pair differential corpus at stated budgets (9/27 at 1×2, 23/27 at 12×8, 26/27
+  at 60×14, 27/27 at the default budget; 26/27 certifier-only at depth 4, 27/27 at
+  depth 6; the corpus is now 28 pairs after `H29-allowance-reuse`, and that case is
+  not folded into the old figures), the gap analysis against Slither / Echidna /
+  Medusa / Halmos / CodeQL / Semgrep, and the ranked gap list with an acceptance
+  bar per gap. The
   differential now **escalates to the bounded-exhaustive certifier** when random
   search finds nothing (`--depth`, default 6) and accepts the escalation only when
   the same exhaustive bound leaves the guarded twin clean —
@@ -506,6 +650,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   component/asset appears in the threat model; no provider is `NO_PROVIDER`, never
   an empty success. It is a lead, not a finding. Acceptance bar:
   `tests/test_hypothesis_llm.py`.
+- **Source-level symbolic reachability** (`blackheart/symbolic/executor.py`,
+  `ingest --synthesize --symbolic`). It converts the same `OpModel` the
+  synthesiser builds into symbolic operations, models mapping reads and writes
+  with concrete keys (`balances[msg.sender]` becomes `balances[attacker]`), keeps
+  numeric parameters symbolic and enumerates a finite address-like domain, and
+  walks breadth-first for the shortest verified witness per operation. A
+  conditional effect is split into true/false paths at the point it occurs (with
+  a 256-branch cap per operation), so a branch-gated write is explored rather
+  than refused. A symbolic mapping key is `unsupported`, never half-applied; a
+  path budget that runs out is `exhausted: false`, not a clean result. Acceptance
+  bar: `tests/test_symbolic.py`, `tests/test_synthesize.py`.
 - **Bounded symbolic execution** (`blackheart/symbolic/`). It reasons over the same
   declarative `OpModel` the ingest synthesiser builds — not EVM bytecode; Halmos
   remains the bytecode engine. The solver is three-valued: `SAT` only with a
@@ -530,6 +685,69 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   cleared per transaction, absent from persistent snapshots), EIP-4844 `BLOBHASH`
   and EIP-7516 `BLOBBASEFEE` (`blackheart/evmworld.py`; acceptance bar
   `tests/test_evmworld_opcodes.py`).
+- **Bounded symbolic EVM** (`blackheart/symbolic/evm.py`). It walks real runtime
+  bytecode, forks on a symbolic `JUMPI`, and asks the solver for a witness. It
+  models unbounded integers (not 256-bit wrapping) and halts at any opcode it
+  cannot model, reporting `unsupported` rather than treating the path as safe.
+  `find_witness(..., reverted=True, extra=...)` answers "is there an input that
+  reaches this state?", and the witness reproduces on `evmworld`. Acceptance bar:
+  `tests/test_symbolic_evm.py`.
+- **SMT backend seam** (`blackheart/symbolic/solver.py`). `solve(..., backend=...)`
+  accepts an external solver. Its `SAT` is re-evaluated against every constraint
+  and the declared domain before it is believed; its `UNSAT` is ignored unless
+  `trust_backend_unsat=True`, preserving "UNSAT only with a proof". Acceptance bar:
+  `tests/test_solver_backend.py`.
+- **Verified-source to certified model** (`blackheart/ingest/verified.py`).
+  `build_verified_model(chain_id, address)` attests the deployment, scans the
+  verified Solidity, synthesises the model, and certifies it. The attestation is
+  bound by the bundle fingerprint. Statuses are `NOT_VERIFIED`, `UNMODELLED`,
+  `BLOCKED`, `ERROR`, `CERTIFIED`, `NO_VIOLATION`; a negative names its bound.
+  Acceptance bar: `tests/test_verified_pipeline.py`.
+- **Vyper semantic model** (`blackheart/ingest/vyper_synth.py`). Translates a Vyper
+  module into the same `ContractSurface` the Solidity interpreter consumes
+  (`self.x` -> `x`, `assert c` -> `require(c)`), then reuses `synthesize` and the
+  certifier. An unreadable construct stays in the body and marks the operation
+  unmodelled. Acceptance bar: `tests/test_vyper_synth.py`.
+- **Transfer provenance** (`blackheart/learning/transfer.py`). Every `MemoryEntry`
+  records the assumptions its certificate relied on (`required_ops`, `min_actors`).
+  `seeds_for` refuses an entry whose assumptions the new target cannot satisfy, and
+  `transfer_decisions` explains each accept/refusal. Acceptance bar:
+  `tests/test_transfer_provenance.py`.
+- **Bytecode differential fuzzing** (`blackheart/evm_fuzz.py`). Deploys a
+  vulnerable and a guarded runtime code into `evmworld`, runs the same calldata
+  against both, and reports `outcome`/`state`/`return` divergences. A divergence is
+  a lead; the guarded side is the control. Acceptance bar: `tests/test_evm_fuzz.py`.
+- **Corpus growth**: `H29-allowance-reuse` is a holdout ERC-20 allowance model with
+  a priced attacker profit and victim loss. Acceptance bar:
+  `tests/test_corpus_allowance.py`.
+
+- **The closure surface** (`blackheart closure`) is the additive layer around
+  `blackheart pipeline`: `ingest/solc.py` compiles verified source and binds it
+  to the deployed runtime after metadata stripping; `pocgen.py` renders and runs
+  a source-level Foundry test; `ingest/protocol.py` composes several contracts
+  with **explicit** links; `control.py` fetches a pinned patched commit and
+  replays the witness against it; `bytecode.py` proves a symbolic witness on the
+  concrete EVM; `assurance/mutation.py` asks whether the invariant set would
+  catch a mutation; `value/market.py` prices an ordering attack net of gas and
+  bribe; `planning.py` filters objectives through the program's own policy;
+  `parallel.py` and `corpus.py` provide bounded parallel work and a durable,
+  deduplicated corpus; `distributed.py` adds epoch-fenced worker leases and stale
+  recovery on a shared volume; `reviewer.py` uses a verified distinct reviewer
+  directly, and the optional `ollama` provider can supply one locally without a
+  cloud key. `ingest/callgraph.py` infers cross-contract edges only when the
+  receiver resolves uniquely; `ingest/deploy.py` plans constructor args, helpers
+  and a minimal proxy and blocks on a missing argument; `ingest/equivalence.py`
+  adds ABI-selector evidence to a runtime match; `ingest/truth.py` joins chain
+  facts, proxy and verified source; `value/live.py` fetches Uniswap-V2 reserves
+  read-only; `value/live_v3.py` reconstructs a bounded live V3 tick-bitmap
+  snapshot and searches attacker sizes, marking a truncated window `INCOMPLETE`.
+  Source-level PoCs accept supplied constructor args, helper
+  deployments, a minimal proxy, a deployed-address fork target and four invariant
+  forms. Every capability is `partial` except the Foundry backend, bounded
+  parallel/corpus, the lease queue, the local reviewer and bytecode witness
+  replay, and each limitation is named in `blackheart capability` and
+  `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
+  `CONTROL_ALSO_VULNERABLE`, `SURVIVED` or `UNAVAILABLE` result into a finding.
 
 ## When you add anything
 
