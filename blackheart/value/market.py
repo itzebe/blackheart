@@ -509,3 +509,262 @@ class BundleAuction:
                 "net_wei": self.net_wei, "expected_wei": self.expected_wei,
                 "inclusion_probability_bps": self.inclusion_probability_bps,
                 "profitable": self.profitable}
+
+
+@dataclass(frozen=True)
+class V3Range:
+    """One initialized Uniswap-V3 tick range and the liquidity active inside it.
+
+    Ranges must be non-overlapping and sorted by price. A gap between two ranges
+    is allowed and means zero liquidity there; a swap that reaches it stops with
+    unspent input rather than inventing a price.
+    """
+
+    sqrt_lower_x96: int
+    sqrt_upper_x96: int
+    liquidity: int
+
+    def __post_init__(self) -> None:
+        if self.sqrt_lower_x96 <= 0:
+            raise ValueError("sqrt_lower_x96 must be positive")
+        if self.sqrt_upper_x96 <= self.sqrt_lower_x96:
+            raise ValueError("sqrt_upper_x96 must exceed sqrt_lower_x96")
+        if self.liquidity <= 0:
+            raise ValueError("range liquidity must be positive")
+
+
+def _ceil_div(numerator: int, denominator: int) -> int:
+    return -(-numerator // denominator)
+
+
+@dataclass
+class V3MultiPool:
+    """A Uniswap-V3-style pool with multiple initialized ranges.
+
+    The model crosses ticks in the declared ranges: it moves the price to a
+    range boundary, changes the active liquidity to the next range, and keeps
+    spending the remaining input. It is exact integer arithmetic inside those
+    ranges; it does not invent liquidity for a gap or for a tick with no
+    declared range. A swap that reaches the global bound (or a gap) stops and
+    reports the unspent input, exactly as the pool would.
+    """
+
+    sqrt_price_x96: int
+    ranges: tuple[V3Range, ...]
+    fee_pips: int = 3_000
+    sqrt_min_x96: int = 1
+    sqrt_max_x96: int = (1 << 160) - 1
+    last_crossed: bool = field(default=False, compare=False, repr=False)
+    last_ticks_crossed: int = field(default=0, compare=False, repr=False)
+    last_consumed_in: int = field(default=0, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.sqrt_price_x96 <= 0:
+            raise ValueError("sqrt_price_x96 must be positive")
+        if not 0 <= self.fee_pips < 1_000_000:
+            raise ValueError("fee_pips must be in [0, 1_000_000)")
+        if not self.ranges:
+            raise ValueError("a multi-range V3 pool needs at least one range")
+        ordered = tuple(sorted(self.ranges, key=lambda r: r.sqrt_lower_x96))
+        previous_upper = 0
+        for item in ordered:
+            if item.sqrt_lower_x96 < previous_upper:
+                raise ValueError("V3 ranges must not overlap")
+            previous_upper = item.sqrt_upper_x96
+        self.ranges = ordered
+        if not self.sqrt_min_x96 <= self.sqrt_price_x96 <= self.sqrt_max_x96:
+            raise ValueError("sqrt price must lie inside the global bounds")
+
+    def copy(self) -> "V3MultiPool":
+        return V3MultiPool(self.sqrt_price_x96, self.ranges, self.fee_pips,
+                           self.sqrt_min_x96, self.sqrt_max_x96)
+
+    def spot_price(self) -> float:
+        return (self.sqrt_price_x96 / Q96) ** 2
+
+    def active_liquidity(self, price: Optional[int] = None) -> int:
+        price = self.sqrt_price_x96 if price is None else price
+        return sum(r.liquidity for r in self.ranges
+                   if r.sqrt_lower_x96 <= price < r.sqrt_upper_x96)
+
+    def _range_index(self, price: int) -> Optional[int]:
+        for index, item in enumerate(self.ranges):
+            if item.sqrt_lower_x96 <= price < item.sqrt_upper_x96:
+                return index
+        return None
+
+    def _range_ending_at(self, price: int) -> Optional[int]:
+        candidates = [i for i, r in enumerate(self.ranges)
+                      if r.sqrt_upper_x96 == price and r.sqrt_lower_x96 < price]
+        return max(candidates, key=lambda i: self.ranges[i].sqrt_lower_x96) \
+            if candidates else None
+
+    def _range_starting_at(self, price: int) -> Optional[int]:
+        candidates = [i for i, r in enumerate(self.ranges)
+                      if r.sqrt_lower_x96 == price and r.sqrt_upper_x96 > price]
+        return min(candidates, key=lambda i: self.ranges[i].sqrt_upper_x96) \
+            if candidates else None
+
+    def swap_in(self, direction: str, amount_in: int) -> int:
+        """Exact-input swap across the declared ranges; returns output amount."""
+        if direction not in ("token0->token1", "token1->token0"):
+            raise ValueError("direction must be 'token0->token1' or 'token1->token0'")
+        self.last_crossed = False
+        self.last_ticks_crossed = 0
+        self.last_consumed_in = 0
+        if amount_in <= 0:
+            return 0
+        effective = amount_in * (1_000_000 - self.fee_pips) // 1_000_000
+        if effective <= 0:
+            return 0
+        remaining = effective
+        price = self.sqrt_price_x96
+        output = 0
+        index = self._range_index(price)
+        if direction == "token0->token1":
+            # At an upper boundary the active liquidity is the range below; a
+            # token0 input moves the price down into it immediately.
+            ending = self._range_ending_at(price)
+            if ending is not None:
+                index = ending
+        else:
+            starting = self._range_starting_at(price)
+            if starting is not None:
+                index = starting
+        while remaining > 0 and index is not None:
+            item = self.ranges[index]
+            liquidity = item.liquidity
+            if direction == "token0->token1":
+                lower = max(item.sqrt_lower_x96, self.sqrt_min_x96)
+                if price <= lower:
+                    nxt = self._range_ending_at(lower)
+                    if nxt is None or nxt == index:
+                        break
+                    price = lower
+                    index = nxt
+                    self.last_crossed = True
+                    self.last_ticks_crossed += 1
+                    continue
+                needed = _ceil_div(liquidity * Q96 * (price - lower), price * lower)
+                if remaining >= needed:
+                    output += (liquidity * (price - lower)) // Q96
+                    remaining -= needed
+                    price = lower
+                    self.last_crossed = True
+                    self.last_ticks_crossed += 1
+                    nxt = self._range_ending_at(lower)
+                    if nxt is None or nxt == index:
+                        index = None
+                        break
+                    index = nxt
+                    continue
+                denominator = liquidity * Q96 + remaining * price
+                next_price = (liquidity * Q96 * price) // denominator
+                output += (liquidity * (price - next_price)) // Q96
+                price = next_price
+                remaining = 0
+            else:
+                upper = min(item.sqrt_upper_x96, self.sqrt_max_x96)
+                if price >= upper:
+                    nxt = self._range_starting_at(upper)
+                    if nxt is None or nxt == index:
+                        break
+                    price = upper
+                    index = nxt
+                    self.last_crossed = True
+                    self.last_ticks_crossed += 1
+                    continue
+                needed = _ceil_div(liquidity * (upper - price), Q96)
+                if remaining >= needed:
+                    output += (liquidity * (upper - price) * Q96) // (upper * price)
+                    remaining -= needed
+                    price = upper
+                    self.last_crossed = True
+                    self.last_ticks_crossed += 1
+                    nxt = self._range_starting_at(upper)
+                    if nxt is None or nxt == index:
+                        index = None
+                        break
+                    index = nxt
+                    continue
+                next_price = price + (remaining * Q96) // liquidity
+                output += (liquidity * (next_price - price) * Q96) // (
+                    next_price * price)
+                price = next_price
+                remaining = 0
+        self.sqrt_price_x96 = price
+        if self.fee_pips < 1_000_000:
+            refund = (remaining * 1_000_000) // (1_000_000 - self.fee_pips)
+            self.last_consumed_in = max(0, amount_in - refund)
+        else:
+            self.last_consumed_in = amount_in
+        return max(0, output)
+
+    def swap_out(self, direction: str, amount_out: int) -> int:
+        reverse = ("token1->token0" if direction == "token0->token1"
+                   else "token0->token1")
+        return self.swap_in(reverse, amount_out)
+
+
+@dataclass
+class V3MultiSandwichResult:
+    direction: str
+    attacker_in: int
+    attacker_spent: int
+    victim_in: int
+    attacker_profit: int
+    victim_out_without: int
+    victim_out_with: int
+    victim_loss: int
+    ticks_crossed: int
+    profitable: bool
+
+    @property
+    def net_profitable(self) -> bool:
+        return self.profitable and self.victim_loss > 0
+
+    def to_dict(self) -> dict:
+        return {
+            "direction": self.direction,
+            "attacker_in": self.attacker_in,
+            "attacker_spent": self.attacker_spent,
+            "victim_in": self.victim_in,
+            "attacker_profit": self.attacker_profit,
+            "victim_out_without": self.victim_out_without,
+            "victim_out_with": self.victim_out_with,
+            "victim_loss": self.victim_loss,
+            "ticks_crossed": self.ticks_crossed,
+            "profitable": self.profitable,
+            "net_profitable": self.net_profitable,
+        }
+
+
+def simulate_v3_multi_sandwich(pool: V3MultiPool, direction: str, *,
+                               victim_amount_in: int,
+                               attacker_amount_in: int) -> V3MultiSandwichResult:
+    """Front-run, victim, back-run across multiple V3 ranges."""
+    if victim_amount_in <= 0 or attacker_amount_in <= 0:
+        raise ValueError("victim_amount_in and attacker_amount_in must be positive")
+    baseline = pool.copy()
+    victim_without = baseline.swap_in(direction, victim_amount_in)
+
+    work = pool.copy()
+    acquired = work.swap_in(direction, attacker_amount_in)
+    front_spent = work.last_consumed_in
+    ticks = work.last_ticks_crossed
+    victim_with = work.swap_in(direction, victim_amount_in)
+    ticks += work.last_ticks_crossed
+    returned = work.swap_out(direction, acquired)
+    ticks += work.last_ticks_crossed
+    return V3MultiSandwichResult(
+        direction=direction,
+        attacker_in=attacker_amount_in,
+        attacker_spent=front_spent,
+        victim_in=victim_amount_in,
+        attacker_profit=returned - front_spent,
+        victim_out_without=victim_without,
+        victim_out_with=victim_with,
+        victim_loss=max(0, victim_without - victim_with),
+        ticks_crossed=ticks,
+        profitable=returned > front_spent and victim_without > victim_with,
+    )

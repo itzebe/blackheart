@@ -271,6 +271,8 @@ class GoPackage:
     #: ``(alias, import path)`` pairs from the package's files. The alias is
     #: the default last path segment when the source does not name one.
     imports: tuple[tuple[str, str], ...] = ()
+    #: The package's module-qualified import path, when ``go.mod`` names one.
+    import_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -376,7 +378,29 @@ def _scan_functions(
     return tuple(out)
 
 
-def _scan_file(path: Path, root: Path, errors: list[str]) -> tuple[
+def _module_info(start: Path) -> tuple[str, Optional[Path]]:
+    """The nearest ``go.mod`` module path and its directory.
+
+    A monorepo can hold more than one module; the file's own module decides its
+    import path, not the scan root.
+    """
+    current = start if start.is_dir() else start.parent
+    while True:
+        manifest = current / "go.mod"
+        try:
+            for line in manifest.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("module "):
+                    return stripped[len("module "):].strip().strip('"'), current
+        except OSError:
+            pass
+        if current.parent == current:
+            return "", None
+        current = current.parent
+
+
+def _scan_file(path: Path, root: Path, errors: list[str], *,
+               module: str = "", module_root: Optional[Path] = None) -> tuple[
     Optional[GoPackage], list[GoBoundary], str, str
 ]:
     try:
@@ -410,10 +434,15 @@ def _scan_file(path: Path, root: Path, errors: list[str]) -> tuple[
                 detail=imp,
             ))
 
-    pkg = GoPackage(name=package, path=str(path.parent.relative_to(root))
-                    if path.parent.is_relative_to(root) else str(path.parent),
+    base = module_root or root
+    rel_dir = (str(path.parent.relative_to(base))
+               if path.parent.is_relative_to(base) else str(path.parent))
+    import_path = ""
+    if module:
+        import_path = module if rel_dir in ("", ".") else f"{module}/{rel_dir}"
+    pkg = GoPackage(name=package, path=rel_dir,
                     files=(rel,), functions=functions, types=types,
-                    imports=_parse_imports(raw))
+                    imports=_parse_imports(raw), import_path=import_path)
     return pkg, boundaries, flavor, expression
 
 
@@ -449,8 +478,12 @@ def ingest_go(path: str | Path, *, include_tests: bool = False,
         errors.append(f"truncated: {len(candidates)} .go files, scanned {max_files}")
         candidates = candidates[:max_files]
 
+    module_cache: dict[Path, tuple[str, Optional[Path]]] = {}
     for file_path in candidates:
-        pkg, bounds, flavor, _expr = _scan_file(file_path, root_path, errors)
+        module, module_root = module_cache.setdefault(
+            file_path.parent, _module_info(file_path.parent))
+        pkg, bounds, flavor, _expr = _scan_file(
+            file_path, root_path, errors, module=module, module_root=module_root)
         if pkg is None:
             continue
         files.append(pkg.files[0])
@@ -471,6 +504,7 @@ def ingest_go(path: str | Path, *, include_tests: bool = False,
                 functions=existing.functions + pkg.functions,
                 types=existing.types + pkg.types,
                 imports=tuple(sorted(set(existing.imports + pkg.imports))),
+                import_path=existing.import_path or pkg.import_path,
             )
 
     return GoSurfaceReport(
