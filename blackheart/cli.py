@@ -6475,6 +6475,51 @@ def cmd_closure(args: argparse.Namespace) -> int:
                     pool, args.direction, victim_amount_in=args.victim,
                     attacker_amount_in=args.attacker)
                 return _closure_payload(args, result.to_dict())
+            if args.model == "live-v3":
+                from .deployed import RpcUnavailable
+                from .value.live_v3 import (
+                    fetch_live_v3_pool, live_v3_sandwich, search_live_v3_sandwich,
+                )
+                if not args.pair or not args.pair[0]:
+                    raise ValueError("--model live-v3 needs --pair ADDRESS[:LABEL]")
+                if not args.rpc:
+                    return _closure_payload(args, {
+                        "status": "UNAVAILABLE",
+                        "reason": "no RPC endpoint was supplied",
+                        "note": "live-v3 reads slot0, liquidity and the tick bitmap",
+                    })
+                address, _, label = args.pair[0].partition(":")
+                try:
+                    pool = fetch_live_v3_pool(
+                        args.rpc, address, block=args.block,
+                        max_words=args.max_words, label=label)
+                except RpcUnavailable as exc:
+                    return _closure_payload(args, {
+                        "status": "UNAVAILABLE", "address": address,
+                        "reason": f"RPC unavailable: {exc}",
+                    })
+                payload = pool.to_dict()
+                if args.optimize:
+                    if not args.victim:
+                        payload["sandwich_error"] = "--optimize needs --victim"
+                    else:
+                        try:
+                            search = search_live_v3_sandwich(
+                                pool, args.direction,
+                                victim_amount_in=args.victim)
+                            payload["sandwich_search"] = search.to_dict()
+                            if search.best:
+                                payload["sandwich"] = search.best.to_dict()
+                        except ValueError as exc:
+                            payload["sandwich_error"] = str(exc)
+                elif args.victim and args.attacker:
+                    try:
+                        payload["sandwich"] = live_v3_sandwich(
+                            pool, args.direction, victim_amount_in=args.victim,
+                            attacker_amount_in=args.attacker).to_dict()
+                    except ValueError as exc:
+                        payload["sandwich_error"] = str(exc)
+                return _closure_payload(args, payload)
             if args.model == "live":
                 from .value.live import fetch_live_market, live_sandwich
                 pairs = []
@@ -8508,7 +8553,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmk = csub.add_parser("market", help="sandwich / AMM / order-book / lending economics")
     cmk.add_argument("--model",
                      choices=["cp", "v3", "v3-multi", "orderbook", "lending",
-                              "bundle", "live"],
+                              "bundle", "live", "live-v3"],
                      default="cp")
     cmk.add_argument("--pool-in", type=int, default=0)
     cmk.add_argument("--pool-out", type=int, default=0)
@@ -8537,7 +8582,13 @@ def build_parser() -> argparse.ArgumentParser:
     cmk.add_argument("--inclusion-bps", type=int, default=10000)
     cmk.add_argument("--rpc", default="", help="live model: JSON-RPC endpoint")
     cmk.add_argument("--pair", action="append", default=[],
-                     help="live model: ADDRESS[:FEE_BPS[:LABEL]] (repeatable)")
+                     help="live/live-v3: ADDRESS[:FEE_BPS[:LABEL]] for live; "
+                          "ADDRESS[:LABEL] for live-v3 (repeatable)")
+    cmk.add_argument("--max-words", type=int, default=16,
+                     help="live-v3: bitmap words scanned on each side (default 16)")
+    cmk.add_argument("--optimize", action="store_true",
+                     help="live-v3: search attacker sizes for maximum profit "
+                          "(needs --victim; ignores --attacker)")
     cmk.add_argument("--block", type=int, default=None)
     cmk.add_argument("--out")
     cmk.set_defaults(func=cmd_closure)

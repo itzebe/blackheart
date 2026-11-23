@@ -117,6 +117,10 @@ install_python_tools() {
   if [ -x "$solc_select" ]; then
     "$solc_select" install 0.8.26 >/dev/null 2>&1 || true
     "$solc_select" use 0.8.26 >/dev/null 2>&1 || true
+    # The verifier resolves tools from ~/.blackheart/bin; expose the shim there
+    # so "solc installed" means the same thing in every shell.
+    [ -x "$VENV_DIR/slither/bin/solc" ] && \
+      ln -sf "$VENV_DIR/slither/bin/solc" "$BIN_DIR/solc"
   fi
 }
 
@@ -308,12 +312,12 @@ if [ "$VERIFY_ONLY" = 0 ]; then
   install_foundry
   install_harness_deps
   install_go
+  install_system_pkgs
   install_rust
   install_cargo_tools
   install_binaries
   install_python_tools
   install_go_tools
-  install_system_pkgs
   install_python_pkg
 fi
 verify_tools
