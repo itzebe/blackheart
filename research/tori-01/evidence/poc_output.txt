@@ -1,0 +1,55 @@
+Compiling 1 files with Solc 0.8.28
+Solc 0.8.28 finished in 950.47ms
+Compiler run successful!
+
+Ran 4 tests for test/poc/StakedTrUSDCooldown.t.sol:StakedTrUSDCooldown
+[PASS] test_cancel_neverProfits() (gas: 505259)
+Logs:
+  shares burned 200000000000000000000
+  shares minted 200000000000000000000
+
+[PASS] test_cooldown_avoidsLoss_and_cancel_isFair() (gas: 722052)
+Logs:
+  B value after loss: 95000000000000000000
+  A value after cancel: 99999999999999999999
+
+[PASS] test_fullCooldown_shrinksLossCap() (gas: 491687)
+Logs:
+  loss cap before cooldown 10000000000000000000
+  loss cap after  cooldown 5000000000000000000
+
+[PASS] test_minShares_holds() (gas: 497573)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 1.66ms (1.48ms CPU time)
+
+Ran 4 tests for test/poc/ToriMintingPriceBand.t.sol:ToriMintingPriceBand
+[PASS] test_boundary_scan() (gas: 6937461)
+Logs:
+  === collateral (USDC 6dp): 1000000000000
+      par trUSD        : 1000000000000000000000000
+      MINT  max excess : 100010001000100010001
+      REDEEM max excess: 99999999 (USDC units)
+  === collateral (USDC 6dp): 5000000000000
+      par trUSD        : 5000000000000000000000000
+      MINT  max excess : 500050005000500050005
+      REDEEM max excess: 499999999 (USDC units)
+  === collateral (USDC 6dp): 100000000000
+      par trUSD        : 100000000000000000000000
+      MINT  max excess : 10001000100010001000
+      REDEEM max excess: 9999999 (USDC units)
+
+[PASS] test_mint_feeFree_accepted() (gas: 273833)
+Logs:
+  fee-free mint accepted; trUSD: 1000000000000000000000000
+
+[PASS] test_mint_oneBpAbovePar_accepted() (gas: 1757634)
+Logs:
+  excess trUSD minted above par: 100010001000100010001
+
+[PASS] test_redeem_oneBpAbovePar_accepted() (gas: 1184735)
+Logs:
+  collateral in : 500000000000
+  collateral out: 500049999999
+
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 4.23ms (5.77ms CPU time)
+
+Ran 2 test suites in 12.33ms (5.89ms CPU time): 8 tests passed, 0 failed, 0 skipped (8 total tests)

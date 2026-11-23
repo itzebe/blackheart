@@ -122,3 +122,102 @@ informational note at most. Not the payout.
 3. **The formal verification suite** (`test/`, `halmos.toml`) — read the properties they
    prove and, more usefully, the ones they do not.
 4. **The 11 test files** — the team's own invariants reveal where they did not look.
+
+---
+
+## Sixth pass — PoCs run, formal-suite gaps mapped
+
+Toolchain: Foundry **1.10.0**, solc **0.8.28**, the repo's own `foundry.toml`
+(`via_ir = false`, optimizer 200). `npm install --allow-git=all` for the pinned deps;
+forge-std at the pinned commit. Both PoC suites are in `poc/`, output in
+`evidence/poc_output.txt` — **8 tests, 8 passed**.
+
+### Item 1 — the price-band PoC (`poc/ToriMintingPriceBand.t.sol`)
+
+Against the real `ToriMinting` with `stablesDeltaLimit = 0` and a 6-decimal collateral:
+
+| collateral | par trUSD | MINT max excess | REDEEM max excess |
+|---|---|---|---|
+| 100,000 USDC | 100,000 | 10,001,000,100,010,001,000 (≈10.001 trUSD) | 9,999,999 units (≈10 USDC) |
+| 1,000,000 USDC | 1,000,000 | 100,010,001,000,100,010,001 (≈100.01 trUSD) | 99,999,999 units (≈100 USDC) |
+| 5,000,000 USDC | 5,000,000 | 500,050,005,000,500,050,005 (≈500.05 trUSD) | 499,999,999 units (≈500 USDC) |
+
+**Exactly one basis point**, at every size. `verifyStablesLimit` passes at `par + 1 bp`
+and reverts at `par + 1 bp + 1`.
+
+End-to-end, all accepted on-chain:
+
+- **`test_mint_feeFree_accepted`** — 1,000,000 USDC in, **1,000,000 trUSD out, no fee**.
+- **`test_mint_oneBpAbovePar_accepted`** — 1,000,000 USDC in, 1,000,000.1001… trUSD out.
+- **`test_redeem_oneBpAbovePar_accepted`** — 500,000 trUSD burned, **500,049.999999 USDC out**.
+
+### Item 2 — cooldown/silo economics (`poc/StakedTrUSDCooldown.t.sol`)
+
+On a real `ERC1967Proxy` deployment of `StakedTrUSD`:
+
+- **`test_cooldown_avoidsLoss_and_cancel_isFair`** — A and B deposit 100 each; A
+  cooldowns 100 (leaves `totalAssets`); a 5 % loss is reported; B is left with **95**;
+  A cancels and ends with **99.999999999999999999** — one wei *short*, never ahead. The
+  cooldown holder is immune to the loss (assets left the vault) but re-entering at the
+  depressed price is fair, not a transfer from B.
+- **`test_cancel_neverProfits`** — 200e18 shares burned, 200e18 minted. No profit.
+- **`test_fullCooldown_shrinksLossCap`** — the daily loss cap falls from **10e18 to 5e18**
+  when half the vault cooldowns, and a report at the old cap is refused even though the
+  protocol still holds the assets. A bounded operational effect, not a theft.
+- **`test_minShares_holds`** — `MIN_SHARES` survives deposit → cooldown → cancel.
+
+### Items 3–4 — what the formal suite does and does not prove
+
+Read `test/halmos/README.md` and the property files. The suite is honest and unusually
+good, but its own "Not in the suite" table is the map of the unverified surface:
+
+| area | status | why |
+|---|---|---|
+| **Minting at a non-par price (the price band)** | **not proven** | `difference * 10_000 / trusdAmount` with symbolic amounts; every property uses `_par(c) = c * 1e12`, and setup sets `stablesDeltaLimit = 50`. The band is exercised only by unit tests **kept outside this repository** |
+| strUSD ERC-4626 rounding (deposit/mint-then-redeem never profits) | not proven | OZ `Math.mulDiv` intractable for the bundled solvers |
+| strUSD vesting monotonic inside the 8 h window | not proven | division times out |
+| strUSD `reportLoss` while rewards vest; burns `min(loss, balance)` and keeps `balance >= unvested` | not proven | same division; only "nothing vesting" is proven |
+| PendleYTLock yield reserve backed after *any* call | only the deposit path | index arithmetic exceeds the CI budget |
+| PendleYTLock deposit-then-redeem profit | not proven | OZ `mulDiv` |
+
+Where it does prove things, the bounds are narrow grids: strUSD stake ∈ {MIN_SHARES,
+MIN_SHARES+1, 1e6+7, 79e9−3} ether with the loss symbolic; Pendle deposits ∈ {(1e18,1e18),
+(1,1e18), (7e18+1, 2e24+3), (5e17,5e17+1)} and interest ∈ {0, 1, 1e18+7, 3e24+1}.
+
+**The consequence:** the only economic guard on a $77 M mint/redeem path is the one
+function the formal suite never runs symbolically. That is where both defects below live.
+
+### Findings
+
+**F-1 (Low) — the documented 10 bps mint fee is not enforced on-chain.**
+`ToriMinting.mint` moves `order.collateral_amount` and mints `order.trusd_amount`, and
+`verifyStablesLimit` is the only economic check. The docs state a 10 bps mint fee, but no
+contract code applies one: a signer who signs `trusd_amount == collateral_amount × 10^12`
+mints at par. Proven end-to-end (`test_mint_feeFree_accepted`). The only defence is the
+off-chain relayer refusing orders whose price it did not compute. Impact: 10 bps of fee
+revenue per mint, and backing that is 10 bps thinner than the fee is meant to fund.
+Requires a whitelisted signer.
+
+**F-2 (Low / informational) — `stablesDeltaLimit = 0` tolerates one basis point.**
+`differenceInBps = difference * 10_000 / trusdAmount` truncates, so any `difference <
+trusdAmount / 10_000` reads as `0`. Proven at three sizes. Not reported by either audit
+(Nethermind 6.0.13 is the nonce truncation, 6.0.14 a divide-by-zero; Sherlock M-1 is
+`transferToCustody` dust, #42 the missing oracle). On its own it is small: the mint side
+loses 9 bps against the 10 bps fee, and the redeem side is paid from a 247 USDC float.
+
+**F-3 (informational) — a cooldown shrinks the daily loss cap.** Cooldowned assets leave
+`totalAssets`, so the 5 % cap is computed on a smaller base. A large cooldown therefore
+limits how much loss the rewarder can report in one day. Bounded, not a theft.
+
+### Honest position
+
+**No Critical, High or Medium yet.** F-1 and F-2 are real, proven, and previously
+unreported, but both are Low-severity and both need a whitelisted signer; F-1 also depends
+on the relayer relaying user-crafted orders. The combined fee-free-mint + 1 bp-redeem
+round trip is a ~1 bp gain gated by the redemption float, not a drain.
+
+The strongest remaining lead is the **non-par price band**, because it is the one
+money-path function with no formal proof and no in-repo test. Next: a symbolic or
+grid-exhaustive search over `(collateral, trusd)` pairs across *different* collaterals and
+decimals (USDC 6, USDT 6, an 18-decimal token) to look for a rounding or scaling
+asymmetry larger than 1 bp.
