@@ -895,9 +895,11 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "body-only scan reported no write for the exact path an unprivileged account "
         "reaches.",
         "partial",
-        "`ingest/golang_calls.py` follows receiver fields, same-package functions and a "
-        "single concrete interface implementation to a bounded depth; cross-package "
-        "imports, embedded interfaces, generics and method values remain unresolved.",
+        "`ingest/golang_calls.py` follows receiver fields, same-package functions, "
+        "package-qualified calls through the scanned import table and a single concrete "
+        "interface implementation to a bounded depth. An unmatched import, an ambiguous "
+        "cross-package method, embedded interfaces, generics and method values remain "
+        "unresolved, and the report says so.",
     ),
     Diagnosis(
         "Only three environments are scannable",
