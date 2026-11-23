@@ -17,4 +17,4 @@ Nothing in this package fabricates results: every classification is derived from
 evidence that a real command produced.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

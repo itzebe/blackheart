@@ -95,10 +95,11 @@ triage sheet full of false positives is not read.
 
 ## Honest scope
 
-`ingest` reads source. It does not compile, deploy, execute or model. The
-executable model is still authored by a human, and a bug in a closed component
-(an unverified contract, a closed order book) is invisible to it. That is stated
-in the engine itself: `python3 -m blackheart capability`.
+`ingest` reads source. It does not deploy or execute the target, and a bug in a
+closed component (an unverified contract, a closed order book) is invisible to
+it. The executable model is a **bounded statement subset**, not the EVM: a clean
+result over an unmodelled operation is meaningless, and the report says so. That
+is stated in the engine itself: `python3 -m blackheart capability`.
 
 ## Executable model (`--synthesize`)
 
@@ -138,12 +139,29 @@ on failure). Statement-level external calls are recorded on the operation and
 executed by `closure protocol`, which resolves the receiver through its declared
 type; a single-contract step does not pretend a cross-contract effect happened.
 Calls execute in source order, so an argument reads the caller state at the call
-site, and a single unconditional callee return value can be assigned in the
-caller. Still unmodelled: arrays of structs, mapping-to-struct field writes,
-multi-return or conditional returns, cross-contract reads, virtual dispatch,
-inline assembly and unbounded loops. The synthesized target also derives an
-`authorization:<owner>` invariant, so an unguarded write to the owner slot is a
-violation even when no conservation pair exists.
+site. A view function is now interpreted as one conditional expression: locals
+are substituted, each `return` becomes a condition, and the paths fold into
+nested ternaries. That is what lets `convertToShares`/`convertToAssets` be
+modelled instead of reported unmodelled. A call to another function in the same
+contract is an internal call; a call through a declared state variable is an
+external call resolved by `closure protocol`.
+
+The protocol target also models the external ERC20-like call by shape: a callee
+with a `balanceOf` mapping gets `transfer`/`transferFrom`/`approve`/`mint`/`burn`
+semantics even when its nested `allowance` write is outside the statement
+subset. The fallback is selected by structure, never by a token name. It models
+`address(this)` as the caller contract, so `transferFrom(msg.sender,
+address(this), assets)` and `asset.balanceOf(address(this))` read the right
+account.
+
+Still unmodelled: arrays of structs, mapping-to-struct field writes, virtual
+dispatch, inline assembly and unbounded loops. The synthesized target also
+derives an `authorization:<owner>` invariant, so an unguarded write to the owner
+slot is a violation even when no conservation pair exists. A protocol whose
+contract has `convertToShares` also derives
+`erc4626:nonzero-shares`: while supply is non-zero, one unit must not convert to
+zero shares. That is the share-inflation condition, derived from the surface,
+not from a contract name.
 
 ## Symbolic reachability (`--symbolic`)
 
@@ -187,6 +205,29 @@ zero). Statuses are the doctrine's: `PASS` / `NO_FINDINGS` / `INCOMPLETE` /
 invariants as TODO assertions. It is deliberately incomplete: it will not compile
 until a human binds it to the real constructor and getters, and the runner reports
 `INCOMPLETE` until then rather than a false `NO_FINDINGS`.
+
+### Generated invariant tests (`closure foundry --generate-invariant`)
+
+The skeleton is no longer the only option. `blackheart/ingest/generated_invariant.py`
+reads the recovered surface, deploys the vault and its asset, and emits a
+**complete** Foundry invariant test with a handler that fuzzes
+`mint`/`approve`/`deposit`/`donate`/`withdraw`:
+
+```bash
+python3 -m blackheart closure foundry \
+  --source harnesses/erc4626/src --contract VulnerableVault \
+  --generate-invariant --asset MockERC20 \
+  --compatibility <record> --repository blackheart
+```
+
+The invariant is the one the model derives: a successful positive deposit must
+not mint zero shares. The handler records the last successful deposit, so a
+guarded vault whose `deposit` rejects zero shares is not failed by a mere
+`convertToShares(1) == 0` at a high price. On the reference pair the vulnerable
+vault **fails** the invariant and `SafeVault` survives it. A failing invariant is
+mapped to `PASS` (a reproduced bug); a holding invariant is `NO_FINDINGS`, never
+"secure". Acceptance bars: `tests/test_protocol_erc4626.py`,
+`tests/test_generated_invariant.py`.
 
 ## Rust / Substrate: the second environment
 

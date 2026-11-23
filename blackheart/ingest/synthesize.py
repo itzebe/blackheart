@@ -45,6 +45,12 @@ _IGNORED = ("emit", "return", "//", "/*")
 # --------------------------------------------------------------------------- #
 
 _TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.])")
+_CAST_NAMES = frozenset({
+    "address", "payable", "uint", "uint8", "uint16", "uint32", "uint64",
+    "uint128", "uint256", "int", "int8", "int16", "int32", "int64", "int128",
+    "int256", "bool", "bytes", "bytes4", "bytes8", "bytes16", "bytes32",
+    "string", "IERC20", "IERC4626",
+})
 
 
 def _tokenize(text: str) -> list[str]:
@@ -153,6 +159,13 @@ class _Parser:
                 node: tuple = ("sender",)
             elif name == "__value__":
                 node = ("num", 0)
+            elif name in _CAST_NAMES and self._peek() == "(":
+                # A type cast is an identity in this model: address(this) is
+                # the contract, uint256(x) is x. The cast is not a call.
+                self._eat("(")
+                node = self._or()
+                self._eat(")")
+                return node
             else:
                 node = ("id", name)
             while True:
@@ -165,17 +178,41 @@ class _Parser:
                     self._eat(".")
                     field = self._eat()
                     node = ("member", node, field)
+                elif self._peek() == "(":
+                    self._eat("(")
+                    args = self._call_args()
+                    self._eat(")")
+                    if node[0] == "id":
+                        node = ("call", node[1], args)
+                    elif node[0] == "member":
+                        node = ("mcall", node[1], node[2], args)
+                    else:
+                        raise ValueError("unsupported call target")
                 else:
                     break
             return node
         raise ValueError(f"unexpected token {tok!r}")
+
+    def _call_args(self) -> tuple[tuple, ...]:
+        args: list[tuple] = []
+        if self._peek() == ")":
+            return ()
+        while True:
+            args.append(self._or())
+            if self._peek() != ",":
+                break
+            self._eat(",")
+        return tuple(args)
 
 
 def parse_expression(text: str) -> tuple:
     return _Parser(_tokenize(text)).parse()
 
 
-def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
+def _eval(node: tuple, state: dict, actor: str, params: dict,
+          ctx: Optional[dict] = None) -> Any:
+    ctx = ctx or {}
+    locals_ = ctx.get("locals", {})
     kind = node[0]
     if kind == "num":
         return node[1]
@@ -183,6 +220,10 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
         return actor
     if kind == "id":
         name = node[1]
+        if name == "this":
+            return "this"
+        if name in locals_:
+            return locals_[name]
         if name in params:
             return params[name]
         if name in state:
@@ -193,10 +234,34 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
         if fields:
             return fields
         raise ValueError(f"unknown identifier {name!r}")
+    if kind == "call":
+        name, args = node[1], node[2]
+        functions = ctx.get("functions") or {}
+        model = functions.get(name)
+        if model is None:
+            raise ValueError(f"unknown function {name!r}")
+        values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
+        bound = dict(zip(model.params, values))
+        return _eval_function(model, state, actor, bound, ctx)
+    if kind == "mcall":
+        receiver_node, method, args = node[1], node[2], node[3]
+        if receiver_node[0] == "id":
+            receiver = receiver_node[1]
+        else:
+            receiver = _eval(receiver_node, state, actor, params, ctx)
+        resolver = ctx.get("on_view")
+        if resolver is None:
+            raise ValueError(f"no view resolver for {receiver}.{method}")
+        values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
+        return resolver(receiver, method, values, state)
+    if kind == "ternary":
+        return (_eval(node[2], state, actor, params, ctx)
+                if _eval(node[1], state, actor, params, ctx)
+                else _eval(node[3], state, actor, params, ctx))
     if kind == "index":
         base = state[node[1]] if isinstance(node[1], str) else _eval(
-            node[1], state, actor, params)
-        key = _eval(node[2], state, actor, params)
+            node[1], state, actor, params, ctx)
+        key = _eval(node[2], state, actor, params, ctx)
         return base.get(key, 0) if isinstance(base, dict) else 0
     if kind == "member":
         base_node, field = node[1], node[2]
@@ -205,7 +270,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
             flat = f"{name}.{field}"
             if flat in state:
                 return state[flat]
-            if name in state:
+            if name in locals_:
+                base = locals_[name]
+            elif name in state:
                 base = state[name]
             else:
                 prefix = name + "."
@@ -214,7 +281,7 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
                 if not base:
                     raise ValueError(f"unknown identifier {name!r}")
         else:
-            base = _eval(base_node, state, actor, params)
+            base = _eval(base_node, state, actor, params, ctx)
         if isinstance(base, dict):
             if field in base:
                 return base[field]
@@ -226,13 +293,13 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
             return len(base)
         raise ValueError(f"cannot read .{field} from {base!r}")
     if kind == "not":
-        return not _eval(node[1], state, actor, params)
+        return not _eval(node[1], state, actor, params, ctx)
     if kind == "neg":
-        return -_eval(node[1], state, actor, params)
+        return -_eval(node[1], state, actor, params, ctx)
     if kind == "bin":
         op = node[1]
-        left = _eval(node[2], state, actor, params)
-        right = _eval(node[3], state, actor, params)
+        left = _eval(node[2], state, actor, params, ctx)
+        right = _eval(node[3], state, actor, params, ctx)
         if op == "&&":
             return bool(left) and bool(right)
         if op == "||":
@@ -264,6 +331,21 @@ def _eval(node: tuple, state: dict, actor: str, params: dict) -> Any:
                 raise ValueError("modulo by zero")
             return left % right
     raise ValueError(f"cannot evaluate {node!r}")
+
+
+def _eval_function(model: "OpModel", state: dict, actor: str, params: dict,
+                   ctx: dict) -> Any:
+    """Evaluate a modelled view function's return expression."""
+    if model.return_expr is None:
+        raise ValueError(f"function {model.name!r} has no modelled return")
+    stack = ctx.setdefault("stack", set())
+    if model.name in stack:
+        raise ValueError(f"recursive internal call to {model.name!r}")
+    stack.add(model.name)
+    try:
+        return _eval(model.return_expr, state, actor, params, ctx)
+    finally:
+        stack.discard(model.name)
 
 
 # --------------------------------------------------------------------------- #
@@ -335,6 +417,11 @@ _CALL_STMT_RE = re.compile(
 _CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_INTERNAL_CALL_ASSIGN_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
+_LOCAL_DECL_RE = re.compile(
+    r"^(?:uint\d*|int\d*|address|bool|bytes\d*|string)\s+[A-Za-z_]\w*"
+    r"\s*=\s*.+$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
 })
@@ -469,6 +556,22 @@ def _parse_statements(text: str) -> list[tuple]:
                         i = end + 1
                     out.append(("if", condition, then, otherwise))
                     continue
+                # Single-statement if: ``if (c) return x;``. Without this the
+                # whole branch was reported unmodelled even though its only
+                # statement is a return the return extractor can read.
+                end = _statement_end(text, k)
+                then = text[k:end]
+                m = _skip_ws(text, end)
+                otherwise = ""
+                if text.startswith("else", m):
+                    e = _skip_ws(text, m + 4)
+                    eend = (_match_brace(text, e) + 1 if e < n and text[e] == "{"
+                            else _statement_end(text, e))
+                    otherwise = text[e:eend]
+                    end = eend
+                out.append(("if", condition, then, otherwise))
+                i = end
+                continue
         j, depth = i, 0
         while j < n:
             c = text[j]
@@ -488,7 +591,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
                   ordered: list[_Effect | _Call], unmodelled: list[str],
-                  *, allow_guard: bool = True) -> bool:
+                  *, allow_guard: bool = True, allow_locals: bool = False) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
     A top-level ``require`` before any state write is a precondition and stays a
@@ -499,6 +602,14 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     """
     stmt = " ".join(stmt.split())
     if not stmt or stmt.startswith(_IGNORED):
+        return False
+    if _LOCAL_DECL_RE.match(stmt):
+        # A local in a view function is resolved by the return extractor. A
+        # state-changing local is a read/write the statement subset cannot
+        # track, so it stays unmodelled rather than becoming a fake state slot.
+        if allow_locals:
+            return False
+        unmodelled.append(stmt)
         return False
     if "{" in stmt or "}" in stmt:
         unmodelled.append(stmt)
@@ -534,6 +645,18 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effect = _Effect("require", "", None, ("not", cond), condition)
             effects.append(effect)
             ordered.append(effect)
+        return True
+    m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
+    if m:
+        assign_to, op, args_text = m.groups()
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call("", op, args, condition, assign_to)
+        calls.append(call)
+        ordered.append(call)
         return True
     m = _CALL_ASSIGN_RE.match(stmt)
     if m:
@@ -623,14 +746,15 @@ def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
                  ordered: list[_Effect | _Call], unmodelled: list[str],
-                 *, allow_guards: bool = True) -> bool:
+                 *, allow_guards: bool = True, allow_locals: bool = False) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
         if item[0] == "simple":
             if _parse_simple(item[1], condition, guards, guard_text, effects,
                              calls, ordered, unmodelled,
-                             allow_guard=allow_guards and not wrote):
+                             allow_guard=allow_guards and not wrote,
+                             allow_locals=allow_locals):
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
@@ -641,11 +765,12 @@ def _parse_block(text: str, condition: Optional[tuple],
             continue
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         if _parse_block(then, combined, guards, guard_text, effects, calls,
-                        ordered, unmodelled, allow_guards=False):
+                        ordered, unmodelled, allow_guards=False,
+                        allow_locals=allow_locals):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
-                                      allow_guards=False):
+                                      allow_guards=False, allow_locals=allow_locals):
             wrote = True
     return wrote
 
@@ -696,6 +821,97 @@ def _strip_unchecked(text: str) -> str:
         text = text[:match.start()] + text[opening + 1:closing] + text[closing + 1:]
 
 
+def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
+    kind = node[0]
+    if kind == "id":
+        return locals_.get(node[1], node)
+    if kind == "index":
+        return ("index", _substitute(node[1], locals_), _substitute(node[2], locals_))
+    if kind == "member":
+        return ("member", _substitute(node[1], locals_), node[2])
+    if kind == "call":
+        return ("call", node[1], tuple(_substitute(arg, locals_) for arg in node[2]))
+    if kind == "mcall":
+        return ("mcall", _substitute(node[1], locals_), node[2],
+                tuple(_substitute(arg, locals_) for arg in node[3]))
+    if kind == "ternary":
+        return ("ternary", _substitute(node[1], locals_),
+                _substitute(node[2], locals_), _substitute(node[3], locals_))
+    if kind in ("not", "neg"):
+        return (kind, _substitute(node[1], locals_))
+    if kind == "bin":
+        return ("bin", node[1], _substitute(node[2], locals_),
+                _substitute(node[3], locals_))
+    return node
+
+
+def _return_expression(body: str) -> tuple[Optional[tuple], str]:
+    """Read a function's return paths into one conditional expression.
+
+    A view function such as ``convertToShares`` commonly has a local and two
+    returns::
+
+        uint256 supply = totalSupply;
+        if (supply == 0) return assets;
+        return (assets * supply) / totalAssets();
+
+    The model needs the value, not the control flow. Local assignments are
+    substituted, each return becomes a condition, and the paths are folded into
+    nested ternaries. Anything that cannot be parsed yields ``None`` -- a
+    partial return expression would be a wrong value, not a partial one.
+    """
+    returns: list[tuple[Optional[tuple], tuple]] = []
+    locals_: dict[str, tuple] = {}
+
+    def walk(text: str, condition: Optional[tuple]) -> bool:
+        for item in _parse_statements(text):
+            if item[0] == "simple":
+                stmt = " ".join(item[1].split())
+                if not stmt:
+                    continue
+                if stmt.startswith("return "):
+                    try:
+                        value = parse_expression(stmt[len("return "):].strip())
+                    except ValueError:
+                        return False
+                    returns.append((condition, _substitute(value, locals_)))
+                    continue
+                m = _LOCAL_DECL_RE.match(stmt)
+                if m:
+                    name = stmt.split("=", 1)[0].split()[-1]
+                    value_text = stmt.split("=", 1)[1].strip()
+                else:
+                    m = re.match(r"^([A-Za-z_]\w*)\s*=\s*(.+)$", stmt, re.S)
+                    if not m:
+                        continue
+                    name, value_text = m.group(1), m.group(2)
+                try:
+                    locals_[name] = _substitute(parse_expression(value_text), locals_)
+                except ValueError:
+                    return False
+                continue
+            _kind, cond_text, then, otherwise = item
+            try:
+                cond = _substitute(parse_expression(cond_text), locals_)
+            except ValueError:
+                return False
+            combined = cond if condition is None else ("bin", "&&", condition, cond)
+            if not walk(then, combined):
+                return False
+            if otherwise and not walk(otherwise, ("not", combined)):
+                return False
+        return True
+
+    if not walk(body, None):
+        return None, ""
+    if not returns:
+        return None, ""
+    expr = ("num", 0)
+    for condition, value in reversed(returns):
+        expr = value if condition is None else ("ternary", condition, value, expr)
+    return expr, "conditional return"
+
+
 def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
@@ -721,18 +937,9 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
-                 unmodelled)
+                 unmodelled, allow_locals=not func.state_changing)
 
-    return_text = ""
-    return_expr = None
-    returns = [item[1].strip() for item in _parse_statements(func.body)
-               if item[0] == "simple" and item[1].strip().startswith("return ")]
-    if len(returns) == 1:
-        try:
-            return_expr = parse_expression(returns[0][len("return "):].strip())
-            return_text = returns[0][len("return "):].strip()
-        except ValueError:
-            return_expr = None
+    return_expr, return_text = _return_expression(func.body)
 
     return OpModel(
         name=func.name,
@@ -841,47 +1048,99 @@ class SynthesizedTarget(Target, PureState):
 
     def apply_ordered(self, state: dict, model: Optional[OpModel], actor: str,
                       params: dict[str, Any], *,
-                      on_call: Optional[Any] = None) -> bool:
-        """Apply guards and source-ordered effects, delegating calls to ``on_call``.
+                      on_call: Optional[Any] = None,
+                      on_view: Optional[Any] = None,
+                      _stack: Optional[set[str]] = None) -> bool:
+        """Apply guards and source-ordered effects, delegating calls.
 
-        ``on_call(call, caller_state)`` returns whether the external call
-        succeeded. With no handler a call is skipped: a single-contract model
-        must not pretend another contract's state moved. Local effects after a
-        skipped call still apply, and the report names the recorded call.
+        ``on_call(call, caller_state)`` handles an external call; an internal
+        call (receiver ``""``) is executed against this target's own state.
+        ``on_view(receiver, method, args, caller_state)`` resolves a view call
+        inside an expression. With no handler a call is skipped: a single
+        contract must not pretend another contract's state moved.
         """
         if model is None or not model.modelled:
             return False
-        for guard in model.guards:
-            try:
-                if not _eval(guard, state, actor, params):
+        stack = _stack if _stack is not None else set()
+        if model.name in stack:
+            return False
+        stack.add(model.name)
+        ctx = {"functions": self._op_models, "on_view": on_view,
+               "locals": {}}
+        try:
+            for guard in model.guards:
+                try:
+                    if not _eval(guard, state, actor, params, ctx):
+                        return False
+                except (ValueError, TypeError, KeyError):
                     return False
-            except (ValueError, TypeError, KeyError):
-                return False
-        candidate = copy.deepcopy(state)
-        items = model.ordered or (tuple(model.effects) + tuple(model.calls))
-        for item in items:
-            if isinstance(item, _Call):
-                if on_call is not None and not on_call(item, candidate):
-                    return False
-                continue
-            try:
-                if item.condition is not None and not _eval(
-                        item.condition, candidate, actor, params):
+            candidate = copy.deepcopy(state)
+            items = model.ordered or (tuple(model.effects) + tuple(model.calls))
+            for item in items:
+                if isinstance(item, _Call):
+                    if item.receiver == "":
+                        if not self._apply_internal(candidate, item, actor, params,
+                                                    ctx, on_call, on_view, stack):
+                            return False
+                    elif on_call is not None and not on_call(item, candidate):
+                        return False
                     continue
-                self._apply(candidate, item, actor, params)
+                try:
+                    if item.condition is not None and not _eval(
+                            item.condition, candidate, actor, params, ctx):
+                        continue
+                    self._apply(candidate, item, actor, params, ctx)
+                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                    return False
+            state.clear()
+            state.update(candidate)
+            return True
+        finally:
+            stack.discard(model.name)
+
+    def _apply_internal(self, state: dict, call: _Call, actor: str,
+                        params: dict, ctx: dict, on_call: Optional[Any],
+                        on_view: Optional[Any], stack: set[str]) -> bool:
+        model = self._op_models.get(call.op)
+        if model is None or not model.modelled:
+            return False
+        try:
+            values = tuple(_eval(arg, state, actor, params, ctx) for arg in call.args)
+        except (ValueError, TypeError, KeyError, ZeroDivisionError):
+            return False
+        bound = dict(zip(model.params, values))
+        if model.effects or model.calls:
+            if not self.apply_ordered(state, model, actor, bound,
+                                      on_call=on_call, on_view=on_view,
+                                      _stack=stack):
+                return False
+        if call.assign_to:
+            try:
+                ctx.setdefault("locals", {})[call.assign_to] = _eval_function(
+                    model, state, actor, bound, ctx)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
-        state.clear()
-        state.update(candidate)
         return True
+
+    def view_call(self, state: dict, name: str, actor: str,
+                  args: tuple[Any, ...], *, on_view: Optional[Any] = None) -> Any:
+        """Evaluate a modelled view function against ``state``."""
+        model = self._op_models.get(name)
+        if model is None or model.return_expr is None:
+            raise ValueError(f"{name!r} has no modelled return")
+        ctx = {"functions": self._op_models, "on_view": on_view, "locals": {}}
+        return _eval_function(model, state, actor, dict(zip(model.params, args)), ctx)
+
 
     def step(self, state: dict, op_name: str, actor: str,
              params: dict[str, Any]) -> bool:
         """Apply one operation; return whether it completed without reverting."""
         return self.apply_ordered(state, self._op_models.get(op_name), actor, params)
 
-    def _apply(self, state: dict, effect: _Effect, actor: str, params: dict) -> None:
-        value = _eval(effect.value, state, actor, params)
+    def _apply(self, state: dict, effect: _Effect, actor: str, params: dict,
+               ctx: Optional[dict] = None) -> None:
+        ctx = ctx or {}
+        value = _eval(effect.value, state, actor, params, ctx)
         if effect.kind == "require":
             if not value:
                 raise ValueError("require failed")
@@ -892,7 +1151,7 @@ class SynthesizedTarget(Target, PureState):
             container[max(keys) + 1 if keys else 0] = value
             return
         if effect.index is not None:
-            key = _eval(effect.index, state, actor, params)
+            key = _eval(effect.index, state, actor, params, ctx)
             container = state.setdefault(effect.target, {})
             if effect.member:
                 entry = container.get(key, {})
@@ -921,6 +1180,10 @@ class SynthesizedTarget(Target, PureState):
             result = current % value
         else:
             raise ValueError(f"unknown effect kind {effect.kind!r}")
+        locals_ = ctx.get("locals", {})
+        if effect.index is None and effect.target in locals_:
+            locals_[effect.target] = result
+            return
         if effect.index is not None:
             if effect.member:
                 entry = dict(state[effect.target].get(key, {}) or {})
