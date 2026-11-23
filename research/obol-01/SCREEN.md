@@ -1,0 +1,83 @@
+# OBOL-01 — Obol Validator Manager (OVM)
+
+## Why this target
+
+The user's filter: **paid, no payment before submission, self-hosted/light channel, new and
+less crowded.** Re-ran the DefiLlama sweep with a submission-fee check
+(`submission|entry|registration|participation fee`, `pay to submit`, `payment required`).
+
+Of 167 protocols listed in 2026 with TVL ≥ $1M, only 3 were paid + self-hosted + no platform
++ no fee:
+
+| candidate | verdict |
+|---|---|
+| **TxFlow Bridge** ($48M) | **Discarded.** Only auditable code is the bridge `0xcDE3F99b…`, which is **OpenZeppelin-audited** (0 Critical, 0 High, 1 Medium M-01 known-unfixed, 5 Low, 5 Notes). The core is closed-source ("nothing to clone and review"). No new bug found in `Bridge2.sol` after a full read (withdrawals, validator rotation, roles, emergency unlock, permit deposits). |
+| **Definity** ($22M) | **Out.** Solana, not Solidity. |
+| **Umia** ($2M) | **Out.** Certora-audited and **no paid bounty** (the sweep's "paid" was a tokenomics false positive). |
+
+So the pick is **Obol** (listed 2025-11, $1.05B TVL, Ethereum, Staking Pool) — it satisfies the
+constraints and, unlike TxFlow, the code is **open-source**.
+
+## Terms (verified)
+
+- Bounty page `docs.obol.org/advanced-and-troubleshooting/security/bug-bounty`.
+- **Paid**, **self-hosted** (`security@obol.tech`), **no submission fee**.
+- **In scope:** Charon (Go), DV Launchpad + public API, **the Obol Validator Manager (OVM)
+  smart contracts**, the OBOL token, legacy Obol Splits (OWR/OTR — lower priority), public relay.
+- Out of scope: social engineering, UX, third-party, obol.org static site, operator host
+  security, the Obol Stack, experimental charon alpha.
+- Priorities: **direct smart-contract vulnerabilities (where capital lives) ranked above
+  operational ones.**
+
+## Scope read
+
+Repo `ObolNetwork/obol-splits` (forge). The factory is deployed on mainnet at
+`0x2c26B5A373294CaccBd3DE817D9B7C6aea7De584` (confirmed: docs §"OVM factory deployment"; it is
+the **factory**, not an OVM instance — `owner()`/`version()` correctly revert on it, and it
+carries the `new ObolValidatorManager(...)` creation code, 17 445 bytes).
+
+Read in full: `src/ovm/ObolValidatorManager.sol`, `src/ovm/ObolValidatorManagerFactory.sol`,
+`src/lido/ObolLidoSplit.sol` (+ factory).
+
+### What holds
+
+| path | verdict |
+|---|---|
+| `_distributeFunds` principal/reward split | `_fundsToBeDistributed = balance − fundsPendingWithdrawal`; principal capped at `amountOfPrincipalStake`; threshold heuristic is documented |
+| **`fundsPendingWithdrawal == Σ pullBalances` invariant** | maintained by `_distributeFunds` (PULL), `withdrawPullBalance`, and `sweep` (the V3 High fix `fundsPendingWithdrawal -= sweepAmount` is present and correct) |
+| uint128 casts | `_fundsToBeDistributed > type(uint128).max` reverts; reaching the `fundsPendingWithdrawal` overflow needs ~3.4e20 ETH (unreachable) |
+| `sweep` | `beneficiary != 0` requires owner; default sweeps to the principal recipient; no underflow (`Σ pullBalances ≥ pullBalances[principal]`) |
+| `withdrawPullBalance` | permissionless, CEI (zeroes before transfer), no reentrancy |
+| `consolidate` / `withdraw` (EIP-7251 / 7002) | fee read from the predeploy, `msg.value` checked against `maxFee × count`, per-call `fee`, excess refunded; overflow reverts |
+| `deposit` | `onlyOwnerOrRoles(DEPOSIT_ROLE)`, `amountOfPrincipalStake += msg.value`; credential non-validation is a documented trust assumption |
+| `transfer` / `transferOwnership` role retention | documented accepted behaviour |
+| Factory | validates owner/recipients non-zero, `principalThreshold ∈ [1, 2048 ETH]` |
+| `ObolLidoSplit` | stETH→wstETH wrap, fee capped `< 100 %`, `rescueFunds` refuses stETH/wstETH (no fee bypass) |
+
+### Known coverage (out of scope)
+
+- **3 audits:** Zobront 2023 (V1), Nethermind 2025 (V2, V3). V3 = **0 Critical, 1 High
+  (`sweep` accounting — Fixed), 0 Medium/Low, 1 Info**.
+- **`KNOWN_ISSUES.md`** is comprehensive: PUSH→PULL reentrancy, underflow DoS, principal/reward
+  threshold heuristic, OTR decimals, role assignments, `sweep` asymmetry, `transfer` role
+  retention, `deposit` credentials, `sweepToBeneficiaryContract` revert, `withdrawPullBalance`
+  no guard, `recoverFunds` ETH, excess-fee refunds, clone direct calls, `ObolLidoSplit`
+  empty-balance revert.
+
+## Verdict — first pass
+
+**No new bug.** The OVM core is sound, the factory and Lido split are sound, and the obvious
+surface is covered by three audits plus a thorough known-issues list.
+
+## The structural problem with the filter
+
+A protocol that runs a **paid, self-hosted bounty** has almost always been **audited** — the
+bounty is part of its security programme. The **unaudited** protocols either have **no bounty**
+or are **closed-source** (TxFlow Core). So "paid + self-hosted + lightly assured" is close to
+empty: of 167 new protocols, zero had paid + self-hosted + open-source + unaudited Solidity.
+
+**Next options:** (a) go after the OVM's legacy OWR/OTR contracts (in scope, lower priority),
+(b) target the *newest* OVM logic (EIP-7251 consolidation / EIP-7002 withdrawal fee handling)
+with a formal or differential tool, or (c) accept that the paid-program filter selects for
+audited code and change strategy (e.g., pick a funded protocol with **no** bounty and disclose
+privately, or hunt the closed-source core of a paying programme via its testnet).
