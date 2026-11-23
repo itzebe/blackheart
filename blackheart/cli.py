@@ -3450,6 +3450,15 @@ def cmd_findings(args: argparse.Namespace) -> int:
     if args.sub == "confirm":
         # The full evidence-gated path: confirmation requires evidence that
         # actually resolves in the evidence store, plus an independent review.
+        if getattr(args, "deployment_truth", ""):
+            truth = json.loads(Path(args.deployment_truth).read_text(encoding="utf-8"))
+            rec = repo.get(args.finding)
+            if rec is None:
+                print(f"no finding {args.finding!r}", file=sys.stderr)
+                return 2
+            rec.deployment_truth = truth
+            rec.deployment_truth_required = True
+            repo.save(rec)
         store = EvidenceStore(args.evidence)
         ok, reason = confirm_with_evidence(
             repo, args.finding,
@@ -5044,6 +5053,9 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         # verified (fail closed, like `compat check`); exit 1 when the caller asked
         # for submission-readiness and the candidate does not have it.
         record = CandidateRecord.from_dict(json.loads(Path(args.record).read_text()))
+        if getattr(args, "deployment_truth", ""):
+            record.deployment_truth = json.loads(
+                Path(args.deployment_truth).read_text(encoding="utf-8"))
         out = gate_candidate(record)
         print(json.dumps(out.to_dict(), indent=2, default=str))
         if out.disposition == Disposition.NOT_ASSESSED and not out.policy_verified:
@@ -6435,7 +6447,8 @@ def cmd_closure(args: argparse.Namespace) -> int:
             if not rpc:
                 raise ValueError("no live RPC endpoint resolved; pass --rpc")
             return _closure_payload(args, deployment_truth(
-                args.address, rpc, at_block=args.block).to_dict())
+                args.address, rpc, at_block=args.block,
+                bind_runtime=not getattr(args, "no_bind_runtime", False)).to_dict())
 
         if kind == "equivalence":
             from .ingest.equivalence import check_equivalence
@@ -7539,6 +7552,8 @@ def build_parser() -> argparse.ArgumentParser:
     fc = fsub.add_parser("confirm", help="evidence-gated confirmation against the evidence store")
     fc.add_argument("--finding", required=True)
     fc.add_argument("--evidence", default="research/private/evidence", help="evidence store dir")
+    fc.add_argument("--deployment-truth", default="",
+                    help="runtime-bound deployment truth JSON required for an address target")
     fc.add_argument("--note", default="")
     fc.set_defaults(func=cmd_findings)
 
@@ -8100,6 +8115,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bg.add_argument("--record", required=True,
                     help="CandidateRecord JSON (see blackheart.bounty.CandidateRecord)")
+    bg.add_argument("--deployment-truth", default="",
+                    help="runtime-bound deployment truth JSON; required when "
+                         "deployment_verified is true")
     bg.add_argument("--require-submission-ready", action="store_true",
                     help="exit 1 unless the disposition is A (submission-ready)")
     bg.set_defaults(func=cmd_bounty)
@@ -8714,6 +8732,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ctr = csub.add_parser("truth", help="join chain facts, proxy and verified source")
     ctr.add_argument("--address", required=True)
+    ctr.add_argument("--no-bind-runtime", action="store_true",
+                     help="skip recompiling the verified source against the runtime")
     ctr.add_argument("--rpc", default="")
     ctr.add_argument("--block", type=int, default=None)
     ctr.add_argument("--out")
