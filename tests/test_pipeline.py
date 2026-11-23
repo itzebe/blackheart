@@ -55,7 +55,8 @@ def _bundle(address, source):
 
 def _run(tmp_path: Path, *, control: bool = True, clean: bool = False,
          in_scope: bool = True, authorized: bool = True, repository: str = "blackheart",
-         compatibility=None, mutation_audit: bool = False):
+         compatibility=None, mutation_audit: bool = False,
+         bind_runtime: bool = True):
     client = FakeClient({
         ADDRESS.lower(): _bundle(ADDRESS, CLEAN if clean else VULNERABLE),
         CONTROL.lower(): _bundle(CONTROL, CLEAN),
@@ -72,6 +73,8 @@ def _run(tmp_path: Path, *, control: bool = True, clean: bool = False,
         authorization_gate_passed=True if authorized else None,
         compatibility=compatibility,
         run_mutation_audit=mutation_audit,
+        runtime_code=b"\x60\x00" if bind_runtime else None,
+        recompile=(lambda files, compiler: b"\x60\x00") if bind_runtime else None,
     )
     with authorized_execution(self_test_record(),
                               ExecutionTarget(name="ingest:Vault", repository="blackheart"),
@@ -100,6 +103,17 @@ def test_without_a_control_the_finding_stays_strongly_supported(tmp_path):
     assert not result.confirmed
     assert result.finding_status == "STRONGLY_SUPPORTED"
     assert "not confirmed" in result.verdict_line().lower()
+
+
+def test_without_a_runtime_binding_the_finding_is_not_confirmed(tmp_path):
+    result = _run(tmp_path, bind_runtime=False)
+    assert result.status == "VERIFIED"
+    assert not result.confirmed
+    assert result.finding_status == "STRONGLY_SUPPORTED"
+    record = FindingRepository(tmp_path / "findings").get(result.finding_id)
+    assert record is not None
+    assert record.deployment_truth["source_bound"] is False
+    assert any("deployment truth" in item for item in record.missing_confirmation_fields())
 
 
 def test_a_clean_target_is_a_bounded_negative_with_no_finding(tmp_path):

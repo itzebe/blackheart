@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -240,6 +241,11 @@ class FindingRecord:
     #: confirmation gate, not decoration. Declared last so it can never shift an
     #: existing positional field.
     review_independence: str = ReviewIndependence.UNRECORDED.value
+    #: The deployment-truth record this finding depends on. A finding whose
+    #: target names a deployed address cannot become CONFIRMED without one that
+    #: binds verified source to the runtime. Declared last for positional safety.
+    deployment_truth: dict = field(default_factory=dict)
+    deployment_truth_required: bool = False
 
     # -- serialisation --------------------------------------------------- #
     def to_dict(self) -> dict:
@@ -273,6 +279,13 @@ class FindingRecord:
     def may_be_read_as_vulnerability(self) -> bool:
         """Only a CONFIRMED finding may be read back as a real vulnerability."""
         return self.is_confirmed()
+
+    def requires_deployment_truth(self) -> bool:
+        """Whether this finding makes a claim about a deployed address."""
+        if self.deployment_truth_required:
+            return True
+        return bool(_ADDRESS_RE.search(self.target or "")
+                    or _ADDRESS_RE.search(self.component or ""))
 
     def missing_confirmation_fields(self) -> list[str]:
         """Which of the evidence-gated fields are absent.
@@ -313,6 +326,11 @@ class FindingRecord:
         # report still states "not an independent-model review" for it, so nothing
         # is upgraded. Refusing it would silently downgrade every record written
         # before this field existed.
+        if self.requires_deployment_truth():
+            from ..ingest.truth import validate_deployment_truth
+            ok, reason = validate_deployment_truth(self.deployment_truth)
+            if not ok:
+                missing.append(f"deployment truth ({reason})")
         return missing
 
     def confirm(self, *, note: str = "") -> bool:
@@ -857,6 +875,7 @@ def _reviewer_label(independence) -> str:
 #: The reviewer labels that never denote an independent model. Derived from
 #: :data:`_REVIEWER_LABEL` so the two can never drift: a record carrying one of
 #: these while claiming ``INDEPENDENT_MODEL`` contradicts itself and is refused.
+_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]{40}")
 _NON_INDEPENDENT_LABELS = frozenset(
     label for provenance, label in _REVIEWER_LABEL.items()
     if provenance != ReviewIndependence.INDEPENDENT_MODEL

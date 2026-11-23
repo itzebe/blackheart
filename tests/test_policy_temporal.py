@@ -79,6 +79,11 @@ def _candidate(**overrides) -> CandidateRecord:
         evidence_refs=["evidence-1"],
         asset_scope="in_scope",
         deployment_verified=True,
+        deployment_truth={
+            "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40,
+            "chain_id": 9801, "source_status": "verified", "source_bound": True,
+            "runtime_binding": {"status": "EXACT", "bound": True},
+        },
         program_severity="high",
         reward_available=True,
         policy_sections=["In scope"],

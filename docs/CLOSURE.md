@@ -48,6 +48,9 @@ blackheart closure deploy-plan --source ./src --contract Vault \
   --constructor-args '["0x...",7]' --helper Token='[1000]' --proxy
 blackheart closure equivalence --source ./src --runtime runtime.hex --abi abi.json
 blackheart closure truth --address 0x... --rpc https://...
+# By default this recompiles the verified source and compares it with the
+# deployed runtime; only EXACT/METADATA_ONLY sets source_bound. Pass
+# --no-bind-runtime only when the compiler is unavailable and say so.
 
 # Fetch live V2 reserves and price a sandwich on the snapshot
 blackheart closure market --model live --rpc https://... --pair 0x...:30:Uniswap \
@@ -210,6 +213,8 @@ blackheart closure review --prompt review.md
 ## Statuses that must not be upgraded
 
 - `RECOMPILE_FAILED` is not `source_bound`.
+- A `SOURCE_VERIFIED` truth record without a runtime binding is not
+  `source_bound`; the findings and bounty gates refuse it.
 - `INCOMPLETE` is not a failed reproduction.
 - `CONTROL_ALSO_VULNERABLE` is not specificity.
 - `SURVIVED` is not a bug; it is weak evidence about an invariant.
