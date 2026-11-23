@@ -118,3 +118,51 @@ lists is out of scope by the program's own "known issues" exclusion.
 
 **Honest position: no payable finding yet.** The core is sound under direct attack; the next
 pass is the CCIP bridge accounting, which is the remaining place an unbacked-mint bug could hide.
+
+---
+
+## Third pass — the CCIP cross-chain accounting and the vote math
+
+### What is actually deployed
+
+The L2 "Frankencoin" tokens split into two families, and only one is Frankencoin code:
+
+- **Native OP-stack / Arbitrum canonical bridge tokens** (`bridgeOptimismFrankencoin
+  0x4F8a84C4…`, `bridgeArbitrumFrankencoin 0xB33c4255…`): verified source is
+  `OptimismMintableERC20` — `mint`/`burn` are `onlyBridge` on the canonical bridge. **Third
+  party**, out of scope.
+- **CCIP bridged token** `ccipBridgedFrankencoin 0xD4dD9e2F…` (the repo's
+  `BridgedFrankencoin`) on Arbitrum, Optimism, Base, Avalanche.
+
+### Checks
+
+| check | result |
+|---|---|
+| `ccipBridgedFrankencoin.initialized()` on Arbitrum / Optimism / Base / Avalanche | **1 on all four** — the public, unguarded `initialize()` front-run window is closed |
+| `MIN_APPLICATION_PERIOD()` | 1 209 600 s (14 days) on all four |
+| bridged supply | Arbitrum 15 054, Optimism 1 937 722, Base 1 605 784, Avalanche 16.7 ZCHF |
+| `BridgeAccounting._validateSender` | CCIP-authenticated **and** checks `keccak(sender) == keccak(pool.getRemoteToken(sourceChain))`, rejects empty |
+| `BridgeAccounting._handleProfits` / `_handleLosses` | `collectProfits` / `coverLoss` + `burn` — loss applied once, no mint/burn duplication |
+| `CCIPAdmin` | proposals qualified-voter-gated with 7-day (21-day admin transfer) delay and qualified-voter veto; `registerToken` only while `administrator == 0` |
+| `BridgedGovernance._ccipReceive` | checks `sourceChainSelector == MAINNET_CHAIN_SELECTOR` **and** `sender == MAINNET_GOVERNANCE_ADDRESS` |
+| `Governance.checkQualified` | requires `votesDelegated × 10 000 > QUORUM × totalVotes`; zero total votes ⇒ nobody qualified |
+| `Equity` vote math — `votes`, `_reduceVotes`, `kamikaze`, `_adjustTotalVotes`, `_adjustRecipientVoteAnchor` | `_reduceVotes` cannot divide by zero (zero balance ⇒ zero votes ⇒ first branch); `kamikaze` cannot underflow unless the caller holds >50 % (who does not need it); anchors never move backwards |
+| `BridgedFrankencoin._allowance` | infinite only for minters, their positions, and the reserve |
+
+### Verdict
+
+**No finding in the CCIP surface or the vote math.** The cross-chain mint path is
+CCIP-authenticated at both ends, the bridged tokens are all initialised, and the governance
+veto requires a real 2 % of votes.
+
+### Remaining un-read surface (honest list)
+
+- Thin wrappers: `BridgedSavings`, `BridgedLeadrate`, `BridgedVotes`, `CCIPSender`,
+  `CCIPWrapper`, `GovernanceSender`, `FPSWrapper` — L2 versions of already-audited mainnet
+  modules.
+- `UniswapAmplifier` / `CurveAmplifier` — audited by ChainSecurity (`audits/amplifier`) but
+  the most complex remaining code.
+
+**Honest position after three passes: no payable finding.** Every high-paying path —
+unbacked mint, reserve/equity drain, auction, equity curve, discount, savings, CCIP
+accounting, vote math — has been read and attacked, and holds.
