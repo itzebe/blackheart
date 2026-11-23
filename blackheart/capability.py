@@ -175,14 +175,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "
         "increment/decrement, `delete`, nested `if/else if/else`, struct-field "
         "flattening, arrays with `push`/`length`, array-of-struct member writes "
-        "(`pools[i].amount += a`), inherited functions and state, source-ordered "
-        "`require`/`revert` with atomic rollback, statement-level external calls, "
-        "internal calls, and a view function's return paths folded into one "
-        "conditional expression (locals substituted, ternaries composed). A "
-        "protocol composition resolves external reads and an ERC20-like callee by "
-        "shape. It is still a subset: arrays of structs, mapping-to-struct writes, "
-        "virtual dispatch, inline assembly, unbounded loops and reentrancy are "
-        "unmodelled; an unmodelled operation does not move state.",
+        "(`pools[i].amount += a`), function-local scalar declarations (initialised "
+        "or zero-initialised, never leaked into contract state), inherited "
+        "functions and state, source-ordered `require`/`revert` (including a "
+        "direct `revert()` and an early `return` that halts later writes) with "
+        "atomic rollback, statement-level external calls, internal calls, and a view "
+        "function's return paths folded into one conditional expression (locals "
+        "substituted, ternaries composed). A protocol composition resolves "
+        "external reads, an interface/base-typed receiver with exactly one "
+        "concrete implementation, and an ERC20-like callee by shape. It is still a "
+        "subset: arrays of structs, mapping-to-struct writes, single-contract "
+        "virtual dispatch, inline assembly, unbounded loops and arbitrary callback "
+        "reentrancy are unmodelled; an unmodelled operation does not move state.",
     ),
     Capability(
         "generated-invariant-tests",
@@ -409,14 +413,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         "explicit caller->callee links, or source-inferred links with `--infer`, using the "
         "same actor and shared parameters. Statement-level external calls run in source "
         "order with the caller's context, a reverting callee reverts the caller, and a "
-        "single unconditional callee return value can be assigned in the caller. A "
+        "single unconditional callee return value can be assigned in the caller. An "
+        "interface- or base-typed receiver resolves to the one concrete contract that "
+        "implements it; two candidates are reported as ambiguous, never guessed. A "
         "link with a missing callee parameter is refused rather than fabricated as zero.",
         "`blackheart.ingest.protocol`, `blackheart closure protocol`, "
         "`blackheart pipeline --source --protocol`; tests/test_protocol.py, "
         "tests/test_protocol_semantics.py, tests/test_protocol_pipeline.py",
-        "Inference is source-regex unless `--compiler-callgraph` is supplied: virtual "
-        "dispatch, interfaces outside the supplied set and inline assembly are unresolved, "
-        "and ambiguous receivers are reported rather than guessed. A call with no known "
+        "Inference is source-regex unless `--compiler-callgraph` is supplied: an "
+        "interface with no supplied implementation, single-contract virtual dispatch and "
+        "inline assembly are unresolved, and ambiguous receivers are reported rather than "
+        "guessed. A call with no known "
         "outcome is `UNMODELLED` and aborts the path. Reentrancy is modelled only as a "
         "`nonReentrant` guard and a bounded call stack; arbitrary callback ordering is "
         "not explored. Each contract keeps its own unmodelled surface, and protocol "
@@ -549,9 +556,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "guarded revision with coverage-guided mutation.",
         "`blackheart.symbolic.evm`, `blackheart.evm_fuzz`; tests/test_symbolic_evm.py, "
         "tests/test_evm_fuzz.py",
-        "Symbolic arithmetic is unbounded by default. `--wrap` forks ADD/SUB on their "
-        "256-bit overflow/underflow case, so those paths become reachable; symbolic MUL, "
-        "EXP and bitwise masks stay unbounded, and a path that hits a call, a symbolic "
+        "Symbolic arithmetic is unbounded by default. `--wrap` forks ADD/SUB/MUL on their "
+        "256-bit overflow/underflow case, so those paths become reachable; symbolic EXP, "
+        "division and bitwise masks stay unbounded, and a path that hits a call, a symbolic "
         "memory offset or a symbolic SHA3 is reported as `unsupported`, never cleared.",
     ),
     Capability(
@@ -603,10 +610,10 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "symbolic-256-bit-arithmetic",
         "partial",
-        "With `--wrap`, a symbolic ADD or SUB forks into its non-overflow and "
+        "With `--wrap`, a symbolic ADD, SUB or MUL forks into its non-overflow and "
         "overflow/underflow cases, each with the wrapped 256-bit result.",
         "`blackheart.symbolic.evm._wrap_add/_wrap_sub`; tests/test_symbolic_evm.py",
-        "Only ADD/SUB are wrapped and only when the flag is on; symbolic MUL, EXP, "
+        "Only ADD/SUB/MUL are wrapped and only when the flag is on; symbolic EXP, "
         "division and bitwise operations remain unbounded integers.",
     ),
     Capability(
@@ -738,16 +745,17 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "cross-contract-callgraph-inference",
         "partial",
-        "Infers caller -> callee edges from explicit receiver types and from a "
-        "receiver function name that only one known contract exposes; ambiguous "
-        "receivers are reported unresolved. `--compiler-callgraph` replaces the "
-        "regex pass with Slither's compiler call graph when Slither is installed.",
+        "Infers caller -> callee edges from explicit receiver types, a state "
+        "variable's interface/base type with exactly one concrete implementation, "
+        "and a receiver function name that only one known concrete contract exposes; "
+        "ambiguous receivers are reported unresolved. `--compiler-callgraph` replaces "
+        "the regex pass with Slither's compiler call graph when Slither is installed.",
         "`blackheart.ingest.callgraph`, `closure protocol --infer --compiler-callgraph`; "
         "tests/test_callgraph.py",
         "The default is source-regex inference. The compiler path needs Slither and "
-        "still does not resolve virtual dispatch across interfaces outside the "
-        "supplied set or inline assembly; an unavailable dot file is a named gap, "
-        "never a guessed edge.",
+        "still does not resolve an interface with no supplied implementation, a "
+        "base type with more than one concrete implementation, or inline assembly; "
+        "an unavailable dot file is a named gap, never a guessed edge.",
     ),
     Capability(
         "deployment-planning",
@@ -986,8 +994,8 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "An overflow-dependent path was invisible because symbolic ADD/SUB were modelled "
         "over unbounded integers.",
         "partial",
-        "`symbolic-evm --wrap` forks ADD/SUB on the 256-bit overflow/underflow case; "
-        "symbolic MUL/EXP and bitwise operations are still unbounded.",
+        "`symbolic-evm --wrap` forks ADD/SUB/MUL on the 256-bit overflow/underflow case; "
+        "symbolic EXP, division and bitwise operations are still unbounded.",
     ),
     Diagnosis(
         "Ordering economics stopped at one pool",
@@ -1042,7 +1050,7 @@ def as_dict() -> dict:
             "labelled local fallback, and discharges symbolic paths with optional Z3. "
             "It still cannot compile or execute arbitrary Solidity itself, "
             "cannot model arbitrary statements, multi-return or "
-            "conditional external-call return values, virtual dispatch, symbolic MUL/EXP "
+            "conditional external-call return values, single-contract virtual dispatch, symbolic EXP "
             "or a symbolic array length, and "
             "cannot read the semantics of a closed body. A payable bug therefore still "
             "needs a human hypothesis and a real reproduction."
@@ -1079,7 +1087,7 @@ def render_markdown() -> str:
         "workers, traces whole-program taint, routes bytecode to anvil with a labelled "
         "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
         "statements, external-call "
-        "return values, virtual dispatch or symbolic MUL/EXP, prove deployed semantic "
+        "return values, single-contract virtual dispatch or symbolic EXP, prove deployed semantic "
         "equivalence, or read the semantics of a closed body, so a human still owns the "
         "final judgement."
     )

@@ -471,3 +471,85 @@ contract Counter {
     assert model.guard_text
     assert any(effect.kind == "assign" and effect.target == "total"
                for effect in model.effects)
+
+
+# --------------------------------------------------------------------------- #
+# Function-local scalars are per-call values, not contract slots
+# --------------------------------------------------------------------------- #
+
+LOCAL_VARIABLES = """
+pragma solidity 0.8.20;
+contract Counter {
+    uint256 public total;
+
+    function bump(uint256 amount) external {
+        uint256 before = total;
+        total = before + amount;
+    }
+
+    function reset() external {
+        uint256 zero;
+        total = zero;
+    }
+}
+"""
+
+
+def test_a_local_scalar_is_modelled_without_becoming_contract_state():
+    target, report = synthesize(_contract(LOCAL_VARIABLES))
+    assert "bump" in report.modelled_ops
+    assert "reset" in report.modelled_ops
+    assert not report.unmodelled_ops
+
+    state = target.reset()
+    assert target.step(state, "bump", "attacker", {"amount": 3})
+    assert state["total"] == 3
+    assert "before" not in state
+
+    assert target.step(state, "reset", "attacker", {})
+    assert state["total"] == 0
+    assert "zero" not in state
+
+
+EARLY_RETURN = """
+pragma solidity 0.8.20;
+contract Early {
+    uint256 public x;
+    function maybe(bool stop) external {
+        if (stop) return;
+        x = 1;
+    }
+}
+"""
+
+
+def test_an_early_return_stops_the_writes_after_it():
+    target, report = synthesize(_contract(EARLY_RETURN))
+    assert "maybe" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "maybe", "attacker", {"stop": True})
+    assert state["x"] == 0
+    assert target.step(state, "maybe", "attacker", {"stop": False})
+    assert state["x"] == 1
+
+
+DIRECT_REVERT = """
+pragma solidity 0.8.20;
+contract DirectRevert {
+    uint256 public x;
+    function maybe(bool stop) external {
+        if (stop) revert();
+        x = 1;
+    }
+}
+"""
+
+
+def test_a_direct_revert_stops_the_path_instead_of_becoming_unmodelled():
+    target, report = synthesize(_contract(DIRECT_REVERT))
+    assert "maybe" in report.modelled_ops
+    state = target.reset()
+    assert not target.step(state, "maybe", "attacker", {"stop": True})
+    assert state["x"] == 0
+    assert target.step(state, "maybe", "attacker", {"stop": False})
+    assert state["x"] == 1

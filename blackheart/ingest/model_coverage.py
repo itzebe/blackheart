@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
@@ -512,6 +512,42 @@ def protocol_coverage(targets: dict[str, Any],
         paths.extend(part.paths)
         notes.extend(part.notes)
 
+    # A declaration-only interface is not an executable entry point when a
+    # concrete contract in the composition implements it. Leaving it as a
+    # reachable gap made every interface-based protocol permanently INCOMPLETE
+    # even though the implementation was modelled.
+    implemented: set[tuple[str, str]] = set()
+    for target in targets.values():
+        surface = target.contract
+        concrete = {f.name for f in surface.functions if not f.declaration_only}
+        for name in (surface.name, *surface.bases):
+            for op in concrete:
+                implemented.add((name, op))
+
+    def implemented_elsewhere(item: FunctionCoverage) -> bool:
+        return (item.contract, item.name) in implemented
+
+    functions = [
+        replace(item, reachable=False, status=UNREACHABLE,
+                reason=("interface declaration has no body; a concrete "
+                        "implementation is modelled in the composed protocol"))
+        if (item.status == UNMODELLED
+            and item.reason == "interface declaration has no body"
+            and implemented_elsewhere(item))
+        else item
+        for item in functions
+    ]
+    paths = [
+        replace(item, status=UNREACHABLE,
+                reason=("interface declaration has no body; a concrete "
+                        "implementation is modelled in the composed protocol"))
+        if (item.status == UNMODELLED
+            and item.reason == "interface declaration has no body"
+            and (item.contract, item.function) in implemented)
+        else item
+        for item in paths
+    ]
+
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link
@@ -562,6 +598,13 @@ def protocol_coverage(targets: dict[str, Any],
                 reason=str(item.get("reason", "receiver could not be resolved")),
                 evidence="callgraph unresolved", kind="unresolved",
             ))
+
+    if not any(item.reachable and item.status != MODELLED for item in functions):
+        notes = [note for note in notes
+                 if not note.startswith("at least one reachable function")]
+    if not any(edge.status == EXTERNAL for edge in resolved):
+        notes = [note for note in notes
+                 if "external calls are unresolved" not in note]
 
     cov = ModelCoverage(
         contracts=tuple(sorted(set(contracts))),

@@ -14,12 +14,12 @@ stops rather than guesses.
 - **`SHA3` is computed** when the offset, size and memory words are concrete --
   which is what a mapping slot needs. Symbolic memory or a symbolic offset is
   reported as `unsupported`.
-- **Symbolic ADD/SUB can wrap, on request.** `--wrap` forks a symbolic ADD into
-  the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
-  (`a+b >= 2**256`, result `a+b-2**256`); SUB forks on underflow the same way.
-  Each fork doubles the paths at that operation, so it is opt-in. Symbolic MUL,
-  EXP, division and bitwise operations are still unbounded; that limit is
-  printed, not hidden.
+- **Symbolic ADD/SUB/MUL can wrap, on request.** `--wrap` forks a symbolic ADD
+  into the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
+  (`a+b >= 2**256`, result `a+b-2**256`); SUB and MUL fork the same way. Each
+  fork doubles the paths at that operation, so it is opt-in. Symbolic EXP,
+  division and bitwise operations are still unbounded; that limit is printed,
+  not hidden.
 - **Linear pruning**: `blackheart/symbolic/linear.py` proves a conjunction of
   linear inequalities UNSAT and tightens variable bounds. The solver consults it
   before enumerating, so an infeasible branch does not consume the path budget.
@@ -125,7 +125,7 @@ conversion between the profit asset and the gas asset.
 
 ## What is still absent
 
-- Symbolic MUL/EXP wrapping and symbolic `SHA3`.
+- Symbolic EXP wrapping and symbolic `SHA3`.
 - External calls, symbolic memory offsets and symbolic storage keys.
 - A recompiler shipped in-engine (the caller supplies one).
 - The semantics of a closed body.

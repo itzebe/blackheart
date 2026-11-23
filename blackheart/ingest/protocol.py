@@ -147,7 +147,14 @@ class ProtocolTarget(Target, PureState):
     def _resolve_view(self, state: dict, caller: str, receiver: str,
                       method: str, args: tuple) -> Any:
         args = tuple(caller if a == "this" else a for a in args)
-        callee_name = self._receiver_contract(caller, receiver)
+        candidates = self._receiver_candidates(caller, receiver)
+        if len(candidates) > 1:
+            reason = (f"ambiguous view receiver {receiver}.{method} in {caller}: "
+                      f"{', '.join(candidates)}")
+            self._record_unmodelled(reason)
+            self.last_outcome = UNMODELLED
+            raise ValueError(reason)
+        callee_name = candidates[0] if candidates else ""
         callee = self.targets.get(callee_name)
         if callee is not None:
             try:
@@ -193,15 +200,39 @@ class ProtocolTarget(Target, PureState):
             return None
         return {name: params[name] for name in model.params}
 
-    def _receiver_contract(self, caller: str, receiver: str) -> str:
+    def _receiver_candidates(self, caller: str, receiver: str) -> tuple[str, ...]:
+        """Resolve an interface/base-typed receiver to its concrete contract.
+
+        A state variable typed ``IOracle`` names the interface, not the deployed
+        implementation. Exactly one concrete contract that implements it is a
+        resolution; two or more is ambiguity and stays unresolved. The interface
+        itself is not a candidate: a declaration-only surface has no body to run.
+        """
         target = self.targets[caller]
         state_types = dict(target.contract.state_types)
         typ = state_types.get(receiver, "")
-        if typ in self.targets:
-            return typ
-        if receiver in self.targets:
-            return receiver
-        return ""
+        if typ:
+            # Include the declared type and every concrete derived contract:
+            # a base-typed variable may hold any of them, so two candidates are
+            # genuinely ambiguous, not a reason to pick the base.
+            matches = tuple(
+                name for name, candidate in self.targets.items()
+                if self._concrete(candidate)
+                and (name == typ or typ in candidate.contract.bases)
+            )
+            if matches:
+                return matches
+        if receiver in self.targets and self._concrete(self.targets[receiver]):
+            return (receiver,)
+        return ()
+
+    @staticmethod
+    def _concrete(target: SynthesizedTarget) -> bool:
+        return any(not func.declaration_only for func in target.contract.functions)
+
+    def _receiver_contract(self, caller: str, receiver: str) -> str:
+        candidates = self._receiver_candidates(caller, receiver)
+        return candidates[0] if len(candidates) == 1 else ""
 
     def to_dict(self) -> dict:
         return {"name": self.name, "contracts": sorted(self.targets),
@@ -251,7 +282,14 @@ class ProtocolTarget(Target, PureState):
     def _make_on_view(self, contract: str, state: dict, actor: str):
         def on_view(receiver: str, method: str, args: tuple,
                     caller_state: dict) -> Any:
-            callee_name = self._receiver_contract(contract, receiver)
+            candidates = self._receiver_candidates(contract, receiver)
+            if len(candidates) > 1:
+                reason = (f"ambiguous view receiver {receiver}.{method} in "
+                          f"{contract}: {', '.join(candidates)}")
+                self._record_unmodelled(reason)
+                self.last_outcome = UNMODELLED
+                raise ValueError(reason)
+            callee_name = candidates[0] if candidates else ""
             callee = self.targets.get(callee_name)
             normalized = tuple(contract if a == "this" else a for a in args)
             if callee is not None:
@@ -272,12 +310,19 @@ class ProtocolTarget(Target, PureState):
     def _execute_callee(self, caller_contract: str, caller_op: str, call,
                         state: dict, actor: str, params: dict,
                         caller_state: dict, call_ctx: dict) -> CallResult:
-        callee_name = self._receiver_contract(caller_contract, call.receiver)
-        if not callee_name:
+        candidates = self._receiver_candidates(caller_contract, call.receiver)
+        if not candidates:
             reason = (f"unresolved receiver {call.receiver}.{call.op} "
                       f"in {caller_contract}.{caller_op}")
             self._record_unmodelled(reason)
             return unmodelled(reason)
+        if len(candidates) > 1:
+            reason = (f"ambiguous receiver {call.receiver}.{call.op} in "
+                      f"{caller_contract}.{caller_op}: "
+                      f"{', '.join(candidates)}")
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee_name = candidates[0]
         callee = self.targets.get(callee_name)
         if callee is None:
             reason = f"unknown callee contract {callee_name}"
@@ -334,7 +379,7 @@ class ProtocolTarget(Target, PureState):
                     self._record_unmodelled(reason)
                     return unmodelled(reason)
                 try:
-                    caller_state[call.assign_to] = _eval(
+                    value = _eval(
                         callee_model.return_expr, state[callee_name],
                         caller_contract, callee_params)
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
@@ -342,6 +387,8 @@ class ProtocolTarget(Target, PureState):
                               f"{callee_name}.{call.op}: {exc}")
                     self._record_unmodelled(reason)
                     return unmodelled(reason)
+                self._fired.add((caller_contract, caller_op, callee_name, call.op))
+                return returned(value)
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
             return returned()
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:

@@ -8773,7 +8773,7 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--max-steps", type=int, default=2000)
     sym.add_argument("--limit", type=int, default=32, help="paths to print in detail")
     sym.add_argument("--wrap", action="store_true",
-                     help="fork symbolic ADD/SUB on 256-bit overflow/underflow")
+                     help="fork symbolic ADD/SUB/MUL on 256-bit overflow/underflow")
     sym.add_argument("--smt", action="store_true",
                      help="use the optional Z3 backend for path conditions")
     sym.add_argument("--poc-out", help="write a Foundry test from the first witness")
