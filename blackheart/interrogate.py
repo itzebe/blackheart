@@ -408,20 +408,10 @@ def _rust_claims(report) -> list[Verdict]:
 # --------------------------------------------------------------------------- #
 # Go / Cosmos claims
 # --------------------------------------------------------------------------- #
-_GO_CONSENSUS_NAMES = frozenset({
-    "BeginBlock", "EndBlock", "InitGenesis", "PrepareProposal",
-    "ProcessProposal", "AnteHandle", "ValidateBasic", "GetSigners",
-})
-
-
 def _go_message_handler(func) -> bool:
-    if func.stub:
+    if func.stub or func.is_consensus:
         return False
-    if "MsgServer" in func.receiver or "msgServer" in func.receiver:
-        return True
-    if func.name in _GO_CONSENSUS_NAMES:
-        return False
-    return bool(re.search(r"\bsdk\.Msg\b|\*types\.Msg|msg\s+\*", func.signature))
+    return func.is_handler
 
 
 def _go_claims(report) -> list[Verdict]:

@@ -201,11 +201,13 @@ class GoFunction:
 
     @property
     def is_handler(self) -> bool:
-        if any(x in self.receiver for x in _HANDLER_RECEIVERS):
-            return True
         if self.name in _CONSENSUS_NAMES:
             return True
-        return bool(re.search(r"\bsdk\.Msg\b|\*types\.Msg|msg\s+\*", self.signature))
+        if not any(x in self.receiver for x in _HANDLER_RECEIVERS):
+            return False
+        # A message server also has registration/lifecycle methods; only a
+        # method that takes a message is an unprivileged entry point.
+        return bool(re.search(r"\*?types\.Msg|\bsdk\.Msg\b|\bmsg\s+\*", self.signature))
 
     @property
     def is_consensus(self) -> bool:

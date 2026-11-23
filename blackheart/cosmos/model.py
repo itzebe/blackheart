@@ -292,6 +292,8 @@ class CosmosOpCandidate:
     writes_state: bool
     guarded: bool
     reason: str = ""
+    delegated_to: tuple[str, ...] = ()
+    unresolved_dispatch: tuple[str, ...] = ()
 
 
 @dataclass
@@ -324,6 +326,13 @@ def model_from_go(report) -> CosmosSurface:
     """
     import re
 
+    from ..ingest.golang_calls import (
+        AUTHORITY_GUARD_PATTERN,
+        STATE_WRITE_PATTERN,
+        GoCallGraph,
+    )
+
+    graph = GoCallGraph(report)
     surface = CosmosSurface(
         root=report.root,
         stubs=len(report.stubs),
@@ -339,20 +348,39 @@ def model_from_go(report) -> CosmosSurface:
         m = re.search(r"\*?types\.(Msg[A-Za-z0-9_]+)", func.signature)
         if m:
             message = m.group(1)
-        is_handler = ("MsgServer" in func.receiver or "msgServer" in func.receiver
-                      or message != "")
+        is_handler = func.is_handler and not func.is_consensus
         if not is_handler:
             continue
-        writes = bool(re.search(
-            r"\.Set\(|\.SetParams\(|SendCoins|MintCoins|BurnCoins|Delegate\(|"
-            r"Undelegate\(|SetValidator|SetAccount", func.body))
-        guarded = bool(re.search(
-            r"(?:if|require|ensure)[^;]{0,240}(?:Authority|GetSigners|Sender|Creator|"
-            r"Owner|FromAddress|GetAuthority)|ValidateBasic|GetSigners|authz|"
-            r"CheckAuthority", func.body))
+        direct_write = bool(re.search(STATE_WRITE_PATTERN, func.body))
+        edges = graph.reachable(func)
+        delegated_calls = [e.callee for e in edges if e.callee is not None]
+        delegated = graph.delegated_writes(func)
+        writes = direct_write or bool(delegated)
+        guarded = bool(re.search(AUTHORITY_GUARD_PATTERN, func.body))
+        if not guarded and graph.delegated_guards(func):
+            guarded = True
+        unresolved = tuple(sorted({
+            edge.expression for edge in edges
+            if edge.callee is None and edge.detail
+        }))
         reason = ""
         if writes and not guarded:
-            reason = "writes state with no signer/authority token"
+            if delegated:
+                callee = delegated[0]
+                reason = (f"delegates to {callee.receiver}.{callee.name} "
+                          f"({callee.path}:{callee.line}) which writes state "
+                          f"with no signer/authority token")
+            else:
+                reason = "writes state with no signer/authority token"
+        elif not writes:
+            stubs = [c for c in delegated_calls if c.stub]
+            if stubs:
+                reason = ("delegates to public-build stub(s) "
+                          + ", ".join(f"{c.receiver}.{c.name}" for c in stubs[:3])
+                          + "; the implementation is not in this tree")
+            elif unresolved:
+                reason = ("no direct write and unresolved delegated call(s): "
+                          + ", ".join(unresolved[:3]))
         surface.handlers.append(CosmosOpCandidate(
             name=func.name,
             receiver=func.receiver,
@@ -362,6 +390,8 @@ def model_from_go(report) -> CosmosSurface:
             writes_state=writes,
             guarded=guarded,
             reason=reason,
+            delegated_to=tuple(f"{c.receiver}.{c.name}" for c in delegated_calls),
+            unresolved_dispatch=unresolved,
         ))
     surface.errors.extend(report.errors)
     return surface
