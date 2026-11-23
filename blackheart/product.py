@@ -261,6 +261,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "investigate", "adversary", "campaign", "hunt", "statespace", "discovery",
         "fuzz", "fuzz-bench", "reproduce", "assure", "differential", "coverage",
         "coverage-engine", "targets", "value", "interrogate", "evaluate", "evmbench",
+        "symbolic-harness", "differential-fuzz", "properties",
     ),
     "Ingest & model": (
         "ingest", "dataflow", "verified-model", "pipeline", "mission", "cosmos", "closure",
@@ -274,7 +275,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "Bounty & intelligence": (
         "bounty", "watch", "monitor", "intel", "program", "mail", "eligibility",
-        "scope", "ingress",
+        "scope", "ingress", "threatintel",
     ),
     "Engines & tools": (
         "tools", "engines", "compat", "fork", "gha-analyze", "gha-bench", "cloud",
