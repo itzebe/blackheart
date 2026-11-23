@@ -1,0 +1,14 @@
+# WTN-01 — Wise Telecom Nodes v2 (seemingly unaudited, $49M TVL) — IN PROGRESS
+
+Repo: wise-foundation/wise-telecom-nodes-v2. 31.5k lines, diamond pattern, no audit mention.
+Fixed-rate RWA yield vault + on-chain exit queue + cross-chain CCIP + referral.
+
+Read so far (sound):
+- Interest: simple interest with carried remainder; _assignInterest before every action.
+- Transfer/transferFrom: assignInterest on BOTH from and to (no interest theft on transfer).
+- Queue: join/leave/reduce; fulfill enforces FIFO (currentOrderIdByIncentive == id);
+  transfers = fulfiller pays member discounted USD, vault sends queued tokens to fulfiller.
+- Deposit/claim/compound: assignInterest + gracePeriodCheck (anti-JIT).
+
+Not yet read: referral registry/hub (newest), cohort machinery, cross-chain bridge, admin caps.
+No clear bug in the core interest/queue value paths yet. Continue if pursued.

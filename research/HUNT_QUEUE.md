@@ -13,4 +13,5 @@ Status legend: TODO / IN PROGRESS / NO PAYABLE (drop) / PAYABLE (stop, write up)
 | 4 | Morpho Blue | lending | morpho-org/morpho-blue | NO PAYABLE (audited core + periphery) |
 | 5 | Pendle | yield | pendle-finance/pendle-core-v2-public | NO PAYABLE (278 files, audited) |
 | 6 | v4lend auction/lease | Uniswap v4 | revert-finance/v4lend | NO PAYABLE (deep dive: auction controller post-audit) |
-| 7 | Obol OWR/OTR | staking | ObolNetwork/obol-splits | IN PROGRESS (legacy) |
+| 7 | Obol OWR/OTR | staking | ObolNetwork/obol-splits | NO PAYABLE (legacy, known issues) |
+| 8 | WTN v2 (RWA yield) | Eth ~$49M | wise-foundation/wise-telecom-nodes-v2 | IN PROGRESS (core sound so far) |

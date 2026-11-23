@@ -120,3 +120,8 @@ Path 3 (tooling on the newest logic). `research/obol-01/poc/OVMFeeFuzz.t.sol`: a
 and fee. Assertions: the OVM's ETH balance is **unchanged** by the call, and the refund equals
 **`msgValue - fee*n`** exactly. PASS at 3000 runs. The fee comes from `msg.value`, never the
 contract's own balance, so a withdrawal cannot spend principal or reward.
+# OBOL OWR/OTR — legacy, no new bug
+
+OTR (OptimisticTokenWithdrawalRecipient) mirrors OWR: same _distributeFunds, same PUSH->PULL
+reentrancy (documented known issue, principal trusted), same permissionless recoverFunds to the
+rightful recipient only. No new bug. Legacy/deprecated; lower priority in scope.
