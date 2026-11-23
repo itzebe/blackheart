@@ -5,12 +5,16 @@ call into contract A that moves state in contract B. This module keeps each
 contract's own ``SynthesizedTarget`` (and therefore its own honest unmodelled
 surface) and adds explicit, named cross-contract links.
 
-A link is declared, never guessed: ``Link(caller="Vault", caller_op="deposit",
-callee="Token", callee_op="mint")``. When the caller step succeeds, the callee
-step is applied with the same actor and the parameters it shares by name. A
-missing parameter is a zero; it is not invented from a different name. State is
-namespaced per contract, and each contract's invariants are evaluated against
-its own sub-state.
+A link is declared or compiler-derived, never guessed: ``Link(caller="Vault",
+caller_op="deposit", callee="Token", callee_op="mint")``. A link can map caller
+parameters to differently named callee parameters, and callee return values back
+into caller fields. A call that cannot be resolved, modelled, or mapped is
+``UNMODELLED``: the step aborts and the gap is named. It is never silently
+treated as success, and a missing parameter is never fabricated as zero.
+
+State is namespaced per contract, and each contract's invariants are evaluated
+against its own sub-state. External calls execute in the callee's sub-state and
+a revert restores the whole protocol snapshot atomically.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .callgraph import CallGraph, infer_calls
+from .semantics import REVERTED, UNMODELLED, CallResult, returned, reverted, unmodelled
 from .solidity import ContractSurface
 from .synthesize import SynthesisReport, SynthesizedTarget, _eval, synthesize
 
@@ -31,10 +36,20 @@ class Link:
     caller_op: str
     callee: str
     callee_op: str
+    #: ``((caller_param, callee_param), ...)``. Empty keeps name-sharing, but
+    #: every callee parameter must still exist by name.
+    param_map: tuple[tuple[str, str], ...] = ()
+    #: ``((caller_field, callee_return_field), ...)``. A return is read from the
+    #: callee's modelled return expression after the call.
+    return_map: tuple[tuple[str, str], ...] = ()
+    kind: str = "call"
 
     def to_dict(self) -> dict:
         return {"caller": self.caller, "caller_op": self.caller_op,
-                "callee": self.callee, "callee_op": self.callee_op}
+                "callee": self.callee, "callee_op": self.callee_op,
+                "param_map": [list(pair) for pair in self.param_map],
+                "return_map": [list(pair) for pair in self.return_map],
+                "kind": self.kind}
 
 
 @dataclass
@@ -63,6 +78,14 @@ class ProtocolTarget(Target, PureState):
         self.targets = dict(targets)
         self.links = tuple(links)
         self.name = name
+        #: Calls that could not be modelled or mapped. A path that hits one
+        #: aborts; the set is the evidence for the gap.
+        self.unmodelled_calls: set[str] = set()
+        #: COMPLETED | REVERTED | UNMODELLED for the most recent step.
+        self.last_outcome = "COMPLETED"
+        self._call_stack: tuple[str, ...] = ()
+        self._fired: set[tuple[str, str, str, str]] = set()
+        self.reentrancy_limit = 3
 
     def reset(self) -> dict[str, Any]:
         return {name: target.reset() for name, target in self.targets.items()}
@@ -173,32 +196,54 @@ class ProtocolTarget(Target, PureState):
             return receiver
         return ""
 
-    def step(self, state: dict, op_name: str, actor: str, params: dict[str, Any]) -> None:
-        if "." not in op_name:
-            return
-        contract, func = op_name.split(".", 1)
-        target = self.targets.get(contract)
-        if target is None:
-            return
-        snapshot = copy.deepcopy(state)
-        model = target.op_model(func)
-        fired: set[tuple[str, str, str, str]] = set()
-        if model is None:
-            return
-        if not model.modelled:
-            # A direct ERC20 operation (approve/transferFrom) can still be
-            # applied by the structural token model when its local variable or
-            # nested mapping is outside the statement subset.
-            args = tuple(params.get(name, 0) for name in model.params)
-            token_result = self._token_call(contract, state[contract], func,
-                                            args, actor)
-            if token_result is not None:
-                if not token_result:
-                    state.clear()
-                    state.update(snapshot)
-                return
+    def to_dict(self) -> dict:
+        return {"name": self.name, "contracts": sorted(self.targets),
+                "links": [l.to_dict() for l in self.links],
+                "unmodelled_calls": sorted(self.unmodelled_calls),
+                "last_outcome": self.last_outcome}
 
-        def on_view(receiver: str, method: str, args: tuple, caller_state: dict) -> Any:
+    def _record_unmodelled(self, message: str) -> None:
+        self.unmodelled_calls.add(message)
+
+    def _link_params(self, link: Link, params: dict[str, Any]
+                     ) -> Optional[dict[str, Any]]:
+        if not link.param_map:
+            return self._callee_params(link.callee, link.callee_op, "", params)
+        target = self.targets.get(link.callee)
+        if target is None:
+            return None
+        model = target.op_model(link.callee_op)
+        if model is None:
+            return None
+        mapped: dict[str, Any] = {}
+        for caller_name, callee_name in link.param_map:
+            if caller_name not in params:
+                return None
+            mapped[callee_name] = params[caller_name]
+        if any(name not in mapped for name in model.params):
+            return None
+        return {name: mapped[name] for name in model.params}
+
+    def _enter_frame(self, contract: str, func: str,
+                     model: Any) -> Optional[CallResult]:
+        frame = f"{contract}.{func}"
+        if frame in self._call_stack:
+            if model is not None and getattr(model, "non_reentrant", False):
+                return reverted(f"nonReentrant guard at {frame}")
+            if len(self._call_stack) >= self.reentrancy_limit:
+                reason = f"reentrancy depth limit at {frame}"
+                self._record_unmodelled(reason)
+                return unmodelled(reason)
+        self._call_stack += (frame,)
+        return None
+
+    def _pop_frame(self) -> None:
+        if self._call_stack:
+            self._call_stack = self._call_stack[:-1]
+
+    def _make_on_view(self, contract: str, state: dict, actor: str):
+        def on_view(receiver: str, method: str, args: tuple,
+                    caller_state: dict) -> Any:
             callee_name = self._receiver_contract(contract, receiver)
             callee = self.targets.get(callee_name)
             normalized = tuple(contract if a == "this" else a for a in args)
@@ -206,78 +251,241 @@ class ProtocolTarget(Target, PureState):
                 try:
                     return callee.view_call(
                         state[callee_name], method, actor, normalized,
-                        on_view=lambda r, m, a, s:
-                            self._resolve_view(state, callee_name, r, m, a),
+                        on_view=self._make_on_view(callee_name, state, actor),
                     )
                 except (ValueError, TypeError, KeyError):
                     pass
-            fallback = self._token_view(state.get(callee_name, {}), method, normalized)
+            fallback = self._token_view(state.get(callee_name, {}), method,
+                                        normalized)
             if fallback is not None:
                 return fallback
             raise ValueError(f"no modelled view for {receiver}.{method}")
+        return on_view
 
-        def on_call(call, caller_state: dict, call_ctx: dict | None = None) -> bool:
+    def _execute_callee(self, caller_contract: str, caller_op: str, call,
+                        state: dict, actor: str, params: dict,
+                        caller_state: dict, call_ctx: dict) -> CallResult:
+        callee_name = self._receiver_contract(caller_contract, call.receiver)
+        if not callee_name:
+            reason = (f"unresolved receiver {call.receiver}.{call.op} "
+                      f"in {caller_contract}.{caller_op}")
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee = self.targets.get(callee_name)
+        if callee is None:
+            reason = f"unknown callee contract {callee_name}"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        try:
+            args = tuple(
+                caller_contract if value == "this" else value
+                for value in (_eval(arg, caller_state, actor, params, call_ctx)
+                              for arg in call.args)
+            )
+        except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+            reason = f"cannot evaluate call arguments for {callee_name}.{call.op}: {exc}"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee_model = callee.op_model(call.op)
+        if callee_model is None or not callee_model.modelled:
+            token_result = self._token_call(
+                callee_name, state[callee_name], call.op, args, caller_contract)
+            if token_result is None:
+                reason = (f"callee {callee_name}.{call.op} is not modelled and "
+                          "has no structural fallback")
+                self._record_unmodelled(reason)
+                return unmodelled(reason)
+            if not token_result:
+                return reverted(f"structural call {callee_name}.{call.op} reverted")
+            self._fired.add((caller_contract, caller_op, callee_name, call.op))
+            return returned()
+        if len(args) != len(callee_model.params):
+            reason = (f"callee {callee_name}.{call.op} expects "
+                      f"{len(callee_model.params)} argument(s), got {len(args)}")
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee_params = dict(zip(callee_model.params, args))
+        entered = self._enter_frame(callee_name, call.op, callee_model)
+        if entered is not None:
+            return entered
+        try:
+            self.last_outcome = "COMPLETED"
+            ok = callee.apply_ordered(
+                state[callee_name], callee_model, caller_contract, callee_params,
+                on_call=self._make_on_call(callee_name, call.op, callee_params,
+                                           state, caller_contract),
+                on_view=self._make_on_view(callee_name, state, caller_contract),
+            )
+            if not ok:
+                if self.last_outcome == UNMODELLED:
+                    return unmodelled(f"nested call in {callee_name}.{call.op} is unmodelled")
+                return reverted(f"{callee_name}.{call.op} reverted")
+            if call.assign_to:
+                if callee_model.return_expr is None:
+                    reason = (f"return value of {callee_name}.{call.op} is not "
+                              "modelled")
+                    self._record_unmodelled(reason)
+                    return unmodelled(reason)
+                try:
+                    caller_state[call.assign_to] = _eval(
+                        callee_model.return_expr, state[callee_name],
+                        caller_contract, callee_params)
+                except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                    reason = (f"cannot evaluate return value of "
+                              f"{callee_name}.{call.op}: {exc}")
+                    self._record_unmodelled(reason)
+                    return unmodelled(reason)
+            self._fired.add((caller_contract, caller_op, callee_name, call.op))
+            return returned()
+        except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+            reason = f"cannot apply {callee_name}.{call.op}: {exc}"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        finally:
+            self._pop_frame()
+
+    def _make_on_call(self, caller_contract: str, caller_op: str,
+                      params: dict, state: dict, actor: str):
+        def on_call(call, caller_state: dict,
+                    call_ctx: dict | None = None) -> CallResult:
             call_ctx = call_ctx or {}
             try:
                 if call.condition is not None and not _eval(
                         call.condition, caller_state, actor, params, call_ctx):
-                    return True
-                callee_name = self._receiver_contract(contract, call.receiver)
-                callee = self.targets.get(callee_name)
-                callee_model = callee.op_model(call.op) if callee else None
-                if callee is None:
-                    return True
-                if callee_model is None or not callee_model.modelled:
-                    call_args = tuple(
-                        contract if value == "this" else value
-                        for value in (_eval(arg, caller_state, actor, params, call_ctx)
-                                      for arg in call.args))
-                    token_result = self._token_call(
-                        callee_name, state[callee_name], call.op,
-                        call_args, contract)
-                    if token_result is None:
-                        return True
-                    if not token_result:
-                        return False
-                    fired.add((contract, func, callee_name, call.op))
-                    return True
-                args = [_eval(arg, caller_state, actor, params, call_ctx)
-                        for arg in call.args]
-                callee_params = {name: value for name, value in
-                                 zip(callee_model.params, args)}
-                if not callee.step(state[callee_name], call.op, contract, callee_params):
-                    return False
-                if call.assign_to and callee_model.return_expr is not None:
-                    caller_state[call.assign_to] = _eval(
-                        callee_model.return_expr, state[callee_name], actor,
-                        callee_params)
-                fired.add((contract, func, callee_name, call.op))
-                return True
-            except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                return True
+                    return returned()
+                result = self._execute_callee(
+                    caller_contract, caller_op, call, state, actor, params,
+                    caller_state, call_ctx)
+                self.last_outcome = result.status
+                return result
+            except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                reason = f"call in {caller_contract}.{caller_op} failed: {exc}"
+                self._record_unmodelled(reason)
+                self.last_outcome = UNMODELLED
+                return unmodelled(reason)
+        return on_call
 
-        if not target.apply_ordered(state[contract], model, actor, params,
-                                    on_call=on_call, on_view=on_view):
-            state.clear()
-            state.update(snapshot)
-            return  # the caller or an external call reverted
-        for link in self.links:
-            if link.caller != contract or link.caller_op != func:
-                continue
-            if (contract, func, link.callee, link.callee_op) in fired:
-                continue
-            callee = self.targets.get(link.callee)
-            if callee is None:
-                continue
-            callee_params = self._callee_params(link.callee, link.callee_op,
-                                                actor, params)
-            if callee_params is None:
-                continue
-            if not callee.step(state[link.callee], link.callee_op, actor,
-                               callee_params):
-                state.clear()
-                state.update(snapshot)
-                return
+    def _execute_link(self, link: Link, state: dict, actor: str,
+                      params: dict) -> CallResult:
+        callee = self.targets.get(link.callee)
+        if callee is None:
+            reason = f"link callee {link.callee} is unknown"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee_params = self._link_params(link, params)
+        if callee_params is None:
+            reason = (f"link {link.caller}.{link.caller_op} -> "
+                      f"{link.callee}.{link.callee_op} has no complete parameter map")
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee_model = callee.op_model(link.callee_op)
+        if callee_model is None:
+            reason = f"link callee {link.callee}.{link.callee_op} is not modelled"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        entered = self._enter_frame(link.callee, link.callee_op, callee_model)
+        if entered is not None:
+            return entered
+        try:
+            self.last_outcome = "COMPLETED"
+            if not callee.apply_ordered(
+                    state[link.callee], callee_model, actor, callee_params,
+                    on_call=self._make_on_call(link.callee, link.callee_op,
+                                               callee_params, state, actor),
+                    on_view=self._make_on_view(link.callee, state, actor)):
+                if self.last_outcome == UNMODELLED:
+                    return unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
+                return reverted(f"{link.callee}.{link.callee_op} reverted")
+            for caller_field, callee_field in link.return_map:
+                if callee_model.return_expr is None:
+                    reason = f"return value of {link.callee}.{link.callee_op} is not modelled"
+                    self._record_unmodelled(reason)
+                    return unmodelled(reason)
+                args = tuple(callee_params.get(name, 0) for name in callee_model.params)
+                try:
+                    value = callee.view_call(
+                        state[link.callee], link.callee_op, actor, args,
+                        on_view=self._make_on_view(link.callee, state, actor))
+                except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                    reason = f"cannot read return value {callee_field}: {exc}"
+                    self._record_unmodelled(reason)
+                    return unmodelled(reason)
+                state[link.caller][caller_field] = value
+            self._fired.add((link.caller, link.caller_op, link.callee, link.callee_op))
+            return returned()
+        except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+            reason = f"cannot apply link {link.caller}.{link.caller_op}: {exc}"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        finally:
+            self._pop_frame()
+
+    def step(self, state: dict, op_name: str, actor: str, params: dict[str, Any]) -> None:
+        if "." not in op_name:
+            self.last_outcome = UNMODELLED
+            return
+        contract, func = op_name.split(".", 1)
+        target = self.targets.get(contract)
+        if target is None:
+            self.last_outcome = UNMODELLED
+            return
+        model = target.op_model(func)
+        if model is None:
+            self.last_outcome = UNMODELLED
+            return
+        snapshot = copy.deepcopy(state)
+        entered = self._enter_frame(contract, func, model)
+        if entered is not None:
+            self.last_outcome = entered.status
+            if entered.unmodelled:
+                self._record_unmodelled(entered.reason)
+            return
+        self._fired = set()
+        try:
+            if not model.modelled:
+                # A direct ERC20 operation can still be applied by the
+                # structural token model when its local variable or nested
+                # mapping is outside the statement subset.
+                args = tuple(params.get(name, 0) for name in model.params)
+                token_result = self._token_call(contract, state[contract], func,
+                                                args, actor)
+                if token_result is None:
+                    reason = f"operation {op_name} is unmodelled"
+                    self._record_unmodelled(reason)
+                    self.last_outcome = UNMODELLED
+                    return
+                if not token_result:
+                    state.clear()
+                    state.update(snapshot)
+                    self.last_outcome = REVERTED
+                    return
+            else:
+                self.last_outcome = "COMPLETED"
+                ok = target.apply_ordered(
+                    state[contract], model, actor, params,
+                    on_call=self._make_on_call(contract, func, params, state, actor),
+                    on_view=self._make_on_view(contract, state, actor),
+                )
+                if not ok:
+                    state.clear()
+                    state.update(snapshot)
+                    if self.last_outcome != UNMODELLED:
+                        self.last_outcome = REVERTED
+                    return
+            for link in self.links:
+                if link.caller != contract or link.caller_op != func:
+                    continue
+                if (contract, func, link.callee, link.callee_op) in self._fired:
+                    continue
+                result = self._execute_link(link, state, actor, params)
+                if not result.returned:
+                    state.clear()
+                    state.update(snapshot)
+                    self.last_outcome = result.status
+                    return
+            self.last_outcome = "COMPLETED"
+        finally:
+            self._pop_frame()
 
     @staticmethod
     def _token_view(token_state: dict, method: str, args: tuple) -> Any:

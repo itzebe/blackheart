@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
+from .semantics import CallResult
 from .solidity import ContractSurface, FunctionSurface
 
 ACTORS = ("attacker", "victim")
@@ -391,6 +392,9 @@ class OpModel:
     ordered: tuple[_Effect | _Call, ...] = ()
     return_expr: Optional[tuple] = None
     return_text: str = ""
+    #: A ``nonReentrant`` modifier is a real guard in the model. A recursive
+    #: entry is refused instead of being silently unfolded.
+    non_reentrant: bool = False
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
 
@@ -952,6 +956,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
         ordered=tuple(ordered),
         return_expr=return_expr,
         return_text=return_text,
+        non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
     )
@@ -1082,8 +1087,13 @@ class SynthesizedTarget(Target, PureState):
                         if not self._apply_internal(candidate, item, actor, params,
                                                     ctx, on_call, on_view, stack):
                             return False
-                    elif on_call is not None and not on_call(item, candidate, ctx):
-                        return False
+                    elif on_call is not None:
+                        result = on_call(item, candidate, ctx)
+                        if isinstance(result, CallResult):
+                            if not result.returned:
+                                return False
+                        elif not result:
+                            return False
                     continue
                 try:
                     if item.condition is not None and not _eval(
