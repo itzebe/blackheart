@@ -410,12 +410,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         "order-book sandwich, a utilisation-driven "
         "lending curve, a best-venue quote and a builder-bundle auction with gas, priority "
         "fee, bribe and inclusion probability; the live V2 path reads real reserves "
-        "read-only, so a gross gain is not mistaken for a net profit.",
+        "and the live V3 path reconstructs initialized tick ranges from slot0, "
+        "liquidity and the tick bitmap, read-only, and searches attacker sizes "
+        "for the best measured sandwich, so a gross gain is not mistaken for a "
+        "net profit.",
         "`blackheart.value.market`, `blackheart closure market`; tests/test_market.py",
         "Order-book depth is static and does not model queue position or latency; the "
-        "lending curve is not a live oracle; live data is Uniswap-V2 reserves only. V3 "
-        "ranges are operator-supplied and the model crosses only the declared ticks; it "
-        "does not read a live tick bitmap, route through a V3 router, or model queue "
+        "lending curve is not a live oracle. V3 ranges are operator-supplied for the "
+        "deterministic model and reconstructed from a bounded live bitmap window for "
+        "live-v3; the model does not route through a V3 router, model queue "
         "position. Cross-venue routing and live bundle inclusion are not modelled. A "
         "profitable model is not a live opportunity.",
     ),
@@ -695,11 +698,15 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "live-market-data",
         "partial",
-        "Fetches Uniswap-V2 reserves with a read-only eth_call, quotes several pairs, "
-        "picks the best and runs the deterministic sandwich on the live snapshot.",
-        "`blackheart.value.live`, `closure market --model live`; tests/test_live_market.py",
-        "Only the V2 getReserves shape is decoded; V3 ticks, queue position, latency "
-        "and live bundle inclusion are not modelled.",
+        "Fetches Uniswap-V2 reserves and reconstructs a Uniswap-V3 pool's initialized "
+        "tick ranges from slot0, liquidity, fee, spacing and the tick bitmap over "
+        "read-only eth_call, then prices a sandwich and searches attacker sizes "
+        "on that snapshot.",
+        "`blackheart.value.live`, `blackheart.value.live_v3`, `closure market --model "
+        "live|live-v3`; tests/test_live_market.py, tests/test_live_v3.py",
+        "The V3 snapshot is bounded by the scanned bitmap window (marked INCOMPLETE "
+        "when truncated); queue position, latency, competing searchers, router "
+        "routing and live bundle inclusion are not modelled.",
     ),
     Capability(
         "distributed-lease-queue",
@@ -968,7 +975,8 @@ def render_markdown() -> str:
         "to deployed runtime, recover a closed component's surface, reason symbolically "
         "over bytecode within a bound, render and run a Foundry PoC, diff a storage "
         "layout, compare an AST fingerprint, price a sandwich net of gas, fetch live V2 "
-        "reserves, plan a deployment, infer unambiguous call links and lease work across "
+        "reserves and reconstruct live V3 tick ranges, plan a deployment, infer "
+        "unambiguous call links and lease work across "
         "workers, traces whole-program taint, routes bytecode to anvil with a labelled "
         "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
         "statements, external-call "
