@@ -134,8 +134,10 @@ The gate fails closed (exit 2 on BLOCK). It refuses a record that:
 - names a language with no verified toolchain in the registry;
 - names a tool the registry does not verify for that language;
 - cites evidence that is not official documentation -- accepted values are an
-  `http(s)` URL or `registry:<language>/<tool>` for a tool the registry lists; a
-  README path or "it worked before" is not evidence;
+  `http(s)` URL or `registry:<language>/<tool>` for the record's own tool when the
+  registry lists it for that language (a language key may itself contain a slash,
+  e.g. `registry:Rust/Substrate/Cargo`); a README path or "it worked before" is
+  not evidence;
 - has not run its smoke test, or ran it and failed.
 
 The gate decides **whether a tool may run**. It does not run the tool, and an

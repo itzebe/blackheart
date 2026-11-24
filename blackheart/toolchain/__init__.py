@@ -415,7 +415,7 @@ GATE_FIELD_MAP: dict[str, tuple[str, ...]] = {
 }
 
 _URL_RE = re.compile(r"^https?://\S+$")
-_REGISTRY_REF_RE = re.compile(r"^registry:[^/\s]+/[^\s]+$")
+_REGISTRY_REF_PREFIX = "registry:"
 
 #: Framework and runtime names that belong to exactly one registered language.
 #: A record pairing a language with *another* language's toolchain is a
@@ -547,22 +547,40 @@ class GateDecision:
         }
 
 
+def _cited_registry_tool(value: str,
+                         chain: Optional[LanguageToolchain]) -> Optional[str]:
+    """The tool a ``registry:<language>/<tool>`` reference names, or ``None``.
+
+    A registered language name may itself contain a slash (``Rust/Substrate``,
+    ``C/C++``), so the reference is split against the language key rather than on
+    its first slash: splitting on the first slash would read
+    ``registry:Rust/Substrate/Cargo`` as language ``Rust`` and tool
+    ``Substrate/Cargo``, which no record could ever cite.
+    """
+    if chain is None or not value.startswith(_REGISTRY_REF_PREFIX):
+        return None
+    ref = value[len(_REGISTRY_REF_PREFIX):]
+    prefix = f"{chain.language}/"
+    if not ref.startswith(prefix):
+        return None
+    return ref[len(prefix):]
+
+
 def evidence_is_official(value: str, chain: Optional[LanguageToolchain] = None,
                          tool: str = "") -> bool:
     """True when the evidence cites official documentation or a registry entry.
 
-    Accepted: an ``http(s)`` URL, or ``registry:<language>/<tool>`` for a tool the
-    registry actually lists for that language. A README path, a memory of a prior
-    engagement, or a bare tool name is not evidence.
+    Accepted: an ``http(s)`` URL, or ``registry:<language>/<tool>`` for the
+    record's own tool when the registry lists it for that language. A README
+    path, a memory of a prior engagement, or a bare tool name is not evidence.
     """
     value = value.strip()
     if _URL_RE.match(value):
         return True
-    if _REGISTRY_REF_RE.match(value):
-        if chain is None or not tool:
-            return False
-        return chain.tool(tool) is not None
-    return False
+    if not tool:
+        return False
+    cited = _cited_registry_tool(value, chain)
+    return cited == tool and chain.tool(tool) is not None
 
 
 def admit(record: CompatibilityRecord) -> GateDecision:
