@@ -1,0 +1,67 @@
+{
+  "finding_id": "PARITY-01-F02",
+  "title": "pallet-system::do_task ignores its origin; the call is feature-gated and unused by production runtimes",
+  "target": "paritytech/polkadot-sdk",
+  "component": "substrate/frame/system/src/lib.rs:813 do_task",
+  "affected_version": "9c2cd60e68c300a31990c66e6a04fc1a8c13ddb9",
+  "researcher": "blackheart",
+  "status": "INFORMATIONAL",
+  "category": "access-control",
+  "severity": "info",
+  "security_boundary": "any caller of System::do_task",
+  "attack_prerequisites": [
+    "runtime enables the frame-system 'experimental' feature AND sets RuntimeTask to a task with side effects"
+  ],
+  "root_cause_file": "substrate/frame/system/src/lib.rs",
+  "root_cause_location": "813 (do_task)",
+  "vulnerable_implementation": "pub fn do_task(_origin: OriginFor<T>, task: T::RuntimeTask) -- the origin parameter is bound to _ and never inspected",
+  "design_mistake": "the origin is accepted but deliberately unused; the task's own is_valid() is the only gate",
+  "why_controls_failed": "no origin check exists to fail",
+  "hypothesis": "any signed account can execute an arbitrary RuntimeTask",
+  "attacker_assumptions": [
+    "the runtime enables frame-system/experimental",
+    "RuntimeTask is a task with state effects"
+  ],
+  "attack_preconditions": [
+    "experimental feature enabled in the runtime",
+    "T::RuntimeTask != ()"
+  ],
+  "attack_sequence": [
+    "sign a call to System::do_task with an arbitrary task"
+  ],
+  "required_permissions": "any signed account",
+  "exploitability": "not reachable in this tree: T::RuntimeTask = () by default; 'experimental' is enabled only by frame/support/test and frame/examples/tasks",
+  "consequences": "if enabled by a runtime, an unprivileged caller chooses the task that runs",
+  "repro_environment": "source reading; no runtime in this tree enables the feature",
+  "repro_steps": [
+    "grep -rn RuntimeTask substrate/frame/system/src/lib.rs",
+    "grep -rn experimental --include=Cargo.toml"
+  ],
+  "repro_commands": "grep -rn 'experimental' --include=Cargo.toml polkadot/ substrate/ cumulus/ | grep frame-system",
+  "execution_result": "no production runtime enables the feature",
+  "evidence_ids": [
+    "E-PARITY-01-03"
+  ],
+  "source_refs": [
+    "substrate/frame/system/src/lib.rs:808-828"
+  ],
+  "verification_methodology": "read the dispatchable and every Cargo.toml that enables the feature",
+  "reviewer": "same-model adversarial review (fresh context)",
+  "verification_result": "origin is genuinely ignored; the feature is not enabled in any production runtime in this tree",
+  "alternative_explanations": "the Task trait may require is_valid() to encode authorization -- it does not; is_valid is a cheap sanity check",
+  "false_positive_analysis": "not a false positive as a code fact; out of reach as an exploit",
+  "remaining_uncertainty": "a downstream runtime outside this tree could enable it",
+  "confidentiality_impact": "none",
+  "integrity_impact": "low if enabled",
+  "availability_impact": "none",
+  "privilege_escalation": "task-defined",
+  "affected_scope": "runtimes that opt into frame-system/experimental",
+  "severity_justification": "informational: not reachable in the shipped runtimes; recorded so it is not lost",
+  "recommended_fix": "take an origin and require it to satisfy a configurable TaskOrigin",
+  "invariants_to_restore": "every state-changing dispatchable names the authority that may call it",
+  "regression_tests": [],
+  "retest_result": "n/a",
+  "disclosure_policy": "informational; no submission",
+  "report_status": "internal",
+  "submission_status": "not submitted -- not exploitable in scope"
+}

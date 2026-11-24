@@ -1,0 +1,63 @@
+{
+  "finding_id": "PARITY-01-F03",
+  "title": "Origin-guard test reported pallet-sudo::sudo as unguarded (tool defect, not a target bug)",
+  "target": "paritytech/polkadot-sdk",
+  "component": "blackheart/interrogate.py (_rust_origin_guard) against substrate/frame",
+  "affected_version": "9c2cd60e68c300a31990c66e6a04fc1a8c13ddb9",
+  "researcher": "blackheart",
+  "status": "FALSE_POSITIVE",
+  "category": "tooling-defect",
+  "severity": "info",
+  "security_boundary": "none -- defect in the analysis tool",
+  "root_cause_file": "blackheart/interrogate.py",
+  "root_cause_location": "_ORIGIN_TOKENS / _rust_origin_guard",
+  "vulnerable_implementation": "the guard test matched a fixed list of names (ensure_signed, ensure_root, ensure_origin, ...); pallets name their own guards ensure_sudo, ensure_psm_admin, ensure_eth_signed, ensure_non_contract_if_signed, and contracts converts through Origin::from_runtime_origin, so 20 guarded dispatchables read as unguarded",
+  "design_mistake": "a closed name list for an open naming convention",
+  "why_controls_failed": "the fixture used only ensure_signed/ensure_root, so the tests passed",
+  "hypothesis": "45 dispatchables in substrate/frame change state with no origin check",
+  "attacker_assumptions": [],
+  "attack_preconditions": [],
+  "attack_sequence": [],
+  "required_permissions": "none",
+  "exploitability": "not applicable -- false leads",
+  "consequences": "pallet-sudo::sudo reported as unguarded; a reader who trusts the sheet loses hours and a reader who does not trust it loses the tool",
+  "attack_scenarios": [],
+  "repro_environment": "blackheart, polkadot-sdk @ 9c2cd60, substrate/frame",
+  "repro_steps": [
+    "blackheart interrogate substrate/frame --language rust",
+    "filter falsified authorization claims",
+    "read each site"
+  ],
+  "repro_commands": "python3 -m blackheart interrogate substrate/frame --language rust",
+  "execution_result": "before: 45 authorization claims falsified; after: 25",
+  "repro_success_rate": "deterministic",
+  "evidence_ids": [
+    "E-PARITY-01-06"
+  ],
+  "source_refs": [
+    "substrate/frame/sudo/src/lib.rs:202",
+    "substrate/frame/contracts/src/lib.rs:938",
+    "substrate/frame/psm/src/lib.rs:1107"
+  ],
+  "verification_methodology": "read every falsified authorization site against its source",
+  "reviewer": "same-model adversarial review (fresh context)",
+  "verification_result": "all 20 were guarded; the rule now recognises any ensure_<name>( call",
+  "alternative_explanations": "none of the 20 had a missing guard",
+  "false_positive_analysis": "20 of 45 (44%) were the checker's own; the 25 that remain are all resolved",
+  "remaining_uncertainty": "a guard invoked from a helper the body does not call is still invisible (contracts forwards to `call`)",
+  "confidentiality_impact": "none",
+  "integrity_impact": "none",
+  "availability_impact": "none",
+  "privilege_escalation": "none",
+  "affected_scope": "blackheart's interrogate origin check",
+  "severity_justification": "informational: tool defect, fixed and pinned",
+  "recommended_fix": "treat any ensure_<name>(...) call as a guard; keep ensure! excluded",
+  "invariants_to_restore": "a dispatchable reported as unguarded must not call any ensure_* guard",
+  "regression_tests": [
+    "tests/test_interrogate.py::test_custom_ensure_guard_counts_as_authorization"
+  ],
+  "retest_result": "authorization falsifications 45 -> 25, all 25 resolved by reading",
+  "disclosure_policy": "n/a (tool defect)",
+  "report_status": "internal",
+  "submission_status": "not submitted -- nothing to submit"
+}

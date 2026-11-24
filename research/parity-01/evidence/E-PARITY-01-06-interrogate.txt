@@ -1,0 +1,18 @@
+PARITY-01 / E-PARITY-01-06
+blackheart interrogate on substrate/frame @ 9c2cd60
+
+before the guard-name fix:
+  claims=2836  falsified=93   authorization 45, bounded-work 28, no-panic 20
+  among the 45: pallet-sudo::sudo, sudo_unchecked_weight, set_key, sudo_as,
+  remove_key  -- every one of them guarded by `Self::ensure_sudo(origin)?`
+
+after recognising any `ensure_<name>(...)` call as a guard (FRAME's own convention):
+  claims=2836  falsified=73   authorization 25, bounded-work 28, no-panic 20
+
+the 25 that remain, each read and resolved in MISSION_REPORT.md section 3.3:
+  benchmarking/pov 2 (benchmark-only), broker drop_* 4 (by design),
+  contracts *_old_weight 3 (forward to `call`, guard one level deeper),
+  glutton bloat 1 (benchmark-only), meta-tx dispatch 1 (inner signature),
+  revive eth_transact 1 (returns CallFiltered by design),
+  support dispatch f00..f100 10 (test helpers),
+  system remark / do_task / apply_authorized_upgrade 3 (by design, see F02)

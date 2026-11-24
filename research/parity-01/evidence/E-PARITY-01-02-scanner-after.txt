@@ -1,0 +1,16 @@
+PARITY-01 / E-PARITY-01-02
+after the scanner fix, same target, same commit
+
+files=1195 modules=1096 functions=18755
+dispatchables=709 leads=250 errors=0
+
+    81  saturating-arithmetic-in-value-path
+    65  unchecked-cast
+    28  unbounded-storage-iteration
+    21  no-origin-check
+    20  panic-in-dispatchable
+    16  event-before-state-change
+    11  time-window-comparison
+     8  multiplication-without-checked
+
+missing-weight-annotation: 0

@@ -1,0 +1,23 @@
+PARITY-01 / E-PARITY-01-01
+observed during the scan, before the scanner fix (2026-11-21)
+
+blackheart ingest substrate/frame --language rust   # pre-fix
+dispatchables=738 flags=891
+  634  missing-weight-annotation
+   81  saturating-arithmetic-in-value-path
+   65  unchecked-cast
+   28  unbounded-storage-iteration
+   27  no-origin-check
+   21  panic-in-dispatchable
+   16  event-before-state-change
+   11  time-window-comparison
+    8  multiplication-without-checked
+
+spot check, substrate/frame/staking/src/pallet/mod.rs:1182 (bond):
+		#[pallet::call_index(0)]
+		#[pallet::weight(T::WeightInfo::bond())]
+		pub fn bond(
+			origin: OriginFor<T>,
+
+the dispatchable has #[pallet::weight(T::WeightInfo::bond())] on the line above;
+the pre-fix scanner reported it as 'dispatchable declares no #[pallet::weight(...)]'
