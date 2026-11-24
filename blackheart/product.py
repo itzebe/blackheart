@@ -260,18 +260,18 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
         "investigate", "adversary", "campaign", "hunt", "statespace", "discovery",
         "fuzz", "fuzz-bench", "reproduce", "assure", "differential", "coverage",
-        "coverage-engine", "graph", "targets", "value", "interrogate", "evaluate", "evmbench",
-        "symbolic-harness", "differential-fuzz", "properties",
+        "coverage-engine", "graph", "targets", "value", "interrogate", "explore",
+        "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
     ),
     "Ingest & model": (
         "ingest", "dossier", "dataflow", "verified-model", "pipeline", "mission", "cosmos", "closure",
         "deployed", "deployment",
-        "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "poc", "layout", "dvdf",
+        "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "poc", "layout", "dvdf",
         "forge-gen",
     ),
     "Evidence & findings": (
-        "findings", "baseline", "retest", "report", "verify", "triage", "novelty", "integrity",
-        "engagement", "demonstrate",
+        "findings", "baseline", "retest", "audit", "report", "verify", "triage", "novelty",
+        "integrity", "engagement", "demonstrate",
     ),
     "Bounty & intelligence": (
         "bounty", "watch", "monitor", "intel", "program", "mail", "eligibility",
