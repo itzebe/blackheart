@@ -26,6 +26,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+from ..budget import Budget, budget_from_env
 from ..models import ReviewIndependence
 from .adapters import (
     HealthResult,
@@ -149,18 +150,24 @@ class ModelRouter:
         prefer: Optional[list[str]] = None,
         quota: Optional[QuotaTracker] = None,
         local: Optional[Provider] = None,
+        budget: Optional[Budget] = None,
     ) -> None:
         self._providers = providers or {}
         self.ceiling = ceiling
         self.prefer = prefer or []
         self.quota = quota or QuotaTracker()
         self.local = local or LocalProvider()
+        #: A token/turn research budget. When set, a completion is refused once the
+        #: budget is inside its wrap-up reserve, so a task summarises instead of
+        #: spending past its cap. ``None`` means unbounded.
+        self.budget = budget
 
     # -- provider construction ------------------------------------------- #
     @classmethod
     def from_env(cls, *, ceiling: str = REMOTE_DEFAULT_CEILING,
                  prefer: Optional[list[str]] = None,
-                 quota_path: str | os.PathLike | None = None) -> "ModelRouter":
+                 quota_path: str | os.PathLike | None = None,
+                 budget: Optional[Budget] = None) -> "ModelRouter":
         """Build a router from the environment: a provider is available only if
         its key env var is set (or it needs no key) AND it is permitted.
 
@@ -189,7 +196,8 @@ class ModelRouter:
                 continue
             providers[spec.name] = OpenAICompatibleProvider(spec)
         return cls(providers=providers, ceiling=ceiling, prefer=prefer,
-                   quota=QuotaTracker(quota_path))
+                   quota=QuotaTracker(quota_path),
+                   budget=budget if budget is not None else budget_from_env())
 
     # -- routing ---------------------------------------------------------- #
     def available(self) -> list[str]:
@@ -224,6 +232,29 @@ class ModelRouter:
             model = ""
         return RouteDecision(chosen, model, "remote provider available and permitted",
                              False, data_class, self.ceiling)
+
+    # -- research budget -------------------------------------------------- #
+    def _budget_refusal(self, role: str, model: str, data_class: str) -> Optional["RoleResult"]:
+        """Refuse a call once the budget is inside its wrap-up reserve."""
+        if self.budget is not None and self.budget.wrapped_up:
+            return RoleResult(
+                role, LOCAL_PROVIDER, model, False, data_class,
+                error=("research budget exhausted: the wrap-up reserve is spent, so "
+                       "no further model call is started"),
+            )
+        return None
+
+    def _charge(self, resp: ModelResponse) -> None:
+        if self.budget is None:
+            return
+        self.budget.charge_tokens(
+            int(getattr(resp, "prompt_tokens", 0) or 0)
+            + int(getattr(resp, "completion_tokens", 0) or 0)
+        )
+        self.budget.charge_turn()
+
+    def budget_detail(self) -> Optional[dict]:
+        return self.budget.to_dict() if self.budget is not None else None
 
     # -- execution -------------------------------------------------------- #
     def complete(
@@ -264,11 +295,16 @@ class ModelRouter:
                 "SECRET material (credentials, keys, tokens, customer data) is "
                 "never transmitted off-host, at any ceiling")
 
+        refused = self._budget_refusal(role, model, data_class)
+        if refused is not None:
+            return refused
+
         decision = self.route(data_class, role=role)
         if decision.local:
             resp = self.local.complete(prompt, model=model, system=sys_prompt,
                                        json_schema=schema, timeout=timeout)
             self.quota.record("local")
+            self._charge(resp)
             return RoleResult.from_response(role, resp, data_class)
         provider = self._providers[decision.provider]
         resp = provider.complete(prompt, model=model or decision.model,
@@ -276,6 +312,7 @@ class ModelRouter:
                                  timeout=timeout, max_retries=max_retries)
         self.quota.record(decision.provider, prompt_tokens=resp.prompt_tokens,
                           completion_tokens=resp.completion_tokens)
+        self._charge(resp)
         return RoleResult.from_response(role, resp, data_class)
 
     def complete_with(
@@ -297,6 +334,9 @@ class ModelRouter:
             return RoleResult("reviewer", provider, model, False, data_class,
                               error=f"data class {data_class} is above the off-host "
                                     f"ceiling {self.ceiling}")
+        refused = self._budget_refusal("reviewer", model, data_class)
+        if refused is not None:
+            return refused
         chosen = self._providers.get(provider)
         if chosen is None:
             return RoleResult("reviewer", provider, model, False, data_class,
@@ -309,6 +349,7 @@ class ModelRouter:
                               error=f"{type(exc).__name__}: {exc}")
         self.quota.record(provider, prompt_tokens=resp.prompt_tokens,
                           completion_tokens=resp.completion_tokens)
+        self._charge(resp)
         return RoleResult.from_response("reviewer", resp, data_class)
 
     def run_roles(
@@ -345,9 +386,11 @@ class ModelRouter:
 
 def build_router(*, ceiling: str = REMOTE_DEFAULT_CEILING,
                  prefer: Optional[list[str]] = None,
-                 quota_path: str | os.PathLike | None = None) -> ModelRouter:
+                 quota_path: str | os.PathLike | None = None,
+                 budget: Optional[Budget] = None) -> ModelRouter:
     """The default entry point used by the CLI."""
-    return ModelRouter.from_env(ceiling=ceiling, prefer=prefer, quota_path=quota_path)
+    return ModelRouter.from_env(ceiling=ceiling, prefer=prefer,
+                                quota_path=quota_path, budget=budget)
 
 
 # --------------------------------------------------------------------------- #
