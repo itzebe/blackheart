@@ -260,7 +260,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
         "investigate", "adversary", "campaign", "hunt", "statespace", "discovery",
         "fuzz", "fuzz-bench", "reproduce", "assure", "differential", "coverage",
-        "coverage-engine", "targets", "value", "interrogate", "evaluate", "evmbench",
+        "coverage-engine", "graph", "targets", "value", "interrogate", "evaluate", "evmbench",
         "symbolic-harness", "differential-fuzz", "properties",
     ),
     "Ingest & model": (
@@ -270,7 +270,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "forge-gen",
     ),
     "Evidence & findings": (
-        "findings", "baseline", "report", "verify", "triage", "novelty", "integrity",
+        "findings", "baseline", "retest", "report", "verify", "triage", "novelty", "integrity",
         "engagement", "demonstrate",
     ),
     "Bounty & intelligence": (
