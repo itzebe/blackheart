@@ -647,11 +647,29 @@ CAPABILITIES: tuple[Capability, ...] = (
         "dispatchable it fails to recognise is a blind spot, reported in `errors`.",
     ),
     Capability(
+        "solana-anchor-ingestion",
+        "partial",
+        "Recovers a Solana/Anchor program's instruction handlers (the `#[program]` entry "
+        "points and every `Context<T>` handler) and their `#[derive(Accounts)]` structs "
+        "with per-field constraints, including multi-line attributes and cross-field "
+        "`has_one` bindings, then emits category-linked leads for an unbound writable "
+        "raw account and an unchecked CPI.",
+        "`python3 -m blackheart ingest <program> --language rust`; tests/test_ingest_anchor.py",
+        "It sees the account-validation surface, not the Solana runtime: the account "
+        "data layout, CPI return values and the semantics of the invoked venue program "
+        "are outside the model, and a `/// CHECK:` comment is a claim, not a check. A "
+        "`has_one`/`constraint` in another field clears the account lead, so a lead is "
+        "a place to read the handler, never a finding.",
+    ),
+    Capability(
         "assumption-interrogation",
         "yes",
-        "Derives the claims the code makes and attempts to falsify each one, in both "
-        "Solidity and Rust.",
-        "`python3 -m blackheart interrogate <path>`; tests/test_interrogate.py",
+        "Derives the claims the code makes and attempts to falsify each one, in "
+        "Solidity, Rust/Substrate and Solana/Anchor. On Anchor the authorization "
+        "claim is judged against the `#[derive(Accounts)]` struct, not the handler "
+        "body, and FRAME weights are not claimed.",
+        "`python3 -m blackheart interrogate <path>`; tests/test_interrogate.py, "
+        "tests/test_ingest_anchor.py",
         "A SURVIVED verdict is a static check that found no counterexample, never a "
         "proof; each verdict prints what it could not see, and UNTESTABLE is kept "
         "distinct from clean.",

@@ -306,10 +306,20 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `tests/test_decompiled_ingest.py`,
   `tests/test_storage_layout.py`, `tests/test_venues_amm.py`,
   `tests/test_cli_evm.py`.
-- **Three environments are ingested, not one.** `blackheart ingest` detects the
+- **More than one environment is ingested, and each is fail-closed.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
-  `blackheart/ingest/rust.py` for Rust/Substrate (`--language rust` forces it), and
-  `blackheart/ingest/golang.py` for Go / Cosmos SDK (`--language go`). The Go
+  `blackheart/ingest/rust.py` for Rust/Substrate **and Solana/Anchor**
+  (`--language rust` forces it), and
+  `blackheart/ingest/golang.py` for Go / Cosmos SDK (`--language go`). The Rust
+  scanner recovers Substrate pallets/dispatchables **and** Anchor instruction
+  handlers (`#[program]` plus every `Context<T>` function) with their
+  `#[derive(Accounts)]` structs, per-field constraints, multi-line attributes and
+  cross-field `has_one` bindings. Two Anchor rules emit leads: an unbound writable
+  raw `UncheckedAccount`/`AccountInfo`, and a CPI with no program-id check. FRAME
+  rules (`origin`, `weight`) are skipped on Anchor because its authorization lives
+  in the Accounts struct. A `/// CHECK:` comment is an assertion, not a check, so
+  it never clears a lead. Acceptance bars: `tests/test_ingest_rust.py`,
+  `tests/test_ingest_anchor.py`. The Go
   scanner recovers packages, functions, receivers, message handlers, consensus
   entry points, cgo/FFI boundaries, build flavors (`community` / `full` /
   `unconditional`) and **stubs** (`//go:build !full`, `ErrNotImplemented`), so a
