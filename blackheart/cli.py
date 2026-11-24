@@ -2954,6 +2954,35 @@ def cmd_interrogate(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def cmd_dossier(args: argparse.Namespace) -> int:
+    """One explorable view of a project: surface, leads, claims, flows, blind spots.
+
+    A composition, not a new engine: it runs the scanner, the rule engine, the
+    interrogation pass and the dataflow pass and ranks what they already report.
+    Every item is a lead, never a finding.
+    """
+    from .dossier import build_dossier, render_markdown
+
+    dossier = build_dossier(
+        args.path,
+        getattr(args, "language", "auto"),
+        tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if dossier.get("blocked"):
+        print(dossier.get("block_message", "blocked"), file=sys.stderr)
+        return 2
+    text = json.dumps(dossier, indent=2) if args.json else render_markdown(dossier)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ("dossier.json" if args.json else "dossier.md")).write_text(
+            text + "\n", encoding="utf-8")
+    print(text)
+    errors = (len(dossier.get("surface", {}).get("errors", []))
+              + len(dossier.get("interrogation", {}).get("errors", [])))
+    return 1 if errors else 0
+
+
 def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
@@ -7381,6 +7410,22 @@ def build_parser() -> argparse.ArgumentParser:
     itg.add_argument("--json", action="store_true", help="emit the ledger as JSON")
     itg.add_argument("--out", help="write interrogation.md (or .json) into this directory")
     itg.set_defaults(func=cmd_interrogate)
+
+    dos = sub.add_parser(
+        "dossier",
+        help="one explorable view of a project: surface, leads, claims, flows, blind spots",
+    )
+    dos.add_argument("path", help="a source file or a directory")
+    dos.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
+                     default="auto",
+                     help="which scanner to use; auto decides from the tree (default)")
+    dos.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG",
+                     help="record an explicit partial-coverage exception for LANG "
+                          "(repeatable; never a clean-coverage claim)")
+    dos.add_argument("--json", action="store_true", help="emit the dossier as JSON")
+    dos.add_argument("--out", help="write dossier.md (or dossier.json) into this directory")
+    dos.set_defaults(func=cmd_dossier)
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
     f.add_argument("--target", choices=_target_choices(), default="vulnerable")
