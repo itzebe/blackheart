@@ -322,3 +322,120 @@ def test_a_base_typed_receiver_with_two_concrete_types_is_ambiguous():
     assert state["Base"]["x"] == 0
     assert any("ambiguous receiver base.bump" in gap and "Base, Derived" in gap
                for gap in protocol.unmodelled_calls)
+
+
+def test_a_tuple_return_binds_every_state_field():
+    source = """
+    contract Pair {
+        function get() external view returns (uint256 x, uint256 y) {
+            return (1, 2);
+        }
+    }
+    contract Consumer {
+        Pair public pair;
+        uint256 public x;
+        uint256 public y;
+        function read() external { (x, y) = pair.get(); }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Consumer"]["x"] == 1
+    assert state["Consumer"]["y"] == 2
+
+
+def test_tuple_returns_fold_conditional_paths_per_component():
+    source = """
+    contract Pair {
+        function get(bool flag) external view returns (uint256 x, uint256 y) {
+            if (flag) return (1, 2);
+            return (3, 4);
+        }
+    }
+    contract Consumer {
+        Pair public pair;
+        uint256 public x;
+        uint256 public y;
+        function read(bool flag) external { (x, y) = pair.get(flag); }
+    }
+    """
+    protocol = _protocol(source)
+    for flag, expected in ((True, (1, 2)), (False, (3, 4))):
+        state = protocol.reset()
+        protocol.step(state, "Consumer.read", "attacker", {"flag": flag})
+        assert protocol.last_outcome == "COMPLETED"
+        assert (state["Consumer"]["x"], state["Consumer"]["y"]) == expected
+
+
+def test_a_local_tuple_binds_before_later_expressions():
+    source = """
+    contract Pair {
+        function get() external view returns (uint256 x, uint256 y) {
+            return (1, 2);
+        }
+    }
+    contract Consumer {
+        Pair public pair;
+        uint256 public seen;
+        function read() external {
+            uint256 a;
+            uint256 b;
+            (a, b) = pair.get();
+            seen = a + b;
+        }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Consumer"]["seen"] == 3
+
+
+def test_a_tuple_arity_mismatch_is_unmodelled_not_partially_bound():
+    source = """
+    contract Pair {
+        function get() external view returns (uint256 x, uint256 y) {
+            return (1, 2);
+        }
+    }
+    contract Consumer {
+        Pair public pair;
+        uint256 public x;
+        uint256 public y;
+        uint256 public z;
+        function read() external { (x, y, z) = pair.get(); }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == UNMODELLED
+    assert state["Consumer"]["x"] == 0
+    assert state["Consumer"]["y"] == 0
+    assert state["Consumer"]["z"] == 0
+    assert any("assignment needs 3" in gap for gap in protocol.unmodelled_calls)
+
+
+def test_a_link_return_map_selects_a_named_tuple_component():
+    source = """
+    contract Pair {
+        function get() external view returns (uint256 x, uint256 y) {
+            return (1, 2);
+        }
+    }
+    contract Consumer {
+        Pair public pair;
+        uint256 public seen;
+        function read() external { }
+    }
+    """
+    protocol = _protocol(
+        source, links=(Link("Consumer", "read", "Pair", "get",
+                            return_map=(("seen", "y"),)),))
+    state = protocol.reset()
+    protocol.step(state, "Consumer.read", "attacker", {})
+    assert protocol.last_outcome == "COMPLETED"
+    assert state["Consumer"]["seen"] == 2

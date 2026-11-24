@@ -153,9 +153,11 @@ write reads the written state and rolls the whole call back on failure; a direct
 executed by `closure protocol`, which resolves the receiver through its declared
 type; a single-contract step does not pretend a cross-contract effect happened.
 Calls execute in source order, so an argument reads the caller state at the call
-site. A view function is now interpreted as one conditional expression: locals
-are substituted, each `return` becomes a condition, and the paths fold into
-nested ternaries. That is what lets `convertToShares`/`convertToAssets` be
+site. A view function is now interpreted as one conditional expression per
+declared return value: locals are substituted, each `return` becomes a condition,
+and the paths fold into nested ternaries. A tuple return such as
+`returns (uint256, uint256)` is therefore preserved, and `(x, y) = callee()`
+binds both values. That is what lets `convertToShares`/`convertToAssets` be
 modelled instead of reported unmodelled. A call to another function in the same
 contract is an internal call; a call through a declared state variable is an
 external call resolved by `closure protocol`; a receiver typed as an interface

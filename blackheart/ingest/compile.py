@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -98,6 +98,33 @@ def _loads(text: str) -> Optional[Any]:
         return None
 
 
+def _forge_source_asts(payload: Any) -> dict[str, dict]:
+    """Recover source-unit ASTs from Forge's standard-JSON output.
+
+    Foundry 1.10 emits ``sources[path]`` as a list of compiler outputs, with the
+    AST under ``source_file.ast``. Older releases emitted a flat artifact map
+    and put ``ast`` on the contract. Both are read; an unrecognised shape yields
+    no AST rather than a guessed one.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    out: dict[str, dict] = {}
+    sources = payload.get("sources")
+    if not isinstance(sources, dict):
+        return out
+    for path, value in sources.items():
+        entries = value if isinstance(value, list) else [value]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            source_file = entry.get("source_file") or entry.get("sourceFile")
+            ast = (source_file.get("ast") if isinstance(source_file, dict) else None)
+            ast = ast or entry.get("ast") or entry.get("AST")
+            if isinstance(ast, dict) and ast:
+                out[str(path)] = ast
+    return out
+
+
 def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
     """Parse ``forge build --json`` output into artifacts, defensively.
 
@@ -107,6 +134,7 @@ def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
     an empty build. An object without an ``abi`` is not a contract.
     """
     out: dict[str, CompiledArtifact] = {}
+    source_asts = _forge_source_asts(payload)
 
     def walk(node: Any, hint: str = "", path: str = "") -> None:
         if isinstance(node, list):
@@ -144,6 +172,17 @@ def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
             walk(value, child_hint, child_path)
 
     walk(payload)
+    for name, artifact in list(out.items()):
+        if artifact.ast:
+            continue
+        path = str(artifact.path)
+        ast = (source_asts.get(path)
+               or source_asts.get(path.split(":", 1)[0])
+               or next((ast for source, ast in source_asts.items()
+                        if source.endswith("/" + path) or source.endswith(path)),
+                       {}))
+        if ast:
+            out[name] = replace(artifact, ast=ast)
     return out
 
 

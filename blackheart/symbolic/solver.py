@@ -102,6 +102,16 @@ def interval(expr: Expr, bounds: dict[str, tuple[float, float]]) -> tuple[float,
                 qs = (a[0] / b[0], a[0] / b[1], a[1] / b[0], a[1] / b[1])
                 return (min(qs), max(qs))
             return (-INF, INF)
+        if op in ("&", "|", "^"):
+            if a[0] >= 0 and b[0] >= 0 and -INF < a[1] and a[1] < INF \
+                    and -INF < b[1] and b[1] < INF:
+                if op == "&":
+                    return (0, min(a[1], b[1]))
+                if a[1] == 0 or b[1] == 0:
+                    return (0, max(a[1], b[1]))
+                width = max(int(a[1]).bit_length(), int(b[1]).bit_length())
+                return (0, (1 << width) - 1)
+            return (-INF, INF)
     return (-INF, INF)
 
 

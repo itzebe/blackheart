@@ -334,19 +334,26 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
     raise ValueError(f"cannot evaluate {node!r}")
 
 
-def _eval_function(model: "OpModel", state: dict, actor: str, params: dict,
-                   ctx: dict) -> Any:
-    """Evaluate a modelled view function's return expression."""
-    if model.return_expr is None:
+def _eval_function_values(model: "OpModel", state: dict, actor: str, params: dict,
+                          ctx: dict) -> tuple[Any, ...]:
+    """Evaluate every modelled return value of a view function, in order."""
+    exprs = model.return_exprs or ((model.return_expr,) if model.return_expr else ())
+    if not exprs:
         raise ValueError(f"function {model.name!r} has no modelled return")
     stack = ctx.setdefault("stack", set())
     if model.name in stack:
         raise ValueError(f"recursive internal call to {model.name!r}")
     stack.add(model.name)
     try:
-        return _eval(model.return_expr, state, actor, params, ctx)
+        return tuple(_eval(expr, state, actor, params, ctx) for expr in exprs)
     finally:
         stack.discard(model.name)
+
+
+def _eval_function(model: "OpModel", state: dict, actor: str, params: dict,
+                   ctx: dict) -> Any:
+    """Evaluate the first modelled return value, for single-value callers."""
+    return _eval_function_values(model, state, actor, params, ctx)[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -378,6 +385,8 @@ class _Call:
     args: tuple[tuple, ...] = ()
     condition: Optional[tuple] = None
     assign_to: str = ""
+    #: ``(x, y) = callee()``: one target per returned value, in order.
+    assign_targets: tuple[str, ...] = ()
 
 
 @dataclass
@@ -394,6 +403,10 @@ class OpModel:
     #: this list so a write after a call is not silently moved before it.
     ordered: tuple[_Effect | _Call, ...] = ()
     return_expr: Optional[tuple] = None
+    #: Every declared return value, in declaration order. ``return_expr`` is
+    #: kept as the first value for callers that only need one result.
+    return_exprs: tuple[tuple, ...] = ()
+    return_names: tuple[str, ...] = ()
     return_text: str = ""
     #: A ``nonReentrant`` modifier is a real guard in the model. A recursive
     #: entry is refused instead of being silently unfolded.
@@ -423,6 +436,9 @@ _CALL_STMT_RE = re.compile(
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_TUPLE_CALL_ASSIGN_RE = re.compile(
+    r"^\(([^()]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
@@ -679,6 +695,23 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effects.append(effect)
             ordered.append(effect)
         return True
+    m = _TUPLE_CALL_ASSIGN_RE.match(stmt)
+    if m:
+        targets_text, receiver, op, args_text = m.groups()
+        targets = tuple(part.strip() for part in _split_args(targets_text))
+        if (not targets or receiver in _IGNORED_CALL_RECEIVERS
+                or any(not re.fullmatch(r"[A-Za-z_]\w*", target) for target in targets)):
+            unmodelled.append(stmt)
+            return False
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(receiver, op, args, condition, assign_targets=targets)
+        calls.append(call)
+        ordered.append(call)
+        return True
     m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
     if m:
         assign_to, op, args_text = m.groups()
@@ -878,8 +911,21 @@ def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
     return node
 
 
-def _return_expression(body: str) -> tuple[Optional[tuple], str]:
-    """Read a function's return paths into one conditional expression.
+def _return_values(text: str) -> tuple[tuple, ...]:
+    """Parse one Solidity return expression, including a tuple return."""
+    text = text.strip()
+    if not text:
+        return ()
+    if text.startswith("(") and _match_paren(text, 0) == len(text) - 1:
+        text = text[1:-1]
+    parts = _split_args(text)
+    if not parts:
+        return ()
+    return tuple(parse_expression(part) for part in parts)
+
+
+def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
+    """Read a function's return paths into one conditional expression per value.
 
     A view function such as ``convertToShares`` commonly has a local and two
     returns::
@@ -890,10 +936,12 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
 
     The model needs the value, not the control flow. Local assignments are
     substituted, each return becomes a condition, and the paths are folded into
-    nested ternaries. Anything that cannot be parsed yields ``None`` -- a
-    partial return expression would be a wrong value, not a partial one.
+    nested ternaries. The same fold is applied per returned component, so a
+    ``returns (uint256, uint256)`` function is not silently reduced to its first
+    value. Anything that cannot be parsed yields no expressions -- a partial
+    return would be a wrong value, not a partial one.
     """
-    returns: list[tuple[Optional[tuple], tuple]] = []
+    returns: list[tuple[Optional[tuple], tuple[tuple, ...]]] = []
     locals_: dict[str, tuple] = {}
 
     def walk(text: str, condition: Optional[tuple]) -> bool:
@@ -902,12 +950,15 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
                 stmt = " ".join(item[1].split())
                 if not stmt:
                     continue
+                if stmt == "return":
+                    continue
                 if stmt.startswith("return "):
                     try:
-                        value = parse_expression(stmt[len("return "):].strip())
+                        values = _return_values(stmt[len("return "):])
                     except ValueError:
                         return False
-                    returns.append((condition, _substitute(value, locals_)))
+                    returns.append((condition, tuple(
+                        _substitute(value, locals_) for value in values)))
                     continue
                 m = _LOCAL_DECL_RE.match(stmt)
                 if m:
@@ -938,14 +989,25 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
                 return False
         return True
 
-    if not walk(body, None):
-        return None, ""
-    if not returns:
-        return None, ""
-    expr = ("num", 0)
-    for condition, value in reversed(returns):
-        expr = value if condition is None else ("ternary", condition, value, expr)
-    return expr, "conditional return"
+    if not walk(body, None) or not returns:
+        return (), ""
+    arity = len(returns[0][1])
+    if arity == 0 or any(len(values) != arity for _condition, values in returns):
+        return (), ""
+    exprs: list[tuple] = []
+    for index in range(arity):
+        expr = ("num", 0)
+        for condition, values in reversed(returns):
+            expr = (values[index] if condition is None
+                    else ("ternary", condition, values[index], expr))
+        exprs.append(expr)
+    return tuple(exprs), "conditional return"
+
+
+def _return_expression(body: str) -> tuple[Optional[tuple], str]:
+    """Backward-compatible single-value view of :func:`_return_expressions`."""
+    exprs, text = _return_expressions(body)
+    return (exprs[0] if exprs else None), text
 
 
 def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
@@ -975,7 +1037,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing)
 
-    return_expr, return_text = _return_expression(func.body)
+    return_exprs, return_text = _return_expressions(func.body)
 
     return OpModel(
         name=func.name,
@@ -986,7 +1048,9 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
         effects=tuple(effects),
         calls=tuple(calls),
         ordered=tuple(ordered),
-        return_expr=return_expr,
+        return_expr=return_exprs[0] if return_exprs else None,
+        return_exprs=return_exprs,
+        return_names=tuple(_param_name(value) for value in func.returns),
         return_text=return_text,
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         modelled=not unmodelled,
@@ -1131,15 +1195,17 @@ class SynthesizedTarget(Target, PureState):
                         if isinstance(result, CallResult):
                             if not result.returned:
                                 return False
-                            if item.assign_to:
-                                if not result.values:
+                            targets = item.assign_targets or (
+                                (item.assign_to,) if item.assign_to else ())
+                            if targets:
+                                if len(result.values) < len(targets):
                                     return False
-                                value = result.values[0]
                                 locals_ = ctx.setdefault("locals", {})
-                                if item.assign_to in locals_:
-                                    locals_[item.assign_to] = value
-                                else:
-                                    candidate[item.assign_to] = value
+                                for target, value in zip(targets, result.values):
+                                    if target in locals_:
+                                        locals_[target] = value
+                                    else:
+                                        candidate[target] = value
                         elif not result:
                             return False
                     continue
@@ -1186,12 +1252,19 @@ class SynthesizedTarget(Target, PureState):
 
     def view_call(self, state: dict, name: str, actor: str,
                   args: tuple[Any, ...], *, on_view: Optional[Any] = None) -> Any:
-        """Evaluate a modelled view function against ``state``."""
+        """Evaluate the first modelled return value against ``state``."""
+        return self.view_call_values(state, name, actor, args, on_view=on_view)[0]
+
+    def view_call_values(self, state: dict, name: str, actor: str,
+                         args: tuple[Any, ...], *,
+                         on_view: Optional[Any] = None) -> tuple[Any, ...]:
+        """Evaluate every modelled return value against ``state``."""
         model = self._op_models.get(name)
-        if model is None or model.return_expr is None:
+        if model is None or (model.return_expr is None and not model.return_exprs):
             raise ValueError(f"{name!r} has no modelled return")
         ctx = {"functions": self._op_models, "on_view": on_view, "locals": {}}
-        return _eval_function(model, state, actor, dict(zip(model.params, args)), ctx)
+        return _eval_function_values(
+            model, state, actor, dict(zip(model.params, args)), ctx)
 
 
     def step(self, state: dict, op_name: str, actor: str,

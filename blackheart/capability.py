@@ -557,9 +557,10 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart.symbolic.evm`, `blackheart.evm_fuzz`; tests/test_symbolic_evm.py, "
         "tests/test_evm_fuzz.py",
         "Symbolic arithmetic is unbounded by default. `--wrap` forks ADD/SUB/MUL on their "
-        "256-bit overflow/underflow case, so those paths become reachable; symbolic EXP, "
-        "division and bitwise masks stay unbounded, and a path that hits a call, a symbolic "
-        "memory offset or a symbolic SHA3 is reported as `unsupported`, never cleared.",
+        "256-bit overflow/underflow case, so those paths become reachable; symbolic AND/OR/XOR "
+        "are carried with sound interval bounds, while symbolic EXP and division stay "
+        "unbounded. A path that hits a call, a symbolic memory offset or a symbolic SHA3 is "
+        "reported as `unsupported`, never cleared.",
     ),
     Capability(
         "witness-to-poc",
@@ -613,8 +614,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "With `--wrap`, a symbolic ADD, SUB or MUL forks into its non-overflow and "
         "overflow/underflow cases, each with the wrapped 256-bit result.",
         "`blackheart.symbolic.evm._wrap_add/_wrap_sub`; tests/test_symbolic_evm.py",
-        "Only ADD/SUB/MUL are wrapped and only when the flag is on; symbolic EXP, "
-        "division and bitwise operations remain unbounded integers.",
+        "Only ADD/SUB/MUL are wrapped and only when the flag is on; symbolic EXP and "
+        "division remain unbounded integers, while AND/OR/XOR are carried as bounded "
+        "bitwise expressions.",
     ),
     Capability(
         "vyper-model-synthesis",
@@ -994,8 +996,9 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "An overflow-dependent path was invisible because symbolic ADD/SUB were modelled "
         "over unbounded integers.",
         "partial",
-        "`symbolic-evm --wrap` forks ADD/SUB/MUL on the 256-bit overflow/underflow case; "
-        "symbolic EXP, division and bitwise operations are still unbounded.",
+        "`symbolic-evm --wrap` forks ADD/SUB/MUL on the 256-bit overflow/underflow case, "
+        "and symbolic AND/OR/XOR are carried with sound bounds; symbolic EXP and division "
+        "are still unbounded.",
     ),
     Diagnosis(
         "Ordering economics stopped at one pool",
@@ -1049,8 +1052,8 @@ def as_dict() -> dict:
             "workers, traces whole-program taint, routes bytecode to anvil with a "
             "labelled local fallback, and discharges symbolic paths with optional Z3. "
             "It still cannot compile or execute arbitrary Solidity itself, "
-            "cannot model arbitrary statements, multi-return or "
-            "conditional external-call return values, single-contract virtual dispatch, symbolic EXP "
+            "cannot model arbitrary statements, conditional external-call returns "
+            "across mixed tuple declarations, single-contract virtual dispatch, symbolic EXP "
             "or a symbolic array length, and "
             "cannot read the semantics of a closed body. A payable bug therefore still "
             "needs a human hypothesis and a real reproduction."

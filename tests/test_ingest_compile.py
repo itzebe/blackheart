@@ -125,3 +125,29 @@ def test_find_compiler_returns_the_resolved_binary(monkeypatch):
     monkeypatch.setattr(base, "resolve_tool",
                         lambda tool: Paths() if tool == "forge" else None)
     assert compile_mod.find_compiler() == ("forge", "/opt/foundry/bin/forge")
+
+
+def test_parse_forge_artifacts_attaches_the_standard_json_source_ast():
+    # Foundry 1.10 emits the compiler's standard JSON: the AST lives on the
+    # source unit, while the ABI lives under contracts[path][name][*].contract.
+    payload = {
+        "sources": {
+            "src/Token.sol": [
+                {"source_file": {"ast": {"nodeType": "SourceUnit", "nodes": []}}},
+            ],
+        },
+        "contracts": {
+            "src/Token.sol": {
+                "Token": [{"contract": {
+                    "abi": [{"type": "function", "name": "mint",
+                             "inputs": [], "outputs": [],
+                             "stateMutability": "nonpayable"}],
+                    "bytecode": {"object": "0x6001"},
+                }}],
+            },
+        },
+    }
+    artifacts = parse_forge_artifacts(payload)
+    assert set(artifacts) == {"Token"}
+    assert artifacts["Token"].abi[0]["name"] == "mint"
+    assert artifacts["Token"].ast["nodeType"] == "SourceUnit"

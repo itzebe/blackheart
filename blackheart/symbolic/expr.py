@@ -154,6 +154,9 @@ def eval_expr(expr: Expr, env: dict[str, Any]) -> Any:
             if right == 0:
                 raise ZeroDivisionError("modulo by zero")
             return left % right
+        if op == "&": return left & right
+        if op == "|": return left | right
+        if op == "^": return left ^ right
     raise ValueError(f"cannot evaluate {expr!r}")
 
 

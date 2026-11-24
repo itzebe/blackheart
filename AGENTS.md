@@ -246,7 +246,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `node_modules` are discovered automatically. `--ast` accepts a source-unit
   AST, combined-json payload, Foundry build-info file or build-info directory.
   The AST path never repairs an unresolvable body: it stays
-  empty and unmodelled. Acceptance bar: `tests/test_ast_surface.py`.
+  empty and unmodelled. Foundry 1.10 emits the compiler's standard JSON, so
+  `compile_sources` asks for `forge build --json --ast` and reads the AST from
+  `sources[path][*].source_file.ast`; older flat artifact shapes are still read.
+  Acceptance bars: `tests/test_ast_surface.py`, `tests/test_ingest_compile.py`.
   Ingestion removes the hand-transcription step that opened every earlier mission: a lexer-grade Solidity scanner recovers contracts,
   functions (visibility, mutability, modifiers, params, line, body), state
   variables and declared modifiers, then twelve rules emit `CandidateFlag`s with
@@ -284,7 +287,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `layout extract` and `poc run`. The symbolic EVM wraps constants at 256 bits,
   folds shifts / `SIGNEXTEND` / `ADDMOD` / `MULMOD` / `EXP`, computes `SHA3` of
   concrete memory, and prunes with the linear solver. `--wrap` forks symbolic
-  ADD/SUB/MUL on overflow/underflow; symbolic EXP and division stay unbounded. A witness or a
+  ADD/SUB/MUL on overflow/underflow; symbolic AND/OR/XOR are carried with sound
+  interval bounds, while symbolic EXP and division stay unbounded. A witness or a
   differential divergence becomes a runnable Foundry test with `--poc-out`
   (`symbolic/poc.py`); `poc run` writes it into a minimal Foundry project and
   runs `forge test` only after the compatibility gate admits the target (a
