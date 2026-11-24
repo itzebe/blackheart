@@ -2983,6 +2983,63 @@ def cmd_dossier(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def cmd_audit_coverage(args: argparse.Namespace) -> int:
+    """Map an audit report onto the surface and rank the unaudited reachable surface."""
+    from .audit_coverage import build_audit_coverage, render_markdown
+
+    payload = build_audit_coverage(
+        args.path,
+        args.audit,
+        getattr(args, "language", "auto"),
+        tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if payload.get("blocked"):
+        print(payload.get("block_message", "blocked"), file=sys.stderr)
+        return 2
+    text = json.dumps(payload, indent=2) if args.json else render_markdown(payload)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ("audit-coverage.json" if args.json else "audit-coverage.md")).write_text(
+            text + "\n", encoding="utf-8")
+    print(text)
+    return 0 if payload.get("supported", True) else 1
+
+
+def cmd_debug_tx(args: argparse.Namespace) -> int:
+    """Replay one transaction read-only and render its call tree."""
+    from .debug_tx import build_debug, render_markdown
+
+    payload = build_debug(args.hash, rpc=args.rpc, abi_path=args.abi,
+                          chain=args.chain, timeout=args.timeout)
+    text = json.dumps(payload, indent=2) if args.json else render_markdown(payload)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ("debug-tx.json" if args.json else "debug-tx.md")).write_text(
+            text + "\n", encoding="utf-8")
+    print(text)
+    return 0 if payload.get("status") in ("OK", "TRACE_UNAVAILABLE") else 1
+
+
+def cmd_explore(args: argparse.Namespace) -> int:
+    """Open an interactive shell (or run one query) over a project's surface."""
+    from .explore import Session, repl
+
+    session = Session(
+        args.path,
+        getattr(args, "language", "auto"),
+        tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+    if session.blocked:
+        print(session.block_message, file=sys.stderr)
+        return 2
+    if getattr(args, "query", None):
+        print(session.dispatch(args.query))
+        return 0
+    return repl(session)
+
+
 def cmd_mindset(args: argparse.Namespace) -> int:
     """Show the BLACKHEART identity and the attacker question every mission is run under."""
     from .mindset import (
@@ -7426,6 +7483,55 @@ def build_parser() -> argparse.ArgumentParser:
     dos.add_argument("--json", action="store_true", help="emit the dossier as JSON")
     dos.add_argument("--out", help="write dossier.md (or dossier.json) into this directory")
     dos.set_defaults(func=cmd_dossier)
+
+    au = sub.add_parser(
+        "audit",
+        help="audit-report coverage: what the audit read, and what it left unread",
+    )
+    aus = au.add_subparsers(dest="sub", required=True)
+    auc = aus.add_parser(
+        "coverage",
+        help="map an audit report onto the surface and rank the unaudited reachable surface",
+    )
+    auc.add_argument("path", help="a .sol file or a directory")
+    auc.add_argument("--audit", required=True, help="audit report file (JSON or Markdown)")
+    auc.add_argument("--language", choices=["auto", "solidity", "vyper", "rust", "go"],
+                     default="auto", help="which scanner to use (default: auto)")
+    auc.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG", help="record a partial-coverage exception (repeatable)")
+    auc.add_argument("--json", action="store_true", help="emit the coverage map as JSON")
+    auc.add_argument("--out", help="write audit-coverage.md (or .json) into this directory")
+    auc.set_defaults(func=cmd_audit_coverage)
+
+    dbg = sub.add_parser(
+        "debug",
+        help="read-only transaction replay and call tree",
+    )
+    dbs = dbg.add_subparsers(dest="sub", required=True)
+    dbt = dbs.add_parser(
+        "tx",
+        help="fetch a transaction, trace it and render the call tree",
+    )
+    dbt.add_argument("hash", help="transaction hash (0x...)")
+    dbt.add_argument("--rpc", help="RPC URL (default: resolved from --chain)")
+    dbt.add_argument("--chain", default="mainnet", help="chain name or id (default: mainnet)")
+    dbt.add_argument("--abi", help="ABI JSON file used to decode calldata")
+    dbt.add_argument("--timeout", type=int, default=20, help="RPC timeout in seconds")
+    dbt.add_argument("--json", action="store_true", help="emit the replay as JSON")
+    dbt.add_argument("--out", help="write debug-tx.md (or .json) into this directory")
+    dbt.set_defaults(func=cmd_debug_tx)
+
+    exp = sub.add_parser(
+        "explore",
+        help="interactive shell over a project's recovered surface (or --query for one shot)",
+    )
+    exp.add_argument("path", help="a source file or a directory")
+    exp.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
+                     default="auto", help="which scanner to use (default: auto)")
+    exp.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG", help="record a partial-coverage exception (repeatable)")
+    exp.add_argument("--query", help="run one query and exit (non-interactive)")
+    exp.set_defaults(func=cmd_explore)
 
     f = sub.add_parser("fuzz", help="stateful invariant engine")
     f.add_argument("--target", choices=_target_choices(), default="vulnerable")
