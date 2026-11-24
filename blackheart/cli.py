@@ -5306,12 +5306,31 @@ def cmd_ingress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _budget_from_args(args: argparse.Namespace):
+    """A research Budget from --budget-tokens/--budget-turns, or None (unbounded)."""
+    from .budget import Budget
+
+    tokens = getattr(args, "budget_tokens", None)
+    turns = getattr(args, "budget_turns", None)
+    if tokens is None and turns is None:
+        return None
+    return Budget(
+        max_tokens=tokens,
+        max_turns=turns,
+        reserve_tokens=max(1, tokens // 10) if tokens else 0,
+        reserve_turns=max(1, turns // 10) if turns else 0,
+    )
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     """Multi-model provider layer: list, health, benchmark, route, usage."""
     from .providers import BENCHMARK_CASES, DataClass, all_providers, benchmark_router
     from .providers.router import build_router
 
-    router = build_router(quota_path=Path(args.quota) if getattr(args, "quota", None) else None)
+    router = build_router(
+        quota_path=Path(args.quota) if getattr(args, "quota", None) else None,
+        budget=_budget_from_args(args),
+    )
 
     if args.sub == "list":
         specs = [{
@@ -6588,7 +6607,7 @@ def cmd_closure(args: argparse.Namespace) -> int:
             from .providers.router import build_router
             from .reviewer import independent_review
             prompt = Path(args.prompt).read_text(encoding="utf-8")
-            router = build_router()
+            router = build_router(budget=_budget_from_args(args))
             outcome = independent_review(router, prompt, primary=args.primary,
                                          probe=not args.no_probe)
             return _closure_payload(args, outcome.to_dict())
@@ -8600,6 +8619,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     md = sub.add_parser("models", help="multi-model research layer: providers, roles, routing")
     md.add_argument("--quota", help="JSONL file to persist provider usage counts")
+    md.add_argument("--budget-tokens", type=int, default=None,
+                    help="cap model tokens for this run (a wrap-up reserve is kept)")
+    md.add_argument("--budget-turns", type=int, default=None,
+                    help="cap model calls for this run (a wrap-up reserve is kept)")
     mds = md.add_subparsers(dest="sub", required=True)
     mds.add_parser("list", help="list providers and their verified free-tier notes").set_defaults(func=cmd_models)
     mds.add_parser("health", help="probe each configured provider (local engine always healthy)").set_defaults(func=cmd_models)
@@ -9175,6 +9198,10 @@ def build_parser() -> argparse.ArgumentParser:
     crev.add_argument("--prompt", required=True, help="prompt file")
     crev.add_argument("--primary", default="")
     crev.add_argument("--no-probe", action="store_true")
+    crev.add_argument("--budget-tokens", type=int, default=None,
+                      help="cap model tokens for this run (a wrap-up reserve is kept)")
+    crev.add_argument("--budget-turns", type=int, default=None,
+                      help="cap model calls for this run (a wrap-up reserve is kept)")
     crev.add_argument("--out")
     crev.set_defaults(func=cmd_closure)
 

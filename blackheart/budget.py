@@ -13,6 +13,7 @@ and keeps the budget out of the research logic.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 
@@ -109,3 +110,37 @@ class Budget:
             "wrapped_up": self.wrapped_up,
             "exhausted": self.exhausted,
         }
+
+
+def budget_from_env(environ: dict | None = None) -> Budget | None:
+    """Build a research :class:`Budget` from the environment, or ``None``.
+
+    Reads ``BLACKHEART_BUDGET_TOKENS`` and ``BLACKHEART_BUDGET_TURNS``. When
+    neither is set the budget is unbounded (``None``) -- the default. The wrap-up
+    reserve defaults to a tenth of each cap (at least one unit), so a task can
+    still summarise what it found instead of dying mid-thought.
+    """
+    env = environ if environ is not None else os.environ
+
+    def _int(name: str) -> int | None:
+        raw = env.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = int(raw)
+        except ValueError:
+            return None
+        return value if value >= 0 else None
+
+    tokens = _int("BLACKHEART_BUDGET_TOKENS")
+    turns = _int("BLACKHEART_BUDGET_TURNS")
+    if tokens is None and turns is None:
+        return None
+    reserve_tokens = max(1, tokens // 10) if tokens else 0
+    reserve_turns = max(1, turns // 10) if turns else 0
+    return Budget(
+        max_tokens=tokens,
+        max_turns=turns,
+        reserve_tokens=reserve_tokens,
+        reserve_turns=reserve_turns,
+    )

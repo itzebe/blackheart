@@ -24,6 +24,7 @@ import urllib.request
 from typing import Any, Optional
 
 from ..model import SystemModel
+from ...noise import NoiseGovernor
 from .authz import LocalScope, is_forbidden_address, is_loopback_host
 from .base import BaseExecutionAdapter
 from .interface import ExecRecord, ExecutionError, ScopeError
@@ -50,7 +51,8 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
 
     def __init__(self, base_url: str, model: SystemModel, scope: LocalScope, *,
                  identities: Optional[dict[str, dict[str, str]]] = None,
-                 timeout: float = 10.0, budget=None, health_path: str = "/health") -> None:
+                 timeout: float = 10.0, budget=None, health_path: str = "/health",
+                 noise: Optional[NoiseGovernor] = None) -> None:
         super().__init__(scope, budget=budget, timeout=timeout)
         parsed = urllib.parse.urlsplit(base_url)
         if parsed.scheme not in ("http", "https"):
@@ -63,6 +65,9 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
         self._identities = identities or {}
         self.health_path = health_path
         self._opener = _opener()
+        #: Optional per-host pacer: every live request is throttled through it so a
+        #: research run cannot hammer the target (the "no DoS" rule, enforced).
+        self.noise = noise
 
     # -- lifecycle ------------------------------------------------------- #
 
@@ -146,13 +151,25 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
             data = json.dumps(params).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        if self.noise is not None:
+            with self.noise.acquire(self.host) as slot:
+                raw, status = self._send(req)
+                slot.report(status)
+        else:
+            raw, status = self._send(req)
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError):
+            body = {"_raw": raw.decode("utf-8", "replace")[:2000]}
+        return {"status": status, "body": body}
+
+    def _send(self, req: urllib.request.Request) -> tuple[bytes, int]:
+        """Perform one request, returning ``(body, status)``. No pacing here."""
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read()
-                status = resp.status
+                return resp.read(), resp.status
         except urllib.error.HTTPError as exc:
-            raw = exc.read() if hasattr(exc, "read") else b""
-            status = exc.code
+            return (exc.read() if hasattr(exc, "read") else b""), exc.code
         except (socket.timeout, TimeoutError) as exc:
             raise ExecutionError(f"request timed out after {self.timeout}s: {exc}") from exc
         except urllib.error.URLError as exc:
@@ -161,11 +178,6 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
             raise
         except OSError as exc:
             raise ExecutionError(f"transport error: {exc}") from exc
-        try:
-            body = json.loads(raw.decode("utf-8")) if raw else {}
-        except (ValueError, UnicodeDecodeError):
-            body = {"_raw": raw.decode("utf-8", "replace")[:2000]}
-        return {"status": status, "body": body}
 
     def _dispatch(self, operation: str, actor: str, params: dict[str, Any]) -> ExecRecord:
         op = self._model.operation(operation)

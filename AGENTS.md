@@ -874,6 +874,23 @@ Copying is not attestation: each module keeps its own limits (the retester runs
 the operator's command, the graph asserts no vulnerability, the governor paces
 only the requests routed through it).
 
+**Where they are wired** (so they are not decorative):
+
+- **Budget** -> `ModelRouter.complete` / `complete_with` (the reviewer and
+  `blackheart models` paths): a call is refused once the budget is inside its
+  wrap-up reserve, and each real call charges its tokens and one turn. Configure
+  with `--budget-tokens/--budget-turns` on `models` and `closure review`, or
+  `BLACKHEART_BUDGET_TOKENS` / `BLACKHEART_BUDGET_TURNS` for every router.
+  `blackheart.hypothesis.llm.propose` charges the same budget.
+- **Untrusted framing** -> `hypothesis.llm.build_prompt` frames the source
+  excerpts as a nonce-tagged untrusted block, and `reviewer.independent_review`
+  frames the review material (with a data-not-instructions system note).
+- **Noise governor** -> `statespace.runtime.http_adapter.HttpExecutionAdapter`
+  paces every live request through `acquire(host)`; `build_http_target` enables
+  it when `BLACKHEART_NOISE_PROFILE` is set (`quiet` / `balanced` / `aggressive`).
+
+Acceptance bar: `tests/test_research_wiring.py`.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an

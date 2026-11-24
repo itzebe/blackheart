@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ...toolchain.enforce import ExecutionTarget, guarded
+from ...noise import NoiseGovernor
 from ..explore import ExploreConfig, ExploreReport, StateSpaceExplorer
 from ..hypotheses import HypothesisGenerator
 from ..verify import IndependentSequenceVerifier, VerifyConfig, VerifyResult
@@ -67,18 +68,38 @@ class RuntimeReport:
         }
 
 
+def _noise_from_env() -> Optional[NoiseGovernor]:
+    """A governor only when the operator opts in via BLACKHEART_NOISE_PROFILE."""
+    import os
+
+    profile = os.environ.get("BLACKHEART_NOISE_PROFILE", "").strip()
+    if not profile:
+        return None
+    try:
+        return NoiseGovernor(profile=profile)
+    except ValueError:
+        return None
+
+
 def build_http_target(app_name: str, *, scope: Optional[LocalScope] = None,
                       timeout: float = 10.0, max_operations: int = 20_000,
-                      host: str = "127.0.0.1") -> tuple[HarnessServer, HttpExecutionAdapter, RuntimeTarget]:
+                      host: str = "127.0.0.1",
+                      noise: Optional[NoiseGovernor] = None,
+                      ) -> tuple[HarnessServer, HttpExecutionAdapter, RuntimeTarget]:
     """Start a harness app on loopback and wire an executable target to it.
 
     The server is returned so the caller owns its lifecycle (and always stops it).
     The scope must explicitly authorize the target; the default is a narrow
     local-harness authorization for BLACKHEART's own controlled apps.
+
+    When ``noise`` is given (or ``BLACKHEART_NOISE_PROFILE`` is set), every live
+    request is paced through it, so a run cannot hammer the target.
     """
     from .authz import local_harness_scope
     from .base import ExecutionBudget
 
+    if noise is None:
+        noise = _noise_from_env()
     app = make_app(app_name)
     server = HarnessServer(app_name, host=host).start()
     model = app.model()
@@ -88,6 +109,7 @@ def build_http_target(app_name: str, *, scope: Optional[LocalScope] = None,
         identities=server.identities(),
         timeout=timeout,
         budget=ExecutionBudget(max_operations=max_operations),
+        noise=noise,
     )
     adapter.set_invariants(_to_invariant_specs(server.invariants()))
     adapter.load()
