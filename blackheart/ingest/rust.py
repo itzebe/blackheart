@@ -1,10 +1,11 @@
-"""Rust / Substrate attack-surface ingestion.
+"""Rust / Substrate and Solana / Anchor attack-surface ingestion.
 
 The Solidity scanner answers "what can an unprivileged account call here?". A
-Polkadot-SDK runtime is a different environment with the same question, and the
-EVM engines cannot read a line of it. This module is the Rust counterpart of
-``ingest.solidity``: a lexer-grade scan that recovers pallets, dispatchables,
-their attributes, their weight annotation and their body, so the rule engine in
+Polkadot-SDK runtime and a Solana program are different environments with the
+same question, and the EVM engines cannot read a line of either. This module is
+the Rust counterpart of ``ingest.solidity``: a lexer-grade scan of pallets and
+dispatchables (with their weight annotation), or of Anchor instruction handlers
+and their ``Accounts`` structs, attributes and body, so the rule engine in
 ``ingest.rust_flags`` can produce evidence at an exact ``file:line``.
 
 It is deliberately a *scanner*, not a compiler. It cannot resolve macros, trait
@@ -113,10 +114,38 @@ class RustFunction:
     weight: str
     body: str
     line: int
+    #: The Anchor ``Context<T>`` / ``#[pallet::call]`` Accounts type, when the
+    #: handler takes one. Empty for a plain Rust function.
+    accounts_struct: str = ""
 
     @property
     def is_public(self) -> bool:
         return self.visibility.startswith("pub")
+
+
+@dataclass(frozen=True)
+class AnchorField:
+    """One field of an Anchor ``#[derive(Accounts)]`` struct."""
+
+    name: str
+    type: str
+    attrs: str
+    line: int
+
+
+@dataclass(frozen=True)
+class AnchorAccounts:
+    """A Solana/Anchor account-validation struct."""
+
+    name: str
+    line: int
+    fields: tuple[AnchorField, ...] = ()
+
+    def field(self, name: str) -> Optional[AnchorField]:
+        for f in self.fields:
+            if f.name == name:
+                return f
+        return None
 
 
 @dataclass(frozen=True)
@@ -126,10 +155,18 @@ class RustModule:
     line: int
     functions: tuple[RustFunction, ...] = ()
     storage_items: tuple[str, ...] = ()
+    anchor: bool = False
+    accounts: tuple[AnchorAccounts, ...] = ()
 
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
         return tuple(f for f in self.functions if f.is_dispatchable)
+
+    def accounts_for(self, name: str) -> Optional[AnchorAccounts]:
+        for a in self.accounts:
+            if a.name == name:
+                return a
+        return None
 
 
 @dataclass(frozen=True)
@@ -164,6 +201,80 @@ _FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 _IMPL = re.compile(r"\bimpl\b([^{;]*)\{")
 _STORAGE = re.compile(r"pub\s+type\s+([A-Za-z_][A-Za-z0-9_]*)")
 _ATTR = re.compile(r"#\[([^\]]*)\]")
+_PROGRAM = re.compile(r"#\[program\]\s*(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*")
+_DERIVE = re.compile(r"#\[derive\(([^)]*)\)\]")
+_CONTEXT = re.compile(r"\bContext\s*<\s*([A-Za-z_][A-Za-z0-9_]*)")
+_ACCOUNT_FIELD = re.compile(
+    r"^(?:pub\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+?),?\s*$"
+)
+
+
+def _parse_anchor_accounts(src: str) -> tuple[AnchorAccounts, ...]:
+    """Recover Solana/Anchor ``#[derive(Accounts)]`` structs and their constraints.
+
+    Each field carries the concatenated text of its ``#[account(...)]``
+    attribute(s), so a rule can tell a validated account (``address``,
+    ``owner``, ``seeds``, ``has_one``, ``constraint``, token mint/authority)
+    from a bare writable one. A multi-line attribute is joined until its
+    brackets close; that matters for precision, because Anchor's real structs
+    wrap ``has_one``/``constraint`` across several lines and a line-only parser
+    would read them as unguarded.
+
+    The body is scanned with offsets into ``src`` (which is noise-stripped but
+    position-preserving), so every field line is the real source line.
+    """
+    out: list[AnchorAccounts] = []
+    for m in _DERIVE.finditer(src):
+        if "Accounts" not in m.group(1):
+            continue
+        sm = re.search(r"\b(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)", src[m.end():])
+        if not sm:
+            continue
+        name = sm.group(1)
+        name_at = m.end() + sm.start()
+        brace = src.find("{", m.end() + sm.end())
+        if brace == -1:
+            continue
+        end = _match_brace(src, brace)
+        body = src[brace + 1:end]
+        fields: list[AnchorField] = []
+        pending = ""
+        depth = 0
+        offset = brace + 1
+        for line in body.splitlines(keepends=True):
+            stripped = line.strip()
+            if depth > 0:
+                pending = f"{pending} {stripped}".strip()
+                depth += stripped.count("[") + stripped.count("(")
+                depth -= stripped.count("]") + stripped.count(")")
+                offset += len(line)
+                continue
+            if not stripped:
+                offset += len(line)
+                continue
+            if stripped.startswith("#"):
+                pending = stripped
+                depth = stripped.count("[") + stripped.count("(")
+                depth -= stripped.count("]") + stripped.count(")")
+                offset += len(line)
+                continue
+            fm = _ACCOUNT_FIELD.match(stripped)
+            if fm:
+                attrs = pending.strip()
+                ty = fm.group(2).strip().rstrip(",").strip()
+                fields.append(
+                    AnchorField(
+                        name=fm.group(1),
+                        type=ty,
+                        attrs=attrs,
+                        line=line_of(src, offset + (len(line) - len(line.lstrip()))),
+                    )
+                )
+                pending = ""
+            offset += len(line)
+        out.append(AnchorAccounts(name=name, line=line_of(src, name_at), fields=tuple(fields)))
+    return tuple(out)
+
 
 
 def _attributes_before(src: str, index: int) -> list[str]:
@@ -228,6 +339,19 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
     if "fn " not in src and "impl" not in src:
         return None
 
+    anchor = "#[program]" in src or "derive(Accounts)" in src or "anchor_lang" in src
+    accounts = _parse_anchor_accounts(src) if anchor else ()
+
+    # Anchor marks its reachable surface two ways: a handler lives in the
+    # `#[program]` module, and the real implementation takes `Context<T>`.
+    # Both are dispatchables; the Accounts struct is the validation the handler
+    # actually gets, so it is recovered alongside.
+    program_ranges: list[tuple[int, int]] = []
+    for m in _PROGRAM.finditer(src):
+        brace = src.find("{", m.end())
+        if brace != -1:
+            program_ranges.append((m.start(), _match_brace(src, brace)))
+
     # Which byte ranges are inside a `#[pallet::call]` impl block. Modern pallets
     # spell it `#[pallet::call(weight(<T as Config>::WeightInfo))]`, so the marker
     # must allow a parenthesised argument; matching only the bare form silently
@@ -283,7 +407,12 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
             w = re.search(r"pallet::weight\s*\((.*)\)", attr)
             if w:
                 weight = w.group(1).strip()
-        dispatchable = is_dispatchable_at(m.start(), attrs)
+        ctx = _CONTEXT.search(signature)
+        accounts_struct = ctx.group(1) if ctx else ""
+        in_program = any(start <= m.start() <= end for start, end in program_ranges)
+        dispatchable = is_dispatchable_at(m.start(), attrs) or bool(
+            anchor and (in_program or accounts_struct)
+        )
         if dispatchable and not weight:
             weight = impl_weight
         functions.append(
@@ -296,6 +425,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
                 weight=weight,
                 body=src[body_start:body_end + 1],
                 line=line_of(src, m.start()),
+                accounts_struct=accounts_struct,
             )
         )
 
@@ -308,6 +438,8 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         line=1,
         functions=tuple(functions),
         storage_items=storage,
+        anchor=anchor,
+        accounts=accounts,
     )
 
 
