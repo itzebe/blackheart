@@ -239,3 +239,32 @@ def test_ambiguous_tree_says_ambiguous_not_empty(tmp_path):
     assert verdicts == [] and language == "unknown"
     assert "ambiguous" in errors[0]
     assert "pass --language" in errors[0]
+
+
+def test_custom_ensure_guard_counts_as_authorization(tmp_path):
+    """`Self::ensure_sudo(origin)?` is a guard; a name list must not miss it."""
+    _write(tmp_path, "lib.rs", '''
+#[frame_support::pallet]
+pub mod pallet {
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(0)]
+        #[pallet::weight(T::WeightInfo::sudo())]
+        pub fn sudo(origin: OriginFor<T>, call: Box<T::RuntimeCall>) -> DispatchResult {
+            Self::ensure_sudo(origin)?;
+            call.dispatch_bypass_filter(RawOrigin::Root.into())
+        }
+
+        #[pallet::call_index(1)]
+        #[pallet::weight(T::WeightInfo::open())]
+        pub fn open(origin: OriginFor<T>, amount: u32) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Ok(())
+        }
+    }
+}
+''')
+    verdicts, language, errors = interrogate(str(tmp_path), "rust")
+    assert language == "rust" and not errors
+    falsified = [v for v in verdicts if v.status == FALSIFIED]
+    assert not falsified, [v.claim.key for v in falsified]
