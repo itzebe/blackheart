@@ -31,6 +31,16 @@ Commands:
 """
 
 
+def _func_meta(func: Any) -> tuple[str, str, bool, tuple[str, ...]]:
+    """Language-neutral function metadata (Solidity and Rust carry different fields)."""
+    visibility = getattr(func, "visibility", "") or ""
+    is_dispatchable = bool(getattr(func, "is_dispatchable", False))
+    mutability = getattr(func, "mutability", "dispatchable" if is_dispatchable else "")
+    changing = bool(getattr(func, "state_changing", is_dispatchable))
+    modifiers = tuple(getattr(func, "modifiers", ()) or ())
+    return visibility, mutability, changing, modifiers
+
+
 def _sol_files(path: Path) -> dict[str, str]:
     if path.is_file():
         try:
@@ -136,19 +146,19 @@ class Session:
         header = f"Functions ({len(rows)}):"
         lines = [header]
         for contract_name, func in rows:
-            flag = " state-changing" if func.state_changing else ""
-            lines.append(f"  {contract_name}.{func.name:<22} {func.visibility:<9} "
-                         f"{func.mutability:<10} line {func.line}{flag}")
+            visibility, mutability, changing, _ = _func_meta(func)
+            flag = " state-changing" if changing else ""
+            lines.append(f"  {contract_name}.{func.name:<22} {visibility:<9} "
+                         f"{mutability:<12} line {func.line}{flag}")
         return "\n".join(lines)
 
     def _function_rows(self, contract: Optional[str] = None) -> list[tuple[str, Any]]:
         rows: list[tuple[str, Any]] = []
-        for item in getattr(self.report, "contracts", ()) or ():
-            if contract and item.name.casefold() != contract.casefold():
-                continue
-            for func in item.functions:
-                rows.append((item.name, func))
-        for item in getattr(self.report, "packages", ()) or ():
+        containers = (getattr(self.report, "contracts", ())
+                      or getattr(self.report, "modules", ())
+                      or getattr(self.report, "packages", ())
+                      or ())
+        for item in containers:
             if contract and item.name.casefold() != contract.casefold():
                 continue
             for func in getattr(item, "functions", ()) or ():
@@ -168,13 +178,14 @@ class Session:
                 return f"No function named {name!r}."
         contract_name, func = matches[0]
         key = f"{contract_name}.{func.name}"
+        visibility, mutability, changing, modifiers = _func_meta(func)
         lines = [f"# {key}", ""]
         lines.append(f"- signature: `{func.signature}`")
         lines.append(f"- contract: {contract_name}")
-        lines.append(f"- visibility/mutability: {func.visibility} / {func.mutability}")
-        lines.append(f"- modifiers: {', '.join(func.modifiers) or '-'}")
+        lines.append(f"- visibility/mutability: {visibility} / {mutability}")
+        lines.append(f"- modifiers: {', '.join(modifiers) or '-'}")
         lines.append(f"- line: {func.line}")
-        lines.append(f"- state-changing: {func.state_changing}")
+        lines.append(f"- state-changing: {changing}")
         body = "\n".join(func.body.splitlines()[:40])
         if body.strip():
             lines += ["", "```solidity", body, "```"]
