@@ -538,7 +538,9 @@ def compile_sources(
                              remappings=remaps, libs=discovered_libs)
         invoke = runner or subprocess.run
         if tool == "forge":
-            cmd = [path, "build", "--json"]
+            # Foundry 1.10 no longer includes the AST unless asked; without
+            # --ast the source binding silently falls back to the lexer.
+            cmd = [path, "build", "--json", "--ast"]
         else:
             sol_files = sorted(str(p.relative_to(root))
                                for p in src.rglob("*.sol"))

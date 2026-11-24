@@ -17,9 +17,9 @@ stops rather than guesses.
 - **Symbolic ADD/SUB/MUL can wrap, on request.** `--wrap` forks a symbolic ADD
   into the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
   (`a+b >= 2**256`, result `a+b-2**256`); SUB and MUL fork the same way. Each
-  fork doubles the paths at that operation, so it is opt-in. Symbolic EXP,
-  division and bitwise operations are still unbounded; that limit is printed,
-  not hidden.
+  fork doubles the paths at that operation, so it is opt-in. Symbolic AND/OR/XOR
+  are carried as expressions with sound interval bounds; symbolic EXP and
+  division remain unbounded, and that limit is printed, not hidden.
 - **Linear pruning**: `blackheart/symbolic/linear.py` proves a conjunction of
   linear inequalities UNSAT and tightens variable bounds. The solver consults it
   before enumerating, so an infeasible branch does not consume the path budget.

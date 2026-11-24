@@ -10,10 +10,11 @@ Two limits are deliberate and stated rather than hidden:
 * **constant** arithmetic follows the EVM exactly, including 256-bit wrapping,
   ``SIGNEXTEND``, ``BYTE``, ``ADDMOD``/``MULMOD`` and ``EXP``; **symbolic**
   arithmetic is unbounded by default, and ``--wrap`` forks symbolic ADD/SUB/MUL
-  into their 256-bit wrapped cases. Symbolic EXP, division and bitwise masks
-  remain unbounded, so an overflow-dependent bug outside that fragment is out of
-  scope. ``SHA3`` is computed when its offset, size and memory are
-  all concrete -- which is what a mapping slot needs -- and halts otherwise;
+  into their 256-bit wrapped cases. Symbolic AND/OR/XOR are carried with sound
+  interval bounds; symbolic EXP and division remain unbounded, so an
+  overflow-dependent bug outside that fragment is out of scope. ``SHA3`` is
+  computed when its offset, size and memory are all concrete -- which is what a
+  mapping slot needs -- and halts otherwise;
 * it stops at any opcode it cannot model (external calls, symbolic memory
   offsets, ...). A path that stops is reported as ``unsupported`` -- never
   silently treated as safe.
@@ -373,6 +374,7 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         0x14: ("==", lambda a, b: 1 if a == b else 0),
         0x16: ("&", lambda a, b: a & b),
         0x17: ("|", lambda a, b: a | b),
+        0x18: ("^", lambda a, b: a ^ b),
     }
     if op in binary:
         a, b = pop(), pop()
@@ -403,6 +405,12 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
             push(eq(a, b))
         elif op in (0x16, 0x17) and _booleanish(a) and _booleanish(b):
             push(and_(a, b) if op == 0x16 else or_(a, b))
+        elif op == 0x16:
+            push(_bin(a, b, "&"))
+        elif op == 0x17:
+            push(_bin(a, b, "|"))
+        elif op == 0x18:
+            push(_bin(a, b, "^"))
         else:
             _halt(state, f"unsupported:0x{op:02x}")
             unsupported.add(f"0x{op:02x}")

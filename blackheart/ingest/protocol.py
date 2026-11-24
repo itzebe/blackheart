@@ -372,23 +372,30 @@ class ProtocolTarget(Target, PureState):
                 if self.last_outcome == UNMODELLED:
                     return unmodelled(f"nested call in {callee_name}.{call.op} is unmodelled")
                 return reverted(f"{callee_name}.{call.op} reverted")
-            if call.assign_to:
-                if callee_model.return_expr is None:
+            targets = call.assign_targets or (
+                (call.assign_to,) if call.assign_to else ())
+            if targets:
+                if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = (f"return value of {callee_name}.{call.op} is not "
                               "modelled")
                     self._record_unmodelled(reason)
                     return unmodelled(reason)
                 try:
-                    value = _eval(
-                        callee_model.return_expr, state[callee_name],
-                        caller_contract, callee_params)
+                    values = callee.view_call_values(
+                        state[callee_name], call.op, caller_contract, args,
+                        on_view=self._make_on_view(callee_name, state, caller_contract))
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                     reason = (f"cannot evaluate return value of "
                               f"{callee_name}.{call.op}: {exc}")
                     self._record_unmodelled(reason)
                     return unmodelled(reason)
+                if len(values) < len(targets):
+                    reason = (f"{callee_name}.{call.op} returns {len(values)} "
+                              f"value(s), assignment needs {len(targets)}")
+                    self._record_unmodelled(reason)
+                    return unmodelled(reason)
                 self._fired.add((caller_contract, caller_op, callee_name, call.op))
-                return returned(value)
+                return returned(*values)
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
             return returned()
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
@@ -450,16 +457,29 @@ class ProtocolTarget(Target, PureState):
                 if self.last_outcome == UNMODELLED:
                     return unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
                 return reverted(f"{link.callee}.{link.callee_op} reverted")
+            args = tuple(callee_params.get(name, 0) for name in callee_model.params)
+            values: tuple[Any, ...] | None = None
             for caller_field, callee_field in link.return_map:
-                if callee_model.return_expr is None:
+                if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = f"return value of {link.callee}.{link.callee_op} is not modelled"
                     self._record_unmodelled(reason)
                     return unmodelled(reason)
-                args = tuple(callee_params.get(name, 0) for name in callee_model.params)
                 try:
-                    value = callee.view_call(
-                        state[link.callee], link.callee_op, actor, args,
-                        on_view=self._make_on_view(link.callee, state, actor))
+                    if values is None:
+                        values = callee.view_call_values(
+                            state[link.callee], link.callee_op, actor, args,
+                            on_view=self._make_on_view(link.callee, state, actor))
+                    if callee_field in callee_model.return_names:
+                        index = callee_model.return_names.index(callee_field)
+                    elif len(values) == 1:
+                        index = 0
+                    else:
+                        reason = (f"return value {callee_field!r} of "
+                                  f"{link.callee}.{link.callee_op} is not named "
+                                  f"among {callee_model.return_names}")
+                        self._record_unmodelled(reason)
+                        return unmodelled(reason)
+                    value = values[index]
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                     reason = f"cannot read return value {callee_field}: {exc}"
                     self._record_unmodelled(reason)

@@ -121,14 +121,38 @@ def test_sha3_with_symbolic_memory_is_reported_not_guessed():
     assert "sha3(symbolic memory)" in result.unsupported
 
 
-def test_constant_bitwise_and_folds_and_symbolic_masks_are_refused():
+def test_constant_bitwise_folds_and_symbolic_masks_are_carried():
     folded = explore(bytes([0x60, 0x0F, 0x60, 0xFF, 0x16, 0x00]))
     assert folded.paths and folded.paths[0].halt == "stop"
     assert folded.paths[0].stack[-1] == Const(15)
 
     masked = explore(bytes([0x60, 0x00, 0x35, 0x60, 0xFF, 0x16, 0x00]),
                      inputs={"cd0": (0, 255)})
-    assert "0x16" in masked.unsupported
+    assert "0x16" not in masked.unsupported
+    assert masked.paths and masked.paths[0].halt == "stop"
+
+
+def test_a_symbolic_mask_reaches_a_concrete_witness():
+    # Revert iff (cd0 & 0x0f) == 0x0a.
+    code = bytes([
+        0x60, 0x00, 0x35,        # PUSH1 0; CALLDATALOAD
+        0x60, 0x0F, 0x16,        # PUSH1 15; AND
+        0x60, 0x0A, 0x14,        # PUSH1 10; EQ
+        0x60, 0x0D, 0x57,        # PUSH1 13; JUMPI
+        0x00,                    # STOP
+        0x5B,                    # JUMPDEST (13)
+        0x60, 0x00, 0x60, 0x00, 0xFD,
+    ])
+    witness = find_witness(explore(code, inputs={"cd0": (0, 255)}), reverted=True)
+    assert witness and witness[0]["cd0"] & 0x0F == 0x0A
+
+
+def test_symbolic_or_and_xor_are_not_reported_unsupported():
+    for opcode in (0x17, 0x18):
+        result = explore(bytes([0x60, 0x00, 0x35]) + bytes([0x60, 0x01, opcode, 0x00]),
+                         inputs={"cd0": (0, 255)})
+        assert not result.unsupported
+        assert result.paths and result.paths[0].halt == "stop"
 
 
 def test_an_undecidable_path_yields_no_witness():
