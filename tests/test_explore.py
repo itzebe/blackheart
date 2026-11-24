@@ -78,3 +78,46 @@ def test_cli_query(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "setOwner" in result.stdout
+
+RUST_SOURCE = '''
+#![allow(unused)]
+use frame_support::pallet_prelude::*;
+
+#[frame_support::pallet]
+pub mod pallet {
+    use super::*;
+
+    #[pallet::config]
+    pub trait Config: frame_system::Config {}
+
+    #[pallet::pallet]
+    pub struct Pallet<T>(_);
+
+    #[pallet::storage]
+    pub type Admins<T: Config> =
+        StorageMap<_, Blake2_128Concat, <T as frame_system::Config>::AccountId, (), OptionQuery>;
+
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(0)]
+        pub fn set_admin(origin: OriginFor<T>, who: T::AccountId) -> DispatchResult {
+            let _ = who;
+            Admins::<T>::insert(who, ());
+            Ok(())
+        }
+    }
+}
+'''
+
+
+def test_rust_functions_and_explain(tmp_path: Path) -> None:
+    (tmp_path / "lib.rs").write_text(RUST_SOURCE, encoding="utf-8")
+    session = Session(str(tmp_path))
+    functions = session.dispatch("functions")
+    assert "set_admin" in functions
+    assert "dispatchable" in functions
+    explained = session.dispatch("explain set_admin")
+    assert "set_admin" in explained
+    assert "Leads" in explained
+    assert "Claims" in explained
+
