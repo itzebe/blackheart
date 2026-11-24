@@ -3646,6 +3646,75 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_retest(args: argparse.Namespace) -> int:
+    """Re-run a finding's PoC and record Still reproducible / Fixed / Cannot confirm.
+
+    Exit 0 = FIXED, 1 = STILL_REPRODUCIBLE, 2 = CANNOT_CONFIRM. A retest never
+    changes the finding's verdict; it only updates ``retest_result``.
+    """
+    from .findings import FindingRepository
+    from .retest import RetestVerdict, apply_to_record, run_retest
+
+    repo = FindingRepository(args.findings, args.name)
+    record = repo.get(args.finding_id)
+    if record is None:
+        print(f"retest error: finding {args.finding_id!r} not found", file=sys.stderr)
+        return 2
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("retest error: no reproduction command (use: blackheart retest F-1 -- <command>)", file=sys.stderr)
+        return 2
+    rec = run_retest(
+        args.finding_id,
+        command,
+        timeout=args.timeout,
+        evidence_ids=args.evidence or (),
+    )
+    apply_to_record(rec, record)
+    repo.save(record)
+    if args.json:
+        print(json.dumps(rec.to_dict(), indent=2))
+    else:
+        print(f"{rec.finding_id}: {rec.verdict.value}  ({rec.note})")
+    return {
+        RetestVerdict.FIXED.value: 0,
+        RetestVerdict.STILL_REPRODUCIBLE.value: 1,
+    }.get(rec.verdict.value, 2)
+
+
+def cmd_graph(args: argparse.Namespace) -> int:
+    """Query the dual research graph: asset coverage or a finding's lineage."""
+    from .graph import ResearchGraph
+
+    graph = ResearchGraph(args.db)
+    if args.sub == "coverage":
+        rows = graph.coverage(args.company)
+        summary = graph.coverage_summary(args.company)
+        if args.json:
+            print(json.dumps({"summary": summary, "assets": rows}, indent=2))
+        else:
+            print(
+                f"assets={summary['total']} explored={summary['explored']} "
+                f"tested={summary['tested']} untested={summary['untested']}"
+            )
+            for r in rows:
+                mark = "tested" if r["tested"] else ("explored" if r["explored"] else "untested")
+                print(f"  [{mark}] {r['kind']}:{r['key']}")
+        return 0 if summary["tested"] == summary["total"] else 1
+    if args.sub == "lineage":
+        chain = graph.lineage(args.node)
+        if not chain:
+            print(f"graph error: node {args.node} not found", file=sys.stderr)
+            return 2
+        for node in chain:
+            print(f"{node.kind}: {node.key}")
+        return 0
+    print("unknown graph subcommand", file=sys.stderr)
+    return 2
+
+
 # --------------------------------------------------------------------------- #
 # Research memory / hypothesis / learning (evolving research engine)
 # --------------------------------------------------------------------------- #
@@ -7127,6 +7196,27 @@ def build_parser() -> argparse.ArgumentParser:
                     help="path to write the baseline JSON")
     mb.add_argument("--json", action="store_true")
     mb.set_defaults(func=cmd_monitor_baseline)
+
+    rt = sub.add_parser("retest", help="re-run a finding's PoC: still-reproducible / fixed / cannot-confirm")
+    rt.add_argument("finding_id", help="the finding to retest")
+    rt.add_argument("command", nargs=argparse.REMAINDER, help="reproduction command after --")
+    rt.add_argument("--findings", default="research/private/findings", help="repository directory")
+    rt.add_argument("--name", default="findings", help="repository log name")
+    rt.add_argument("--timeout", type=float, default=600.0)
+    rt.add_argument("--evidence", action="append", help="evidence id to attach (repeatable)")
+    rt.add_argument("--json", action="store_true")
+    rt.set_defaults(func=cmd_retest)
+
+    gr = sub.add_parser("graph", help="query the dual research graph (asset + exploration + coverage)")
+    gr.add_argument("--db", default="research/private/graph.db", help="SQLite graph path")
+    gsub = gr.add_subparsers(dest="sub", required=True)
+    gc = gsub.add_parser("coverage", help="asset test coverage (tested / untested)")
+    gc.add_argument("--company")
+    gc.add_argument("--json", action="store_true")
+    gc.set_defaults(func=cmd_graph)
+    gl = gsub.add_parser("lineage", help="a node's lineage (goal -> finding)")
+    gl.add_argument("node", type=int)
+    gl.set_defaults(func=cmd_graph)
 
     w = sub.add_parser(
         "watch",

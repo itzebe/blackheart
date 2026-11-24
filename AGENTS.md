@@ -843,6 +843,37 @@ returns an empty contracts map on a warm cache, so the one-shot compile now forc
 a rebuild and `parse_forge_artifacts` walks the nested Foundry shape instead of
 silently reporting zero artifacts.
 
+## Copied from ARTEX (operational depth)
+
+These were adapted from the ARTEX autonomous-pentest platform. Each is a small,
+stdlib-only module with its own acceptance bar; none adds a search engine.
+
+- **`blackheart retest`** (`blackheart/retest.py`) — re-runs a finding's own
+  reproduction command and records `still-reproducible` / `fixed` /
+  `cannot-confirm` on the finding's `retest_result` (section I). A fix never
+  rewrites the finding's verdict. Exit 0/1/2 = fixed / still-reproducible /
+  cannot-confirm. Acceptance bar: `tests/test_retest.py`.
+- **`blackheart graph`** (`blackheart/graph.py`) — the dual research graph: an
+  *asset graph* (root_domain → subdomain → service → endpoint → contract →
+  component, deduplicated) and an *exploration graph* (goal → intent → fact →
+  finding → hint, with `spawns/derived_from/yields/proves` edges), joined by
+  anchors. `graph coverage` reports tested/untested assets (the coverage
+  denominator); `graph lineage N` walks a finding back to its goal. SQLite,
+  autocommit. Acceptance bar: `tests/test_graph.py`.
+- **`Budget`** (`blackheart/budget.py`) — token/turn caps with a wrap-up reserve;
+  `can_start` refuses work the remaining budget cannot cover. Acceptance bar:
+  `tests/test_budget.py`.
+- **`NoiseGovernor`** (`blackheart/noise.py`) — per-host rate/burst/in-flight/
+  jitter/backoff (429/503) pacing; the enforcement of the "no DoS" rule. Clock
+  and sleep are injectable. Acceptance bar: `tests/test_noise.py`.
+- **`frame_untrusted`** (`blackheart/untrusted.py`) — nonce-tagged framing of
+  tool output as data, not instructions; the prompt-injection boundary for any
+  tool result. Acceptance bar: `tests/test_untrusted.py`.
+
+Copying is not attestation: each module keeps its own limits (the retester runs
+the operator's command, the graph asserts no vulnerability, the governor paces
+only the requests routed through it).
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an
