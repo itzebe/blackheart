@@ -188,6 +188,42 @@ def test_evidence_must_be_official_documentation():
                                     resolve_language("Rust"), "Slither")
 
 
+def test_a_registry_reference_may_name_a_language_key_containing_a_slash():
+    """`Rust/Substrate` and `C/C++` contain the reference separator.
+
+    Splitting the citation on its first slash made every Rust record
+    uncitable through the registry form, so only a URL could admit a Rust
+    tool. The citation must resolve against the registered language key.
+    """
+    rust = resolve_language("Rust/Substrate")
+    assert evidence_is_official("registry:Rust/Substrate/Cargo", rust, "Cargo")
+    assert evidence_is_official("registry:Rust/Substrate/proptest", rust, "proptest")
+    # a tool the registry does not list for the language is still rejected
+    assert not evidence_is_official("registry:Rust/Substrate/Slither", rust, "Slither")
+    # and the citation must name the record's own tool
+    assert not evidence_is_official("registry:Rust/Substrate/Cargo", rust, "proptest")
+    # another language's key is not accepted for this record
+    assert not evidence_is_official("registry:Solidity/Slither", rust, "Slither")
+    cxx = resolve_language("C/C++")
+    assert evidence_is_official("registry:C/C++/libFuzzer", cxx, "libFuzzer")
+
+
+def test_a_rust_record_can_cite_the_registry_with_a_slashed_language():
+    record = _complete_record(
+        language="Rust/Substrate",
+        language_version="stable rustc 1.90",
+        framework="Solana programs (cargo-build-sbf)",
+        runtime="native host tests",
+        tool="Cargo",
+        compatibility_evidence="registry:Rust/Substrate/Cargo",
+        selection_reason="Cargo is the documented build/test driver for a Solana program",
+        expected_coverage="host tests and the repository's own invariant harness",
+        known_limitations="host tests do not exercise the compiled BPF runtime",
+    )
+    decision = admit(record)
+    assert decision.admitted, decision.reasons
+
+
 def test_smoke_test_must_have_passed():
     assert not admit(_complete_record(smoke_test="not-run")).admitted
     assert not admit(_complete_record(smoke_test="failed")).admitted
