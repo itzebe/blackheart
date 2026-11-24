@@ -14,7 +14,8 @@ Public surface:
 * :func:`blackheart.ingest.report.render_markdown` / ``as_dict`` -- output.
 * :func:`blackheart.ingest.rust.ingest_rust` /
   :func:`blackheart.ingest.rust_flags.evaluate_rust` -- the same for Rust /
-  Substrate, because a runtime is an environment the EVM engines cannot read.
+  Substrate and Solana / Anchor, because a runtime is an environment the EVM
+  engines cannot read.
 * :func:`detect_language` -- decide which scanner a tree needs, from its files,
   rather than from what the operator happened to pass.
 """

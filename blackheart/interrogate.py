@@ -33,6 +33,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 
+from .ingest.rust_flags import anchor_unbound_writable
+
 FALSIFIED = "FALSIFIED"
 SURVIVED = "SURVIVED"
 UNTESTABLE = "UNTESTABLE"
@@ -313,6 +315,75 @@ def _solidity_claims(report) -> list[Verdict]:
 # --------------------------------------------------------------------------- #
 # Rust / Substrate claims
 # --------------------------------------------------------------------------- #
+def _anchor_authorization(module, func) -> tuple[str, str, str, str, str]:
+    """Judge an Anchor instruction by its Accounts struct, not its body.
+
+    Anchor's authorization is the ``Signer`` plus the ``has_one``/``constraint``/
+    ``address``/``seeds`` binding in the ``#[derive(Accounts)]`` struct. Reading
+    the handler body for a Substrate ``ensure_signed`` would mark every Anchor
+    instruction FALSIFIED, which is a false claim, not a finding. The four
+    answers below are the honest ones: a binding exists, a signer has no binding,
+    the instruction has no signer (possibly permissionless by design), or the
+    Accounts struct is not in the scanned file.
+    """
+    accounts = None
+    lookup = getattr(module, "accounts_for", None)
+    if lookup is not None and getattr(func, "accounts_struct", ""):
+        accounts = lookup(func.accounts_struct)
+    fields = accounts.fields if accounts else ()
+    unbound = anchor_unbound_writable(module, func)
+    if unbound:
+        return (
+            FALSIFIED,
+            "static: unbound writable account in the Anchor Accounts struct",
+            unbound[0],
+            unbound[0],
+            "a `/// CHECK:` comment or a check in the handler body may still validate "
+            "it; the account list alone is not proof of a bug",
+        )
+    if accounts is None:
+        return (
+            UNTESTABLE,
+            "static: the Accounts struct is not defined in this file",
+            "",
+            "",
+            "the handler takes a `Context<T>` whose Accounts struct lives elsewhere; "
+            "this file cannot decide what it binds",
+        )
+    signers = [f for f in fields if "Signer" in f.type]
+    if not signers:
+        return (
+            UNTESTABLE,
+            "static: the Anchor Accounts struct has no Signer",
+            ", ".join(f.name for f in fields[:6]),
+            "",
+            "a permissionless instruction is by design; the question is what state an "
+            "unprivileged caller can move, not who may call it",
+        )
+    bound = any(
+        any(token in f.attrs for token in ("has_one", "constraint", "address", "seeds", "owner"))
+        for f in fields
+    )
+    if not bound:
+        return (
+            UNTESTABLE,
+            "static: the Anchor Accounts struct has a Signer but no binding",
+            ", ".join(f.name for f in signers),
+            "",
+            "a Signer proves who signed, not what they may do; the handler body may "
+            "still authorize them and that check is not visible here",
+        )
+    return (
+        SURVIVED,
+        "static: the Anchor Accounts struct binds its accounts",
+        ", ".join(f.name for f in fields),
+        "",
+        "the binding proves the keys match stored state, not that the stored state is "
+        "the right authority; a field bound by another field's has_one is only as "
+        "strong as that field",
+    )
+
+
 def _rust_claims(report) -> list[Verdict]:
     verdicts: list[Verdict] = []
     for module in report.modules:
@@ -321,26 +392,41 @@ def _rust_claims(report) -> list[Verdict]:
             body = func.body
             lower = body.lower()
 
-            guarded = _rust_origin_guard(body)
+            if getattr(module, "anchor", False):
+                status, method, evidence, counterexample, blind_spot = _anchor_authorization(
+                    module, func
+                )
+                statement = f"the Accounts struct validates the accounts {func.name} acts on"
+                question = (
+                    f"Can an unprivileged caller substitute an account in "
+                    f"{func.name}'s Accounts struct?"
+                )
+            else:
+                guarded = _rust_origin_guard(body)
+                status = SURVIVED if guarded else FALSIFIED
+                method = "static: origin/signature/permission token in the dispatchable body"
+                evidence = _first_line(body, r"ensure_\w+|ensure!") or ""
+                counterexample = "" if guarded else "no origin check in the dispatchable body"
+                blind_spot = (
+                    "a check on the wrong dimension (a caller who can self-grant the "
+                    "role, a signature without a nonce or domain) passes this check"
+                )
+                statement = f"only an authorized origin can call dispatchable {func.name}"
+                question = f"What stops any signed account from calling {func.name}?"
             verdicts.append(
                 Verdict(
                     claim=Claim(
                         key=f"authorization:{module.name}.{func.name}",
                         subject=f"{module.name}.{func.name}",
-                        statement=f"only an authorized origin can call dispatchable {func.name}",
+                        statement=statement,
                         location=location,
-                        question=(
-                            f"What stops any signed account from calling {func.name}?"
-                        ),
+                        question=question,
                     ),
-                    status=SURVIVED if guarded else FALSIFIED,
-                    method="static: origin/signature/permission token in the dispatchable body",
-                    evidence=_first_line(body, r"ensure_\w+|ensure!") or "",
-                    counterexample="" if guarded else "no origin check in the dispatchable body",
-                    blind_spot=(
-                        "a check on the wrong dimension (a caller who can self-grant the "
-                        "role, a signature without a nonce or domain) passes this check"
-                    ),
+                    status=status,
+                    method=method,
+                    evidence=evidence,
+                    counterexample=counterexample,
+                    blind_spot=blind_spot,
                 )
             )
 
@@ -391,25 +477,26 @@ def _rust_claims(report) -> list[Verdict]:
                 )
             )
 
-            verdicts.append(
-                Verdict(
-                    claim=Claim(
-                        key=f"weighted:{module.name}.{func.name}",
-                        subject=f"{module.name}.{func.name}",
-                        statement=f"dispatchable {func.name} declares the weight it can consume",
-                        location=location,
-                        question=f"Can I make {func.name} cost more than it declares?",
-                    ),
-                    status=SURVIVED if func.weight else FALSIFIED,
-                    method="static: #[pallet::weight] annotation",
-                    evidence=func.weight or "",
-                    counterexample="" if func.weight else "no weight annotation",
-                    blind_spot=(
-                        "a declared weight is a claim about the worst case; it is only true "
-                        "if the weight function matches the code path"
-                    ),
+            if not getattr(module, "anchor", False):
+                verdicts.append(
+                    Verdict(
+                        claim=Claim(
+                            key=f"weighted:{module.name}.{func.name}",
+                            subject=f"{module.name}.{func.name}",
+                            statement=f"dispatchable {func.name} declares the weight it can consume",
+                            location=location,
+                            question=f"Can I make {func.name} cost more than it declares?",
+                        ),
+                        status=SURVIVED if func.weight else FALSIFIED,
+                        method="static: #[pallet::weight] annotation",
+                        evidence=func.weight or "",
+                        counterexample="" if func.weight else "no weight annotation",
+                        blind_spot=(
+                            "a declared weight is a claim about the worst case; it is only true "
+                            "if the weight function matches the code path"
+                        ),
+                    )
                 )
-            )
     return verdicts
 
 
