@@ -264,7 +264,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "symbolic-harness", "differential-fuzz", "properties",
     ),
     "Ingest & model": (
-        "ingest", "dataflow", "verified-model", "pipeline", "mission", "cosmos", "closure",
+        "ingest", "dossier", "dataflow", "verified-model", "pipeline", "mission", "cosmos", "closure",
         "deployed", "deployment",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "poc", "layout", "dvdf",
         "forge-gen",
