@@ -2701,10 +2701,19 @@ def cmd_external(args: argparse.Namespace) -> int:
     if getattr(args, "to_hypotheses", False):
         from .hypothesis.from_leads import leads_to_hypotheses
         promotion = leads_to_hypotheses(outcome, component=args.component)
+    targets = None
+    if getattr(args, "to_target", False) and promotion is not None:
+        from .hypothesis.to_target import targets_from_hypotheses
+        targets = [t.as_dict() for t in targets_from_hypotheses(
+            promotion.promoted, root=args.target,
+            certify_result=getattr(args, "certify", False),
+            max_depth=getattr(args, "depth", 4))]
     if args.json:
         data = outcome.as_dict()
         if promotion is not None:
             data["hypotheses"] = promotion.as_dict()
+        if targets is not None:
+            data["targets"] = targets
         print(json.dumps(data, indent=2))
     else:
         print(f"{outcome.tool}: {outcome.status} — {outcome.detail}")
@@ -2718,6 +2727,8 @@ def cmd_external(args: argparse.Namespace) -> int:
                       f"{hyp['attacker_outcome']}")
             for rej in promotion.rejected:
                 print(f"  - refused: {rej['reason']}")
+        for tgt in (targets or []):
+            print(f"  target {tgt['component']}: {tgt['status']} — {tgt['detail']}")
     return 0 if outcome.status in ("COMPLETED", "MANUAL") else 2
 
 
@@ -7594,6 +7605,13 @@ def build_parser() -> argparse.ArgumentParser:
                           "(candidates, never findings)")
     ext.add_argument("--component", default="",
                      help="component the leads ground to (for --to-hypotheses)")
+    ext.add_argument("--to-target", action="store_true",
+                     help="with --to-hypotheses, synthesize each promoted component into "
+                          "a certifiable Target (model-level, not a finding)")
+    ext.add_argument("--certify", action="store_true",
+                     help="with --to-target, also run the certifier (model-level)")
+    ext.add_argument("--depth", type=int, default=4,
+                     help="certifier search depth for --certify (default 4)")
     ext.add_argument("--json", action="store_true")
     ext.set_defaults(func=cmd_external)
 
