@@ -278,8 +278,8 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "scope", "ingress", "threatintel",
     ),
     "Engines & tools": (
-        "tools", "engines", "compat", "fork", "gha-analyze", "gha-bench", "cloud",
-        "chrome", "testsparker",
+        "tools", "engines", "external", "compat", "fork", "gha-analyze", "gha-bench",
+        "cloud", "chrome", "testsparker",
     ),
     "Operations": (
         "queue", "schedule", "trigger", "research", "learn", "continuous",
