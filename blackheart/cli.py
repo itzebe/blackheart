@@ -2831,6 +2831,48 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if getattr(args, "synthesize", False):
             payload["synthesis"] = synthesis_as_dict(results)
             text = text + "\n" + render_synthesis(results)
+            if getattr(args, "exec", False):
+                from .ingest.execute import (
+                    contract_path_for, execute_witness, read_solidity_sources,
+                )
+                from .toolchain.enforce import load_record
+
+                if not getattr(args, "compatibility", None):
+                    print(
+                        "ingest --synthesize --exec needs --compatibility RECORD: the "
+                        "Foundry run is an engine execution and must declare the stack it "
+                        "was verified against (docs/SECURITY_TOOL_COMPATIBILITY.md, section E)",
+                        file=sys.stderr,
+                    )
+                    return 2
+                try:
+                    record = load_record(args.compatibility)
+                except (OSError, ValueError, TypeError) as exc:
+                    print(f"could not load compatibility record: {exc}", file=sys.stderr)
+                    return 2
+                files = read_solidity_sources(args.path)
+                execution: dict[str, dict] = {}
+                for srep, cert in results:
+                    if not getattr(cert, "violations", None):
+                        execution[srep.contract] = {
+                            "status": "SKIPPED", "detail": "no certifier violation"}
+                        continue
+                    execution[srep.contract] = execute_witness(
+                        cert,
+                        contract=srep.contract,
+                        contract_path=contract_path_for(srep.path, args.path),
+                        files=files,
+                        compatibility=record,
+                        repository=getattr(record, "repository", "") or "",
+                        commit=getattr(record, "commit", "") or "",
+                        timeout=getattr(args, "poc_timeout", 600),
+                    )
+                payload["execution"] = execution
+                lines = ["## Execution-grade evidence (Foundry)", ""]
+                for name in sorted(execution):
+                    ex = execution[name]
+                    lines.append(f"- `{name}`: {ex.get('status')} — {ex.get('detail', '')}")
+                text = text + "\n" + "\n".join(lines) + "\n"
         else:
             lines = ["## Model coverage", ""]
             for name, cov in coverage.items():
@@ -7440,6 +7482,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="reachability path budget (default 1000)")
     ing.add_argument("--smt", action="store_true",
                      help="with --symbolic, use the optional Z3 backend when installed")
+    ing.add_argument("--exec", action="store_true",
+                     help="with --synthesize, render the best certified witness as a Foundry "
+                          "test and run it behind --compatibility (execution-grade evidence; "
+                          "a PASS is a reproduction, never an upgrade of the model verdict)")
+    ing.add_argument("--poc-timeout", type=int, default=600,
+                     help="timeout in seconds for each --exec Foundry run (default 600)")
     ing.add_argument("--compile", action="store_true",
                      help="compile with forge/solc and emit the ABI-derived model "
                           "(requires --compatibility)")
