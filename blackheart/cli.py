@@ -2767,6 +2767,76 @@ def cmd_external(args: argparse.Namespace) -> int:
     return 0 if outcome.status in ("COMPLETED", "MANUAL") else 2
 
 
+def cmd_autohunt(args: argparse.Namespace) -> int:
+    """Autonomous hunt across in-scope targets; stop only for a human reviewer.
+
+    Runs the external chain per target, grades each finding with the official
+    bounty gate, and stops only when a candidate is payable or a reproduction
+    awaits review. The operator's only job is to review what is surfaced.
+    """
+    from .autohunt import (
+        AutoHuntConfig, Target, bounty_grade, external_chain_runner, run_autohunt,
+    )
+    from .models import ReviewIndependence
+
+    if not getattr(args, "targets", None):
+        print("autohunt needs --targets FILE (a JSON list of in-scope targets)",
+              file=sys.stderr)
+        return 2
+    try:
+        raw = json.loads(Path(args.targets).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"could not read targets: {exc}", file=sys.stderr)
+        return 2
+    entries = raw if isinstance(raw, list) else raw.get("targets", [])
+    targets = [Target(component=t.get("component", ""), path=t.get("path", ""),
+                      repository=t.get("repository", ""), commit=t.get("commit", ""),
+                      compatibility=t.get("compatibility", ""))
+               for t in entries]
+    policy = None
+    if getattr(args, "policy", None):
+        try:
+            policy = json.loads(Path(args.policy).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"could not read policy: {exc}", file=sys.stderr)
+            return 2
+    independence = (ReviewIndependence.INDEPENDENT_MODEL.value
+                    if getattr(args, "independent", False)
+                    else ReviewIndependence.SAME_MODEL.value)
+
+    def runner(target):
+        return external_chain_runner(
+            target, scanner=args.scanner, do_poc=getattr(args, "poc", False),
+            findings_root=args.findings_dir, evidence_root=args.evidence_dir,
+            reviewer=getattr(args, "reviewer", "") or "",
+            review_independence=independence,
+            verification_result=getattr(args, "verification_result", "") or "",
+            max_depth=getattr(args, "depth", 4),
+            timeout=getattr(args, "poc_timeout", 600))
+
+    config = AutoHuntConfig(
+        program=getattr(args, "program", "") or "", targets=targets,
+        max_targets=getattr(args, "max_targets", 0),
+        max_runtime_s=getattr(args, "max_runtime", 0.0),
+        stop_on_awaiting_review=not getattr(args, "no_stop_on_review", False))
+    result = run_autohunt(config, runner=runner,
+                          grader=lambda f, t: bounty_grade(f, t, policy=policy))
+    if getattr(args, "json", False):
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(f"autohunt: {result.reason} — {result.detail}")
+        print(f"  targets tried: {result.targets_tried}  "
+              f"blocked: {len(result.targets_blocked)}  "
+              f"candidates: {result.candidates_seen}")
+        for surface in result.surfaced:
+            tag = "PAYABLE" if surface.payable else "REVIEW"
+            print(f"  [{tag}] {surface.component}: {surface.disposition} — {surface.reason}")
+            print(f"      {surface.review_hint}")
+        if not result.surfaced:
+            print("  nothing to review this pass; the operator's only job is review")
+    return 0 if result.reason in ("PAYABLE_FOUND", "AWAITING_REVIEW") else 1
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -7665,6 +7735,30 @@ def build_parser() -> argparse.ArgumentParser:
                      help="record the review as INDEPENDENT_MODEL provenance")
     ext.add_argument("--json", action="store_true")
     ext.set_defaults(func=cmd_external)
+
+    aht = sub.add_parser(
+        "autohunt",
+        help="autonomous hunt across in-scope targets; stop only for a human reviewer")
+    aht.add_argument("--targets", help="JSON list of in-scope targets "
+                     "(component, path, repository, commit, compatibility)")
+    aht.add_argument("--policy", help="normalized program policy JSON for the bounty gate")
+    aht.add_argument("--program", default="", help="program name")
+    aht.add_argument("--scanner", default="semgrep", help="external scanner to run per target")
+    aht.add_argument("--poc", action="store_true",
+                     help="render+run a Foundry PoC per model violation")
+    aht.add_argument("--depth", type=int, default=4)
+    aht.add_argument("--poc-timeout", type=int, default=600)
+    aht.add_argument("--findings-dir", default="research/private/findings")
+    aht.add_argument("--evidence-dir", default="research/private/evidence")
+    aht.add_argument("--reviewer", default="")
+    aht.add_argument("--verification-result", default="")
+    aht.add_argument("--independent", action="store_true")
+    aht.add_argument("--max-targets", type=int, default=0)
+    aht.add_argument("--max-runtime", type=float, default=0.0)
+    aht.add_argument("--no-stop-on-review", action="store_true",
+                     help="collect every reviewable candidate instead of stopping at the first")
+    aht.add_argument("--json", action="store_true")
+    aht.set_defaults(func=cmd_autohunt)
 
     itg = sub.add_parser(
         "interrogate",
