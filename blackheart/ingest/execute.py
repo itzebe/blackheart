@@ -105,4 +105,5 @@ def execute_witness(
     )
     payload = outcome.as_dict()
     payload.setdefault("invariant_id", invariant_id)
+    payload["test_source"] = candidate.solidity
     return payload
