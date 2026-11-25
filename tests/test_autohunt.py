@@ -106,7 +106,7 @@ def test_grade_mapping_is_policy_not_score():
 
 
 def test_bounty_grade_without_policy_is_not_assessed():
-    g = bounty_grade({"reproduced": True}, TARGETS[0])
+    g = bounty_grade({"reproduced": True, "outcome": "bypass a restriction"}, TARGETS[0])
     assert g["disposition"] == "F_NOT_ASSESSED" and g["payable"] is False
     assert g["awaiting_review"] is True
 
@@ -114,7 +114,8 @@ def test_bounty_grade_without_policy_is_not_assessed():
 def test_bounty_grade_with_policy_returns_a_disposition():
     policy = {"program": "bnb", "policy_url": "https://x", "retrieved_at": "2026-11-24",
               "revision": "r1", "text": "policy text", "in_scope_assets": ["A"]}
-    g = bounty_grade({"reproduced": True, "invariant_id": "authorization:owner"},
+    g = bounty_grade({"reproduced": True, "invariant_id": "authorization:owner",
+                      "outcome": "bypass a restriction"},
                      TARGETS[0], policy=policy)
     assert g["disposition"] in Disposition.ORDER
 
