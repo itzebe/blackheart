@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .models import ReviewIndependence
+from .providers.registry import DataClass
 from .providers.router import ReviewerModel, resolve_reviewer_model
 from .untrusted import frame_untrusted
 
@@ -52,7 +53,7 @@ def independent_review(
     prompt: str,
     *,
     primary: str = "",
-    data_class: str = "public",
+    data_class: str = DataClass.PUBLIC,
     preferred: Optional[list[str]] = None,
     probe: bool = True,
     timeout: int = 60,
