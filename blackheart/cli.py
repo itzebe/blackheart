@@ -2648,6 +2648,64 @@ def cmd_dataflow(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_external(args: argparse.Namespace) -> int:
+    """List, doctor or run a registered external tool -- fail-closed, leads only.
+
+    A run needs a compatibility record bound to the target; a missing tool is
+    reported missing; parsed output is a list of leads, never a finding.
+    """
+    from .engines.external import EXTERNAL_TOOLS, doctor, run_external
+    from .toolchain.enforce import load_record
+
+    if args.list or not (args.run or args.doctor):
+        rows = [tool.to_dict() for tool in EXTERNAL_TOOLS.values()]
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for row in rows:
+                tag = "runnable" if row["runnable"] else "manual"
+                print(f"{row['name']:<14} {row['kind']:<9} {tag:<8} "
+                      f"{row['license']:<14} {row['gap']}")
+        return 0
+    if args.doctor:
+        rows = doctor()
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for row in rows:
+                print(f"{row['name']:<14} {row['state']:<9} {row['gap']}")
+        return 0 if all(row["state"] != "missing" for row in rows) else 1
+    if not args.target:
+        print("external --run needs --target", file=sys.stderr)
+        return 2
+    if not getattr(args, "compatibility", None):
+        print(
+            "external --run needs --compatibility RECORD: a tool run is an engine "
+            "execution and must declare the stack it was verified against "
+            "(docs/SECURITY_TOOL_COMPATIBILITY.md, section E)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        record = load_record(args.compatibility)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"could not load compatibility record: {exc}", file=sys.stderr)
+        return 2
+    outcome = run_external(
+        args.run, args.target, compatibility=record,
+        repository=args.repository or getattr(record, "repository", "") or "",
+        commit=args.commit or getattr(record, "commit", "") or "",
+        timeout=args.timeout,
+    )
+    if args.json:
+        print(json.dumps(outcome.as_dict(), indent=2))
+    else:
+        print(f"{outcome.tool}: {outcome.status} — {outcome.detail}")
+        for lead in outcome.leads[:20]:
+            print(f"  - {lead}")
+    return 0 if outcome.status in ("COMPLETED", "MANUAL") else 2
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -7500,6 +7558,24 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--commit", default="",
                      help="commit the compatibility record is bound to")
     ing.set_defaults(func=cmd_ingest)
+
+    ext = sub.add_parser(
+        "external",
+        help="run registered external security tools behind the gate (fail-closed)",
+    )
+    ext.add_argument("--list", action="store_true", help="list registered tools")
+    ext.add_argument("--doctor", action="store_true",
+                     help="per tool: installed / missing / manual")
+    ext.add_argument("--run", metavar="TOOL", help="run a registered tool against --target")
+    ext.add_argument("--target", default="", help="the target path or URL for --run")
+    ext.add_argument("--compatibility", metavar="RECORD",
+                     help="compatibility record (required for --run)")
+    ext.add_argument("--repository", default="")
+    ext.add_argument("--commit", default="")
+    ext.add_argument("--timeout", type=int, default=300,
+                     help="seconds for the tool run (default 300)")
+    ext.add_argument("--json", action="store_true")
+    ext.set_defaults(func=cmd_external)
 
     itg = sub.add_parser(
         "interrogate",
