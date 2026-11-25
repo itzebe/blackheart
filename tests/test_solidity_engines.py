@@ -386,6 +386,8 @@ def test_adapter_without_a_binary_is_missing_not_operational(name, tmp_path, mon
                         tmp_path / "no-bin")
     monkeypatch.setattr("blackheart.engines.solidity.base._TOOLCHAIN_DIRS",
                         (tmp_path / "no-toolchain",))
+    monkeypatch.setattr("blackheart.engines.solidity.base._EXTRA_BIN_DIRS",
+                        (tmp_path / "no-extra",))
 
     adapter = get_adapter(name, tmp_path)
     health = adapter.verify_health()
