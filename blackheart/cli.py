@@ -2701,19 +2701,31 @@ def cmd_external(args: argparse.Namespace) -> int:
     if getattr(args, "to_hypotheses", False):
         from .hypothesis.from_leads import leads_to_hypotheses
         promotion = leads_to_hypotheses(outcome, component=args.component)
-    targets = None
+    target_objs = None
     if getattr(args, "to_target", False) and promotion is not None:
         from .hypothesis.to_target import targets_from_hypotheses
-        targets = [t.as_dict() for t in targets_from_hypotheses(
+        target_objs = targets_from_hypotheses(
             promotion.promoted, root=args.target,
             certify_result=getattr(args, "certify", False),
-            max_depth=getattr(args, "depth", 4))]
+            max_depth=getattr(args, "depth", 4))
+    pocs = None
+    if getattr(args, "poc", False) and target_objs is not None:
+        from .hypothesis.to_target import poc_for_target
+        pocs = [{"component": t.component, **poc_for_target(
+                    t, root=args.target, compatibility=record,
+                    repository=args.repository or getattr(record, "repository", "") or "",
+                    commit=args.commit or getattr(record, "commit", "") or "",
+                    timeout=getattr(args, "poc_timeout", 600))}
+                for t in target_objs]
+    targets = [t.as_dict() for t in target_objs] if target_objs is not None else None
     if args.json:
         data = outcome.as_dict()
         if promotion is not None:
             data["hypotheses"] = promotion.as_dict()
         if targets is not None:
             data["targets"] = targets
+        if pocs is not None:
+            data["pocs"] = pocs
         print(json.dumps(data, indent=2))
     else:
         print(f"{outcome.tool}: {outcome.status} — {outcome.detail}")
@@ -2729,6 +2741,9 @@ def cmd_external(args: argparse.Namespace) -> int:
                 print(f"  - refused: {rej['reason']}")
         for tgt in (targets or []):
             print(f"  target {tgt['component']}: {tgt['status']} — {tgt['detail']}")
+        for poc in (pocs or []):
+            print(f"  poc {poc['component']}: {poc.get('status')} — "
+                  f"{poc.get('detail', '')}")
     return 0 if outcome.status in ("COMPLETED", "MANUAL") else 2
 
 
@@ -7612,6 +7627,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="with --to-target, also run the certifier (model-level)")
     ext.add_argument("--depth", type=int, default=4,
                      help="certifier search depth for --certify (default 4)")
+    ext.add_argument("--poc", action="store_true",
+                     help="with --to-target --certify, render+run a Foundry reproduction "
+                          "of each certified witness (fail-closed; needs --compatibility)")
+    ext.add_argument("--poc-timeout", type=int, default=600,
+                     help="seconds for the Foundry PoC run (default 600)")
     ext.add_argument("--json", action="store_true")
     ext.set_defaults(func=cmd_external)
 
