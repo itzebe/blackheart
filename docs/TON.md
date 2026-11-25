@@ -1,0 +1,51 @@
+# TON reference model
+
+`blackheart ton` gives TON (The Open Network) an executable reference target, the
+same way `blackheart cosmos` does for Cosmos. It adds **no new search engine**: it
+is a `Target` the existing bounded-exhaustive certifier and differential run.
+
+## Why it exists
+
+TON is an asynchronous actor chain with cell storage and message-based entry
+points, so the EVM models cannot express it. Before this model, a TON tree was
+reported `BLIND` by `blackheart agent` (seen, not modelled). This closes that at
+the **model level**: the three bug classes a TON jetton/wallet most often gets
+wrong now have an executable shape and a guarded/vulnerable twin.
+
+## The three classes
+
+| Invariant | Class | Bug it catches |
+|---|---|---|
+| `ton:supply-conservation` | conservation | a jetton `transfer` that credits the destination without a matching debit |
+| `ton:admin-only-mint` | authorization | a `mint` that does not check the admin, so any wallet mints itself tokens |
+| `ton:wallet-seqno-advanced` | replay | a wallet message handler that does not advance `seqno`, so a signed transfer replays |
+| `ton:no-negative-balance` | sanity | a negative jetton or wallet balance |
+
+## Use
+
+```
+blackheart ton model                       # operations + invariants + what is not modelled
+blackheart ton certify                     # guarded twin: no invariant broken (exit 0)
+blackheart ton certify --vulnerable --expect vulnerable   # proves the model finds all three
+```
+
+The guarded twin is clean; the vulnerable twin breaks conservation (double-credit
+transfer), admin-only-mint (unguarded mint) and wallet-seqno (replay), which is the
+differential that proves the model can tell them apart.
+
+## Honest limits
+
+This is a **reference model**, not a TVM simulator. It models the subset an
+unprivileged account can reach through ordinary messages. It does **not** model:
+TVM gas and cell/boc layout, asynchronous delivery order and bounce handling, the
+masterchain/workchain split, TEP-74 forward payloads and excess returns, or
+get-methods. A violation here is a **lead about the message/accounting shape**,
+never a finding against a deployed contract.
+
+## Next
+
+A Tact (then FunC) **source scanner** — `blackheart ton from-tact` — that recovers
+`receive`/`message` handlers and their guards and maps real source onto this
+model, mirroring `blackheart cosmos from-go`. Until then, TON *source* stays
+`BLIND` in `blackheart agent`; the model is the capability, and the scanner is the
+bridge from a specific contract to it.

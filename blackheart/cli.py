@@ -1026,6 +1026,67 @@ def cmd_threatintel(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ton(args: argparse.Namespace) -> int:
+    """TON (The Open Network) reference model and bounded certification."""
+    import json
+
+    from .assurance import CertifyConfig, certify
+    from .ton import TON_OPS, UNMODELLED, TONTarget
+
+    if args.ton_command == "model":
+        payload = {
+            "name": TONTarget.name,
+            "operations": [
+                {"name": o.name, "actors": list(o.actors), "params": list(o.params),
+                 "description": o.description}
+                for o in TON_OPS
+            ],
+            "invariants": [i.inv_id for i in TONTarget().invariants()],
+            "unmodelled": list(UNMODELLED),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("TON reference model: " + payload["name"])
+            for o in payload["operations"]:
+                print(f"  {o['name']:14} actors={','.join(o['actors'])} "
+                      f"params={','.join(o['params'])}")
+            print("invariants:")
+            for inv in payload["invariants"]:
+                print(f"  {inv}")
+            print("not modelled:")
+            for item in payload["unmodelled"]:
+                print(f"  - {item}")
+        return 0
+
+    target = TONTarget(vulnerable=args.vulnerable)
+    cert = certify(target, CertifyConfig(
+        max_depth=args.depth, max_sequences=args.max_sequences,
+        price_findings=False,
+    ))
+    payload = cert.to_dict()
+    payload["target_kind"] = "vulnerable" if args.vulnerable else "guarded"
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"ton certify target={payload['target_kind']} depth={cert.max_depth} "
+              f"alphabet={cert.alphabet_size} tested={cert.sequences_tested} "
+              f"exhaustive={cert.exhaustive}")
+        for v in cert.violations[:5]:
+            seq = " -> ".join(f"{s['actor']}.{s['action']}({s['params']})"
+                              for s in v.get("minimal_sequence", []))
+            print(f"  BROKEN {v['invariant_id']}: {seq}")
+        if not cert.violations:
+            print("  no declared invariant broken within the bound")
+        if cert.unevaluable:
+            print("  unevaluable: " + ", ".join(cert.unevaluable))
+    if args.expect == "vulnerable":
+        return 0 if cert.violations else 1
+    if args.expect == "guarded":
+        return 0 if not cert.violations else 1
+    return 0
+
+
 def cmd_cosmos(args: argparse.Namespace) -> int:
     """Cosmos reference model, Go message surface, and bounded certification."""
     import json
@@ -9932,6 +9993,20 @@ def build_parser() -> argparse.ArgumentParser:
     csp_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
     csp_cert.add_argument("--json", action="store_true")
     csp_cert.set_defaults(func=cmd_cosmos)
+
+    ton = sub.add_parser("ton", help="TON reference model: jetton accounting + wallet replay")
+    ton_sub = ton.add_subparsers(dest="ton_command", required=True)
+    ton_model = ton_sub.add_parser("model", help="print the reference operations and invariants")
+    ton_model.add_argument("--json", action="store_true")
+    ton_model.set_defaults(func=cmd_ton)
+    ton_cert = ton_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
+    ton_cert.add_argument("--vulnerable", action="store_true",
+                          help="run the deliberate bug twin")
+    ton_cert.add_argument("--depth", type=int, default=3)
+    ton_cert.add_argument("--max-sequences", type=int, default=50_000)
+    ton_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
+    ton_cert.add_argument("--json", action="store_true")
+    ton_cert.set_defaults(func=cmd_ton)
 
     imp = sub.add_parser(
         "improve",
