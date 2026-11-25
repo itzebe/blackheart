@@ -1082,6 +1082,49 @@ def cmd_ton(args: argparse.Namespace) -> int:
                     print(f"    - {item}")
         return 0
 
+    if args.ton_command == "model-from-tact":
+        from .ton.derive import derive_target
+        from .ton.tact import scan_tact
+
+        surface = scan_tact(args.path)
+        target = derive_target(surface)
+        cert = None
+        if args.certify:
+            cert = certify(target, CertifyConfig(
+                max_depth=args.depth, max_sequences=args.max_sequences,
+                price_findings=False,
+            ))
+        payload = {
+            "root": surface.root,
+            "enabled_ops": sorted(target.enabled_ops),
+            "derived_unguarded": sorted(target.derived_unguarded),
+            "unmodelled_handlers": list(target.unmodelled_handlers),
+            "invariants": [i.inv_id for i in target.invariants()],
+            "unmodelled": list(UNMODELLED),
+        }
+        if cert is not None:
+            payload["certificate"] = cert.to_dict()
+            payload["target_kind"] = "derived"
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"TON derived model: {surface.root}")
+            print(f"  enabled ops: {', '.join(sorted(target.enabled_ops)) or '(none matched)'}")
+            unguarded = ", ".join(sorted(target.derived_unguarded)) or "(none)"
+            print(f"  unguarded privileged handlers (leads): {unguarded}")
+            if target.unmodelled_handlers:
+                print(f"  unmodelled handlers: {', '.join(target.unmodelled_handlers)}")
+            if cert is not None:
+                for v in cert.violations[:5]:
+                    seq = " -> ".join(f"{s['actor']}.{s['action']}({s['params']})"
+                                      for s in v.get("minimal_sequence", []))
+                    print(f"  LEAD {v['invariant_id']}: {seq}")
+                if not cert.violations:
+                    print("  no invariant broken within the bound")
+                if cert.unevaluable:
+                    print("  unevaluable: " + ", ".join(cert.unevaluable))
+        return 0
+
     target = TONTarget(vulnerable=args.vulnerable)
     cert = certify(target, CertifyConfig(
         max_depth=args.depth, max_sequences=args.max_sequences,
@@ -10026,6 +10069,15 @@ def build_parser() -> argparse.ArgumentParser:
     ton_tact.add_argument("path")
     ton_tact.add_argument("--json", action="store_true")
     ton_tact.set_defaults(func=cmd_ton)
+    ton_mft = ton_sub.add_parser(
+        "model-from-tact",
+        help="derive a TON model from a Tact surface, optionally certify it")
+    ton_mft.add_argument("path")
+    ton_mft.add_argument("--certify", action="store_true")
+    ton_mft.add_argument("--depth", type=int, default=3)
+    ton_mft.add_argument("--max-sequences", type=int, default=50_000)
+    ton_mft.add_argument("--json", action="store_true")
+    ton_mft.set_defaults(func=cmd_ton)
     ton_cert = ton_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
     ton_cert.add_argument("--vulnerable", action="store_true",
                           help="run the deliberate bug twin")
