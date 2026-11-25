@@ -239,7 +239,7 @@ install_go() {
 install_go_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
   if ! have go; then
-    say "go not found; skipping go-based recon/web tools (nuclei/httpx/subfinder/katana/ffuf/gobuster/dnsx/dalfox/gau/waybackurls/naabu)"
+    say "go not found; skipping go-based tools (recon: nuclei/httpx/subfinder/katana/ffuf/gobuster/dnsx/dalfox/gau/waybackurls/naabu; scanners: gosec/govulncheck/staticcheck/osv-scanner/grype/syft/trivy)"
     return 0
   fi
   export GOBIN="$HOME/go/bin"
@@ -254,7 +254,14 @@ install_go_tools() {
     "github.com/hahwul/dalfox/v2@v2.9.2" \
     "github.com/lc/gau/v2/cmd/gau@v2.2.3" \
     "github.com/tomnomnom/waybackurls@latest" \
-    "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1"; do
+    "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1" \
+    "github.com/securego/gosec/v2/cmd/gosec@latest" \
+    "golang.org/x/vuln/cmd/govulncheck@latest" \
+    "honnef.co/go/tools/cmd/staticcheck@latest" \
+    "github.com/google/osv-scanner/cmd/osv-scanner@latest" \
+    "github.com/anchore/grype/cmd/grype@latest" \
+    "github.com/anchore/syft/cmd/syft@latest" \
+    "github.com/aquasecurity/trivy/cmd/trivy@latest"; do
     module="${spec%@*}"
     name="$(basename "$module")"
     case "$name" in
@@ -311,6 +318,11 @@ verify_tools() {
   local repo_root; repo_root="$(cd "$(dirname "$0")" && pwd)"
   ( cd "$repo_root" && python3 -m blackheart tools verify --out "$BLACKHEART_HOME/tools/registry.json" ) || \
     say "WARN: tool registry verification could not run"
+  # Report the external-scanner set honestly. A missing scanner is a WARN here
+  # and a `missing` row in `blackheart external --doctor`; it is never read as
+  # installed, and a clean scan is never read as proof of safety.
+  ( cd "$repo_root" && python3 -m blackheart external --doctor ) || \
+    say "WARN: some external scanners are not installed (see 'blackheart external --doctor')"
 }
 
 # --------------------------------------------------------------------------- #
