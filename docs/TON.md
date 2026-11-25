@@ -48,6 +48,16 @@ A FunC source scanner — `blackheart ton from-func` — mirroring `from-tact`, 
 recover `recv_internal`/`recv_external` handlers and their sender checks from
 FunC source. Until then, a FunC-only tree stays `BLIND` in `blackheart agent`.
 
+## Reading FunC
+
+`blackheart ton from-func <path>` recovers the `recv_internal`/`recv_external`
+entry points and the op-dispatch sites inside them (`if (op == op::mint())`),
+with a guard/write heuristic per block, and `blackheart ton model-from-func`
+derives and certifies a model from that surface. FunC is a stack language, so this
+is coarser than the Tact scanner: guard and write attribution is a source
+heuristic, dispatch reached through a helper is not seen, and a surface is a lead,
+never a finding.
+
 ## Reading a real contract
 
 `blackheart ton from-tact <path>` recovers the `receive` surface of every `.tact`
