@@ -2855,6 +2855,30 @@ def cmd_impact(args: argparse.Namespace) -> int:
     return 0 if verdict.qualifies else 1
 
 
+def cmd_agent(args: argparse.Namespace) -> int:
+    """Human research loop: see every stack, hunt modelled ones, never lie."""
+    from .agent import run_agent
+
+    policy = None
+    if args.policy:
+        with open(args.policy, encoding="utf-8") as fh:
+            policy = json.load(fh)
+    result = run_agent(args.path, policy=policy, compatibility=args.compatibility or "",
+                       program=args.program or "", scanner=args.scanner, poc=args.poc,
+                       max_targets=args.max_targets or 0)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(f"agent: {result.status} — {result.reason}")
+        for s in result.stacks:
+            tag = "MODELLED" if s.modelled else "UNMODELLED"
+            print(f"  [{tag}] {s.language} ({s.production_files} production file(s))")
+        if result.blind:
+            print(f"  BLIND: {', '.join(result.blind)} — seen, not modelled "
+                  "(never 'clean')")
+    return 0 if result.status not in ("BLIND", "BLOCKED", "EMPTY") else 1
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -7789,6 +7813,19 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--outcome", default="", help="explicit attacker outcome, if known")
     imp.add_argument("--json", action="store_true")
     imp.set_defaults(func=cmd_impact)
+
+    agt = sub.add_parser(
+        "agent",
+        help="human research loop: see every stack, hunt modelled ones, never lie")
+    agt.add_argument("path", help="target source tree")
+    agt.add_argument("--policy", help="normalized program policy JSON (optional)")
+    agt.add_argument("--program", default="", help="program name (optional)")
+    agt.add_argument("--compatibility", default="", help="validated compatibility record")
+    agt.add_argument("--scanner", default="semgrep")
+    agt.add_argument("--poc", action="store_true")
+    agt.add_argument("--max-targets", type=int, default=0)
+    agt.add_argument("--json", action="store_true")
+    agt.set_defaults(func=cmd_agent)
 
     itg = sub.add_parser(
         "interrogate",

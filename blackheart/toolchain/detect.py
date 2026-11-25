@@ -40,6 +40,8 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".cxx": "C/C++", ".hpp": "C/C++", ".hxx": "C/C++",
     ".move": "Move",
     ".cairo": "Cairo",
+    ".fc": "TON FunC/Tact", ".func": "TON FunC/Tact", ".tact": "TON FunC/Tact",
+    ".tolk": "TON FunC/Tact",
     ".js": "JavaScript/TypeScript", ".jsx": "JavaScript/TypeScript",
     ".mjs": "JavaScript/TypeScript", ".cjs": "JavaScript/TypeScript",
     ".ts": "JavaScript/TypeScript", ".tsx": "JavaScript/TypeScript",
