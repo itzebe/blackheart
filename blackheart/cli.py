@@ -2864,7 +2864,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
         with open(args.policy, encoding="utf-8") as fh:
             policy = json.load(fh)
     result = run_agent(args.path, policy=policy, compatibility=args.compatibility or "",
-                       program=args.program or "", scanner=args.scanner, poc=args.poc,
+                       program=args.program or "", repository=args.repository or "",
+                       commit=args.commit or "", scanner=args.scanner, poc=args.poc,
                        max_targets=args.max_targets or 0)
     if args.json:
         print(json.dumps(result.as_dict(), indent=2))
@@ -7820,6 +7821,8 @@ def build_parser() -> argparse.ArgumentParser:
     agt.add_argument("path", help="target source tree")
     agt.add_argument("--policy", help="normalized program policy JSON (optional)")
     agt.add_argument("--program", default="", help="program name (optional)")
+    agt.add_argument("--repository", default="", help="repository the record is bound to")
+    agt.add_argument("--commit", default="", help="commit the record is bound to")
     agt.add_argument("--compatibility", default="", help="validated compatibility record")
     agt.add_argument("--scanner", default="semgrep")
     agt.add_argument("--poc", action="store_true")
