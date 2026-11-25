@@ -2717,6 +2717,22 @@ def cmd_external(args: argparse.Namespace) -> int:
                     commit=args.commit or getattr(record, "commit", "") or "",
                     timeout=getattr(args, "poc_timeout", 600))}
                 for t in target_objs]
+    findings = None
+    if getattr(args, "record_finding", False) and pocs is not None:
+        from .hypothesis.to_finding import record_reproduction
+        from .models import ReviewIndependence
+        independence = (ReviewIndependence.INDEPENDENT_MODEL.value
+                        if getattr(args, "independent", False)
+                        else ReviewIndependence.SAME_MODEL.value)
+        findings = [record_reproduction(
+                        t, poc, target=args.target,
+                        findings_root=args.findings_dir,
+                        evidence_root=args.evidence_dir,
+                        reviewer=getattr(args, "reviewer", "") or "",
+                        review_independence=independence,
+                        verification_result=getattr(args, "verification_result", "") or "",
+                    ).as_dict()
+                    for t, poc in zip(target_objs, pocs)]
     targets = [t.as_dict() for t in target_objs] if target_objs is not None else None
     if args.json:
         data = outcome.as_dict()
@@ -2726,6 +2742,8 @@ def cmd_external(args: argparse.Namespace) -> int:
             data["targets"] = targets
         if pocs is not None:
             data["pocs"] = pocs
+        if findings is not None:
+            data["findings"] = findings
         print(json.dumps(data, indent=2))
     else:
         print(f"{outcome.tool}: {outcome.status} — {outcome.detail}")
@@ -2744,6 +2762,8 @@ def cmd_external(args: argparse.Namespace) -> int:
         for poc in (pocs or []):
             print(f"  poc {poc['component']}: {poc.get('status')} — "
                   f"{poc.get('detail', '')}")
+        for fnd in (findings or []):
+            print(f"  finding {fnd['finding_id']}: {fnd['verdict']} — {fnd['detail']}")
     return 0 if outcome.status in ("COMPLETED", "MANUAL") else 2
 
 
@@ -7632,6 +7652,17 @@ def build_parser() -> argparse.ArgumentParser:
                           "of each certified witness (fail-closed; needs --compatibility)")
     ext.add_argument("--poc-timeout", type=int, default=600,
                      help="seconds for the Foundry PoC run (default 600)")
+    ext.add_argument("--record-finding", action="store_true",
+                     help="with --poc, record each PASS reproduction in the findings "
+                          "repository (STRONGLY_SUPPORTED until independently verified)")
+    ext.add_argument("--findings-dir", default="research/private/findings")
+    ext.add_argument("--evidence-dir", default="research/private/evidence")
+    ext.add_argument("--reviewer", default="",
+                     help="reviewer identity for the finding record")
+    ext.add_argument("--verification-result", default="",
+                     help="the independent review's result (needed to CONFIRM)")
+    ext.add_argument("--independent", action="store_true",
+                     help="record the review as INDEPENDENT_MODEL provenance")
     ext.add_argument("--json", action="store_true")
     ext.set_defaults(func=cmd_external)
 
