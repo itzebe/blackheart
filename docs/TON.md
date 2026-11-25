@@ -58,6 +58,16 @@ is coarser than the Tact scanner: guard and write attribution is a source
 heuristic, dispatch reached through a helper is not seen, and a surface is a lead,
 never a finding.
 
+## Hunting a TON target
+
+`blackheart ton hunt <path>` runs the full hunt on a model derived from the tree:
+scan (Tact, then FunC) → derive → search → certify → verify, under the
+repository-bound self-test record (a derived model is BLACKHEART's own, not a
+third-party component). The verify stage re-derives a fresh instance via
+`HuntConfig.target_factory`; with no guarded control and no declared scope it
+reports the witness as reproduced, so the verdict is a lead (**REPRODUCED, NOT YET
+CONTROLLED** when it reproduces), never an independent confirmation.
+
 ## Reading a real contract
 
 `blackheart ton from-tact <path>` recovers the `receive` surface of every `.tact`

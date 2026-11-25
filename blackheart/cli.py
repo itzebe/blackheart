@@ -1143,6 +1143,43 @@ def cmd_ton(args: argparse.Namespace) -> int:
         _ton_emit_derived(target, surface, cert, args.json)
         return 0
 
+    if args.ton_command == "hunt":
+        from .hunt.orchestrator import HuntConfig, hunt
+        from .toolchain.enforce import self_test_record
+        from .ton.derive import derive_target
+        from .ton.func import scan_func
+        from .ton.tact import scan_tact
+
+        def _derive():
+            surf = scan_tact(args.path)
+            if not surf.handlers:
+                surf = scan_func(args.path)
+            model = derive_target(surf)
+            # A derived model is BLACKHEART's own, not a third-party component, so
+            # it runs under the repository-bound self-test record.
+            model.repository = "blackheart"
+            return model, surf
+
+        model, surface = _derive()
+        result = hunt(model, HuntConfig(
+            stages=("search", "certify", "verify"),
+            certify_depth=args.depth,
+            certify_max_sequences=args.max_sequences,
+            target_factory=lambda: _derive()[0],
+        ), compatibility=self_test_record())
+        payload = result.to_dict()
+        payload["surface"] = surface.to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        print(f"TON hunt: {surface.root}")
+        print(f"  verdict: {payload['verdict']}")
+        for stage in payload["stages"]:
+            if stage["ran"]:
+                note = f" (error: {stage['error']})" if stage["error"] else ""
+                print(f"  {stage['stage']}: {stage['summary']}{note}")
+        return 0
+
     target = TONTarget(vulnerable=args.vulnerable)
     cert = certify(target, CertifyConfig(
         max_depth=args.depth, max_sequences=args.max_sequences,
@@ -10109,6 +10146,14 @@ def build_parser() -> argparse.ArgumentParser:
     ton_mffunc.add_argument("--max-sequences", type=int, default=50_000)
     ton_mffunc.add_argument("--json", action="store_true")
     ton_mffunc.set_defaults(func=cmd_ton)
+    ton_hunt = ton_sub.add_parser(
+        "hunt",
+        help="run the full hunt on a TON source tree (scan -> derive -> search -> certify -> verify)")
+    ton_hunt.add_argument("path")
+    ton_hunt.add_argument("--depth", type=int, default=3)
+    ton_hunt.add_argument("--max-sequences", type=int, default=50_000)
+    ton_hunt.add_argument("--json", action="store_true")
+    ton_hunt.set_defaults(func=cmd_ton)
     ton_cert = ton_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
     ton_cert.add_argument("--vulnerable", action="store_true",
                           help="run the deliberate bug twin")
