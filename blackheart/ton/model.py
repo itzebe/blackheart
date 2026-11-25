@@ -80,6 +80,15 @@ class TONTarget(PureState):
         if name:
             self.name = name
 
+    def _admin_bypass(self, op_name: str) -> bool:
+        """Whether ``op_name`` skips the admin check.
+
+        The reference model's deliberate bug makes every privileged op bypass the
+        check. A *derived* target overrides this to bypass only the ops the source
+        left unguarded.
+        """
+        return self.vulnerable
+
     def reset(self) -> dict[str, Any]:
         jettons = _initial_jettons()
         return {
@@ -162,7 +171,7 @@ class TONTarget(PureState):
         if op_name == "mint":
             to = str(params.get("to", ""))
             jettons.setdefault(to, 0)
-            if not self.vulnerable and actor != state["admin"]:
+            if not self._admin_bypass("mint") and actor != state["admin"]:
                 return
             jettons[to] += amount
             state["total_minted"] += amount
@@ -190,7 +199,8 @@ class TONTarget(PureState):
 
         if op_name == "change_admin":
             new_admin = str(params.get("new_admin", ""))
-            if actor == state["admin"] and new_admin in ACCOUNTS:
+            if ((actor == state["admin"] or self._admin_bypass("change_admin"))
+                    and new_admin in ACCOUNTS):
                 state["admin"] = new_admin
             return
 

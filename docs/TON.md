@@ -55,3 +55,14 @@ file — handler name, contract, line, whether it checks `sender()` against an
 owner/admin, and whether it writes state. It is a **surface, a lead**: it names
 reachability and authorization, and never invents accounting semantics. A FunC
 tree is not yet read.
+
+## Deriving a contract model
+
+`blackheart ton model-from-tact <path> --certify` maps the recovered handlers onto
+the reference operations and certifies the **specific** contract: it enables only
+the ops the contract exposes, takes **authorization** from the source (an unguarded
+`mint`/`change_admin` is reachable by anyone, so `ton:admin-only-mint` can break as
+a lead), and lists every handler it cannot map as unmodelled. It does **not** apply
+the reference model's deliberate bugs — those are not derivable from a surface. A
+broken invariant here is a lead about the contract's authorization shape, never a
+finding.
