@@ -72,7 +72,8 @@ def classify_stack(path: str) -> tuple[list[StackVerdict], list[str]]:
 
 
 def run_agent(path: str, *, policy: Optional[dict] = None, compatibility: str = "",
-              program: str = "", scanner: str = "semgrep", poc: bool = False,
+              program: str = "", repository: str = "", commit: str = "",
+              scanner: str = "semgrep", poc: bool = False,
               max_targets: int = 0,
               runner: Optional[Callable[[Target], dict]] = None,
               grader: Optional[Callable[[dict, Target], dict]] = None) -> AgentResult:
@@ -88,8 +89,8 @@ def run_agent(path: str, *, policy: Optional[dict] = None, compatibility: str = 
         return AgentResult("BLOCKED", path, stacks=verdicts,
                            reason="modelled stack, but no --compatibility record to run")
     target = Target(component=Path(path).name or "target", path=path,
-                    compatibility=compatibility)
-    runner = runner or (lambda t: external_chain_runner(t, scanner=scanner, poc=poc))
+                    repository=repository, commit=commit, compatibility=compatibility)
+    runner = runner or (lambda t: external_chain_runner(t, scanner=scanner, do_poc=poc))
     grader = grader or (lambda f, t: bounty_grade(f, t, policy=policy))
     result = run_autohunt(
         AutoHuntConfig(program=program, targets=[target], max_targets=max_targets,
