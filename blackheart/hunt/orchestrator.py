@@ -55,6 +55,11 @@ class HuntConfig:
     #: Cross-target memory: opt-in so a plain hunt has no side effects on disk.
     memory: bool = False
     memory_path: str = DEFAULT_MEMORY
+    #: A fresh-instance factory for the verifier's independent re-run. When set it
+    #: replaces the default (registry lookup, else ``type(target)()``) so a derived
+    #: target that needs constructor arguments -- a TON model derived from source --
+    #: can re-derive itself for the re-run.
+    target_factory: Optional[Callable[[], Any]] = None
     #: A control factory for the verifier's discriminating check (the guarded
     #: twin). ``None`` leaves control integrity UNKNOWN -- never assumed-pass.
     control_factory: Optional[Callable[[], Any]] = None
@@ -563,7 +568,7 @@ def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
         except Exception:  # noqa: BLE001 -- a non-registry target re-runs itself
             return type(target)()
 
-    target_factory: Callable[[], Any] = _factory
+    target_factory: Callable[[], Any] = cfg.target_factory or _factory
 
     def record(stage: str, fn: Callable[[], tuple[StageOutcome, Any]]) -> Any:
         if stage not in cfg.stages:
