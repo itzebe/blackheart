@@ -278,6 +278,20 @@ def test_may_transmit_matrix():
     assert not may_transmit(DataClass.SECRET, DataClass.SECRET), "SECRET is never sent"
 
 
+def test_may_transmit_is_case_insensitive():
+    """A lowercase class is not an unknown (over-ceiling) class."""
+    assert may_transmit("public", "PUBLIC")
+    assert may_transmit("Public", "public")
+    assert not may_transmit("secret", "SECRET"), "SECRET is never sent, any casing"
+
+
+def test_gemini_default_model_is_not_a_retired_id():
+    """A retired pin makes a healthy credential probe 404 and the reviewer fail closed."""
+    from blackheart.providers.registry import get_spec
+
+    assert get_spec("gemini").default_model not in {"gemini-2.0-flash", "gemini-2.5-flash"}
+
+
 def test_public_is_sent_when_a_provider_is_configured():
     mock = MockProvider(name="remote", responses=[
         json.dumps({"verdict": "supports", "reasoning": "ok"})

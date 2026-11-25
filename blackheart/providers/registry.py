@@ -49,14 +49,20 @@ NEVER_TRANSMIT = (DataClass.SECRET,)
 
 
 def class_rank(cls: str) -> int:
-    return _CLASS_ORDER.index(cls) if cls in _CLASS_ORDER else len(_CLASS_ORDER)
+    key = (cls or "").upper()
+    return _CLASS_ORDER.index(key) if key in _CLASS_ORDER else len(_CLASS_ORDER)
 
 
 def may_transmit(cls: str, ceiling: str) -> bool:
-    """True only when ``cls`` is at or below the ceiling and not hard-blocked."""
-    if cls in NEVER_TRANSMIT:
+    """True only when ``cls`` is at or below the ceiling and not hard-blocked.
+
+    Comparison is case-insensitive so a caller passing ``"public"`` is not silently
+    treated as an unknown (over-ceiling) class and refused.
+    """
+    key = (cls or "").upper()
+    if key in NEVER_TRANSMIT:
         return False
-    return class_rank(cls) <= class_rank(ceiling)
+    return class_rank(key) <= class_rank(ceiling)
 
 
 # --------------------------------------------------------------------------- #
@@ -138,14 +144,14 @@ PROVIDERS: list[ProviderSpec] = [
         name="gemini",
         base_url="https://generativelanguage.googleapis.com/v1beta/openai",
         env_key="GEMINI_API_KEY",
-        default_model="gemini-2.0-flash",
+        default_model="gemini-3.6-flash",
         model_env_key="BLACKHEART_GEMINI_MODEL",
         free_tier_note=(
             "Google AI Studio offers a free tier for several Gemini models with "
             "daily request limits; the OpenAI-compatibility endpoint is beta."
         ),
         data_terms_url="https://ai.google.dev/gemini-api/terms",
-        verified_on="2026-11-11",
+        verified_on="2026-11-24",
     ),
     ProviderSpec(
         name="nvidia-nim",
