@@ -64,9 +64,22 @@ never a finding.
 scan (Tact, then FunC) → derive → search → certify → verify, under the
 repository-bound self-test record (a derived model is BLACKHEART's own, not a
 third-party component). The verify stage re-derives a fresh instance via
-`HuntConfig.target_factory`; with no guarded control and no declared scope it
-reports the witness as reproduced, so the verdict is a lead (**REPRODUCED, NOT YET
-CONTROLLED** when it reproduces), never an independent confirmation.
+`HuntConfig.target_factory`.
+
+By default there is no control and no declared scope, so the witness is
+**REPRODUCED, NOT YET CONTROLLED** — a lead, never an independent confirmation.
+Supply a **guarded twin** and declare scope to lift it:
+
+```
+blackheart ton hunt <vulnerable> --control <guarded-twin> --in-scope --authorized --scope-ref <program>
+```
+
+With a discriminating control (the guarded twin holds the invariant) and declared
+scope/authorization, the verdict becomes **VERIFIED** and the verify stage reports
+`INDEPENDENTLY_VERIFIED`. This is a **model-level** verification — a fresh re-run
+plus a discriminating control, not a deployed-contract confirmation — and the
+command says so. A control that *also* breaks the invariant is rejected, so the
+check discriminates rather than rubber-stamps.
 
 ## Reading a real contract
 
