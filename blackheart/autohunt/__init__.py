@@ -248,7 +248,26 @@ def candidate_from_finding(finding: dict, target: Target, policy: dict) -> Any:
 
 def bounty_grade(finding: dict, target: Target, *, policy: Optional[dict] = None,
                  candidate: Optional[dict] = None) -> dict:
-    """Grade a finding with the official bounty gate (fails closed)."""
+    """Grade a finding with the official bounty gate (fails closed).
+
+    The impact triage runs first: a claim with no executable surface, a name
+    collision, or no unprivileged-attacker outcome is ``E_INFORMATIONAL`` and is
+    never surfaced -- the official gate only ever sees a qualifying claim.
+    """
+    from ..impact import triage
+
+    verdict = triage(
+        impact=str(finding.get("hypothesis", "") or finding.get("detail", "")),
+        surface=str(finding.get("surface", "contract")),
+        identifiers=finding.get("identifiers", ()),
+        outcome=str(finding.get("outcome", "") or ""),
+        value_movement=finding.get("value_movement"),
+        restriction_bypass=finding.get("restriction_bypass"),
+    )
+    if not verdict.qualifies:
+        return {"disposition": "E_INFORMATIONAL", "payable": False,
+                "awaiting_review": False,
+                "reason": "impact triage: " + "; ".join(verdict.reasons)}
     reproduced = bool(finding.get("reproduced"))
     if candidate is not None:
         from ..bounty.gate import CandidateRecord, gate as _gate
@@ -289,6 +308,7 @@ def external_chain_runner(target: Target, *, scanner: str, do_poc: bool = True,
         from ..hypothesis.from_leads import leads_to_hypotheses
         from ..hypothesis.to_finding import record_reproduction
         from ..hypothesis.to_target import poc_for_target, targets_from_hypotheses
+        from ..impact import outcome_for_invariant
         from ..toolchain.enforce import load_record
 
         record = load_record(target.compatibility)
@@ -309,8 +329,12 @@ def external_chain_runner(target: Target, *, scanner: str, do_poc: bool = True,
     for tgt in targets:
         if not tgt.violations:
             continue
-        base = {"component": tgt.component, "invariant_id": ",".join(tgt.invariants),
-                "hypothesis": f"{tgt.component}: {tgt.violations} model witness(es)"}
+        inv_list = list(tgt.invariants)
+        base = {"component": tgt.component, "invariant_id": ",".join(inv_list),
+                "hypothesis": f"{tgt.component}: {tgt.violations} model witness(es)",
+                "outcome": outcome_for_invariant(inv_list), "surface": "contract",
+                "value_movement": any(str(i).startswith("conservation:") for i in inv_list),
+                "restriction_bypass": any(str(i).startswith("authorization:") for i in inv_list)}
         if not do_poc:
             findings.append({**base, "reproduced": False,
                              "detail": "model violation; enable --poc to reproduce"})
