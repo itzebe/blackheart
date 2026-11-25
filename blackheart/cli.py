@@ -1026,6 +1026,62 @@ def cmd_threatintel(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ton_emit_surface(surface, label: str, as_json: bool) -> None:
+    import json
+
+    if as_json:
+        print(json.dumps(surface.to_dict(), indent=2))
+        return
+    print(f"{label} surface: {surface.root}")
+    print(f"  contracts: {len(surface.contracts)}  "
+          f"handlers: {len(surface.handlers)}")
+    for h in surface.handlers:
+        guard = "guarded" if h.guarded else "NO-GUARD"
+        print(f"  {h.path}:{h.line} {h.contract}.{h.name} ({h.kind}) [{guard}]")
+        if h.reason:
+            print(f"    {h.reason}")
+    if surface.unmodelled:
+        print("  not modelled:")
+        for item in surface.unmodelled:
+            print(f"    - {item}")
+
+
+def _ton_emit_derived(target, surface, cert, as_json: bool) -> None:
+    import json
+
+    from .ton import UNMODELLED
+
+    payload = {
+        "root": surface.root,
+        "enabled_ops": sorted(target.enabled_ops),
+        "derived_unguarded": sorted(target.derived_unguarded),
+        "unmodelled_handlers": list(target.unmodelled_handlers),
+        "invariants": [i.inv_id for i in target.invariants()],
+        "unmodelled": list(UNMODELLED),
+    }
+    if cert is not None:
+        payload["certificate"] = cert.to_dict()
+        payload["target_kind"] = "derived"
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return
+    print(f"TON derived model: {surface.root}")
+    print(f"  enabled ops: {', '.join(sorted(target.enabled_ops)) or '(none matched)'}")
+    unguarded = ", ".join(sorted(target.derived_unguarded)) or "(none)"
+    print(f"  unguarded privileged handlers (leads): {unguarded}")
+    if target.unmodelled_handlers:
+        print(f"  unmodelled handlers: {', '.join(target.unmodelled_handlers)}")
+    if cert is not None:
+        for v in cert.violations[:5]:
+            seq = " -> ".join(f"{s['actor']}.{s['action']}({s['params']})"
+                              for s in v.get("minimal_sequence", []))
+            print(f"  LEAD {v['invariant_id']}: {seq}")
+        if not cert.violations:
+            print("  no invariant broken within the bound")
+        if cert.unevaluable:
+            print("  unevaluable: " + ", ".join(cert.unevaluable))
+
+
 def cmd_ton(args: argparse.Namespace) -> int:
     """TON (The Open Network) reference model and bounded certification."""
     import json
@@ -1059,34 +1115,24 @@ def cmd_ton(args: argparse.Namespace) -> int:
                 print(f"  - {item}")
         return 0
 
-    if args.ton_command == "from-tact":
-        from .ton.tact import scan_tact
-
-        surface = scan_tact(args.path)
-        payload = surface.to_dict()
-        if args.json:
-            print(json.dumps(payload, indent=2))
+    if args.ton_command in ("from-tact", "from-func"):
+        if args.ton_command == "from-tact":
+            from .ton.tact import scan_tact
+            surface, label = scan_tact(args.path), "Tact"
         else:
-            print(f"Tact surface: {surface.root}")
-            print(f"  contracts: {len(surface.contracts)}  "
-                  f"handlers: {len(surface.handlers)}")
-            for h in surface.handlers:
-                guard = "guarded" if h.guarded else "NO-GUARD"
-                print(f"  {h.path}:{h.line} {h.contract}.{h.name} "
-                      f"({h.kind}) [{guard}]")
-                if h.reason:
-                    print(f"    {h.reason}")
-            if surface.unmodelled:
-                print("  not modelled:")
-                for item in surface.unmodelled:
-                    print(f"    - {item}")
+            from .ton.func import scan_func
+            surface, label = scan_func(args.path), "FunC"
+        _ton_emit_surface(surface, label, args.json)
         return 0
 
-    if args.ton_command == "model-from-tact":
+    if args.ton_command in ("model-from-tact", "model-from-func"):
         from .ton.derive import derive_target
-        from .ton.tact import scan_tact
-
-        surface = scan_tact(args.path)
+        if args.ton_command == "model-from-tact":
+            from .ton.tact import scan_tact
+            surface = scan_tact(args.path)
+        else:
+            from .ton.func import scan_func
+            surface = scan_func(args.path)
         target = derive_target(surface)
         cert = None
         if args.certify:
@@ -1094,35 +1140,7 @@ def cmd_ton(args: argparse.Namespace) -> int:
                 max_depth=args.depth, max_sequences=args.max_sequences,
                 price_findings=False,
             ))
-        payload = {
-            "root": surface.root,
-            "enabled_ops": sorted(target.enabled_ops),
-            "derived_unguarded": sorted(target.derived_unguarded),
-            "unmodelled_handlers": list(target.unmodelled_handlers),
-            "invariants": [i.inv_id for i in target.invariants()],
-            "unmodelled": list(UNMODELLED),
-        }
-        if cert is not None:
-            payload["certificate"] = cert.to_dict()
-            payload["target_kind"] = "derived"
-        if args.json:
-            print(json.dumps(payload, indent=2))
-        else:
-            print(f"TON derived model: {surface.root}")
-            print(f"  enabled ops: {', '.join(sorted(target.enabled_ops)) or '(none matched)'}")
-            unguarded = ", ".join(sorted(target.derived_unguarded)) or "(none)"
-            print(f"  unguarded privileged handlers (leads): {unguarded}")
-            if target.unmodelled_handlers:
-                print(f"  unmodelled handlers: {', '.join(target.unmodelled_handlers)}")
-            if cert is not None:
-                for v in cert.violations[:5]:
-                    seq = " -> ".join(f"{s['actor']}.{s['action']}({s['params']})"
-                                      for s in v.get("minimal_sequence", []))
-                    print(f"  LEAD {v['invariant_id']}: {seq}")
-                if not cert.violations:
-                    print("  no invariant broken within the bound")
-                if cert.unevaluable:
-                    print("  unevaluable: " + ", ".join(cert.unevaluable))
+        _ton_emit_derived(target, surface, cert, args.json)
         return 0
 
     target = TONTarget(vulnerable=args.vulnerable)
@@ -10078,6 +10096,19 @@ def build_parser() -> argparse.ArgumentParser:
     ton_mft.add_argument("--max-sequences", type=int, default=50_000)
     ton_mft.add_argument("--json", action="store_true")
     ton_mft.set_defaults(func=cmd_ton)
+    ton_ffunc = ton_sub.add_parser("from-func", help="recover FunC entry points + op dispatch + guards")
+    ton_ffunc.add_argument("path")
+    ton_ffunc.add_argument("--json", action="store_true")
+    ton_ffunc.set_defaults(func=cmd_ton)
+    ton_mffunc = ton_sub.add_parser(
+        "model-from-func",
+        help="derive a TON model from a FunC surface, optionally certify it")
+    ton_mffunc.add_argument("path")
+    ton_mffunc.add_argument("--certify", action="store_true")
+    ton_mffunc.add_argument("--depth", type=int, default=3)
+    ton_mffunc.add_argument("--max-sequences", type=int, default=50_000)
+    ton_mffunc.add_argument("--json", action="store_true")
+    ton_mffunc.set_defaults(func=cmd_ton)
     ton_cert = ton_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
     ton_cert.add_argument("--vulnerable", action="store_true",
                           help="run the deliberate bug twin")

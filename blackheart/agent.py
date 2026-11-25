@@ -85,14 +85,17 @@ def run_agent(path: str, *, policy: Optional[dict] = None, compatibility: str = 
         return AgentResult("EMPTY", path, reason="no production source found")
     if blind:
         if "TON FunC/Tact" in blind:
+            from .ton.func import scan_func
             from .ton.tact import scan_tact
 
             surface = scan_tact(path)
+            if not surface.handlers:
+                surface = scan_func(path)
             if surface.handlers:
                 unguarded = sum(1 for h in surface.handlers if not h.guarded)
                 return AgentResult(
                     "SURFACE", path, stacks=verdicts, blind=blind,
-                    reason=(f"Tact surface recovered: {len(surface.handlers)} "
+                    reason=(f"TON surface recovered: {len(surface.handlers)} "
                             f"handler(s), {unguarded} unguarded (leads, not findings)"),
                     surface=surface.to_dict())
         return AgentResult("BLIND", path, stacks=verdicts, blind=blind,
