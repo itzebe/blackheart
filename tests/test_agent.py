@@ -67,3 +67,14 @@ def test_agent_surfaces_tact_handlers(tmp_path):
     assert res.status == "SURFACE"
     assert res.surface and res.surface["handlers"]
     assert any(not h["guarded"] for h in res.surface["handlers"])
+
+
+def test_agent_surfaces_func_handlers(tmp_path):
+    (tmp_path / "jetton.fc").write_text(
+        "() recv_internal(int a, int b, cell c, slice d) impure {\n"
+        "  int op = d~load_uint(32);\n"
+        "  if (op == op::mint()) { set_data(begin_cell().end_cell()); }\n"
+        "}\n", encoding="utf-8")
+    res = run_agent(str(tmp_path))
+    assert res.status == "SURFACE"
+    assert res.surface and any(h["name"] == "mint" for h in res.surface["handlers"])
