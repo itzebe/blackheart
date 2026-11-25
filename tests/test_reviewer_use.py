@@ -34,6 +34,37 @@ def test_a_verified_distinct_model_is_used(monkeypatch):
     assert router.calls[0][2]["model"] == "different-model"
 
 
+def test_default_data_class_is_public_not_a_ceiling_refusal(monkeypatch):
+    """Regression: the default must be DataClass.PUBLIC, not lowercase "public".
+
+    A lowercase default made ``may_transmit("public", "PUBLIC")`` false, so every
+    default call returned UNAVAILABLE with "data class public is above the
+    off-host ceiling PUBLIC". The recording router proves the real class passed.
+    """
+    from blackheart.providers.registry import DataClass
+
+    seen: dict = {}
+
+    def fake_resolve(router, **kwargs):
+        seen["resolve_dc"] = kwargs.get("data_class")
+        return ReviewerModel(True, provider="other", model="different-model",
+                             reason="verified",
+                             independence=ReviewIndependence.INDEPENDENT_MODEL,
+                             configured=True, verified=True)
+
+    class Recording(FakeRouter):
+        def complete_with(self, provider, prompt, **kwargs):
+            seen["complete_dc"] = kwargs.get("data_class")
+            return SimpleNamespace(ok=True, provider=provider,
+                                   model=kwargs.get("model", ""), text="t", error="")
+
+    monkeypatch.setattr(reviewer_mod, "resolve_reviewer_model", fake_resolve)
+    outcome = independent_review(Recording(), "review this")
+    assert seen["resolve_dc"] == DataClass.PUBLIC
+    assert seen["complete_dc"] == DataClass.PUBLIC
+    assert outcome.status == "INDEPENDENT"
+
+
 def test_an_unavailable_reviewer_is_not_replaced_by_the_primary(monkeypatch):
     monkeypatch.setattr(reviewer_mod, "resolve_reviewer_model", lambda *a, **k: ReviewerModel(
         False, reason="only the primary provider is configured",
