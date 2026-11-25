@@ -36,6 +36,10 @@ class TargetOutcome:
     unmodelled_ops: int = 0
     invariants: list[str] = field(default_factory=list)
     violations: int = 0
+    source_path: str = ""
+    #: The raw certificate, kept only so a PoC can be rendered from its witness.
+    #: Excluded from ``as_dict`` -- it is not serialisable provenance.
+    certificate: Any = field(default=None, repr=False, compare=False)
 
     @property
     def searchable(self) -> bool:
@@ -51,6 +55,7 @@ class TargetOutcome:
             "unmodelled_ops": self.unmodelled_ops,
             "invariants": list(self.invariants),
             "violations": self.violations,
+            "source_path": self.source_path,
             "searchable": self.searchable,
             "note": "model-level result; a violation is a witness to reproduce, "
                     "never a confirmed finding",
@@ -99,6 +104,7 @@ def target_from_hypothesis(hyp: dict, *, root: str, certify_result: bool = False
         modelled_ops=len(getattr(srep, "modelled_ops", ()) or ()),
         unmodelled_ops=len(getattr(srep, "unmodelled_ops", ()) or ()),
         invariants=list(getattr(srep, "invariants", ()) or ()),
+        source_path=str(getattr(srep, "path", "") or ""),
     )
     if not target.ops():
         outcome.status = "NO_OPS"
@@ -110,6 +116,7 @@ def target_from_hypothesis(hyp: dict, *, root: str, certify_result: bool = False
     from ..assurance.certify import CertifyConfig, certify
 
     cert = certify(target, CertifyConfig(max_depth=max_depth, price_findings=False))
+    outcome.certificate = cert
     outcome.violations = len(getattr(cert, "violations", []) or [])
     outcome.status = "CERTIFIED" if outcome.violations else "NO_VIOLATION"
     outcome.detail = (
@@ -128,4 +135,31 @@ def targets_from_hypotheses(hypotheses: list[dict], *, root: str,
             for hyp in (hypotheses or [])]
 
 
-__all__ = ["TargetOutcome", "target_from_hypothesis", "targets_from_hypotheses"]
+def poc_for_target(outcome: TargetOutcome, *, root: str, compatibility: Any,
+                   repository: str = "", commit: str = "",
+                   timeout: int = 600) -> dict:
+    """Render and run a Foundry reproduction of the certified witness.
+
+    Fail-closed: ``execute_witness``/``execute_source_poc`` refuse to run without a
+    compatibility record bound to the target (and without ``forge``). A ``PASS`` is
+    a reproduction, not a priced finding, and it never changes the model verdict.
+    """
+    cert = getattr(outcome, "certificate", None)
+    if cert is None or not getattr(cert, "violations", None):
+        return {"status": "SKIPPED", "detail": "no certified witness to reproduce",
+                "invariant_id": ""}
+    from ..ingest.execute import (
+        contract_path_for, execute_witness, read_solidity_sources,
+    )
+
+    files = read_solidity_sources(root)
+    contract_path = contract_path_for(outcome.source_path or outcome.component, root)
+    return execute_witness(
+        cert, contract=outcome.component, contract_path=contract_path,
+        files=files, compatibility=compatibility, repository=repository,
+        commit=commit, timeout=timeout,
+    )
+
+
+__all__ = ["TargetOutcome", "target_from_hypothesis", "targets_from_hypotheses",
+           "poc_for_target"]
