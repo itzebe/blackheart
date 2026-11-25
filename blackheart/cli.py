@@ -2837,6 +2837,24 @@ def cmd_autohunt(args: argparse.Namespace) -> int:
     return 0 if result.reason in ("PAYABLE_FOUND", "AWAITING_REVIEW") else 1
 
 
+def cmd_impact(args: argparse.Namespace) -> int:
+    """Pre-surface impact triage: is a claim even a security issue before review?"""
+    from .impact import triage
+
+    verdict = triage(impact=args.impact, surface=args.surface,
+                     identifiers=args.identifiers or (), outcome=args.outcome or "")
+    if args.json:
+        print(json.dumps(verdict.as_dict(), indent=2))
+    else:
+        print(f"{verdict.disposition} — "
+              f"{verdict.outcome or 'no unprivileged-attacker outcome'}")
+        for reason in verdict.reasons:
+            print(f"  - {reason}")
+        if verdict.qualifies:
+            print("  (a qualifying claim, still a lead until reproduced and reviewed)")
+    return 0 if verdict.qualifies else 1
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -7759,6 +7777,18 @@ def build_parser() -> argparse.ArgumentParser:
                      help="collect every reviewable candidate instead of stopping at the first")
     aht.add_argument("--json", action="store_true")
     aht.set_defaults(func=cmd_autohunt)
+
+    imp = sub.add_parser(
+        "impact",
+        help="pre-surface impact triage: is a claim even a security issue?")
+    imp.add_argument("--impact", required=True, help="the claimed impact (plain text)")
+    imp.add_argument("--surface", default="contract",
+                     help="contract|on-chain|off-chain|api|http|config|...")
+    imp.add_argument("--identifiers", nargs="*",
+                     help="the two identifiers a 'differs' claim compares")
+    imp.add_argument("--outcome", default="", help="explicit attacker outcome, if known")
+    imp.add_argument("--json", action="store_true")
+    imp.set_defaults(func=cmd_impact)
 
     itg = sub.add_parser(
         "interrogate",

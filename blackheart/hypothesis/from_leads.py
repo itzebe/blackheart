@@ -18,9 +18,11 @@ exactly like a lexer flag or an LLM proposal. This module promotes a lead to a
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ..impact import triage
 from ..mindset import LEVERS, OUTCOMES
 
 #: (keywords, category, outcome, levers). Order matters: the first match wins.
@@ -102,6 +104,17 @@ def _ground(component: str, threat_model: Any) -> tuple[bool, str]:
                    f"model's architecture")
 
 
+_OFFCHAIN = re.compile(
+    r"\b(api|http|https|endpoint|json|rpc|graphql|off-?chain|response|frontend|"
+    r"backend|documentation|config)\b|/info\b")
+
+
+def _lead_surface(lead: dict) -> str:
+    """A lead about an off-chain surface (API/HTTP/config) is a lead, never a finding."""
+    text = f"{lead.get('rule', '')} {lead.get('message', '')} {lead.get('path', '')}".lower()
+    return "off-chain" if _OFFCHAIN.search(text) else "contract"
+
+
 def lead_to_hypothesis(lead: dict, *, tool: str = "", component: str = "",
                        threat_model: Any = None) -> tuple[Optional[dict], str]:
     """Promote one lead to a hypothesis dict, or return (None, reason)."""
@@ -111,6 +124,11 @@ def lead_to_hypothesis(lead: dict, *, tool: str = "", component: str = "",
     if classified is None:
         return None, "no unprivileged-attacker outcome in the lead (not one of ours)"
     category, outcome, levers = classified
+    verdict = triage(impact=f"{lead.get('rule', '')} {lead.get('message', '')}",
+                     surface=_lead_surface(lead), outcome=outcome,
+                     require_value_movement=False)
+    if not verdict.qualifies:
+        return None, f"refused by impact triage: {verdict.reasons[0]}"
     comp = component or _stem(lead.get("path", ""))
     grounded, why = _ground(comp, threat_model)
     if not grounded:
