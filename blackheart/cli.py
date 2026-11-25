@@ -1150,34 +1150,47 @@ def cmd_ton(args: argparse.Namespace) -> int:
         from .ton.func import scan_func
         from .ton.tact import scan_tact
 
-        def _derive():
-            surf = scan_tact(args.path)
+        def _derive(path):
+            surf = scan_tact(path)
             if not surf.handlers:
-                surf = scan_func(args.path)
+                surf = scan_func(path)
             model = derive_target(surf)
             # A derived model is BLACKHEART's own, not a third-party component, so
             # it runs under the repository-bound self-test record.
             model.repository = "blackheart"
             return model, surf
 
-        model, surface = _derive()
+        model, surface = _derive(args.path)
+        control_path = getattr(args, "control", "") or ""
+        control_surface = _derive(control_path)[1] if control_path else None
         result = hunt(model, HuntConfig(
             stages=("search", "certify", "verify"),
             certify_depth=args.depth,
             certify_max_sequences=args.max_sequences,
-            target_factory=lambda: _derive()[0],
+            target_factory=lambda: _derive(args.path)[0],
+            control_factory=(lambda: _derive(control_path)[0]) if control_path else None,
+            in_scope=True if getattr(args, "in_scope", False) else None,
+            authorization_gate_passed=True if getattr(args, "authorized", False) else None,
+            scope_reference=getattr(args, "scope_ref", "") or "",
         ), compatibility=self_test_record())
         payload = result.to_dict()
         payload["surface"] = surface.to_dict()
+        if control_surface is not None:
+            payload["control_surface"] = control_surface.to_dict()
         if args.json:
             print(json.dumps(payload, indent=2))
             return 0
         print(f"TON hunt: {surface.root}")
+        if control_surface is not None:
+            print(f"  control: {control_surface.root} (guarded twin)")
         print(f"  verdict: {payload['verdict']}")
         for stage in payload["stages"]:
             if stage["ran"]:
                 note = f" (error: {stage['error']})" if stage["error"] else ""
                 print(f"  {stage['stage']}: {stage['summary']}{note}")
+        if payload["verdict"].startswith("VERIFIED"):
+            print("  note: model-level verification (fresh re-run + discriminating "
+                  "control); not a deployed-contract confirmation.")
         return 0
 
     target = TONTarget(vulnerable=args.vulnerable)
@@ -10152,6 +10165,14 @@ def build_parser() -> argparse.ArgumentParser:
     ton_hunt.add_argument("path")
     ton_hunt.add_argument("--depth", type=int, default=3)
     ton_hunt.add_argument("--max-sequences", type=int, default=50_000)
+    ton_hunt.add_argument("--control", default="",
+                          help="guarded-twin source tree (the discriminating control)")
+    ton_hunt.add_argument("--in-scope", action="store_true",
+                          help="declare the asset within the authorized program scope")
+    ton_hunt.add_argument("--authorized", action="store_true",
+                          help="declare active testing authorized by the gate")
+    ton_hunt.add_argument("--scope-ref", default="",
+                          help="scope reference (program / policy URL)")
     ton_hunt.add_argument("--json", action="store_true")
     ton_hunt.set_defaults(func=cmd_ton)
     ton_cert = ton_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
