@@ -1059,6 +1059,29 @@ def cmd_ton(args: argparse.Namespace) -> int:
                 print(f"  - {item}")
         return 0
 
+    if args.ton_command == "from-tact":
+        from .ton.tact import scan_tact
+
+        surface = scan_tact(args.path)
+        payload = surface.to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Tact surface: {surface.root}")
+            print(f"  contracts: {len(surface.contracts)}  "
+                  f"handlers: {len(surface.handlers)}")
+            for h in surface.handlers:
+                guard = "guarded" if h.guarded else "NO-GUARD"
+                print(f"  {h.path}:{h.line} {h.contract}.{h.name} "
+                      f"({h.kind}) [{guard}]")
+                if h.reason:
+                    print(f"    {h.reason}")
+            if surface.unmodelled:
+                print("  not modelled:")
+                for item in surface.unmodelled:
+                    print(f"    - {item}")
+        return 0
+
     target = TONTarget(vulnerable=args.vulnerable)
     cert = certify(target, CertifyConfig(
         max_depth=args.depth, max_sequences=args.max_sequences,
@@ -9999,6 +10022,10 @@ def build_parser() -> argparse.ArgumentParser:
     ton_model = ton_sub.add_parser("model", help="print the reference operations and invariants")
     ton_model.add_argument("--json", action="store_true")
     ton_model.set_defaults(func=cmd_ton)
+    ton_tact = ton_sub.add_parser("from-tact", help="recover receive handlers + guards from Tact source")
+    ton_tact.add_argument("path")
+    ton_tact.add_argument("--json", action="store_true")
+    ton_tact.set_defaults(func=cmd_ton)
     ton_cert = ton_sub.add_parser("certify", help="bounded-exhaustive certification of the reference model")
     ton_cert.add_argument("--vulnerable", action="store_true",
                           help="run the deliberate bug twin")
