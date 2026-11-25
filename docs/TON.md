@@ -44,8 +44,14 @@ never a finding against a deployed contract.
 
 ## Next
 
-A Tact (then FunC) **source scanner** — `blackheart ton from-tact` — that recovers
-`receive`/`message` handlers and their guards and maps real source onto this
-model, mirroring `blackheart cosmos from-go`. Until then, TON *source* stays
-`BLIND` in `blackheart agent`; the model is the capability, and the scanner is the
-bridge from a specific contract to it.
+A FunC source scanner — `blackheart ton from-func` — mirroring `from-tact`, to
+recover `recv_internal`/`recv_external` handlers and their sender checks from
+FunC source. Until then, a FunC-only tree stays `BLIND` in `blackheart agent`.
+
+## Reading a real contract
+
+`blackheart ton from-tact <path>` recovers the `receive` surface of every `.tact`
+file — handler name, contract, line, whether it checks `sender()` against an
+owner/admin, and whether it writes state. It is a **surface, a lead**: it names
+reachability and authorization, and never invents accounting semantics. A FunC
+tree is not yet read.

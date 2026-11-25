@@ -54,3 +54,16 @@ def test_cli_agent_blind_exits_1(tmp_path, capsys):
     _write(tmp_path, "a.tact", "contract A {}")
     assert main(["agent", str(tmp_path)]) == 1
     assert "BLIND" in capsys.readouterr().out
+
+
+def test_agent_surfaces_tact_handlers(tmp_path):
+    (tmp_path / "jetton.tact").write_text(
+        "message Mint { amount: Int; }\n"
+        "contract Jetton {\n"
+        "    owner: Address;\n"
+        "    receive(msg: Mint) { self.total += msg.amount; }\n"
+        "}\n", encoding="utf-8")
+    res = run_agent(str(tmp_path))
+    assert res.status == "SURFACE"
+    assert res.surface and res.surface["handlers"]
+    assert any(not h["guarded"] for h in res.surface["handlers"])

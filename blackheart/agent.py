@@ -46,12 +46,14 @@ class AgentResult:
     blind: list[str] = field(default_factory=list)
     reason: str = ""
     hunt: Optional[dict] = None
+    surface: Optional[dict] = None
 
     def as_dict(self) -> dict:
         return {"status": self.status, "path": self.path,
                 "stacks": [s.as_dict() for s in self.stacks],
                 "blind": list(self.blind), "reason": self.reason,
-                "hunt": self.hunt, "phases": list(PHASES),
+                "hunt": self.hunt, "surface": self.surface,
+                "phases": list(PHASES),
                 "note": "BLIND is 'seen, not modelled' -- never 'clean'"}
 
 
@@ -82,6 +84,17 @@ def run_agent(path: str, *, policy: Optional[dict] = None, compatibility: str = 
     if not verdicts:
         return AgentResult("EMPTY", path, reason="no production source found")
     if blind:
+        if "TON FunC/Tact" in blind:
+            from .ton.tact import scan_tact
+
+            surface = scan_tact(path)
+            if surface.handlers:
+                unguarded = sum(1 for h in surface.handlers if not h.guarded)
+                return AgentResult(
+                    "SURFACE", path, stacks=verdicts, blind=blind,
+                    reason=(f"Tact surface recovered: {len(surface.handlers)} "
+                            f"handler(s), {unguarded} unguarded (leads, not findings)"),
+                    surface=surface.to_dict())
         return AgentResult("BLIND", path, stacks=verdicts, blind=blind,
                            reason="seen but not modelled: " + ", ".join(blind) +
                                   "; a lead, never 'clean'")
