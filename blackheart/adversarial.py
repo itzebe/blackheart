@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .evidence import EvidenceStore
-from .models import Classification, Finding, Severity
+from .models import Finding, Severity
 
 HARNESS = Path("harnesses/adversarial")
 

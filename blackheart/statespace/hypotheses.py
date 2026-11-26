@@ -414,7 +414,7 @@ class HypothesisGenerator:
         return report
 
     def _materialise(self, strat: Strategy, inv, steps: list[SequenceStep]) -> Hypothesis:
-        atk = _attacker(self.model)
+        _atk = _attacker(self.model)
         op_names = " -> ".join(f"{s.operation}({s.actor})" for s in steps)
         hyp_id = f"{self.model.target}:{strat.strategy_id}:{inv.inv_id}"
         boundary = self._boundary_for(steps)

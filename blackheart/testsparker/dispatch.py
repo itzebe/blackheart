@@ -39,7 +39,6 @@ from ..deployed_selectors import (
     PRESENT_ONLY,
     REACHABLE,
     analyse_selectors,
-    disassemble,
 )
 from ..evm import BAD_JUMP, INVALID, execute
 from .adapter import (

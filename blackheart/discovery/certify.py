@@ -44,8 +44,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..models import AttackStep
-from ..statespace.explore import SequenceTarget, run_sequence
-from ..statespace.model import SystemModel, violated
+from ..statespace.explore import SequenceTarget
+from ..statespace.model import violated
 
 
 # --------------------------------------------------------------------------- #

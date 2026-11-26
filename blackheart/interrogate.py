@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional
+from typing import Iterable, Optional
 
 from .ingest.rust_flags import anchor_unbound_writable
 
@@ -390,7 +390,7 @@ def _rust_claims(report) -> list[Verdict]:
         for func in module.dispatchables:
             location = f"{module.path}:{func.line}"
             body = func.body
-            lower = body.lower()
+            _lower = body.lower()
 
             if getattr(module, "anchor", False):
                 status, method, evidence, counterexample, blind_spot = _anchor_authorization(

@@ -32,7 +32,7 @@ from pathlib import Path
 
 from .invariants import FuzzConfig, StatefulFuzzer
 from .invariants.engine import run_sequence
-from .invariants.registry import DIFFERENTIAL_PAIRS, make_target
+from .invariants.registry import make_target
 
 
 # --------------------------------------------------------------------------- #

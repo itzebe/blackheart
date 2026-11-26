@@ -31,7 +31,7 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Optional
 
 from .youcom import IntelResult, YouComClient
 

@@ -16,6 +16,8 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -e ".[dev]"
+      - name: Lint (ruff)
+        run: python -m ruff check blackheart
       - name: Unit tests
         run: python -m pytest tests/ -m "not slow" -q
       - name: Differential (vulnerable breaks, guarded holds)

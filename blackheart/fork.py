@@ -16,10 +16,8 @@ from pathlib import Path
 
 from .engines.solidity.base import resolve_tool
 from .evidence import EvidenceStore
-from .exploit import FoundryRunner
-from .targets import ForkTarget, fetch, is_fetched, repo_root, rpc_url, runner
-from .verify import IndependentVerifier, VerificationContext
-from .models import Classification, Finding, GateStatus, Severity
+from .targets import ForkTarget, fetch, is_fetched, rpc_url, runner
+from .models import Classification, Finding, Severity
 from .authz import GateDecision, authorize_active_testing
 
 

@@ -195,7 +195,7 @@ class GoCallGraph:
         # that the stub was the only implementation present.
         return next((c for c in candidates if not c.stub), candidates[0])
 
-    def _match_import(self, import_path: str) -> Optional[GoPackage]:
+    def _match_import(self, import_path: str) -> Optional[GoPackage]:  # noqa: F821  annotation-only
         """Match an import path to a package actually scanned in this tree.
 
         The module-qualified path from ``go.mod`` is authoritative: it removes

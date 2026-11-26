@@ -30,7 +30,7 @@ Honesty rules:
 from __future__ import annotations
 
 import configparser
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from ..invariants.engine import InvariantSpec

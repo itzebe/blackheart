@@ -37,7 +37,7 @@ Stdlib only. Pure: the caller supplies accounts and gets back final state. No RP
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from .deployed import keccak256 as _keccak256
 

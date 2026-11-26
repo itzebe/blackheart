@@ -24,13 +24,12 @@ deterministic reproduction (the P3 engine + verifier) can confirm a finding.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 from ..doctrine import doctrine_prompt_block
 from ..mindset import prompt_block
 from .adapters import ModelResponse
-from .registry import DataClass
 
 
 @dataclass(frozen=True)

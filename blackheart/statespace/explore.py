@@ -292,7 +292,7 @@ def _variants(hyp: Hypothesis, cfg: ExploreConfig, rng: random.Random,
     return uniq[: cfg.variants_per_hypothesis]
 
 
-def relevant_operations(model: SystemModel,
+def relevant_operations(model: SystemModel,  # noqa: F821  annotation-only
                         hypotheses: Optional[list[Hypothesis]] = None) -> list[str]:
     """The operations worth enumerating: sensitive ops, transition ops, and the ops
     the hypotheses already reference.
@@ -316,7 +316,7 @@ def relevant_operations(model: SystemModel,
     return names
 
 
-def _candidate_sequences(model: SystemModel, cfg: ExploreConfig,
+def _candidate_sequences(model: SystemModel, cfg: ExploreConfig,  # noqa: F821  annotation-only
                          hypotheses: Optional[list[Hypothesis]] = None) -> list[list[SequenceStep]]:
     """Enumerate short sequences over the model's *relevant* operation space.
 

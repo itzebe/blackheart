@@ -28,10 +28,8 @@ from .exploit import FoundryRunner
 from .invariants import FuzzConfig, StatefulFuzzer
 from .invariants.reference_targets import SafeVault, VulnerableVault
 from .models import (
-    AttackStep,
     Classification,
     Finding,
-    GateStatus,
     Severity,
 )
 from .objectives import TargetProfile, generate_objectives

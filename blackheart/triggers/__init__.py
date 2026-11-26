@@ -38,6 +38,7 @@ The security properties, each enforced in code and tested:
 """
 
 from __future__ import annotations
+import os
 
 import hashlib
 import hmac
