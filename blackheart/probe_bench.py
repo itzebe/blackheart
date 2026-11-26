@@ -329,6 +329,21 @@ def _eth_drain_cei_world() -> World:
                   _ETH_CEI_ATTACKER: Account(code=_ETH_CEI_REENTER, balance=0)})
 
 
+_ORACLE_MC = 0x7100
+_POOL_MC = 0x7200
+_ORACLE_GETPRICE = bytes([0x60, 0x00, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xF3])
+_POOL_BORROW = (bytes([0x60, 0x20, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73])
+                + _ORACLE_MC.to_bytes(20, "big")
+                + bytes([0x5A, 0xFA, 0x50, 0x60, 0x00, 0x51, 0x60, 0x00, 0x54, 0x02, 0x60, 0x01, 0x55, 0x00]))
+
+
+def _oracle_multicontract_world() -> World:
+    """Pool reads the spot price from a SEPARATE oracle contract via STATICCALL; an inflated
+    oracle price (1000) over-borrows: loan = 10 collateral * 1000 = 10000 (true value 10)."""
+    return World({_ORACLE_MC: Account(code=_ORACLE_GETPRICE, storage={0: 1000}),
+                  _POOL_MC: Account(code=_POOL_BORROW, storage={0: 10})})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -385,6 +400,9 @@ CASES: tuple[ProbeCase, ...] = (
               "same vault with checks-effects-interactions: the reentry reads 0, gain=1 (no over-payment)",
               world=_eth_drain_cei_world, address=_ETH_CEI_VAULT, sender=_ETH_CEI_ATTACKER,
               entitlement_wei=1, expect_over=False),
+    ProbeCase("oracle-multicontract-overborrow", b"", ("0x00000000",), LEAD,
+              "pool trusts a spot price read from a separate oracle contract: loan=10000 vs true 10",
+              world=_oracle_multicontract_world, address=_POOL_MC, expect_slot=1, expect_value=10000),
 )
 
 
