@@ -122,3 +122,11 @@ def test_init_takeover_case_is_lead():
     r = benchmark()
     c = next(c for c in r.cases if c.name == "unprotected-init-takeover")
     assert c.flagged is True and c.slot_attributed is True
+
+
+def test_expect_over_distinguishes_guarded_drain():
+    r = benchmark()
+    vuln = next(c for c in r.cases if c.name == "eth-drain-reentrancy")
+    guard = next(c for c in r.cases if c.name == "eth-drain-cei-guarded")
+    assert vuln.over_entitlement is True and vuln.correct is True
+    assert guard.over_entitlement is False and guard.correct is True

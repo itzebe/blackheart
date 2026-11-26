@@ -50,6 +50,7 @@ class ProbeCase:
     expected_gain: Optional[int] = None
     sequence: Optional[tuple[str, ...]] = None
     entitlement_wei: Optional[int] = None
+    expect_over: Optional[bool] = None
 
 
 @dataclass
@@ -63,6 +64,7 @@ class CaseResult:
     slot_attributed: bool = True
     requires_attribution: bool = False
     over_entitlement: Optional[bool] = None
+    expect_over: Optional[bool] = None
 
     @property
     def correct(self) -> bool:
@@ -70,6 +72,8 @@ class CaseResult:
             return False
         if self.requires_attribution and not self.slot_attributed:
             return False
+        if self.expect_over is not None:
+            return self.over_entitlement == self.expect_over
         return self.over_entitlement is not False
 
     def to_dict(self) -> dict:
@@ -306,6 +310,25 @@ def _guarded_init_world() -> World:
     return World({_INIT_VICTIM: Account(code=_INIT_STEP, storage={0: 0xAAAA})})
 
 
+_ETH_CEI_VAULT = 0x3100
+_ETH_CEI_ATTACKER = 0x4100
+_ETH_CEI_WITHDRAW = bytes([0x33, 0x60, 0x00, 0x52, 0x60, 0x00, 0x60, 0x20, 0x52, 0x60, 0x40, 0x60, 0x00, 0x20,
+                           0x80, 0x60, 0x40, 0x52, 0x54, 0x60, 0x60, 0x52,
+                           0x60, 0x40, 0x51, 0x60, 0x00, 0x90, 0x55,
+                           0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00,
+                           0x60, 0x60, 0x51, 0x33, 0x5A, 0xF1, 0x50, 0x00])
+_ETH_CEI_REENTER = (bytes([0x60, 0x00, 0x54, 0x60, 0x2D, 0x57, 0x60, 0x01, 0x60, 0x00, 0x55,
+                           0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73])
+                    + _ETH_CEI_VAULT.to_bytes(20, "big") + bytes([0x5A, 0xF1, 0x50, 0x5B, 0x00]))
+
+
+def _eth_drain_cei_world() -> World:
+    """CEI withdraw: zeros the ledger BEFORE the CALL, so a reentry reads 0 and cannot double-draw."""
+    slot = mapping_slot(_ETH_CEI_ATTACKER, 0)
+    return World({_ETH_CEI_VAULT: Account(code=_ETH_CEI_WITHDRAW, storage={slot: 1}, balance=10),
+                  _ETH_CEI_ATTACKER: Account(code=_ETH_CEI_REENTER, balance=0)})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -358,6 +381,10 @@ CASES: tuple[ProbeCase, ...] = (
     ProbeCase("initialized-init-gated", b"", (), CLEAR,
               "the same step() with a real owner seeded: the unprivileged sequence reverts, no takeover",
               world=_guarded_init_world, address=_INIT_VICTIM, sequence=("0x00000000", "0x00000000")),
+    ProbeCase("eth-drain-cei-guarded", b"", ("0x00000000",), LEAD,
+              "same vault with checks-effects-interactions: the reentry reads 0, gain=1 (no over-payment)",
+              world=_eth_drain_cei_world, address=_ETH_CEI_VAULT, sender=_ETH_CEI_ATTACKER,
+              entitlement_wei=1, expect_over=False),
 )
 
 
@@ -406,6 +433,7 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
                 slot_attributed=slot_ok,
                 requires_attribution=requires,
                 over_entitlement=over,
+                expect_over=case.expect_over,
             )
         )
     return ProbeBenchmark(results)
