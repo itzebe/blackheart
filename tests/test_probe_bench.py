@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from blackheart.deployed import keccak256
-from blackheart.probe import mapping_slot
-from blackheart.probe_bench import CASES, LEAD, CLEAR, benchmark
+from blackheart.evmworld import Account
+from blackheart.probe import mapping_slot, probe_over_entitlement
+from blackheart.probe_bench import (
+    CASES, LEAD, CLEAR, _REENTRY_ATTACKER, _REENTRY_TARGET, _reentrancy_world, benchmark,
+)
 
 
 def test_benchmark_is_perfect_on_the_builtin_corpus():
@@ -71,3 +74,21 @@ def test_reentrancy_case_shows_a_doubled_write():
     case = next(c for c in result.cases if c.name == "reentrancy-double-write")
     assert case.flagged is True
     assert case.slot_attributed is True
+
+
+def test_reentrancy_over_credit_flags_over_entitlement():
+    result = benchmark()
+    case = next(c for c in result.cases if c.name == "reentrancy-over-credit")
+    assert case.flagged is True
+    assert case.over_entitlement is True
+
+
+def test_over_entitlement_needs_reentry():
+    world = _reentrancy_world()
+    world.accounts[_REENTRY_ATTACKER] = Account(code=b"", balance=0)  # plain EOA, no re-entry
+    _r, gain, over = probe_over_entitlement(
+        world, _REENTRY_TARGET, "0x00000000",
+        sender=_REENTRY_ATTACKER, gain_slot=0, expected_gain=1,
+    )
+    assert gain == 1
+    assert over is False

@@ -164,6 +164,37 @@ def probe_world(
     return _result_from_tx(result, sel, sender)
 
 
+def probe_over_entitlement(
+    world: World,
+    address: int,
+    selector: str,
+    *,
+    sender: int = UNPRIVILEGED,
+    gain_slot: int,
+    expected_gain: int,
+    value: int = 0,
+    env: Optional[dict[str, int]] = None,
+) -> tuple[ProbeResult, int, bool]:
+    """Run the call and report whether ``gain_slot`` moved by more than ``expected_gain``.
+
+    Over-extraction -- a reentrant callback that credits the caller more than one
+    call should -- is the fund-flow signature of a payable reentrancy. The gain is
+    read from the post-run state diff, so a fresh world per call is required (the
+    caller passes ``case.world()``, never a shared instance). Native ETH moved by a
+    ``CALL`` is not modeled by the EVM here (only ``CREATE`` transfers value), so
+    the benchmark tracks a storage credit, which is how most token value is held.
+    """
+    result = probe_world(world, address, selector, sender=sender, value=value, env=env)
+    gain = 0
+    for change in result.state_diff:
+        if int(change["address"], 16) != address:
+            continue
+        for slot in change["storage"]:
+            if int(slot["slot"]) == gain_slot:
+                gain += slot["to"] - slot["from"]
+    return result, gain, gain > expected_gain
+
+
 def probe(
     code: bytes,
     selectors: Iterable[str],
