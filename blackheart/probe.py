@@ -131,13 +131,14 @@ def probe_selector(
     storage: Optional[dict[int, int]] = None,
     env: Optional[dict[str, int]] = None,
     address: Optional[int] = None,
+    args: bytes = b"",
 ) -> ProbeResult:
     """Run ``selector`` (bare 4-byte calldata, zero args) from ``sender``."""
     sel = _selector_hex(selector)
     kwargs = {} if address is None else {"address": address}
     result = run_bytecode(
         bytes(code),
-        bytes.fromhex(sel[2:]),
+        bytes.fromhex(sel[2:]) + bytes(args),
         caller=sender,
         value=value,
         storage=storage,
@@ -227,9 +228,10 @@ def probe(
     value: int = 0,
     storage: Optional[dict[int, int]] = None,
     env: Optional[dict[str, int]] = None,
+    args: bytes = b"",
 ) -> list[ProbeResult]:
     """Probe each selector independently from the same starting state."""
     return [
-        probe_selector(code, s, sender=sender, value=value, storage=storage, env=env)
+        probe_selector(code, s, sender=sender, value=value, storage=storage, env=env, args=args)
         for s in selectors
     ]
