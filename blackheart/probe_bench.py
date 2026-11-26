@@ -444,7 +444,7 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
             CaseResult(
                 name=case.name,
                 expect=case.expect,
-                flagged=any(r.is_lead for r in outcomes),
+                flagged=any(r.writes for r in outcomes),
                 outcomes=[r.outcome for r in outcomes],
                 revert_names_caller=any(r.revert_names_caller for r in outcomes),
                 note=case.note,
