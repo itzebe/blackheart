@@ -285,6 +285,16 @@ def _oracle_world() -> World:
     return World({_ORACLE_POOL: Account(code=_ORACLE_STEP, storage={2: 10})})
 
 
+_REPLAY_CONTRACT = 0x8000
+_REPLAY_STEP = bytes([0x60, 0x00, 0x54, 0x15, 0x60, 0x08, 0x57, 0x00,
+                      0x5B, 0x60, 0x01, 0x54, 0x60, 0x01, 0x01, 0x60, 0x01, 0x55, 0x00])
+
+
+def _replay_world() -> World:
+    """redeem(): if used(slot0)==0 { paid(slot1) += 1 } -- used is never set, so it replays."""
+    return World({_REPLAY_CONTRACT: Account(code=_REPLAY_STEP)})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -330,6 +340,10 @@ CASES: tuple[ProbeCase, ...] = (
               "a spot price movable in one call, then a loan priced off it: 10 collateral borrows 1000x its true value",
               world=_oracle_world, address=_ORACLE_POOL, sequence=("0x00000000", "0x00000000"),
               expect_slot=1, expect_value=10000),
+    ProbeCase("authorization-replay", b"", (), LEAD,
+              "a one-shot authorization whose consumed flag is never advanced: two calls pay twice",
+              world=_replay_world, address=_REPLAY_CONTRACT, sequence=("0x00000000", "0x00000000"),
+              expect_slot=1, expect_value=2),
 )
 
 
