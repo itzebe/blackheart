@@ -195,6 +195,17 @@ def probe_over_entitlement(
     return result, gain, gain > expected_gain
 
 
+def probe_sequence(world: World, address: int, steps: list[tuple[int, str]], *,
+                   env: Optional[dict[str, int]] = None) -> list[ProbeResult]:
+    """Run ordered (sender, selector) messages against one persistent world.
+
+    Real bounty bugs live in sequences: an unprotected init that a later privileged
+    call depends on is invisible to a single-message probe, because the privileged
+    effect is reachable only after the earlier step has run.
+    """
+    return [probe_world(world, address, sel, sender=sender, env=env) for sender, sel in steps]
+
+
 def probe(
     code: bytes,
     selectors: Iterable[str],
