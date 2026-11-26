@@ -299,8 +299,9 @@ def _run_anvil(case: DifferentialCase, node) -> dict:
     try:
         ctrace = rpc.call("debug_traceCall", [call, "latest", {
             "stateOverrides": state_override, "tracer": "callTracer",
+            "tracerConfig": {"withLog": True},
         }])
-        logs = _collect_logs(ctrace)  # noqa: F821  REAL BUG: undefined -> NameError swallowed -> logs always []
+        logs = _collect_logs(ctrace)
     except Exception:  # noqa: BLE001
         logs = []
 
@@ -431,6 +432,22 @@ def _norm_logs(logs: list[dict]) -> list[tuple]:
         (lg["address"].lower(), tuple(t.lower() for t in lg["topics"]), lg["data"].lower())
         for lg in logs
     ]
+
+
+def _collect_logs(ctrace) -> list[dict]:
+    """Recursively collect emitted logs from a callTracer trace (requires withLog=True)."""
+    out: list[dict] = []
+    if not isinstance(ctrace, dict):
+        return out
+    for lg in ctrace.get("logs") or []:
+        out.append({
+            "address": str(lg.get("address") or ctrace.get("to") or "").lower(),
+            "topics": [str(t).lower() for t in (lg.get("topics") or [])],
+            "data": str(lg.get("data") or "0x").lower(),
+        })
+    for child in ctrace.get("calls") or []:
+        out.extend(_collect_logs(child))
+    return out
 
 
 # --------------------------------------------------------------------------- #
