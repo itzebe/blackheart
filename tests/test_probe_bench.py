@@ -64,3 +64,10 @@ def test_mapping_balance_case_attributes_the_derived_slot():
     case = next(c for c in result.cases if c.name == "mapping-balance-write")
     assert case.flagged is True
     assert case.slot_attributed is True
+
+
+def test_reentrancy_case_shows_a_doubled_write():
+    result = benchmark()
+    case = next(c for c in result.cases if c.name == "reentrancy-double-write")
+    assert case.flagged is True
+    assert case.slot_attributed is True

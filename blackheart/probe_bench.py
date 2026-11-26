@@ -45,6 +45,7 @@ class ProbeCase:
     #: A factory for a fresh multi-account world (delegatecall / proxy targets).
     world: Optional[Callable[[], World]] = None
     address: Optional[int] = None
+    sender: int = UNPRIVILEGED
 
 
 @dataclass
@@ -188,6 +189,28 @@ def _delegatecall_world() -> World:
     return World({_MAIN: Account(code=main), _LOGIC: Account(code=logic)})
 
 
+_REENTRY_TARGET = 0x1000
+_REENTRY_ATTACKER = 0x2000
+
+
+def _reentrancy_world() -> World:
+    """A target that calls the caller; the caller re-enters, doubling the write."""
+    target = bytes([
+        0x60, 0x00, 0x54, 0x60, 0x01, 0x01, 0x60, 0x00, 0x55,  # slot0 += 1
+        0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00,  # ret/args; value 0
+        0x33, 0x5A, 0xF1, 0x50, 0x00,  # CALL(gas, CALLER, 0); POP; STOP
+    ])
+    attacker = (
+        bytes([0x60, 0x00, 0x54, 0x60, 0x2D, 0x57,  # if flag(slot0) != 0 jump to end
+               0x60, 0x01, 0x60, 0x00, 0x55,          # flag = 1
+               0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00,  # ret/args; value 0
+               0x73])                                # PUSH20 target
+        + _REENTRY_TARGET.to_bytes(20, "big")
+        + bytes([0x5A, 0xF1, 0x50, 0x5B, 0x00])      # CALL; POP; JUMPDEST(end); STOP
+    )
+    return World({_REENTRY_TARGET: Account(code=target), _REENTRY_ATTACKER: Account(code=attacker)})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -205,6 +228,10 @@ CASES: tuple[ProbeCase, ...] = (
     ProbeCase("delegatecall-write", b"", ("0x00000000",), LEAD,
               "proxy: write through delegatecall lands in the caller's storage",
               world=_delegatecall_world, address=_MAIN, expect_slot=0, expect_value=1),
+    ProbeCase("reentrancy-double-write", b"", ("0x00000000",), LEAD,
+              "caller re-enters: one call yields a doubled state write (slot 0 == 2)",
+              world=_reentrancy_world, address=_REENTRY_TARGET, sender=_REENTRY_ATTACKER,
+              expect_slot=0, expect_value=2),
 )
 
 
@@ -214,7 +241,7 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
     results: list[CaseResult] = []
     for case in chosen:
         if case.world is not None:
-            outcomes = [probe_world(case.world(), case.address, s) for s in case.selectors]
+            outcomes = [probe_world(case.world(), case.address, s, sender=case.sender) for s in case.selectors]
         else:
             outcomes = probe(case.bytecode, case.selectors)
 
