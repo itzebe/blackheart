@@ -20,6 +20,8 @@ jobs:
         run: python -m pytest tests/ -m "not slow" -q
       - name: Differential (vulnerable breaks, guarded holds)
         run: python -m blackheart differential
+      - name: Probe benchmark (bug classes; fails on any regression)
+        run: python -m blackheart probe --bench
       - name: Engine compatibility gate refuses an unauthorised run
         run: |
           # An engine run without a validated compatibility record must exit 2 and
