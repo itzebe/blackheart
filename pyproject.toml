@@ -31,7 +31,7 @@ Issues = "https://github.com/itzebe/blackheart/issues"
 Documentation = "https://github.com/itzebe/blackheart/blob/main/docs/QUICKSTART.md"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "build>=1.2", "pyyaml>=6", "ruff>=0.5", "mypy>=1.10"]
+dev = ["pytest>=8", "build>=1.2", "pyyaml>=6", "ruff>=0.5", "mypy>=1.10", "pytest-cov>=5"]
 gha = ["pyyaml>=6"]
 
 [project.scripts]
@@ -162,3 +162,11 @@ module = [
     "blackheart.watch.source",
 ]
 ignore_errors = true
+
+[tool.coverage.run]
+source = ["blackheart"]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
