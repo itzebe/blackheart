@@ -275,6 +275,16 @@ def _eth_drain_world() -> World:
                   _ETH_ATTACKER: Account(code=_ETH_REENTER, balance=0)})
 
 
+_ORACLE_POOL = 0x7000
+_ORACLE_STEP = bytes([0x60, 0x00, 0x54, 0x80, 0x15, 0x60, 0x10, 0x57, 0x60, 0x02, 0x54, 0x02,
+                       0x60, 0x01, 0x55, 0x00, 0x5B, 0x61, 0x03, 0xE8, 0x60, 0x00, 0x55, 0x00])
+
+
+def _oracle_world() -> World:
+    """step(): if price(slot0)==0 { price=1000 } else { loan(slot1)=collateral(slot2)*price }."""
+    return World({_ORACLE_POOL: Account(code=_ORACLE_STEP, storage={2: 10})})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -316,6 +326,10 @@ CASES: tuple[ProbeCase, ...] = (
     ProbeCase("eth-drain-reentrancy", b"", ("0x00000000",), LEAD,
               "reentrant withdraw pays out ETH twice for a 1-wei entitlement",
               world=_eth_drain_world, address=_ETH_VAULT, sender=_ETH_ATTACKER, entitlement_wei=1),
+    ProbeCase("oracle-manipulation-overborrow", b"", (), LEAD,
+              "a spot price movable in one call, then a loan priced off it: 10 collateral borrows 1000x its true value",
+              world=_oracle_world, address=_ORACLE_POOL, sequence=("0x00000000", "0x00000000"),
+              expect_slot=1, expect_value=10000),
 )
 
 
