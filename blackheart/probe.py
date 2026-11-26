@@ -45,6 +45,7 @@ class ProbeResult:
     #: Native-balance movers, when the call moves ether (not token balances).
     balance_source: Optional[str] = None
     balance_sink: Optional[str] = None
+    sender: int = UNPRIVILEGED
 
     @property
     def is_lead(self) -> bool:
@@ -61,6 +62,23 @@ class ProbeResult:
         """
         return self.outcome == SUCCESS and bool(self.state_diff)
 
+    @property
+    def value_lead(self) -> bool:
+        """An unprivileged call where the sender's native balance rises net of
+        value sent -- the actor received ETH it did not put in. A lead, not a finding."""
+        if self.outcome != SUCCESS:
+            return False
+        me = self.sender & ((1 << 160) - 1)
+        for change in self.state_diff:
+            try:
+                addr = int(str(change.get("address", "0x0")), 16) & ((1 << 160) - 1)
+            except (ValueError, TypeError):
+                continue
+            delta = int(change.get("balance_to", 0)) - int(change.get("balance_from", 0))
+            if addr == me and delta > 0:
+                return True
+        return False
+
     def to_dict(self) -> dict:
         return {
             "selector": self.selector,
@@ -72,6 +90,7 @@ class ProbeResult:
             "state_diff": self.state_diff,
             "balance_source": self.balance_source,
             "balance_sink": self.balance_sink,
+            "value_lead": self.value_lead,
             "is_lead": self.is_lead,
             "writes": self.writes,
         }
@@ -130,6 +149,7 @@ def _result_from_tx(result, selector: str, sender: int) -> ProbeResult:
         state_diff=result.state_diff,
         balance_source=source,
         balance_sink=sink,
+        sender=sender,
     )
 
 
