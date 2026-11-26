@@ -10278,7 +10278,48 @@ def build_parser() -> argparse.ArgumentParser:
     ico.add_argument("--json", action="store_true")
     ico.set_defaults(func=cmd_improve)
 
+    pp = sub.add_parser("probe", help="probe each selector from an unprivileged EOA and attribute state change")
+    pp.add_argument("bytecode", nargs="?", help="runtime bytecode file path or 0x-hex string")
+    pp.add_argument("--selector", action="append", help="4-byte selector (repeatable)")
+    pp.add_argument("--bench", action="store_true", help="run the built-in bug-class benchmark")
+    pp.add_argument("--json", action="store_true")
+    pp.set_defaults(func=cmd_probe)
+
     return p
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    from .probe import probe
+
+    if args.bench:
+        from .probe_bench import benchmark
+
+        result = benchmark()
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2))
+        else:
+            for case in result.cases:
+                ok = "ok" if case.correct else "FAIL"
+                print(f"{ok:4} {case.name:22} expect={case.expect} flagged={case.flagged}")
+            print(f"recall={result.recall:.2f} specificity={result.specificity:.2f} passed={result.passed}")
+        return 0 if result.passed else 1
+
+    if not args.bytecode or not args.selector:
+        import sys
+
+        print("probe: pass <bytecode> and --selector, or --bench", file=sys.stderr)
+        return 2
+
+    raw = args.bytecode
+    code = bytes.fromhex(raw[2:]) if raw.startswith("0x") else Path(raw).read_bytes()
+    results = probe(code, args.selector)
+    if args.json:
+        print(json.dumps([r.to_dict() for r in results], indent=2))
+    else:
+        for r in results:
+            lead = "LEAD" if r.is_lead else ""
+            print(f"{r.selector}  {r.outcome:8} {lead:5} {r.revert_error or ''}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
