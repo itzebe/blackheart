@@ -1,0 +1,243 @@
+"""Benchmark for the unprivileged-surface probe, by bug *class*, not by project.
+
+The corpus encodes shapes that occur in any contract, so the score measures
+generalisation rather than memorisation of one target:
+
+* ``unprivileged-write``   -- no auth, any caller reaches a state write -> a LEAD.
+* ``owner-gated``          -- ``CALLER == owner`` gate reverts an outsider -> CLEAR.
+* ``caller-source-revert`` -- reverts naming the caller as the subject (an
+  ``InsufficientBalance(msg.sender, ...)`` shape): caller-source, not a
+  cross-account move -> CLEAR, and the probe must flag the caller as subject.
+* ``always-revert``        -- a business revert with no auth signal -> CLEAR.
+* ``token-balance-write``  -- an unprivileged caller reaches a balance-slot write;
+  the probe must attribute the exact slot -> LEAD + slot attributed.
+* ``delegatecall-write``   -- a proxy: the caller reaches a write *through*
+  delegatecall, and the probe must attribute it to the caller's storage
+  (delegatecall semantics) -> LEAD + slot attributed.
+
+Recall = must-flag shapes flagged; specificity = must-clear shapes cleared;
+attribution = cases that require a named slot actually attributed; passed = all
+cases correct (verdict *and* attribution).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+from .evmworld import Account, World
+from .probe import UNPRIVILEGED, mapping_slot, probe, probe_world
+
+LEAD = "LEAD"
+CLEAR = "CLEAR"
+
+
+@dataclass(frozen=True)
+class ProbeCase:
+    name: str
+    bytecode: bytes
+    selectors: tuple[str, ...]
+    expect: str  # LEAD or CLEAR
+    note: str
+    #: When set, the call must change this storage slot to ``expect_value``.
+    expect_slot: Optional[int] = None
+    expect_value: Optional[int] = None
+    #: A factory for a fresh multi-account world (delegatecall / proxy targets).
+    world: Optional[Callable[[], World]] = None
+    address: Optional[int] = None
+
+
+@dataclass
+class CaseResult:
+    name: str
+    expect: str
+    flagged: bool
+    outcomes: list[str]
+    revert_names_caller: bool
+    note: str
+    slot_attributed: bool = True
+    requires_attribution: bool = False
+
+    @property
+    def correct(self) -> bool:
+        if self.flagged != (self.expect == LEAD):
+            return False
+        return self.slot_attributed if self.requires_attribution else True
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "expect": self.expect,
+            "flagged": self.flagged,
+            "outcomes": self.outcomes,
+            "revert_names_caller": self.revert_names_caller,
+            "slot_attributed": self.slot_attributed,
+            "requires_attribution": self.requires_attribution,
+            "correct": self.correct,
+            "note": self.note,
+        }
+
+
+@dataclass
+class ProbeBenchmark:
+    cases: list[CaseResult] = field(default_factory=list)
+
+    @property
+    def recall(self) -> float:
+        must = [c for c in self.cases if c.expect == LEAD]
+        return sum(1 for c in must if c.flagged) / len(must) if must else 1.0
+
+    @property
+    def specificity(self) -> float:
+        clean = [c for c in self.cases if c.expect == CLEAR]
+        return sum(1 for c in clean if not c.flagged) / len(clean) if clean else 1.0
+
+    @property
+    def attribution(self) -> float:
+        need = [c for c in self.cases if c.requires_attribution]
+        return sum(1 for c in need if c.slot_attributed) / len(need) if need else 1.0
+
+    @property
+    def passed(self) -> bool:
+        return all(c.correct for c in self.cases)
+
+    def to_dict(self) -> dict:
+        return {
+            "passed": self.passed,
+            "recall": self.recall,
+            "specificity": self.specificity,
+            "attribution": self.attribution,
+            "cases": [c.to_dict() for c in self.cases],
+        }
+
+
+# --------------------------------------------------------------------------- #
+# Bytecode fixtures (hand-assembled; each is the smallest shape of its class)
+# --------------------------------------------------------------------------- #
+
+def _unprivileged_write() -> bytes:
+    """SSTORE(0, 1); STOP -- no caller check, any EOA writes."""
+    return bytes([0x60, 0x01, 0x60, 0x00, 0x55, 0x00])
+
+
+def _owner_gated(owner: int = 1) -> bytes:
+    """CALLER == owner ? SSTORE(0,1) : REVERT -- an outsider is refused."""
+    return (
+        bytes([0x33, 0x73])                 # CALLER; PUSH20
+        + owner.to_bytes(20, "big")
+        + bytes([
+            0x14,                           # EQ
+            0x60, 0x1F,                     # PUSH1 0x1f (dest)
+            0x57,                           # JUMPI
+            0x60, 0x00, 0x60, 0x00, 0xFD,   # PUSH1 0; PUSH1 0; REVERT
+            0x5B,                           # JUMPDEST @ 0x1f
+            0x60, 0x01, 0x60, 0x00, 0x55,   # SSTORE(0, 1)
+            0x00,                           # STOP
+        ])
+    )
+
+
+def _caller_source_revert(err_selector: int = 0xAABBCCDD) -> bytes:
+    """REVERT with ``Err(caller)`` -- the caller is the subject, not a victim."""
+    return (
+        bytes([0x63]) + err_selector.to_bytes(4, "big")  # PUSH4 err
+        + bytes([
+            0x60, 0xE0, 0x1B, 0x60, 0x00, 0x52,          # PUSH1 0xE0; SHL; PUSH1 0; MSTORE
+            0x33, 0x60, 0x04, 0x52,                      # CALLER; PUSH1 4; MSTORE
+            0x60, 0x24, 0x60, 0x00, 0xFD,                # PUSH1 0x24; PUSH1 0; REVERT
+        ])
+    )
+
+
+def _always_revert() -> bytes:
+    """REVERT(0, 0) -- a business revert with no auth signal."""
+    return bytes([0x60, 0x00, 0x60, 0x00, 0xFD])
+
+
+#: A mapping-like slot (stands in for ``balances[caller]``).
+TOKEN_SLOT = 0xC0FFEE
+
+
+def _token_balance_write(slot: int = TOKEN_SLOT, value: int = 1) -> bytes:
+    """SSTORE(slot, value); STOP -- an unauthorised balance write."""
+    return bytes([0x60, value, 0x7F]) + slot.to_bytes(32, "big") + bytes([0x55, 0x00])
+
+
+#: A real Solidity mapping slot: ``balances[UNPRIVILEGED]`` at BALANCES_SLOT.
+BALANCES_SLOT = 3
+MAPPING_BALANCE_SLOT = mapping_slot(UNPRIVILEGED, BALANCES_SLOT)
+
+
+def _mapping_balance_write(value: int = 1) -> bytes:
+    """SSTORE(keccak(addr, slot), value); STOP -- a keccak-derived balance slot."""
+    return bytes([0x60, value, 0x7F]) + MAPPING_BALANCE_SLOT.to_bytes(32, "big") + bytes([0x55, 0x00])
+
+
+_MAIN = 0xC0DE
+_LOGIC = 0xA11CE
+
+
+def _delegatecall_world() -> World:
+    """A proxy whose DELEGATECALL writes into the caller's own storage."""
+    logic = bytes([0x60, 0x01, 0x60, 0x00, 0x55, 0x00])  # SSTORE(0,1); STOP
+    main = (
+        bytes([0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73])  # retSize/Off/argsSize/Off; PUSH20
+        + _LOGIC.to_bytes(20, "big")
+        + bytes([0x5A, 0xF4, 0x00])  # GAS; DELEGATECALL; STOP
+    )
+    return World({_MAIN: Account(code=main), _LOGIC: Account(code=logic)})
+
+
+CASES: tuple[ProbeCase, ...] = (
+    ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
+              "no auth: any caller reaches SSTORE -> missing access control"),
+    ProbeCase("owner-gated", _owner_gated(), ("0x00000000",), CLEAR,
+              "CALLER==owner gate refuses an unprivileged caller"),
+    ProbeCase("caller-source-revert", _caller_source_revert(), ("0x00000000",), CLEAR,
+              "revert names the caller as subject -> caller-source, not cross-account theft"),
+    ProbeCase("always-revert", _always_revert(), ("0x00000000",), CLEAR,
+              "business revert with no auth signal"),
+    ProbeCase("token-balance-write", _token_balance_write(), ("0x00000000",), LEAD,
+              "unauthorised balance-slot write", expect_slot=TOKEN_SLOT, expect_value=1),
+    ProbeCase("mapping-balance-write", _mapping_balance_write(), ("0x00000000",), LEAD,
+              "keccak-derived balances[caller] slot (real Solidity mapping slot)",
+              expect_slot=MAPPING_BALANCE_SLOT, expect_value=1),
+    ProbeCase("delegatecall-write", b"", ("0x00000000",), LEAD,
+              "proxy: write through delegatecall lands in the caller's storage",
+              world=_delegatecall_world, address=_MAIN, expect_slot=0, expect_value=1),
+)
+
+
+def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
+    """Run the probe over each case and score it against its expected verdict."""
+    chosen = CASES if cases is None else cases
+    results: list[CaseResult] = []
+    for case in chosen:
+        if case.world is not None:
+            outcomes = [probe_world(case.world(), case.address, s) for s in case.selectors]
+        else:
+            outcomes = probe(case.bytecode, case.selectors)
+
+        requires = case.expect_slot is not None
+        slot_ok = True
+        if requires:
+            slot_ok = any(
+                int(slot["slot"]) == case.expect_slot
+                and (case.expect_value is None or slot["to"] == case.expect_value)
+                for r in outcomes
+                for change in r.state_diff
+                for slot in change["storage"]
+            )
+        results.append(
+            CaseResult(
+                name=case.name,
+                expect=case.expect,
+                flagged=any(r.is_lead for r in outcomes),
+                outcomes=[r.outcome for r in outcomes],
+                revert_names_caller=any(r.revert_names_caller for r in outcomes),
+                note=case.note,
+                slot_attributed=slot_ok,
+                requires_attribution=requires,
+            )
+        )
+    return ProbeBenchmark(results)

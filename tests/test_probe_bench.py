@@ -1,0 +1,66 @@
+"""Acceptance bar for the probe benchmark: it must separate reach from auth."""
+
+from __future__ import annotations
+
+from blackheart.deployed import keccak256
+from blackheart.probe import mapping_slot
+from blackheart.probe_bench import CASES, LEAD, CLEAR, benchmark
+
+
+def test_benchmark_is_perfect_on_the_builtin_corpus():
+    result = benchmark()
+    assert result.passed, [(c.name, c.expect, c.flagged) for c in result.cases if not c.correct]
+    assert result.recall == 1.0
+    assert result.specificity == 1.0
+
+
+def test_the_corpus_covers_both_directions():
+    expects = {c.expect for c in CASES}
+    assert expects == {LEAD, CLEAR}
+    # At least one of each direction, so a trivial all-flag or all-clear cannot pass.
+    assert sum(1 for c in CASES if c.expect == LEAD) >= 1
+    assert sum(1 for c in CASES if c.expect == CLEAR) >= 1
+
+
+def test_caller_source_case_names_the_caller_and_is_not_a_lead():
+    result = benchmark()
+    case = next(c for c in result.cases if c.name == "caller-source-revert")
+    assert case.flagged is False
+    assert case.revert_names_caller is True
+
+
+def test_owner_gate_is_cleared_not_flagged():
+    result = benchmark()
+    case = next(c for c in result.cases if c.name == "owner-gated")
+    assert case.flagged is False
+    assert case.outcomes == ["REVERT"]
+
+
+def test_attribution_is_perfect_on_the_corpus():
+    result = benchmark()
+    assert result.attribution == 1.0
+
+
+def test_token_and_delegatecall_cases_are_leads_with_attributed_slots():
+    result = benchmark()
+    for name in ("token-balance-write", "delegatecall-write"):
+        case = next(c for c in result.cases if c.name == name)
+        assert case.flagged is True
+        assert case.slot_attributed is True
+
+
+def test_keccak_is_ethereum_keccak():
+    assert keccak256(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+
+
+def test_mapping_slot_is_pad32_then_keccak():
+    key, slot = 0x1234, 3
+    expected = int.from_bytes(keccak256(key.to_bytes(32, "big") + slot.to_bytes(32, "big")), "big")
+    assert mapping_slot(key, slot) == expected
+
+
+def test_mapping_balance_case_attributes_the_derived_slot():
+    result = benchmark()
+    case = next(c for c in result.cases if c.name == "mapping-balance-write")
+    assert case.flagged is True
+    assert case.slot_attributed is True
