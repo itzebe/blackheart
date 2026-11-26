@@ -295,6 +295,17 @@ def _replay_world() -> World:
     return World({_REPLAY_CONTRACT: Account(code=_REPLAY_STEP)})
 
 
+_INIT_STEP = bytes([0x60, 0x00, 0x54, 0x80, 0x15, 0x60, 0x1A, 0x57, 0x80, 0x33, 0x14, 0x60, 0x13, 0x57,
+                    0x60, 0x00, 0x60, 0x00, 0xFD, 0x5B, 0x60, 0x01, 0x60, 0x01, 0x55, 0x00,
+                    0x5B, 0x33, 0x60, 0x00, 0x55, 0x00])
+
+
+def _guarded_init_world() -> World:
+    """Same step() but owner is already a real (non-attacker) address, so the unprivileged
+    init branch is unreachable and the action is owner-gated: the attacker's call reverts."""
+    return World({_INIT_VICTIM: Account(code=_INIT_STEP, storage={0: 0xAAAA})})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -344,6 +355,9 @@ CASES: tuple[ProbeCase, ...] = (
               "a one-shot authorization whose consumed flag is never advanced: two calls pay twice",
               world=_replay_world, address=_REPLAY_CONTRACT, sequence=("0x00000000", "0x00000000"),
               expect_slot=1, expect_value=2),
+    ProbeCase("initialized-init-gated", b"", (), CLEAR,
+              "the same step() with a real owner seeded: the unprivileged sequence reverts, no takeover",
+              world=_guarded_init_world, address=_INIT_VICTIM, sequence=("0x00000000", "0x00000000")),
 )
 
 
