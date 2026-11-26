@@ -19,13 +19,14 @@ def test_probe_executes_real_weth9_runtime_bytecode():
     # deposit() and withdraw(0) reach a non-reverting terminal state on real compiled code.
     assert res["0xd0e30db0"].outcome == "SUCCESS"
     assert res["0x2e1a7d4d"].outcome == "SUCCESS"
-    # is_lead = a non-reverting unprivileged reach: a LEAD to look at, NOT a finding.
+    # is_lead = non-reverting reach (the design signal); writes = actually changed state.
     assert res["0xd0e30db0"].is_lead is True
+    assert res["0xd0e30db0"].writes is False  # deposit(0) changes nothing -> not a stateful lead
 
 
-def test_representative_args_gate_an_argument_guarded_function():
+def test_representative_args_and_the_writes_signal():
     code = bytes.fromhex(_HEX.read_text().strip())
     zero = probe(code, ["0x2e1a7d4d"])[0]                                # withdraw(0)
     real = probe(code, ["0x2e1a7d4d"], args=(1).to_bytes(32, "big"))[0]  # withdraw(1), zero balance
-    assert zero.outcome == "SUCCESS" and zero.is_lead is True
-    assert real.outcome != "SUCCESS" and real.is_lead is False
+    assert zero.outcome == "SUCCESS" and zero.writes is False            # reach, but no state change
+    assert real.outcome != "SUCCESS" and real.writes is False            # correctly gated by the arg

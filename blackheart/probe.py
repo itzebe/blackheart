@@ -51,6 +51,16 @@ class ProbeResult:
         """A non-reverting reach from an unprivileged EOA is worth a human look."""
         return self.outcome == SUCCESS
 
+    @property
+    def writes(self) -> bool:
+        """A successful call that actually changes state (storage or native balance).
+
+        ``is_lead`` is the coarse "non-reverting reach"; ``writes`` is the precision
+        signal -- a view or a no-op (deposit(0), withdraw(0)) reaches SUCCESS but
+        changes nothing and is not a state-changing lead.
+        """
+        return self.outcome == SUCCESS and bool(self.state_diff)
+
     def to_dict(self) -> dict:
         return {
             "selector": self.selector,
@@ -63,6 +73,7 @@ class ProbeResult:
             "balance_source": self.balance_source,
             "balance_sink": self.balance_sink,
             "is_lead": self.is_lead,
+            "writes": self.writes,
         }
 
 
