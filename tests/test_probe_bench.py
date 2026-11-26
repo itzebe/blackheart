@@ -92,3 +92,17 @@ def test_over_entitlement_needs_reentry():
     )
     assert gain == 1
     assert over is False
+
+
+def test_unchecked_call_is_lead_and_checked_call_is_clear():
+    result = benchmark()
+    u = next(c for c in result.cases if c.name == "unchecked-call")
+    ck = next(c for c in result.cases if c.name == "checked-call")
+    assert u.flagged is True and u.slot_attributed is True
+    assert ck.flagged is False
+
+
+def test_proxy_storage_collision_overwrites_admin_slot():
+    result = benchmark()
+    c = next(c for c in result.cases if c.name == "proxy-storage-collision")
+    assert c.flagged is True and c.slot_attributed is True
