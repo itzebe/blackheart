@@ -216,6 +216,33 @@ def _reentrancy_world() -> World:
     return World({_REENTRY_TARGET: Account(code=target), _REENTRY_ATTACKER: Account(code=attacker)})
 
 
+_REVERTER = 0x5000
+_VICTIM = 0x6000
+_PROXY = 0x7000
+_IMPL = 0x8000
+
+
+def _call_world(checked: bool) -> World:
+    """An external call to a reverting target; the result is ignored or checked."""
+    reverter = bytes([0x60, 0x00, 0x60, 0x00, 0xFD])
+    pre = (bytes([0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73])
+           + _REVERTER.to_bytes(20, "big") + bytes([0x5A, 0xF1]))
+    if checked:
+        body = bytes([0x60, 0x29, 0x57, 0x60, 0x00, 0x60, 0x00, 0xFD, 0x5B,
+                      0x60, 0x01, 0x60, 0x00, 0x55, 0x00])
+    else:
+        body = bytes([0x50, 0x60, 0x01, 0x60, 0x00, 0x55, 0x00])
+    return World({_VICTIM: Account(code=pre + body), _REVERTER: Account(code=reverter)})
+
+
+def _proxy_collision_world() -> World:
+    """A proxy whose implementation delegatecalls a write into the proxy's admin slot."""
+    impl = bytes([0x33, 0x60, 0x00, 0x55, 0x00])  # SSTORE(0, CALLER)
+    proxy = (bytes([0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73])
+             + _IMPL.to_bytes(20, "big") + bytes([0x5A, 0xF4, 0x00]))
+    return World({_PROXY: Account(code=proxy, storage={0: 1}), _IMPL: Account(code=impl)})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -241,6 +268,15 @@ CASES: tuple[ProbeCase, ...] = (
               "reentry credits the slot twice for one call -> over-entitlement (2 > 1)",
               world=_reentrancy_world, address=_REENTRY_TARGET, sender=_REENTRY_ATTACKER,
               gain_slot=0, expected_gain=1),
+    ProbeCase("unchecked-call", b"", ("0x00000000",), LEAD,
+              "failed external call is swallowed (POP), then a credit still lands",
+              world=lambda: _call_world(False), address=_VICTIM, expect_slot=0, expect_value=1),
+    ProbeCase("checked-call", b"", ("0x00000000",), CLEAR,
+              "same call, success checked: failure reverts before any credit",
+              world=lambda: _call_world(True), address=_VICTIM),
+    ProbeCase("proxy-storage-collision", b"", ("0x00000000",), LEAD,
+              "impl delegatecall overwrites the proxy's admin slot 0 with the caller",
+              world=_proxy_collision_world, address=_PROXY, expect_slot=0, expect_value=UNPRIVILEGED),
 )
 
 
