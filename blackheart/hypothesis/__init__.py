@@ -121,8 +121,6 @@ _EXPLOITABILITY = {
     "replay-forgery": 0.8,
     "rounding-precision": 0.8,
     "signature-bypass": 0.7,
-    "access-control": 0.9,  # noqa: F601  REAL: duplicate severity key
-    "callback-reentrancy": 0.75,
     "proxy-initializer": 0.85,
     "accounting-manipulation": 0.7,
     "liquidation-bypass": 0.7,
@@ -135,8 +133,8 @@ _EXPLOITABILITY = {
     "info-disclosure": 0.6,
     "cryptographic-protocol": 0.5,
     "supply-chain": 0.6,
-    "callback-reentrancy": 0.8,  # noqa: F601  REAL: duplicate severity key
-    "access-control": 0.9,  # noqa: F601  REAL: duplicate severity key
+    "callback-reentrancy": 0.8,
+    "access-control": 0.9,
 }
 
 
