@@ -31,7 +31,7 @@ Issues = "https://github.com/itzebe/blackheart/issues"
 Documentation = "https://github.com/itzebe/blackheart/blob/main/docs/QUICKSTART.md"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "build>=1.2", "pyyaml>=6"]
+dev = ["pytest>=8", "build>=1.2", "pyyaml>=6", "ruff>=0.5"]
 gha = ["pyyaml>=6"]
 
 [project.scripts]
@@ -47,6 +47,7 @@ include = ["blackheart*"]
 # The pinned toolchain manifest must travel with the package: `blackheart
 # engines bootstrap` reads it from disk at runtime.
 "blackheart.engines" = ["toolchain.json"]
+"blackheart" = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -56,3 +57,13 @@ markers = [
     "live: executes a real external engine binary (skips when not installed)",
     "network: reaches a public API (excluded by default; run with -m network)",
 ]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E741", "E701", "E702", "E731"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]

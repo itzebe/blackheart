@@ -37,7 +37,6 @@ from .taxonomy import (
     infer_asset,
     infer_category,
     infer_guard_roles,
-    is_privileged,
     is_sensitive,
 )
 
@@ -235,7 +234,7 @@ def _extract_contract(
         prov = f"{parsed.path}:{fn.line}"
         category, _hint = infer_category(fn.name)
         roles = infer_guard_roles(fn.role_modifiers, cdecl.name)
-        has_role_mod = bool(fn.role_modifiers)
+        _has_role_mod = bool(fn.role_modifiers)
         sensitive = is_sensitive(fn.name, mutating=fn.mutating, category=category)
         asset = infer_asset(fn.name)
 

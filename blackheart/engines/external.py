@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..toolchain.enforce import ExecutionTarget, bind
 from .solidity.base import resolve_tool

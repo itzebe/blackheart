@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Optional
@@ -32,7 +32,6 @@ from .adapters import (
     HealthResult,
     LocalProvider,
     ModelResponse,
-    MockProvider,
     OpenAICompatibleProvider,
     Provider,
 )
@@ -40,7 +39,6 @@ from .registry import (
     NEVER_TRANSMIT,
     REMOTE_DEFAULT_CEILING,
     DataClass,
-    ProviderSpec,
     all_providers,
     get_spec,
     may_transmit,
@@ -48,7 +46,7 @@ from .registry import (
 )
 from .roles import ROLES, RoleResult, summarise
 from ..doctrine import doctrine_prompt_block
-from ..mindset import ATTACKER_QUESTION, prompt_block
+from ..mindset import prompt_block
 
 # The identity + question + doctrine that must lead *every* prompt the router
 # sends, known role or not. This mirrors the block :mod:`blackheart.providers.roles`

@@ -206,8 +206,8 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
         execution_result="PASS",
         evidence_ids=[evidence.evidence_id],
         verification_result=(
-            f"Deterministic control: the vulnerable target failed and the guarded "
-            f"twin produced 0 failures under the same seed and budget."
+            "Deterministic control: the vulnerable target failed and the guarded "
+            "twin produced 0 failures under the same seed and budget."
         ),
         reviewer="deterministic-verifier",
         review_independence=ReviewIndependence.UNRECORDED.value,

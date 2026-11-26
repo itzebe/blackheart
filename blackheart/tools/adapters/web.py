@@ -12,10 +12,10 @@ Authorization is enforced by :func:`base.authorized_run` before any binary start
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Optional
 
 from ...models import AuthorizationRecord
-from .base import ToolFinding, ToolRun, authorized_run, locate, run_command
+from .base import ToolFinding, ToolRun, authorized_run
 
 # --------------------------------------------------------------------------- #
 # ffuf -- content discovery / fuzzing

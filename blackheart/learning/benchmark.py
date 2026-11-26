@@ -23,9 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from ..hypothesis import HypothesisEngine
 from ..objectives import TargetProfile
-from ..research import ResearchMemory
 
 
 @dataclass

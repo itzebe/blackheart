@@ -34,7 +34,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Iterable, Optional
 
 _IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address

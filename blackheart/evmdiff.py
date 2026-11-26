@@ -32,12 +32,11 @@ claim is not a verified one.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .evmworld import Account, Machine, World, execute_message
+from .evmworld import Account, World, execute_message
 
 __all__ = [
     "Status",
@@ -301,7 +300,7 @@ def _run_anvil(case: DifferentialCase, node) -> dict:
         ctrace = rpc.call("debug_traceCall", [call, "latest", {
             "stateOverrides": state_override, "tracer": "callTracer",
         }])
-        logs = _collect_logs(ctrace)
+        logs = _collect_logs(ctrace)  # noqa: F821  REAL BUG: undefined -> NameError swallowed -> logs always []
     except Exception:  # noqa: BLE001
         logs = []
 

@@ -36,18 +36,15 @@ from .campaign import Campaign
 from .chains import generate_chains
 from .evidence import EvidenceStore
 from .invariants import FuzzConfig, StatefulFuzzer
-from .invariants.reference_targets import SafeVault, VulnerableVault
 from .models import (
-    AssetStatus,
     AttackStep,
     AuthorizationRecord,
     Classification,
     Finding,
-    InvariantFailure,
 )
 from .objectives import TargetProfile, generate_objectives
 from .intelligence.providers import DEFAULT_ORDER
-from .report import is_submission_ready, render_report, write_report
+from .report import is_submission_ready, write_report
 from .tools import ToolRegistry
 from .verify import IndependentVerifier, VerificationContext
 
@@ -2153,7 +2150,6 @@ def cmd_guide(args: argparse.Namespace) -> int:
 @_fixture_command
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Portability and health check: python, package, agents/skills, forge, registry."""
-    import shutil
     import sys
 
     from .invariants import TARGET_SPECS
@@ -4654,7 +4650,6 @@ def cmd_discovery(args: argparse.Namespace) -> int:
 
     if sub == "certify":
         from .discovery import certify as certify_mod
-        from .discovery.harness import model_from_target
 
         # Resolve the target: a corpus/holdout case id, or a fixture name.
         case = None
@@ -5556,7 +5551,6 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     from .triggers import (
         ManualTriggerSource,
         RecurringTrigger,
-        TriggerError,
         TriggerState,
         WebhookTriggerSource,
     )
@@ -5879,7 +5873,7 @@ def _budget_from_args(args: argparse.Namespace):
 
 def cmd_models(args: argparse.Namespace) -> int:
     """Multi-model provider layer: list, health, benchmark, route, usage."""
-    from .providers import BENCHMARK_CASES, DataClass, all_providers, benchmark_router
+    from .providers import DataClass, all_providers, benchmark_router
     from .providers.router import build_router
 
     router = build_router(
@@ -6018,7 +6012,7 @@ def _cloud_config(args: argparse.Namespace):
 
 def _cloud_client(cfg):
     """Build a client, or return (None, exit_code) so the caller can fail closed."""
-    from .cloud import AuthError, InstaBoxClient, MissingCredential
+    from .cloud import InstaBoxClient, MissingCredential
 
     if not cfg.has_credential:
         from .cloud import CREDENTIAL_ENV
@@ -6951,7 +6945,6 @@ def _closure_sources(path: str):
 
 
 def _closure_steps(path: str):
-    from .models import AttackStep
     candidate = Path(path)
     text = candidate.read_text(encoding="utf-8") if candidate.exists() else path
     payload = json.loads(text)

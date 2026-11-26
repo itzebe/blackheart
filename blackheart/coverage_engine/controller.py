@@ -222,7 +222,7 @@ class ResearchController:
         result = ControlResult(target=profile.name, record=rec, surface=surface)
 
         space = StrategySpace(max_attempts_per_hypothesis=self.config.max_attempts_per_hypothesis)
-        hyps_by_id = {h.hyp_id: h for h in surface.hypotheses}
+        _hyps_by_id = {h.hyp_id: h for h in surface.hypotheses}
         for h in surface.hypotheses:
             rec.record_hypothesis(h.class_key, h.hyp_id)
 
@@ -269,7 +269,7 @@ class ResearchController:
                 self._finalize_stop(result, rec, space, pending_hyp_ids)
                 break
 
-            cov = rec.classes[chosen.class_key]
+            _cov = rec.classes[chosen.class_key]
             rec.set_state(chosen.class_key, CoverageState.IN_PROGRESS,
                           reason=f"investigating {chosen.hyp_id}")
 

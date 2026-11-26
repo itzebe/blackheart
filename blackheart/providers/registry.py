@@ -18,7 +18,7 @@ probes a provider, and it says so.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # --------------------------------------------------------------------------- #
 # Data classification (mission B3)

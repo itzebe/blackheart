@@ -123,7 +123,7 @@ def match_disclosure(review: NoveltyReview, disclosure: PublicDisclosure) -> Mat
     total = 0.0
     shared: list[str] = []
     field_sims: dict[str, float] = {}
-    for field, w in weights.items():
+    for field, w in weights.items():  # noqa: F402  loop var shadows dataclasses.field
         c, d = _tokens(cand[field]), _tokens(disc[field])
         if not c or not d:
             continue
@@ -364,7 +364,7 @@ class NoveltyGate:
         return list(self._reviews.values())
 
     # -- durability (mission Part H: research continuity across sandboxes) -- #
-    def save(self, root) -> "Path":
+    def save(self, root) -> "Path":  # noqa: F821  string annotation; Path imported lazily
         """Append-only persistence of novelty reviews, keyed by finding id."""
         import json
         from pathlib import Path

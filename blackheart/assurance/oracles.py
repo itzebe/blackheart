@@ -56,7 +56,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Iterator, Optional
 
-from ..models import AttackStep
 
 #: Perturbations applied to each numeric leaf when probing sensitivity. Small and
 #: canonical: a rounding/off-by-one/fee bug lives at ``+/-1``; ``*2`` catches a

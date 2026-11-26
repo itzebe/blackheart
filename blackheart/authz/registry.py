@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from ..models import AuthorizationRecord, utcnow
+from ..models import AuthorizationRecord
 
 
 class AuthorizationRegistry:

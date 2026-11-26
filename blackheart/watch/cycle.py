@@ -14,17 +14,15 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-import json
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from ..models import utcnow
 from .classify import (
-    CONTRACT_KINDS,
     Event,
     Kind,
     Lead,
@@ -35,14 +33,13 @@ from .classify import (
 )
 from .fetch import (
     ContractObservation,
-    FetchResult,
     GitHubClient,
     HttpFetcher,
     RpcClient,
 )
 from .registry import ContractRef, Target, load_registry
 from .source import SourceClient, SourceDiff, diff_bundles
-from .state import WatchState, state_path
+from .state import WatchState
 
 __all__ = [
     "CycleConfig",

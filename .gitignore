@@ -91,3 +91,5 @@ nohup.out
 
 # Bounty watch: the lock is process-local and is never committed.
 research/bounty-monitor/state/state.lock
+.ruff_cache/
+.pytest_cache/

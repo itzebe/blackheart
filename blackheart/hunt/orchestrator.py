@@ -16,7 +16,6 @@ bound it reached.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..models import AttackStep

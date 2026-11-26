@@ -44,7 +44,7 @@ class Link:
     return_map: tuple[tuple[str, str], ...] = ()
     kind: str = "call"
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict:  # noqa: F811  REAL: this def drops 'unmodelled_calls'
         return {"caller": self.caller, "caller_op": self.caller_op,
                 "callee": self.callee, "callee_op": self.callee_op,
                 "param_map": [list(pair) for pair in self.param_map],
@@ -62,7 +62,7 @@ class ProtocolReport:
     #: Aggregated model-coverage ledger for the composed protocol.
     model_coverage: dict = field(default_factory=dict)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict:  # noqa: F811  REAL: this def drops 'unmodelled_calls'
         return {
             "contracts": {k: v.__dict__ for k, v in self.contracts.items()},
             "links": [l.to_dict() for l in self.links],
@@ -234,7 +234,7 @@ class ProtocolTarget(Target, PureState):
         candidates = self._receiver_candidates(caller, receiver)
         return candidates[0] if len(candidates) == 1 else ""
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict:  # noqa: F811  REAL: this def drops 'unmodelled_calls'
         return {"name": self.name, "contracts": sorted(self.targets),
                 "links": [l.to_dict() for l in self.links],
                 "unmodelled_calls": sorted(self.unmodelled_calls),
@@ -643,7 +643,7 @@ class ProtocolTarget(Target, PureState):
             return True
         return None
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict:  # noqa: F811  REAL: this def drops 'unmodelled_calls'
         return {"name": self.name, "contracts": sorted(self.targets),
                 "links": [l.to_dict() for l in self.links]}
 

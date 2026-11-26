@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..models import AttackStep
-from ..value import analyse, victim_loss
+from ..value import analyse
 from .model import SequenceTarget
 
 #: How many attacker steps a sandwich may use by default. A sandwich is three

@@ -61,7 +61,7 @@ import os
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from .models import canonical_json, sha256_of
 
@@ -281,7 +281,7 @@ def verify_chain(
     prev_chain = GENESIS
     prev_seq = -1
     seen_stamped = False
-    seen_legacy = False
+    _seen_legacy = False
     records: list[tuple[int, dict]] = []  # (line_index, event) for state events
 
     for line in p.read_text(encoding="utf-8").splitlines():
@@ -344,7 +344,7 @@ def verify_chain(
                 )
                 res.status = FAILED
             else:
-                seen_legacy = True
+                _seen_legacy = True
                 res.unstamped.append(rid)
             # A legacy record still advances the chain head to its computed
             # digest so later links can be checked against a known value.

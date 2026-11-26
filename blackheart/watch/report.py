@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
 
 from .classify import (
     CONTRACT_KINDS,
@@ -24,8 +23,7 @@ from .classify import (
     SCORE_WEIGHTS,
     Status,
 )
-from .cycle import CycleReport, TargetReport
-from .registry import Target
+from .cycle import CycleReport
 
 __all__ = [
     "render_cycle",

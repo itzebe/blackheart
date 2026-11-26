@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 from ..objectives import TargetProfile
 from .record import CoverageState
-from .taxonomy import SURFACES, Taxonomy, VulnClass
+from .taxonomy import Taxonomy, VulnClass
 
 #: Surface token -> cue substrings that indicate the target exposes it.
 _SURFACE_CUES: dict[str, tuple[str, ...]] = {
