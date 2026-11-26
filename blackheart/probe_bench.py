@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .evmworld import Account, World
-from .probe import UNPRIVILEGED, mapping_slot, probe, probe_world
+from .probe import UNPRIVILEGED, mapping_slot, probe, probe_over_entitlement, probe_world
 
 LEAD = "LEAD"
 CLEAR = "CLEAR"
@@ -46,6 +46,8 @@ class ProbeCase:
     world: Optional[Callable[[], World]] = None
     address: Optional[int] = None
     sender: int = UNPRIVILEGED
+    gain_slot: Optional[int] = None
+    expected_gain: Optional[int] = None
 
 
 @dataclass
@@ -58,12 +60,15 @@ class CaseResult:
     note: str
     slot_attributed: bool = True
     requires_attribution: bool = False
+    over_entitlement: Optional[bool] = None
 
     @property
     def correct(self) -> bool:
         if self.flagged != (self.expect == LEAD):
             return False
-        return self.slot_attributed if self.requires_attribution else True
+        if self.requires_attribution and not self.slot_attributed:
+            return False
+        return self.over_entitlement is not False
 
     def to_dict(self) -> dict:
         return {
@@ -232,6 +237,10 @@ CASES: tuple[ProbeCase, ...] = (
               "caller re-enters: one call yields a doubled state write (slot 0 == 2)",
               world=_reentrancy_world, address=_REENTRY_TARGET, sender=_REENTRY_ATTACKER,
               expect_slot=0, expect_value=2),
+    ProbeCase("reentrancy-over-credit", b"", ("0x00000000",), LEAD,
+              "reentry credits the slot twice for one call -> over-entitlement (2 > 1)",
+              world=_reentrancy_world, address=_REENTRY_TARGET, sender=_REENTRY_ATTACKER,
+              gain_slot=0, expected_gain=1),
 )
 
 
@@ -240,7 +249,15 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
     chosen = CASES if cases is None else cases
     results: list[CaseResult] = []
     for case in chosen:
-        if case.world is not None:
+        over = None
+        if case.gain_slot is not None:
+            result, _gain, over = probe_over_entitlement(
+                case.world(), case.address, case.selectors[0],
+                sender=case.sender, gain_slot=case.gain_slot,
+                expected_gain=case.expected_gain if case.expected_gain is not None else 1,
+            )
+            outcomes = [result]
+        elif case.world is not None:
             outcomes = [probe_world(case.world(), case.address, s, sender=case.sender) for s in case.selectors]
         else:
             outcomes = probe(case.bytecode, case.selectors)
@@ -265,6 +282,7 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
                 note=case.note,
                 slot_attributed=slot_ok,
                 requires_attribution=requires,
+                over_entitlement=over,
             )
         )
     return ProbeBenchmark(results)
