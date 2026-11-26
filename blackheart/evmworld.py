@@ -944,11 +944,24 @@ class _Frame:
         child_gas = min(gas_req, available)
 
         if kind == "call":
-            child = self.m._call(
-                caller=self.storage_address, code_address=to, storage_address=to,
-                calldata=args, value=value, gas=child_gas,
-                depth=self.depth + 1, static=self.static,
-            )
+            world = self.m.world
+            if value and self.static:
+                raise _Halt(STATIC_VIOLATION, "value transfer inside a static frame")
+            if value and world.account(self.storage_address).balance < value:
+                child = FrameResult(halt=REVERT, depth=self.depth + 1,
+                                    code_address=to, storage_address=to)
+            else:
+                if value:
+                    world.account(self.storage_address).balance -= value
+                    world.account(to).balance += value
+                child = self.m._call(
+                    caller=self.storage_address, code_address=to, storage_address=to,
+                    calldata=args, value=value, gas=child_gas,
+                    depth=self.depth + 1, static=self.static,
+                )
+                if value and not child.succeeded:
+                    world.account(to).balance -= value
+                    world.account(self.storage_address).balance += value
         elif kind == "staticcall":
             child = self.m._call(
                 caller=self.storage_address, code_address=to, storage_address=to,
