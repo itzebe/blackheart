@@ -206,6 +206,19 @@ def probe_sequence(world: World, address: int, steps: list[tuple[int, str]], *,
     return [probe_world(world, address, sel, sender=sender, env=env) for sender, sel in steps]
 
 
+def probe_eth_drain(world: World, address: int, selector: str, *, sender: int = UNPRIVILEGED,
+                    entitlement: int, env: Optional[dict[str, int]] = None) -> tuple[ProbeResult, int, bool]:
+    """Run one message and measure the sender's native-ETH gain against its entitlement.
+
+    Needs evmworld to move value on CALL; a storage-only probe cannot see a drain
+    that pays out in ETH rather than in a ledger slot.
+    """
+    result = probe_world(world, address, selector, sender=sender, env=env)
+    gain = sum(c["balance_to"] - c["balance_from"]
+               for c in result.state_diff if int(c["address"], 16) == sender)
+    return result, gain, gain > entitlement
+
+
 def probe(
     code: bytes,
     selectors: Iterable[str],

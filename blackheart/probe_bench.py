@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .evmworld import Account, World
-from .probe import UNPRIVILEGED, mapping_slot, probe, probe_over_entitlement, probe_sequence, probe_world
+from .probe import UNPRIVILEGED, mapping_slot, probe, probe_eth_drain, probe_over_entitlement, probe_sequence, probe_world
 
 LEAD = "LEAD"
 CLEAR = "CLEAR"
@@ -49,6 +49,7 @@ class ProbeCase:
     gain_slot: Optional[int] = None
     expected_gain: Optional[int] = None
     sequence: Optional[tuple[str, ...]] = None
+    entitlement_wei: Optional[int] = None
 
 
 @dataclass
@@ -255,6 +256,25 @@ def _init_takeover_world() -> World:
     return World({_INIT_VICTIM: Account(code=step)})
 
 
+_ETH_VAULT = 0x3A00
+_ETH_ATTACKER = 0x4A00
+_ETH_WITHDRAW = bytes([0x33, 0x60, 0x00, 0x52, 0x60, 0x00, 0x60, 0x20, 0x52, 0x60, 0x40, 0x60, 0x00, 0x20,
+                       0x80, 0x60, 0x40, 0x52, 0x54, 0x60, 0x60, 0x52,
+                       0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00,
+                       0x60, 0x60, 0x51, 0x33, 0x5A, 0xF1, 0x50,
+                       0x60, 0x40, 0x51, 0x60, 0x00, 0x90, 0x55, 0x00])
+_ETH_REENTER = (bytes([0x60, 0x00, 0x54, 0x60, 0x2D, 0x57, 0x60, 0x01, 0x60, 0x00, 0x55,
+                       0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73])
+                + _ETH_VAULT.to_bytes(20, "big") + bytes([0x5A, 0xF1, 0x50, 0x5B, 0x00]))
+
+
+def _eth_drain_world() -> World:
+    """A vault that sends ETH before zeroing its ledger; the attacker re-enters once."""
+    slot = mapping_slot(_ETH_ATTACKER, 0)
+    return World({_ETH_VAULT: Account(code=_ETH_WITHDRAW, storage={slot: 1}, balance=10),
+                  _ETH_ATTACKER: Account(code=_ETH_REENTER, balance=0)})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -293,6 +313,9 @@ CASES: tuple[ProbeCase, ...] = (
               "unprotected init then a guarded action: only the 2-call sequence reaches slot 1",
               world=_init_takeover_world, address=_INIT_VICTIM, sequence=("0x00000000", "0x00000000"),
               expect_slot=1, expect_value=1),
+    ProbeCase("eth-drain-reentrancy", b"", ("0x00000000",), LEAD,
+              "reentrant withdraw pays out ETH twice for a 1-wei entitlement",
+              world=_eth_drain_world, address=_ETH_VAULT, sender=_ETH_ATTACKER, entitlement_wei=1),
 )
 
 
@@ -308,6 +331,10 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
                 sender=case.sender, gain_slot=case.gain_slot,
                 expected_gain=case.expected_gain if case.expected_gain is not None else 1,
             )
+            outcomes = [result]
+        elif case.entitlement_wei is not None:
+            result, _g, over = probe_eth_drain(case.world(), case.address, case.selectors[0],
+                                               sender=case.sender, entitlement=case.entitlement_wei)
             outcomes = [result]
         elif case.sequence is not None:
             outcomes = probe_sequence(case.world(), case.address, [(case.sender, x) for x in case.sequence])
