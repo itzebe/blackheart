@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .evmworld import Account, World
-from .probe import UNPRIVILEGED, mapping_slot, probe, probe_over_entitlement, probe_world
+from .probe import UNPRIVILEGED, mapping_slot, probe, probe_over_entitlement, probe_sequence, probe_world
 
 LEAD = "LEAD"
 CLEAR = "CLEAR"
@@ -48,6 +48,7 @@ class ProbeCase:
     sender: int = UNPRIVILEGED
     gain_slot: Optional[int] = None
     expected_gain: Optional[int] = None
+    sequence: Optional[tuple[str, ...]] = None
 
 
 @dataclass
@@ -243,6 +244,17 @@ def _proxy_collision_world() -> World:
     return World({_PROXY: Account(code=proxy, storage={0: 1}), _IMPL: Account(code=impl)})
 
 
+_INIT_VICTIM = 0x9000
+
+
+def _init_takeover_world() -> World:
+    """step(): if owner==0 { owner=CALLER } else { require(owner==CALLER); slot1=1 }."""
+    step = bytes([0x60, 0x00, 0x54, 0x80, 0x15, 0x60, 0x1A, 0x57, 0x80, 0x33, 0x14, 0x60, 0x13, 0x57,
+                  0x60, 0x00, 0x60, 0x00, 0xFD, 0x5B, 0x60, 0x01, 0x60, 0x01, 0x55, 0x00,
+                  0x5B, 0x33, 0x60, 0x00, 0x55, 0x00])
+    return World({_INIT_VICTIM: Account(code=step)})
+
+
 CASES: tuple[ProbeCase, ...] = (
     ProbeCase("unprivileged-write", _unprivileged_write(), ("0x00000000",), LEAD,
               "no auth: any caller reaches SSTORE -> missing access control"),
@@ -277,6 +289,10 @@ CASES: tuple[ProbeCase, ...] = (
     ProbeCase("proxy-storage-collision", b"", ("0x00000000",), LEAD,
               "impl delegatecall overwrites the proxy's admin slot 0 with the caller",
               world=_proxy_collision_world, address=_PROXY, expect_slot=0, expect_value=UNPRIVILEGED),
+    ProbeCase("unprotected-init-takeover", b"", (), LEAD,
+              "unprotected init then a guarded action: only the 2-call sequence reaches slot 1",
+              world=_init_takeover_world, address=_INIT_VICTIM, sequence=("0x00000000", "0x00000000"),
+              expect_slot=1, expect_value=1),
 )
 
 
@@ -293,6 +309,8 @@ def benchmark(cases: Optional[tuple[ProbeCase, ...]] = None) -> ProbeBenchmark:
                 expected_gain=case.expected_gain if case.expected_gain is not None else 1,
             )
             outcomes = [result]
+        elif case.sequence is not None:
+            outcomes = probe_sequence(case.world(), case.address, [(case.sender, x) for x in case.sequence])
         elif case.world is not None:
             outcomes = [probe_world(case.world(), case.address, s, sender=case.sender) for s in case.selectors]
         else:

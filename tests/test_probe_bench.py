@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from blackheart.deployed import keccak256
 from blackheart.evmworld import Account
-from blackheart.probe import mapping_slot, probe_over_entitlement
+from blackheart.probe import UNPRIVILEGED, mapping_slot, probe_over_entitlement, probe_sequence
 from blackheart.probe_bench import (
-    CASES, LEAD, CLEAR, _REENTRY_ATTACKER, _REENTRY_TARGET, _reentrancy_world, benchmark,
+    CASES, LEAD, CLEAR, _INIT_VICTIM, _REENTRY_ATTACKER, _REENTRY_TARGET,
+    _init_takeover_world, _reentrancy_world, benchmark,
 )
 
 
@@ -105,4 +106,19 @@ def test_unchecked_call_is_lead_and_checked_call_is_clear():
 def test_proxy_storage_collision_overwrites_admin_slot():
     result = benchmark()
     c = next(c for c in result.cases if c.name == "proxy-storage-collision")
+    assert c.flagged is True and c.slot_attributed is True
+
+
+def test_sequence_reaches_state_a_single_call_cannot():
+    w1 = _init_takeover_world()
+    probe_sequence(w1, _INIT_VICTIM, [(UNPRIVILEGED, "0x00000000")])
+    assert w1.get_storage(_INIT_VICTIM, 1) == 0
+    w2 = _init_takeover_world()
+    probe_sequence(w2, _INIT_VICTIM, [(UNPRIVILEGED, "0x00000000"), (UNPRIVILEGED, "0x00000000")])
+    assert w2.get_storage(_INIT_VICTIM, 1) == 1
+
+
+def test_init_takeover_case_is_lead():
+    r = benchmark()
+    c = next(c for c in r.cases if c.name == "unprotected-init-takeover")
     assert c.flagged is True and c.slot_attributed is True
