@@ -19,6 +19,7 @@ git init -q
 git add -A
 git -c user.name=openhands -c user.email=openhands@all-hands.dev \
     commit -qm "BLACKHEART toolkit - public snapshot"
+git branch -M main
 echo "public snapshot ready: $out"
 echo "tracked files:   $(git ls-files | wc -l)"
 echo "findings/ files: $(git ls-files | grep -c '^findings/' || true)"
