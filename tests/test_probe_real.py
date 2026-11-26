@@ -21,3 +21,11 @@ def test_probe_executes_real_weth9_runtime_bytecode():
     assert res["0x2e1a7d4d"].outcome == "SUCCESS"
     # is_lead = a non-reverting unprivileged reach: a LEAD to look at, NOT a finding.
     assert res["0xd0e30db0"].is_lead is True
+
+
+def test_representative_args_gate_an_argument_guarded_function():
+    code = bytes.fromhex(_HEX.read_text().strip())
+    zero = probe(code, ["0x2e1a7d4d"])[0]                                # withdraw(0)
+    real = probe(code, ["0x2e1a7d4d"], args=(1).to_bytes(32, "big"))[0]  # withdraw(1), zero balance
+    assert zero.outcome == "SUCCESS" and zero.is_lead is True
+    assert real.outcome != "SUCCESS" and real.is_lead is False
