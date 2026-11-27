@@ -1,3 +1,4 @@
+import pytest
 """ABI-driven candidate generation: verified ABI -> per-function calldata (pure, no network)."""
 
 from blackheart.fork_pnl import candidates_from_abi
@@ -46,3 +47,16 @@ def test_candidates_from_abi_boundary_values():
     assert datas[0] == "0x2e1a7d4d" + "0" * 64          # 0
     assert datas[1] == "0x2e1a7d4d" + "0" * 63 + "1"     # 1
     assert datas[2] == "0x2e1a7d4d" + "f" * 64           # max uint256
+
+
+@pytest.mark.network
+def test_boundary_generation_real_abi():
+    from blackheart.fork_pnl import candidates_from_abi, fetch_abi
+    abi = fetch_abi(1, "0x6B175474E89094C44Da98b954EedeAC495271d0F")
+    assert abi
+    cands, _ = candidates_from_abi(abi, boundary=True)
+    assert len(cands) >= 30
+    tf = [c for c in cands if c["signature"].startswith("transfer(")]
+    assert len(tf) == 3
+    tails = {c["calldata"][-64:] for c in tf}
+    assert "0" * 64 in tails and "f" * 64 in tails
