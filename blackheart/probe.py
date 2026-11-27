@@ -46,6 +46,7 @@ class ProbeResult:
     balance_source: Optional[str] = None
     balance_sink: Optional[str] = None
     sender: int = UNPRIVILEGED
+    token_gain: int = 0
 
     @property
     def is_lead(self) -> bool:
@@ -77,7 +78,7 @@ class ProbeResult:
             delta = int(change.get("balance_to", 0)) - int(change.get("balance_from", 0))
             if addr == me and delta > 0:
                 return True
-        return False
+        return self.token_gain > 0
 
     def to_dict(self) -> dict:
         return {
@@ -91,6 +92,7 @@ class ProbeResult:
             "balance_source": self.balance_source,
             "balance_sink": self.balance_sink,
             "value_lead": self.value_lead,
+            "token_gain": self.token_gain,
             "is_lead": self.is_lead,
             "writes": self.writes,
         }
@@ -187,13 +189,28 @@ def probe_world(
     sender: int = UNPRIVILEGED,
     value: int = 0,
     env: Optional[dict[str, int]] = None,
+    value_slot: Optional[int] = None,
 ) -> ProbeResult:
-    """Probe against a pre-built multi-account world (delegatecall/proxy targets)."""
+    """Probe against a pre-built multi-account world (delegatecall/proxy targets).
+
+    ``value_slot`` names the actor's token-balance storage slot on ``address``; when set,
+    ``token_gain`` (and thus ``value_lead``) reflect that token balance rising too.
+    """
     sel = _selector_hex(selector)
     result = execute_message(
         world, caller=sender, to=address, calldata=bytes.fromhex(sel[2:]), value=value, env=env
     )
-    return _result_from_tx(result, sel, sender)
+    res = _result_from_tx(result, sel, sender)
+    if value_slot is not None:
+        delta = 0
+        for change in res.state_diff:
+            if int(change["address"], 16) != address:
+                continue
+            for slot in change.get("storage", []):
+                if int(slot["slot"]) == value_slot:
+                    delta += slot["to"] - slot["from"]
+        res.token_gain = delta
+    return res
 
 
 def probe_over_entitlement(

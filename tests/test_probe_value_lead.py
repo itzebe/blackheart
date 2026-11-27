@@ -26,3 +26,20 @@ def test_value_lead_false_on_noop():
     w = World({_ADDR: Account(code=bytes([0x00]), balance=5)})
     r = probe_world(w, _ADDR, "0x00000000", sender=UNPRIVILEGED)
     assert r.outcome == SUCCESS and r.value_lead is False
+
+
+_SLOT = 3
+# credit storage[_SLOT] by 100: PUSH1 _SLOT, SLOAD, PUSH1 100, ADD, PUSH1 _SLOT, SSTORE, STOP
+_CREDIT = bytes([0x60, 0x03, 0x54, 0x60, 0x64, 0x01, 0x60, 0x03, 0x55, 0x00])
+
+
+def test_value_lead_true_on_token_credit_via_value_slot():
+    w = World({_ADDR: Account(code=_CREDIT)})
+    r = probe_world(w, _ADDR, "0x00000000", sender=UNPRIVILEGED, value_slot=_SLOT)
+    assert r.outcome == SUCCESS and r.token_gain == 100 and r.value_lead is True
+
+
+def test_value_lead_false_when_token_slot_unchanged():
+    w = World({_ADDR: Account(code=bytes([0x00]))})
+    r = probe_world(w, _ADDR, "0x00000000", sender=UNPRIVILEGED, value_slot=_SLOT)
+    assert r.outcome == SUCCESS and r.token_gain == 0 and r.value_lead is False
