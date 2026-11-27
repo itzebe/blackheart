@@ -1,0 +1,62 @@
+"""Fork-run PnL harness: replay a call sequence on a live anvil fork and price the attacker.
+
+The fork is spawned by the caller/test; this module talks to it over JSON-RPC and measures the
+attacker's net ETH and token deltas across the sequence. The ETH delta already nets gas (the
+balance is read after the transactions are mined), so it is the attacker's real net PnL.
+"""
+
+import json
+import time
+import urllib.request
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ForkPnl:
+    eth_delta: int = 0
+    token_delta: int = 0
+    steps: list = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"eth_delta": self.eth_delta, "token_delta": self.token_delta,
+                "steps": list(self.steps)}
+
+
+def _rpc(url: str, method: str, params: list) -> dict:
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(
+        url, data=payload,
+        headers={"content-type": "application/json", "User-Agent": "blackheart-fork/1"},
+    )
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+
+def _eth_balance(url: str, addr: str) -> int:
+    return int(_rpc(url, "eth_getBalance", [addr, "latest"])["result"], 16)
+
+
+def _token_balance(url: str, token: str, holder: str) -> int:
+    data = "0x70a08231" + "0" * 24 + holder[2:].lower()  # balanceOf(address)
+    res = _rpc(url, "eth_call", [{"to": token, "data": data}, "latest"])
+    return int(res.get("result", "0x0"), 16)
+
+
+def _wait_receipt(url: str, txhash: str, tries: int = 100) -> None:
+    for _ in range(tries):
+        if _rpc(url, "eth_getTransactionReceipt", [txhash]).get("result"):
+            return
+        time.sleep(0.1)
+
+
+def run_fork_sequence(url: str, attacker: str, steps: list, *, token=None) -> ForkPnl:
+    """Replay ``(to, data, value)`` steps from ``attacker`` and price its net ETH + token deltas."""
+    eth0 = _eth_balance(url, attacker)
+    tok0 = _token_balance(url, token, attacker) if token else 0
+    hashes = []
+    for to, data, value in steps:
+        tx = {"from": attacker, "to": to, "data": data, "value": hex(value)}
+        hashes.append(_rpc(url, "eth_sendTransaction", [tx])["result"])
+        _wait_receipt(url, hashes[-1])
+    eth1 = _eth_balance(url, attacker)
+    tok1 = _token_balance(url, token, attacker) if token else 0
+    return ForkPnl(eth_delta=eth1 - eth0, token_delta=tok1 - tok0, steps=hashes)

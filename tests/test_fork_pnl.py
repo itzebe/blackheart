@@ -1,0 +1,74 @@
+"""Fork-run PnL harness smoke: deposit ETH into real WETH9 on a fork and price the attacker."""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import urllib.request
+
+import pytest
+
+from blackheart.fork_pnl import run_fork_sequence
+
+_WETH9 = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+_FORK_RPC = "https://ethereum-rpc.publicnode.com"
+_DEPOSIT = "0xd0e30db0"
+
+
+def _anvil():
+    for p in (os.path.expanduser("~/.foundry/bin/anvil"), shutil.which("anvil")):
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _rpc(url, method, params):
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(
+        url, data=payload,
+        headers={"content-type": "application/json", "User-Agent": "blackheart-fork/1"},
+    )
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+
+@pytest.mark.slow
+@pytest.mark.network
+def test_fork_pnl_measures_eth_and_token_delta():
+    anvil = _anvil()
+    if not anvil:
+        pytest.skip("anvil not installed")
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [anvil, "--fork-url", _FORK_RPC, "--port", str(port)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(40):
+            try:
+                _rpc(url, "eth_chainId", [])
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            pytest.skip("anvil fork did not start (no network?)")
+        attacker = _rpc(url, "eth_accounts", [])["result"][0]
+        pnl = run_fork_sequence(url, attacker, [(_WETH9, _DEPOSIT, 10**18)], token=_WETH9)
+        assert pnl.token_delta == 10**18  # received 1 WETH for 1 ETH
+        assert pnl.eth_delta < 0          # paid 1 ETH + gas -> net negative
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
