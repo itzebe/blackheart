@@ -925,6 +925,8 @@ class _Frame:
                 depth=self.depth + 1, static=self.static, salt=None,
             )
         self._children.append(child)
+        if child.succeeded:
+            self._logs.extend(child.logs)
         self._returndata = child.return_data
         self._push(0 if new_addr is None else new_addr)
 
@@ -983,6 +985,8 @@ class _Frame:
             )
 
         self._children.append(child)
+        if child.succeeded:
+            self._logs.extend(child.logs)
         self._returndata = child.return_data
         if ret_len:
             self._mem_write(ret_off, child.return_data[:ret_len].ljust(ret_len, b"\x00"))

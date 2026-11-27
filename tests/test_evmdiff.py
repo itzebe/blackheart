@@ -97,7 +97,7 @@ def test_full_suite_agrees_with_anvil(node):
     assert len(report.cases) == len(DEFAULT_CASES) + len(CROSS_CASES)
     assert len(report.cases) == 26
     assert report.failed == 0, [
-        (c.name, c.detail) for c in report.cases if c.status is not None and c.failed
+        (c.name, c.mismatches) for c in report.cases if c.status is not None and c.mismatches
     ]
     assert report.skipped == 0, [
         (c.name, c.detail) for c in report.cases if c.status is SKIPPED
