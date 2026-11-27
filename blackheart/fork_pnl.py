@@ -10,6 +10,8 @@ import time
 import urllib.request
 from dataclasses import dataclass, field
 
+from blackheart.deployed import keccak256
+
 
 @dataclass
 class ForkPnl:
@@ -74,3 +76,33 @@ def screen_candidates(url, target, attacker, candidates, *, token=None):
         _rpc(url, "evm_revert", [snap])
         snap = _rpc(url, "evm_snapshot", [])["result"]
     return results
+
+
+def _is_static(t: str) -> bool:
+    if t in ("address", "bool"):
+        return True
+    if t in ("string", "bytes") or t.endswith("[]") or t.startswith("tuple"):
+        return False
+    return t.startswith("uint") or t.startswith("int") or t.startswith("bytes")
+
+
+def candidates_from_abi(abi):
+    """Turn a verified ABI into candidate (calldata, value) calls with zero-valued static args.
+
+    Returns (candidates, skipped): each candidate is {"signature", "calldata"}; functions with
+    dynamic inputs (bytes/string/arrays/tuples) are listed in ``skipped`` (not guessed).
+    """
+    out = []
+    skipped = []
+    for entry in abi:
+        if entry.get("type") != "function":
+            continue
+        inputs = entry.get("inputs", [])
+        types = [i.get("type", "") for i in inputs]
+        sig = f"{entry['name']}({','.join(types)})"
+        if any(not _is_static(t) for t in types):
+            skipped.append(sig)
+            continue
+        sel = keccak256(sig.encode())[:4].hex()
+        out.append({"signature": sig, "calldata": "0x" + sel + "0" * 64 * len(inputs)})
+    return out, skipped
