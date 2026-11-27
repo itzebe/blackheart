@@ -10,7 +10,7 @@ import urllib.request
 
 import pytest
 
-from blackheart.fork_pnl import run_fork_sequence
+from blackheart.fork_pnl import run_fork_sequence, screen_candidates
 
 _WETH9 = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
 _FORK_RPC = "https://ethereum-rpc.publicnode.com"
@@ -66,6 +66,41 @@ def test_fork_pnl_measures_eth_and_token_delta():
         pnl = run_fork_sequence(url, attacker, [(_WETH9, _DEPOSIT, 10**18)], token=_WETH9)
         assert pnl.token_delta == 10**18  # received 1 WETH for 1 ETH
         assert pnl.eth_delta < 0          # paid 1 ETH + gas -> net negative
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.mark.slow
+@pytest.mark.network
+def test_screen_candidates_independent():
+    anvil = _anvil()
+    if not anvil:
+        pytest.skip("anvil not installed")
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([anvil, "--fork-url", _FORK_RPC, "--port", str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(40):
+            try:
+                _rpc(url, "eth_chainId", [])
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            pytest.skip("anvil fork did not start")
+        attacker = _rpc(url, "eth_accounts", [])["result"][0]
+        res = screen_candidates(url, _WETH9, attacker,
+                                [(_DEPOSIT, 10**18), (_DEPOSIT, 10**18)], token=_WETH9)
+        assert len(res) == 2
+        for r in res:
+            assert r["token_delta"] == 10**18  # independent runs, not 2e18
+            assert r["eth_delta"] < 0
+            assert r["extracts_eth"] is False
     finally:
         proc.terminate()
         try:
