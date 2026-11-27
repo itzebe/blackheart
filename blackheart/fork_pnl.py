@@ -33,21 +33,23 @@ def _rpc(url: str, method: str, params: list) -> dict:
     return json.loads(urllib.request.urlopen(req, timeout=20).read())
 
 
-def _eth_balance(url: str, addr: str) -> int:
-    return int(_rpc(url, "eth_getBalance", [addr, "latest"])["result"], 16)
+def _eth_balance(url: str, addr: str, block: str = "latest") -> int:
+    return int(_rpc(url, "eth_getBalance", [addr, block])["result"], 16)
 
 
-def _token_balance(url: str, token: str, holder: str) -> int:
+def _token_balance(url: str, token: str, holder: str, block: str = "latest") -> int:
     data = "0x70a08231" + "0" * 24 + holder[2:].lower()  # balanceOf(address)
-    res = _rpc(url, "eth_call", [{"to": token, "data": data}, "latest"])
+    res = _rpc(url, "eth_call", [{"to": token, "data": data}, block])
     return int(res.get("result", "0x0"), 16)
 
 
-def _wait_receipt(url: str, txhash: str, tries: int = 100) -> None:
+def _wait_receipt(url: str, txhash: str, tries: int = 100):
     for _ in range(tries):
-        if _rpc(url, "eth_getTransactionReceipt", [txhash]).get("result"):
-            return
+        rec = _rpc(url, "eth_getTransactionReceipt", [txhash]).get("result")
+        if rec:
+            return rec
         time.sleep(0.1)
+    return None
 
 
 def run_fork_sequence(url: str, attacker: str, steps: list, *, token=None) -> ForkPnl:
@@ -55,12 +57,17 @@ def run_fork_sequence(url: str, attacker: str, steps: list, *, token=None) -> Fo
     eth0 = _eth_balance(url, attacker)
     tok0 = _token_balance(url, token, attacker) if token else 0
     hashes = []
+    last_block = None
     for to, data, value in steps:
-        tx = {"from": attacker, "to": to, "data": data, "value": hex(value)}
+        tx = {"from": attacker, "to": to, "data": data, "value": hex(value),
+              "gas": hex(1_000_000)}
         hashes.append(_rpc(url, "eth_sendTransaction", [tx])["result"])
-        _wait_receipt(url, hashes[-1])
-    eth1 = _eth_balance(url, attacker)
-    tok1 = _token_balance(url, token, attacker) if token else 0
+        rec = _wait_receipt(url, hashes[-1])
+        if rec:
+            last_block = rec.get("blockNumber")
+    tag = last_block or "latest"
+    eth1 = _eth_balance(url, attacker, tag)
+    tok1 = _token_balance(url, token, attacker, tag) if token else 0
     return ForkPnl(eth_delta=eth1 - eth0, token_delta=tok1 - tok0, steps=hashes)
 
 
