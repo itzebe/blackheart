@@ -52,22 +52,29 @@ def _wait_receipt(url: str, txhash: str, tries: int = 100):
     return None
 
 
+def _settle(fn, tries: int = 30):
+    v = fn()
+    for _ in range(tries):
+        time.sleep(0.1)
+        n = fn()
+        if n == v:
+            return v
+        v = n
+    return v
+
+
 def run_fork_sequence(url: str, attacker: str, steps: list, *, token=None) -> ForkPnl:
     """Replay ``(to, data, value)`` steps from ``attacker`` and price its net ETH + token deltas."""
     eth0 = _eth_balance(url, attacker)
     tok0 = _token_balance(url, token, attacker) if token else 0
     hashes = []
-    last_block = None
     for to, data, value in steps:
         tx = {"from": attacker, "to": to, "data": data, "value": hex(value),
               "gas": hex(1_000_000)}
         hashes.append(_rpc(url, "eth_sendTransaction", [tx])["result"])
-        rec = _wait_receipt(url, hashes[-1])
-        if rec:
-            last_block = rec.get("blockNumber")
-    tag = last_block or "latest"
-    eth1 = _eth_balance(url, attacker, tag)
-    tok1 = _token_balance(url, token, attacker, tag) if token else 0
+        _wait_receipt(url, hashes[-1])
+    eth1 = _settle(lambda: _eth_balance(url, attacker))
+    tok1 = _settle(lambda: _token_balance(url, token, attacker)) if token else 0
     return ForkPnl(eth_delta=eth1 - eth0, token_delta=tok1 - tok0, steps=hashes)
 
 
