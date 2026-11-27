@@ -60,3 +60,17 @@ def run_fork_sequence(url: str, attacker: str, steps: list, *, token=None) -> Fo
     eth1 = _eth_balance(url, attacker)
     tok1 = _token_balance(url, token, attacker) if token else 0
     return ForkPnl(eth_delta=eth1 - eth0, token_delta=tok1 - tok0, steps=hashes)
+
+
+def screen_candidates(url, target, attacker, candidates, *, token=None):
+    """Run each (data, value) candidate independently (snapshot/revert) and price the attacker."""
+    results = []
+    snap = _rpc(url, "evm_snapshot", [])["result"]
+    for data, value in candidates:
+        pnl = run_fork_sequence(url, attacker, [(target, data, value)], token=token)
+        results.append({"data": data, "value": value,
+                        "eth_delta": pnl.eth_delta, "token_delta": pnl.token_delta,
+                        "extracts_eth": pnl.eth_delta > 0})
+        _rpc(url, "evm_revert", [snap])
+        snap = _rpc(url, "evm_snapshot", [])["result"]
+    return results
