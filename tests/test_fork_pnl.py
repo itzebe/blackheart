@@ -198,3 +198,41 @@ def test_fork_extraction_differential():
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+_DAI = "0x6B175474E89094C44Da98b954EedeAC495271d0F"
+
+
+@pytest.mark.slow
+@pytest.mark.network
+def test_screen_real_token_dai_on_fork():
+    from blackheart.fork_pnl import fetch_abi, screen_target_fork
+    anvil = _anvil()
+    if not anvil:
+        pytest.skip("anvil not installed")
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([anvil, "--fork-url", _FORK_RPC, "--port", str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(40):
+            try:
+                _rpc(url, "eth_chainId", [])
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            pytest.skip("anvil fork did not start")
+        attacker = _rpc(url, "eth_accounts", [])["result"][0]
+        abi = fetch_abi(1, _DAI)
+        assert len(abi) >= 15  # DAI's real verified ABI
+        res = screen_target_fork(url, _DAI, attacker, abi=abi, token=_DAI)
+        assert len(res) >= 15  # the real ABI's functions were screened on the fork
+        for r in res:
+            assert {"data", "eth_delta", "token_delta", "extracts_eth"} <= set(r)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
