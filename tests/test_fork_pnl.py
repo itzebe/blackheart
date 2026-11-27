@@ -107,3 +107,52 @@ def test_screen_candidates_independent():
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+_WETH9_ABI_MIN = [
+    {"type": "function", "name": "deposit", "inputs": []},
+    {"type": "function", "name": "withdraw", "inputs": [{"name": "wad", "type": "uint256"}]},
+    {"type": "function", "name": "balanceOf", "inputs": [{"name": "", "type": "address"}]},
+]
+
+
+@pytest.mark.network
+def test_fetch_abi_from_sourcify():
+    from blackheart.fork_pnl import fetch_abi
+    abi = fetch_abi(1, _WETH9)
+    assert abi, "Sourcify returned no ABI"
+    names = {e.get("name") for e in abi if e.get("type") == "function"}
+    assert "deposit" in names and "balanceOf" in names
+
+
+@pytest.mark.slow
+@pytest.mark.network
+def test_screen_target_fork_weth9():
+    from blackheart.fork_pnl import screen_target_fork
+    anvil = _anvil()
+    if not anvil:
+        pytest.skip("anvil not installed")
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([anvil, "--fork-url", _FORK_RPC, "--port", str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(40):
+            try:
+                _rpc(url, "eth_chainId", [])
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            pytest.skip("anvil fork did not start")
+        attacker = _rpc(url, "eth_accounts", [])["result"][0]
+        res = screen_target_fork(url, _WETH9, attacker, abi=_WETH9_ABI_MIN, token=_WETH9)
+        assert len(res) == 3  # deposit, withdraw, balanceOf
+        assert any(r["data"].startswith("0x70a08231") for r in res)  # balanceOf(address)
+        assert any(r["data"].startswith("0xd0e30db0") for r in res)  # deposit()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()

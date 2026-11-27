@@ -106,3 +106,26 @@ def candidates_from_abi(abi):
         sel = keccak256(sig.encode())[:4].hex()
         out.append({"signature": sig, "calldata": "0x" + sel + "0" * 64 * len(inputs)})
     return out, skipped
+
+
+def _http_json(url: str) -> dict:
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "blackheart-fork/1", "accept": "application/json"})
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+
+def fetch_abi(chain_id: int, address: str):
+    """Fetch a verified ABI from Sourcify (v2). Returns [] when unavailable -- never guessed."""
+    url = f"https://sourcify.dev/server/v2/contract/{chain_id}/{address}?fields=abi"
+    try:
+        return _http_json(url).get("abi") or []
+    except Exception:
+        return []
+
+
+def screen_target_fork(url, target, attacker, *, abi=None, chain_id=1, token=None):
+    """ABI -> candidates -> independent fork screen. Fetches the verified ABI when ``abi`` is None."""
+    if abi is None:
+        abi = fetch_abi(chain_id, target)
+    cands, _skipped = candidates_from_abi(abi)
+    return screen_candidates(url, target, attacker, [(c["calldata"], 0) for c in cands], token=token)
