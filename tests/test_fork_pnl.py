@@ -156,3 +156,45 @@ def test_screen_target_fork_weth9():
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+_DRAIN = "0x600060006000600047335af100"
+_GUARD = "0x60006000fd"
+_VULN = "0x000000000000000000000000000000000000d00d"
+_GUARDED = "0x000000000000000000000000000000000000dead"
+
+
+@pytest.mark.slow
+@pytest.mark.network
+def test_fork_extraction_differential():
+    anvil = _anvil()
+    if not anvil:
+        pytest.skip("anvil not installed")
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([anvil, "--port", str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(40):
+            try:
+                _rpc(url, "eth_chainId", [])
+                break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            pytest.skip("anvil fork did not start")
+        attacker = _rpc(url, "eth_accounts", [])["result"][0]
+        _rpc(url, "anvil_setCode", [_VULN, _DRAIN])
+        _rpc(url, "anvil_setCode", [_GUARDED, _GUARD])
+        _rpc(url, "anvil_setBalance", [_VULN, hex(5 * 10**18)])
+        _rpc(url, "anvil_setBalance", [_GUARDED, hex(5 * 10**18)])
+        pv = run_fork_sequence(url, attacker, [(_VULN, "0x", 0)])
+        pg = run_fork_sequence(url, attacker, [(_GUARDED, "0x", 0)])
+        assert pv.eth_delta > 0
+        assert pg.eth_delta <= 0
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
