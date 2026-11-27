@@ -34,3 +34,15 @@ def test_candidates_from_abi_skips_dynamic_types():
     out, skipped = candidates_from_abi(
         [{"type": "function", "name": "foo", "inputs": [{"name": "x", "type": "bytes"}]}])
     assert out == [] and skipped == ["foo(bytes)"]
+
+
+def test_candidates_from_abi_boundary_values():
+    from blackheart.fork_pnl import candidates_from_abi
+    abi = [{"type": "function", "name": "withdraw",
+            "inputs": [{"name": "w", "type": "uint256"}]}]
+    out, _ = candidates_from_abi(abi, boundary=True)
+    datas = [c["calldata"] for c in out]
+    assert len(datas) == 3
+    assert datas[0] == "0x2e1a7d4d" + "0" * 64          # 0
+    assert datas[1] == "0x2e1a7d4d" + "0" * 63 + "1"     # 1
+    assert datas[2] == "0x2e1a7d4d" + "f" * 64           # max uint256

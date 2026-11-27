@@ -100,11 +100,15 @@ def _is_static(t: str) -> bool:
     return t.startswith("uint") or t.startswith("int") or t.startswith("bytes")
 
 
-def candidates_from_abi(abi):
-    """Turn a verified ABI into candidate (calldata, value) calls with zero-valued static args.
+_MAX_WORD = (1 << 256) - 1
 
-    Returns (candidates, skipped): each candidate is {"signature", "calldata"}; functions with
-    dynamic inputs (bytes/string/arrays/tuples) are listed in ``skipped`` (not guessed).
+
+def candidates_from_abi(abi, boundary=False):
+    """Turn a verified ABI into candidate (calldata, value) calls with static args.
+
+    With ``boundary=True`` each function also gets 0 / 1 / max value vectors per argument, so
+    unchecked-arithmetic bugs (e.g. a withdraw with no balance check) are reachable; the default
+    keeps zero-valued args. Dynamic inputs (bytes/string/arrays/tuples) are listed in ``skipped``.
     """
     out = []
     skipped = []
@@ -118,7 +122,14 @@ def candidates_from_abi(abi):
             skipped.append(sig)
             continue
         sel = keccak256(sig.encode())[:4].hex()
-        out.append({"signature": sig, "calldata": "0x" + sel + "0" * 64 * len(inputs)})
+        if boundary and types:
+            vectors = ([0] * len(types), [1] * len(types), [_MAX_WORD] * len(types))
+        else:
+            vectors = ([0] * len(types),)
+        for vals in vectors:
+            out.append({"signature": sig,
+                        "calldata": "0x" + sel
+                        + "".join(format(v & _MAX_WORD, "064x") for v in vals)})
     return out, skipped
 
 
