@@ -1,0 +1,17 @@
+{
+ "candidate_id": "FRACTAL-06",
+ "program": "Fractal Bitcoin Bug Bounty Program (Affine Limited)",
+ "policy_url": "https://fractalbitcoin.io/bounty/program",
+ "policy_verified_at": "2026-11-28",
+ "disposition": "B_POTENTIALLY_PAYABLE",
+ "classification": "B",
+ "blockers": [
+  "independent reproduction outstanding (single-engine reproduction)"
+ ],
+ "reasons": [
+  "official policy verified",
+  "in-scope class: security failures in proof, staking, penalty or reward logic"
+ ],
+ "submission_draft": "research/fractal/SUBMISSION_FRACTAL-06.md",
+ "channel": "email security@fractalbitcoin.io (private only)"
+}

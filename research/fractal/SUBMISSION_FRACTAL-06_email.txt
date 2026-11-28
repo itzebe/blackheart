@@ -1,0 +1,150 @@
+To: security@fractalbitcoin.io
+Subject: Security report — FIP-101 index mining: "proof of production" is a public hash; any registered indexer can be credited for any block
+
+Category: Security Risks in the Fractal Bitcoin Protocol (proof / staking / reward logic)
+Suggested severity: High
+Date: 2026-11-28
+
+This report was drafted with an AI research agent (OpenHands) working under my
+direction; the code review, the proof of concept and the live figures below were
+produced and verified in that session and are reproducible from the material in
+the attached PDF.
+
+SUMMARY
+The reward engine decides who is paid for an indexer block by checking a
+commitment to data that is entirely public, and it never asks who produced the
+block. The node does enforce cold-authorised production in the block header; the
+reward path never reads it. As a result a registered indexer that runs no node
+and produces no blocks earns the same stake-weighted return as the indexer
+producing every block, and each real producer is diluted to its own stake share
+of its own block reward.
+
+1. THE DEFECT
+For each reward block the engine recomputes a digest and compares it with the
+value carried by the prover's `prove` inscription
+(internal/component/pg/stake_proofs.go:341):
+
+    prove_data_hash == sha256( lower(indexer_id) + ":" +
+                               lower(block_hash) + ":" + lower(state_hash) )
+
+All three inputs are public and indexer_id is chosen by whoever submits the
+proof. Nothing in the preimage is secret and nothing in it is signed.
+
+  - Proof ingestion (handler_protocol.go:104) stores a proof when the indexer id
+    parses, is already registered, and the height and hash are non-empty. There
+    is no signature check, no payer check and no producer check.
+  - The inscription itself (fip101_parser.go:509) has no field for a signature:
+    FIP_101_PROVE_STAKE is a six-field record (tag, index, tick, indexer id,
+    prove height, prove hash).
+  - Selection (stake_proofs.go:79) matches on prove_block_height and the
+    submission window only. No per-height producer filter exists.
+  - Allocation (handler_reward.go:375) then credits every indexer holding a
+    valid proof for that height, splitting the block reward across them by
+    effective stake.
+
+The only filter in this path is an optional operator allowlist
+(indexer_allowlist_windows), covering heights 1,764,000-1,844,640 for one
+indexer in the shipped configuration. Outside it, every registered indexer is
+eligible.
+
+Why the node's protection does not reach this: FIP-101's 168-byte CIndexerProof
+carries hotPubKey, nAuthTimestamp, nRangeStart/End, coldSignature and
+hotSignature, and CheckProofOfWork verifies both Schnorr signatures (technical
+notes, steps 6-7). The reward engine has no access to that proof, no producer
+identity to compare against and no signature to verify - because the `prove`
+inscription does not carry one. The node authorises production; the ledger pays
+for an inscription.
+
+2. REPRODUCTION (no chain, no funds, no keys, no cooperation)
+Place the test from Appendix A (attached PDF) at
+internal/component/pg/zz_report_test.go in the stake-indexer repository at
+commit f7f7c30f7e1dfdaa054cf83228c5e371614b2468, then:
+
+    go test ./internal/component/pg/ -run TestProofOfProductionRequiresNoKey -v
+
+    === RUN   TestProofOfProductionRequiresNoKey
+        zz_report_test.go:31: accepted indexer=2999999:7 txid=attacker-proof
+        zz_report_test.go:31: accepted indexer=1761438:1 txid=producer-proof
+    --- PASS: TestProofOfProductionRequiresNoKey (0.00s)
+
+Both proofs reach verify_status = 1 (valid). The fabricated indexer id was never
+registered and produced no block; the digest took no private key to compute.
+
+3. LIVE EVIDENCE (read-only GET, 2026-11-28, height 2,333,524)
+  /api/indexers/by-id/<id> reports, per indexer:
+
+    indexer        stake share   valid proofs   reward blocks   pass rate   allocated
+    1761438:1          61.58%       188,453.9         189,659      0.9936   1,854,288 FB
+    1842346:1          19.16%       162,592.4         163,376      0.9952     568,572 FB
+    1851552:554        15.61%       154,626.6         167,954      0.9206     198,475 FB
+    1989483:11          1.75%       113,661.1         114,320      0.9942      17,271 FB
+
+Exactly one indexer produces each indexer block, and there have been about
+189.8 thousand of them since height 1,764,000. These four indexers alone account
+for 635,309 proof-block pairs across those blocks - an average of 3.35 indexers
+holding valid proofs for the same block. Across all 31 indexers the ledger has
+allocated 2,674,162.67 FB against 12,659,717.11 FB staked, and allocation shares
+track stake (69.3 / 21.3 / 7.4 / 0.65 percent) rather than production
+(61.6 / 19.2 / 15.6 / 1.75 percent of stake). A single indexer's proof list
+reports "total": 193606 inscribed proofs.
+
+4. IMPACT
+  - The producer of a block is paid only its stake share of that block's reward,
+    because indexers that did not produce it also prove it.
+  - An indexer that runs no node earns the same return per staked FB as the one
+    producing every block, so production earns nothing.
+  - The incentive that the 1:1:1 consensus change exists to create - funding the
+    indexing service that produces the state commitments - is removed by the
+    reward path that is supposed to create it.
+
+What this is not: it does not transfer another user's coins and does not break
+consensus or block validity. It misallocates a protocol emission stream that has
+already distributed 2.67 million FB, and it makes production of the indexing
+service economically pointless.
+
+5. SUGGESTED FIX
+Bind the accepted proof to production. Either is sufficient:
+  a) include the producing indexer id, or the header's CIndexerProof, in the
+     accepted preimage, and require indexer_id == producing indexer for that
+     height; or
+  b) verify the cold Schnorr signature over (hotPubKey, nAuthTimestamp,
+     nRangeStart, nRangeEnd) from the block header, and allocate only to the
+     indexer whose hotPubKey produced that block.
+
+Two adjacent gaps are worth closing at the same time: the `register` op has no
+authorization check (handler_protocol.go:27), and the `prove` op has neither a
+payer nor a signature check.
+
+Regression bar: a proof inscribed by a non-producing indexer for a real block
+must be rejected, and a block's allocation must be assigned to exactly one
+producing indexer. I have implemented and tested this: the patch applies cleanly
+to f7f7c30, builds, and turns the exploit test from "both proofs accepted" into
+"only the producer is paid, and an unresolved producer pays nobody". Patch and
+regression test are attached, and the before/after output is Appendix C of the
+PDF.
+
+6. CONDUCT AND DISCLOSURE
+  - No mainnet transaction was created. No inscription, stake, claim or /tx/push
+    call was made. Mainnet-visible activity was read-only GET requests against
+    public endpoints.
+  - No third-party address, key or funds were used. The fabricated indexer id
+    exists only as a string in a local unit test.
+  - No denial of service, no load testing; requests were paced and minimal.
+  - This report is submitted privately and is not published anywhere. Please
+    advise the contact and timeline you prefer; I am content to hold disclosure
+    while you investigate.
+
+7. MATERIAL
+Attached, and mirrored here:
+https://work-1-gasqsxaesdkbunui.prod-runtime.all-hands.dev/FRACTAL-06-cec91f25abde74781e37b8d1b0c83e76.pdf
+
+  - FRACTAL-06-report.pdf  (5 pages) full analysis, PoC, live counters, fix and
+                           before/after regression output
+  - FRACTAL-06-fix.patch   applies to f7f7c30 with git apply
+  - FRACTAL-06-regression_test.go  the test that fails before and passes after
+
+I can provide the raw HTTP responses or further analysis on request.
+
+Researcher: <name / handle>
+Contact: <email>
+PGP: <fingerprint, optional>

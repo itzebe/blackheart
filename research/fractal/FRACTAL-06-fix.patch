@@ -1,0 +1,35 @@
+diff --git a/internal/component/pg/stake_proofs.go b/internal/component/pg/stake_proofs.go
+index c770d48..a5ec731 100644
+--- a/internal/component/pg/stake_proofs.go
++++ b/internal/component/pg/stake_proofs.go
+@@ -261,7 +261,17 @@ type hashGroup struct {
+ 
+ type verifyUpdate struct{ status int16 }
+ 
+-func resolveStakeProofValidity(proofs []StakeProof, blockHash, stateHash string, rules StakeProofValidityRules) ([]StakeProof, map[string]verifyUpdate, error) {
++func resolveStakeProofValidity(proofs []StakeProof, blockHash, stateHash string, rules StakeProofValidityRules, producers ...string) ([]StakeProof, map[string]verifyUpdate, error) {
++	// A proof is payable only to the indexer that produced the block. Without this,
++	// prove_data_hash commits to public data alone and any registered indexer can
++	// prove any block and take a stake-weighted share of its reward.
++	producerIndexerID := ""
++	if len(producers) > 0 {
++		producerIndexerID = strings.ToLower(strings.TrimSpace(producers[0]))
++	}
++	if producerIndexerID == "" {
++		return nil, nil, fmt.Errorf("producer indexer id is required")
++	}
+ 	blockHash = strings.ToLower(strings.TrimSpace(blockHash))
+ 	stateHash = strings.ToLower(strings.TrimSpace(stateHash))
+ 	if blockHash == "" {
+@@ -302,6 +312,11 @@ func resolveStakeProofValidity(proofs []StakeProof, blockHash, stateHash string,
+ 
+ 	validProofs := make([]StakeProof, 0, len(proofs))
+ 	for indexerID, byHash := range groupsByIndexerHash {
++	if !strings.EqualFold(strings.TrimSpace(indexerID), producerIndexerID) {
++		// Not the producer of this block: no entitlement, no status update.
++		// A dedicated invalid_non_producer status should replace this silence.
++		continue
++	}
+ 		expectedHash := computeStakeProofHash(indexerID, blockHash, stateHash)
+ 		for hash, group := range byHash {
+ 			if group == nil || group.latest == nil {

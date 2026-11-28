@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FRACTAL-06 — Proof of production is a public hash</title>
+<style>
+  @page { size: A4; margin: 19mm 17mm 20mm 17mm; }
+  :root{
+    --ink:#12100e; --body:#1d1a17; --muted:#6b635b; --rule:#d8d2c9;
+    --accent:#a8501c; --tint:#f6efe7; --code:#f4f1ec;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-print-color-adjust:exact; print-color-adjust:exact}
+  body{
+    margin:0; color:var(--body); background:#fff;
+    font-family:"DejaVu Serif", Georgia, serif;
+    font-size:9.6pt; line-height:1.55; text-align:left;
+    font-variant-ligatures:none;
+  }
+  .page{max-width:none}
+  h1,h2,h3,.label,.meta,th,.tag,.lede-meta{
+    font-family:"DejaVu Sans", Arial, sans-serif;
+  }
+  .label{
+    font-size:7pt; letter-spacing:.16em; text-transform:uppercase;
+    color:var(--accent); font-weight:700;
+  }
+  h1{
+    font-size:26pt; line-height:1.06; letter-spacing:-.015em;
+    margin:6mm 0 2mm 0; color:var(--ink); font-weight:700;
+  }
+  h1 .thin{font-weight:400; color:var(--muted)}
+  .sub{
+    font-family:"DejaVu Sans", Arial, sans-serif; font-size:11pt; line-height:1.35;
+    color:var(--ink); margin:0 0 6mm 0; font-weight:400; max-width:150mm;
+  }
+  h2{
+    font-size:11.5pt; letter-spacing:-.01em; margin:6.5mm 0 2.2mm 0;
+    padding-top:2.2mm; border-top:.6pt solid var(--rule); color:var(--ink);
+    break-after:avoid; font-weight:700;
+  }
+  h2 .num{color:var(--accent); font-weight:700; margin-right:2.5mm}
+  h3{
+    font-size:9pt; letter-spacing:.02em; margin:5mm 0 1.5mm 0; color:var(--ink);
+    font-weight:700; break-after:avoid;
+  }
+  p{margin:0 0 2.2mm 0; max-width:172mm}
+  a{color:var(--accent); text-decoration:none}
+  code,pre,.mono{font-family:"DejaVu Sans Mono", monospace;}
+  code{font-size:8.1pt; color:var(--ink)}
+  pre.listing{font-size:7.15pt; line-height:1.5; text-indent:-4mm; padding-left:5mm}
+  h2.newpage{break-before:page; margin-top:0; border-top:none; padding-top:0}
+  p{orphans:2; widows:2}
+  pre{
+    font-size:7.6pt; line-height:1.45; background:var(--code);
+    border-left:2pt solid var(--accent); padding:2.4mm 3.5mm; margin:2.2mm 0 2.6mm 0;
+    white-space:pre-wrap; word-break:break-word; break-inside:avoid;
+  }
+  pre .c{color:var(--muted)}
+  .meta{
+    display:grid; grid-template-columns:26mm 1fr 26mm 1fr; gap:1.2mm 3mm;
+    font-size:7.6pt; margin:0 0 6mm 0; padding:3mm 0; border-top:.6pt solid var(--rule);
+    border-bottom:.6pt solid var(--rule);
+  }
+  .meta dt{color:var(--muted); letter-spacing:.04em; text-transform:uppercase; font-size:6.6pt; align-self:center}
+  .meta dd{margin:0; color:var(--ink)}
+  .tag{
+    display:inline-block; font-size:7pt; font-weight:700; letter-spacing:.12em;
+    text-transform:uppercase; color:#fff; background:var(--accent);
+    padding:1.2mm 2.6mm;
+  }
+  .abstract{
+    font-size:10.4pt; line-height:1.6; color:var(--ink); margin:0 0 2mm 0;
+  }
+  ul,ol{margin:0 0 2.6mm 0; padding-left:5mm; max-width:172mm}
+  li{margin:0 0 1.2mm 0}
+  li::marker{color:var(--accent)}
+  table{border-collapse:collapse; width:100%; margin:3mm 0 3mm 0; font-size:8.2pt; break-inside:avoid}
+  th{
+    text-align:left; font-size:6.8pt; letter-spacing:.09em; text-transform:uppercase;
+    color:var(--muted); font-weight:700; border-bottom:.8pt solid var(--ink);
+    padding:0 2mm 1.4mm 0; vertical-align:bottom;
+  }
+  td{padding:1.5mm 2mm 1.5mm 0; border-bottom:.4pt solid var(--rule); vertical-align:top}
+  td.n,th.n{text-align:right; font-variant-numeric:tabular-nums}
+  .mono td{font-family:"DejaVu Sans Mono", monospace; font-size:7.8pt}
+  .callout{
+    background:var(--tint); border-left:2pt solid var(--accent);
+    padding:3mm 4mm; margin:3mm 0; break-inside:avoid;
+  }
+  .callout p:last-child{margin-bottom:0}
+  .small{font-size:8.2pt; color:var(--muted)}
+  .kv{font-family:"DejaVu Sans Mono", monospace; font-size:8pt}
+  .colophon{
+    margin-top:8mm; padding-top:2.2mm; border-top:.6pt solid var(--rule);
+    font-family:"DejaVu Sans", Arial, sans-serif; font-size:6.8pt;
+    letter-spacing:.08em; text-transform:uppercase; color:var(--muted);
+    display:flex; justify-content:space-between; gap:6mm;
+  }
+  .break{break-before:page}
+  .avoid{break-inside:avoid}
+  .appendix h2{margin-top:0; border-top:none; padding-top:0}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="label">Private security report · FRACTAL-06 · For the Fractal Bitcoin security team</div>
+  <h1>Proof of production<br><span class="thin">is a public hash</span></h1>
+  <p class="sub">Any registered indexer can be credited for any indexer block&rsquo;s reward, and the reward is split across every indexer that says it did the work.</p>
+
+  <dl class="meta">
+    <dt>Target</dt><dd>Fractal Bitcoin &mdash; FIP-101 index mining</dd>
+    <dt>Severity</dt><dd><span class="tag">High</span></dd>
+    <dt>Component</dt><dd class="mono">fractal-bitcoin/stake-indexer</dd>
+    <dt>Class</dt><dd>Access-control bypass in reward logic</dd>
+    <dt>Commit</dt><dd class="mono">f7f7c30f7e1dfdaa054cf83228c5e371614b2468</dd>
+    <dt>Reported</dt><dd>2026-11-28</dd>
+    <dt>Environment</dt><dd>Source review + public ledger counters; no mainnet transactions</dd>
+    <dt>Status</dt><dd>Unfixed at commit HEAD; live ledger exhibits the behaviour</dd>
+  </dl>
+
+  <p class="abstract">The reward engine decides which indexer is paid for an indexer block by checking a commitment to data that is entirely public. It never asks who produced the block. The node does verify cold-authorised production in the block header; the reward path never reads it. The result is that a registered indexer running no node and producing no blocks earns the same stake-weighted return as the indexer producing every block, and each real producer is diluted to its own stake share of its own block reward.</p>
+</header>
+
+<h2><span class="num">01</span>The defect</h2>
+<p>For every reward block the engine recomputes a digest and compares it with the value carried by the prover&rsquo;s <code>prove</code> inscription (<code>internal/component/pg/stake_proofs.go:341</code>):</p>
+<pre>prove_data_hash == sha256( lower(indexer_id) + ":" + lower(block_hash) + ":" + lower(state_hash) )</pre>
+<p>All three inputs are public and <code>indexer_id</code> is chosen by whoever submits the proof. The block hash is on every node and explorer. The state hash is the BRC-20 state commitment the service itself fetches from the state API. Nothing in the preimage is secret and nothing in it is signed.</p>
+
+<h3>What the service checks, and what it does not</h3>
+<ul>
+  <li><strong>Proof ingestion</strong> (<code>handler_protocol.go:104</code>) stores a proof when the indexer parses, is already registered, and the height and hash fields are non-empty. There is no signature check, no payer check and no producer check.</li>
+  <li><strong>The inscription itself</strong> (<code>fip101_parser.go:509</code>) has no field for a signature. <code>FIP_101_PROVE_STAKE</code> is a six-field record: tag, index, tick, indexer id, prove height, prove hash.</li>
+  <li><strong>Selection</strong> (<code>stake_proofs.go:79</code>) matches proofs on <code>prove_block_height</code> and the submission window only. No per-height producer filter exists.</li>
+  <li><strong>Allocation</strong> (<code>handler_reward.go:375</code>) then takes every indexer with a valid proof for that height and splits the block reward across them by effective stake.</li>
+</ul>
+<p>One filter exists: an optional operator allowlist (<code>indexer_allowlist_windows</code>) covering heights 1,764,000&ndash;1,844,640 for one indexer. Outside it, every registered indexer is eligible.</p>
+
+<h2><span class="num">02</span>Why the node&rsquo;s protection does not reach this</h2>
+<p>FIP-101 replaces proof of work with Schnorr authorization, and the node implements it. The 168-byte <code>CIndexerProof</code> in an indexer block header carries <code>hotPubKey</code>, <code>nAuthTimestamp</code>, <code>nRangeStart</code>, <code>nRangeEnd</code>, <code>coldSignature</code> and <code>hotSignature</code>; <code>CheckProofOfWork</code> verifies the cold signature over the authorization tuple and the hot signature over the block hash (technical notes, steps 6&ndash;7).</p>
+<div class="callout">
+  <p>The reward engine never reads that proof. It has no access to the producing <code>hotPubKey</code>, no producer identity to compare against, and no signature to verify &mdash; because the <code>prove</code> inscription does not carry one. The node authorises <em>production</em>; the ledger pays for <em>an inscription</em>.</p>
+</div>
+
+<h2><span class="num">03</span>Reproduction</h2>
+<p>The proof requires no chain, no funds, no keys and no cooperation. Call the shipped validator directly with a proof computed from public data and a fabricated indexer id.</p>
+<pre>cd stake-indexer
+# place the test below at internal/component/pg/zz_report_test.go
+go test ./internal/component/pg/ -run TestProofOfProductionRequiresNoKey -v</pre>
+<p>Observed on the cloned commit:</p>
+<pre>=== RUN   TestProofOfProductionRequiresNoKey
+    zz_report_test.go:31: accepted indexer=2999999:7 txid=attacker-proof
+    zz_report_test.go:31: accepted indexer=1761438:1 txid=producer-proof
+--- PASS: TestProofOfProductionRequiresNoKey (0.00s)</pre>
+<p>Both proofs reach <code>verify_status = 1</code> (valid). The fabricated id was never registered and never produced a block; the hash took no private key to compute. The full listing is in Appendix&nbsp;A and in the attached PDF.</p>
+
+<h2><span class="num">04</span>Live evidence</h2>
+<p>The service&rsquo;s own per-indexer counters, read on 2026-11-28 at height 2,333,524 through <code>/api/indexers/by-id/&lt;id&gt;</code> (read-only GET):</p>
+<table class="mono">
+  <thead><tr><th>Indexer</th><th class="n">Stake share</th><th class="n">Valid proofs</th><th class="n">Reward blocks</th><th class="n">Pass rate</th><th class="n">Allocated</th></tr></thead>
+  <tbody>
+    <tr><td>1761438:1</td><td class="n">61.58%</td><td class="n">188,453.9</td><td class="n">189,659</td><td class="n">0.9936</td><td class="n">1,854,288 FB</td></tr>
+    <tr><td>1842346:1</td><td class="n">19.16%</td><td class="n">162,592.4</td><td class="n">163,376</td><td class="n">0.9952</td><td class="n">568,572 FB</td></tr>
+    <tr><td>1851552:554</td><td class="n">15.61%</td><td class="n">154,626.6</td><td class="n">167,954</td><td class="n">0.9206</td><td class="n">198,475 FB</td></tr>
+    <tr><td>1989483:11</td><td class="n">1.75%</td><td class="n">113,661.1</td><td class="n">114,320</td><td class="n">0.9942</td><td class="n">17,271 FB</td></tr>
+  </tbody>
+</table>
+<p>Exactly one indexer produces each indexer block, and there have been about 189.8&nbsp;thousand of them since height 1,764,000. These four indexers alone account for <strong>635,309 proof&ndash;block pairs</strong> across those blocks &mdash; an average of <strong>3.35 indexers holding valid proofs for the same block</strong>. Across all 31 indexers the ledger has allocated <strong>2,674,162.67 FB</strong> against <strong>12,659,717.11 FB</strong> staked, and the allocation shares track stake rather than production: 69.3&nbsp;/&nbsp;21.3&nbsp;/&nbsp;7.4&nbsp;/&nbsp;0.65&nbsp;percent against 61.6&nbsp;/&nbsp;19.2&nbsp;/&nbsp;15.6&nbsp;/&nbsp;1.75&nbsp;percent of stake.</p>
+<p>A single indexer&rsquo;s proof list reports <code>"total": 193606</code> inscribed proofs, against roughly 189.8&nbsp;thousand indexer blocks in existence.</p>
+
+<h2><span class="num">05</span>Impact</h2>
+<ul>
+  <li>The producer of a block is paid only its stake share of that block&rsquo;s reward, because indexers that did not produce it also prove it.</li>
+  <li>An indexer that runs no node earns the same return per staked FB as the one producing every block, so production earns nothing.</li>
+  <li>The incentive that the 1:1:1 consensus change exists to create &mdash; funding the indexing service that produces the state commitments &mdash; is removed by the reward path that is supposed to create it.</li>
+</ul>
+<div class="callout">
+  <p><strong>What this is not.</strong> It does not transfer another user&rsquo;s coins and it does not break consensus or block validity. It misallocates a protocol emission stream that has already distributed 2.67&nbsp;million FB, and it makes the production of the indexing service economically pointless.</p>
+</div>
+
+<h2><span class="num">06</span>Suggested fix</h2>
+<p>Bind the accepted proof to production. Either is sufficient:</p>
+<ol>
+  <li>Include the producing indexer id, or the header&rsquo;s <code>CIndexerProof</code>, in the accepted preimage, and require <code>indexer_id == producing indexer</code> for that height.</li>
+  <li>Verify the cold Schnorr signature over <code>(hotPubKey, nAuthTimestamp, nRangeStart, nRangeEnd)</code> from the block header, and allocate only to the indexer whose <code>hotPubKey</code> produced that block.</li>
+</ol>
+<p>Two adjacent gaps are worth closing at the same time: the <code>register</code> op has no authorization check (<code>handler_protocol.go:27</code>), and the <code>prove</code> op has neither a payer nor a signature check.</p>
+<p><strong>Regression bar:</strong> a proof inscribed by a non-producing indexer for a real block must be rejected, and a block&rsquo;s allocation must be assigned to exactly one producing indexer.</p>
+
+<h2><span class="num">07</span>Conduct and disclosure</h2>
+<ul>
+  <li>No mainnet transaction was created. No inscription, stake, claim or <code>/tx/push</code> call was made. Mainnet-visible activity was read-only GET requests against public endpoints.</li>
+  <li>No third-party address, key or funds were used. The fabricated indexer id exists only as a string in a local unit test.</li>
+  <li>No denial of service, no load testing; requests were paced and minimal.</li>
+  <li>This report is submitted privately and is not published anywhere. Please advise the contact and timeline you prefer; I am content to hold disclosure while you investigate.</li>
+</ul>
+<div class="colophon">
+  <span>FRACTAL-06 &middot; private security report &middot; 2026-11-28</span>
+  <span>Do not redistribute &mdash; coordinated disclosure</span>
+</div>
+
+<div class="break appendix">
+<h2><span class="num">A</span>Appendix &mdash; proof of concept</h2>
+<p class="small">Go test against the shipped validator. Same package as the code under test, so the unexported resolver is called exactly as the reward path calls it.</p>
+<pre class="listing">package pgdb
+
+import "testing"
+
+func TestProofOfProductionRequiresNoKey(t *testing.T) {
+        const (
+                producerIndexerID = "1761438:1"
+                attackerIndexerID = "2999999:7" // test-only label, never inscribed
+                blockHash = "ecad53d1909aff3109175920faadd5427945cf" +
+                        "aa0d8efc1be5cab88832b6e517"
+                stateHash = "00000000000000000000000000000000000000" +
+                        "00000000000000000000000000"
+        )
+        // The digest is computed from public data only.
+        forged := computeStakeProofHash(attackerIndexerID, blockHash, stateHash)
+        proofs := []StakeProof{
+                {IndexerID: attackerIndexerID, ProveBlockHeight: 2333511,
+                        ProveDataHash: forged, TxID: "attacker-proof",
+                        Height: 2333520, TxIdx: 1},
+                {IndexerID: producerIndexerID, ProveBlockHeight: 2333511,
+                        ProveDataHash: computeStakeProofHash(
+                                producerIndexerID, blockHash, stateHash),
+                        TxID: "producer-proof", Height: 2333512, TxIdx: 2},
+        }
+        rules := StakeProofValidityRules{}
+        valid, _, err := resolveStakeProofValidity(proofs, blockHash, stateHash, rules)
+        if err != nil {
+                t.Fatal(err)
+        }
+        for _, p := range valid {
+                t.Logf("accepted indexer=%s txid=%s", p.IndexerID, p.TxID)
+        }
+        if len(valid) != 2 {
+                t.Fatalf("expected both proofs accepted, got %d", len(valid))
+        }
+}</pre>
+
+<h2><span class="num">B</span>Appendix &mdash; queries and aggregates</h2>
+<p class="small">Every figure in section 04 is re-derivable from these read-only requests. The per-height detail is already tabulated above, so only the endpoints and the aggregates are repeated here.</p>
+<pre class="listing">GET /api/indexers/by-id/1761438:1
+    pass_rate_valid_count 188453.9    pass_rate_reward_block_count 189659
+    pass_rate 0.9936                  stake_ratio 0.6158136775761092
+    allocated_reward 185428775662469  latest_verified_prove_height 2333524
+
+GET /api/indexers/1761438:1/proofs?start=0&amp;limit=5
+    total 193606    first row prove_block_height 1764001, verify_status 1
+
+GET /api/indexers?start=0&amp;limit=100          (31 indexers)
+    sum allocated_reward  267416266500220   = 2,674,162.67 FB
+    sum total_staked     1265971711397037   = 12,659,717.11 FB</pre>
+
+<h2 class="newpage"><span class="num">C</span>Appendix &mdash; fix and regression proof</h2>
+<p class="small">Applied to the cloned commit, the patch below binds the accepted proof to the block's producer. It applies cleanly (<code>git apply --check</code>), builds, and is illustrative rather than final. Long lines wrap here; the exact patch and the test file are attached separately. the caller must supply the producer, resolved from the header's <code>CIndexerProof.hotPubKey</code> against the registration record, and an unresolved producer is a hard error.</p>
+<pre class="listing">diff --git a/internal/component/pg/stake_proofs.go b/internal/component/pg/stake_proofs.go
+index c770d48..a5ec731 100644
+--- a/internal/component/pg/stake_proofs.go
++++ b/internal/component/pg/stake_proofs.go
+@@ -261,7 +261,17 @@ type hashGroup struct {
+ 
+ type verifyUpdate struct{ status int16 }
+ 
+-func resolveStakeProofValidity(proofs []StakeProof, blockHash, stateHash string, rules StakeProofValidityRules) ([]StakeProof, map[string]verifyUpdate, error) {
++func resolveStakeProofValidity(proofs []StakeProof, blockHash, stateHash string, rules StakeProofValidityRules, producers ...string) ([]StakeProof, map[string]verifyUpdate, error) {
++	// A proof is payable only to the indexer that produced the block. Without this,
++	// prove_data_hash commits to public data alone and any registered indexer can
++	// prove any block and take a stake-weighted share of its reward.
++	producerIndexerID := ""
++	if len(producers) &gt; 0 {
++		producerIndexerID = strings.ToLower(strings.TrimSpace(producers[0]))
++	}
++	if producerIndexerID == "" {
++		return nil, nil, fmt.Errorf("producer indexer id is required")
++	}
+ 	blockHash = strings.ToLower(strings.TrimSpace(blockHash))
+ 	stateHash = strings.ToLower(strings.TrimSpace(stateHash))
+ 	if blockHash == "" {
+@@ -302,6 +312,11 @@ func resolveStakeProofValidity(proofs []StakeProof, blockHash, stateHash string,
+ 
+ 	validProofs := make([]StakeProof, 0, len(proofs))
+ 	for indexerID, byHash := range groupsByIndexerHash {
++	if !strings.EqualFold(strings.TrimSpace(indexerID), producerIndexerID) {
++		// Not the producer of this block: no entitlement, no status update.
++		// A dedicated invalid_non_producer status should replace this silence.
++		continue
++	}
+ 		expectedHash := computeStakeProofHash(indexerID, blockHash, stateHash)
+ 		for hash, group := range byHash {
+ 			if group == nil || group.latest == nil {</pre>
+<p class="small">Before &mdash; commit <code>f7f7c30</code>, unpatched, the same block's reward is accepted from a non-producer:</p>
+<pre>=== RUN   TestProofOfProductionRequiresNoKey
+    zz_report_test.go:31: accepted indexer=2999999:7 txid=attacker-proof
+    zz_report_test.go:31: accepted indexer=1761438:1 txid=producer-proof
+--- PASS: TestProofOfProductionRequiresNoKey (0.00s)</pre>
+<p class="small">After &mdash; patched, only the producer is paid, and an unknown producer pays nobody:</p>
+<pre>=== RUN   TestProofOfProductionRequiresProducerBinding
+    zz_fix_regression_test.go:33: paid indexer=1761438:1 txid=producer-proof
+    zz_fix_regression_test.go:39: fail-closed without producer: producer indexer id is required
+--- PASS: TestProofOfProductionRequiresProducerBinding (0.00s)</pre>
+</div>
+
+
+
+</body>
+</html>
