@@ -1,0 +1,17 @@
+HTTP/2 200 
+date: Sat, 28 Nov 2026 13:21:13 GMT
+content-type: text/html; charset=utf-8
+cache-control: no-store
+nel: {"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}
+last-modified: Wed, 25 Nov 2026 20:30:12 GMT
+strict-transport-security: max-age=31556926
+report-to: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=c6TUvs707fvL5FKufKGRQ0Y4KlPxaEl3gdScQIaHggeVeOaHYlJJPrIj9T4nxjyD4V%2FOJWOrZp5YG02Bvv3ydm8LgFV0tdjCT3z%2Ff0IW5oARia0QS4ozsgoayW8eKj7WKXI%3D"}]}
+x-served-by: cache-chi-klot8100149-CHI
+x-cache: MISS
+x-cache-hits: 0
+x-timer: S1795872073.364606,VS0,VE52
+vary: x-fh-requested-host, accept-encoding
+cf-cache-status: BYPASS
+server: cloudflare
+cf-ray: a619aca92d04f97d-ORD
+
