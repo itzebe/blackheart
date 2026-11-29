@@ -141,6 +141,9 @@ class PipelineConfig:
     #: Add SSA-lite whole-program taint flows to the source run. This is a lead
     #: stage, never a finding and never a substitute for the certifier.
     dataflow: bool = False
+    #: Add manipulation-ideation leads (how the protocol can be made to release
+    #: value) to the source run. A lead stage, never a finding.
+    manipulation: bool = False
     #: Constructor arguments and a proxy deployment for the source PoC.
     constructor_args: list = field(default_factory=list)
     proxy: bool = False
@@ -187,6 +190,7 @@ class PipelineConfig:
             "run_mutation_audit": self.run_mutation_audit,
             "mutation_classes": list(self.mutation_classes),
             "dataflow": self.dataflow,
+            "manipulation": self.manipulation,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
             "allow_unscanned": list(self.allow_unscanned),
@@ -207,6 +211,7 @@ class PipelineResult:
     certificate: dict = field(default_factory=dict)
     source_trace: list[dict] = field(default_factory=list)
     dataflow: dict = field(default_factory=dict)
+    manipulation: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     mutation: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
@@ -277,6 +282,7 @@ class PipelineResult:
             "certificate": self.certificate,
             "source_trace": list(self.source_trace),
             "dataflow": self.dataflow,
+            "manipulation": self.manipulation,
             "poc": self.poc,
             "mutation": self.mutation,
             "economic": self.economic,
@@ -1527,6 +1533,23 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.dataflow = {"status": "ERROR",
                                "detail": f"{type(exc).__name__}: {exc}"}
             _stage(result, "dataflow", "ERROR", result.dataflow["detail"])
+
+    if config.manipulation:
+        try:
+            from .manipulation import build_plan, compose_chains, match_contract
+
+            report = match_contract(contract)
+            chains = compose_chains(report)
+            result.manipulation = build_plan(report, chains).to_dict()
+            _stage(result, "manipulation",
+                   "LEADS" if result.manipulation["leads"] else "NO_LEADS",
+                   f"{len(result.manipulation['leads'])} lead(s), "
+                   f"{len(result.manipulation['chains'])} chain(s)",
+                   result.manipulation)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.manipulation = {"status": "ERROR",
+                                   "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "manipulation", "ERROR", result.manipulation["detail"])
 
     try:
         cert = certify(target, CertifyConfig(max_depth=config.max_depth,

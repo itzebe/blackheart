@@ -7073,6 +7073,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         run_mutation_audit=getattr(args, "mutation_audit", False),
         mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
         dataflow=getattr(args, "dataflow", False),
+        manipulation=getattr(args, "manipulation", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
         allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
@@ -10091,6 +10092,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="class-specific mutation family (repeatable)")
     pl.add_argument("--dataflow", action="store_true",
                     help="with --source, add SSA-lite whole-program taint leads")
+    pl.add_argument("--manipulation", action="store_true",
+                    help="with --source, add manipulation-ideation leads "
+                         "(how the protocol can be made to release value)")
     pl.add_argument("--allow-unscanned", action="append", default=[],
                     metavar="LANG",
                     help="with --source, record an explicit partial-coverage exception "
