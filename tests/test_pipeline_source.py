@@ -256,3 +256,19 @@ def test_source_pipeline_adds_taint_leads_and_a_source_trace(tmp_path):
     assert result.source_trace
     assert result.source_trace[0]["function"]
     assert any(stage.stage == "dataflow" for stage in result.stages)
+
+
+def test_source_pipeline_adds_manipulation_leads(tmp_path):
+    path = _write(tmp_path)
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="Vault",
+        max_depth=3,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+        manipulation=True,
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.manipulation["leads"]
+    assert result.manipulation["honesty"]
+    assert any(stage.stage == "manipulation" for stage in result.stages)
