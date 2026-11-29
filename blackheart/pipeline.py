@@ -1167,8 +1167,9 @@ def _run_protocol_source_pipeline(
             from .manipulation import build_plan, compose_chains, match_contract
 
             targets = []
+            all_surfaces = tuple(surfaces.values())
             for name, surface in surfaces.items():
-                report = match_contract(surface)
+                report = match_contract(surface, surfaces=all_surfaces)
                 plan = build_plan(report, compose_chains(report))
                 targets.append(plan.to_dict())
             result.manipulation = {
@@ -1611,7 +1612,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
 
-            report = match_contract(contract)
+            report = match_contract(contract, surfaces=(contract,))
             chains = compose_chains(report)
             result.manipulation = build_plan(report, chains).to_dict()
             _stage(result, "manipulation",

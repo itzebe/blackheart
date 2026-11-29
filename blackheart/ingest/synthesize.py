@@ -215,6 +215,11 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
     ctx = ctx or {}
     locals_ = ctx.get("locals", {})
     kind = node[0]
+    if kind == "opaque":
+        key = node[1]
+        if key in params:
+            return params[key]
+        raise ValueError(f"opaque read {key!r} has no supplied value")
     if kind == "num":
         return node[1]
     if kind == "sender":
@@ -421,6 +426,10 @@ class OpModel:
     non_reentrant: bool = False
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
+    #: External-call return values a branch reads. Each is modelled as a declared
+    #: input with a small domain, so both branches are explored instead of the
+    #: function being refused. A bounded over-approximation, not a proof.
+    opaques: tuple[str, ...] = ()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -865,11 +874,46 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     return False
 
 
+def _opaque_condition(node: tuple, opaques: Optional[list[str]]) -> tuple:
+    """Replace an external call inside a condition with a bounded input.
+
+    A branch on ``vault.maxRedeem(pair)`` cannot be evaluated without the callee,
+    but it can be *modelled*: the call's outcome becomes a declared input with a
+    small domain, so the certifier explores both branches instead of refusing the
+    whole function. This is a bounded over-approximation, not a proof.
+    """
+    if opaques is None:
+        return node
+    kind = node[0]
+    if kind == "mcall":
+        receiver = node[1][1] if node[1][0] == "id" else "call"
+        key = f"__opaque_{receiver}_{node[2]}"
+        if key not in opaques:
+            opaques.append(key)
+        return ("opaque", key)
+    if kind == "bin":
+        return (kind, node[1], _opaque_condition(node[2], opaques),
+                _opaque_condition(node[3], opaques))
+    if kind in ("not", "neg"):
+        return (kind, _opaque_condition(node[1], opaques))
+    if kind == "ternary":
+        return (kind, _opaque_condition(node[1], opaques),
+                _opaque_condition(node[2], opaques),
+                _opaque_condition(node[3], opaques))
+    if kind in ("index", "member"):
+        return (kind, _opaque_condition(node[1], opaques),
+                _opaque_condition(node[2], opaques))
+    if kind == "call":
+        return (kind, node[1], tuple(_opaque_condition(a, opaques) for a in node[2]))
+    return node
+
+
 def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
                  ordered: list[_Effect | _Call], unmodelled: list[str],
-                 *, allow_guards: bool = True, allow_locals: bool = False) -> bool:
+                 *, allow_guards: bool = True, allow_locals: bool = False,
+                 opaques: Optional[list[str]] = None) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
@@ -886,14 +930,16 @@ def _parse_block(text: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(f"if ({cond_text})")
             continue
+        cond = _opaque_condition(cond, opaques)
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
-                        allow_locals=allow_locals):
+                        allow_locals=allow_locals, opaques=opaques):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
-                                      allow_guards=False, allow_locals=allow_locals):
+                                      allow_guards=False, allow_locals=allow_locals,
+                                      opaques=opaques):
             wrote = True
     return wrote
 
@@ -1075,6 +1121,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
     calls: list[_Call] = []
     ordered: list[_Effect | _Call] = []
     unmodelled: list[str] = []
+    opaques: list[str] = []
 
     body = _strip_unchecked(func.body)
     if body != func.body:
@@ -1092,7 +1139,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
-                 unmodelled, allow_locals=not func.state_changing)
+                 unmodelled, allow_locals=not func.state_changing, opaques=opaques)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -1112,6 +1159,7 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
+        opaques=tuple(opaques),
     )
 
 
@@ -1180,6 +1228,8 @@ class SynthesizedTarget(Target, PureState):
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
                 domain[name] = _param_domain(decl)
+            for name in model.opaques:
+                domain[name] = [0, 1, 10 ** 18]
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
@@ -1626,6 +1676,12 @@ def synthesize(contract: ContractSurface, *,
         notes.append(f"{len(external_calls)} external call(s) recorded; their effects "
                      "are applied only by a protocol composition, never by a "
                      "single-contract step")
+    opaque_ops = tuple(m.name for m in models if m.opaques)
+    if opaque_ops:
+        notes.append(
+            f"{len(opaque_ops)} operation(s) branch on an external call return value; "
+            f"the call is modelled as a bounded input (both branches explored), not as "
+            f"a proof: {', '.join(opaque_ops)}")
     report = SynthesisReport(
         contract=contract.name,
         path=contract.path,

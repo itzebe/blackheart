@@ -28,6 +28,7 @@ from .synthesize import (
     _authorization_invariants,
     _conservation_invariants,
     _owner_var,
+    _opaque_condition,
     _param_name,
     _parse_simple,
     _resolve_inheritance,
@@ -87,7 +88,7 @@ def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict
 def _walk(node: Any, condition: tuple | None, allow_guard: bool,
           allow_locals: bool, guards: list[tuple], guard_text: list[str],
           effects: list, calls: list, ordered: list, unmodelled: list[str],
-          text: str) -> bool:
+          opaques: list[str], text: str) -> bool:
     """Lower one AST statement; return whether it can move state."""
     if not isinstance(node, dict):
         return False
@@ -96,7 +97,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         wrote = False
         for stmt in node.get("statements") or []:
             if _walk(stmt, condition, allow_guard and not wrote, allow_locals,
-                     guards, guard_text, effects, calls, ordered, unmodelled, text):
+                     guards, guard_text, effects, calls, ordered, unmodelled,
+                     opaques, text):
                 wrote = True
         return wrote
     if kind in ("ExpressionStatement", "VariableDeclarationStatement"):
@@ -125,17 +127,18 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         except ValueError:
             unmodelled.append(f"if ({cond_text})")
             return False
+        cond = _opaque_condition(cond, opaques)
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         wrote = _walk(true_body, combined, False, allow_locals, guards, guard_text,
-                      effects, calls, ordered, unmodelled, text)
+                      effects, calls, ordered, unmodelled, opaques, text)
         if false_body is not None:
             wrote = _walk(false_body, ("not", combined), False, allow_locals,
                           guards, guard_text, effects, calls, ordered, unmodelled,
-                          text) or wrote
+                          opaques, text) or wrote
         return wrote
     if kind == "ForStatement":
         return _walk_for(node, condition, allow_guard, allow_locals, guards,
-                         guard_text, effects, calls, ordered, unmodelled, text)
+                         guard_text, effects, calls, ordered, unmodelled, opaques, text)
     if kind == "WhileStatement":
         unmodelled.append("while loop (unbounded)")
         return False
@@ -161,7 +164,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
 def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
               allow_locals: bool, guards: list[tuple], guard_text: list[str],
               effects: list, calls: list, ordered: list, unmodelled: list[str],
-              text: str) -> bool:
+              opaques: list[str], text: str) -> bool:
     """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
     cond_node = node.get("condition")
     if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
@@ -197,7 +200,7 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
     for iteration in range(bound):
         if _walk(body, condition, allow_guard and iteration == 0 and not wrote,
                  allow_locals, guards, guard_text, effects, calls, ordered,
-                 unmodelled, text):
+                 unmodelled, opaques, text):
             wrote = True
     return wrote
 
@@ -211,6 +214,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     calls: list = []
     ordered: list = []
     unmodelled: list[str] = []
+    opaques: list[str] = []
 
     for mod in func.modifiers:
         if mod.startswith("only"):
@@ -221,7 +225,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     body = fn_node.get("body")
     if isinstance(body, dict):
         _walk(body, None, True, not func.state_changing, guards, guard_text,
-              effects, calls, ordered, unmodelled, clean)
+              effects, calls, ordered, unmodelled, opaques, clean)
     else:
         # No statement nodes: the AST cannot lower the body, and the caller must
         # know. Falling back to the lexer here would hide that fact.
@@ -244,6 +248,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
+        opaques=tuple(opaques),
     )
 
 
