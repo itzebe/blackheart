@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from ..models import utcnow
 from .classify import (
@@ -194,6 +194,8 @@ class CycleConfig:
     quiet: bool = False
     #: Fetch and diff verified source when a deployment changes (Sourcify).
     source_diff: bool = True
+    #: Run the You.com known-issue lookup for a target that changed this cycle.
+    dedupe: bool = False
 
 
 @dataclass
@@ -207,6 +209,8 @@ class TargetReport:
     failures: list[str] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
     deduped: int = 0
+    #: Known-issue lookup for a changed target (a lead, never a verdict).
+    known_issue: dict = field(default_factory=dict)
 
     @property
     def changed(self) -> bool:
@@ -223,6 +227,7 @@ class TargetReport:
             "failures": list(self.failures),
             "gaps": list(self.gaps),
             "deduped": self.deduped,
+            "known_issue": self.known_issue,
         }
 
 
@@ -307,6 +312,8 @@ def run_cycle(
     github: Optional[GitHubClient] = None,
     rpc: Optional[RpcClient] = None,
     source: Optional[SourceClient] = None,
+    dedupe_searcher: Optional[Any] = None,
+    dedupe_cache: Optional[Any] = None,
 ) -> CycleReport:
     """Run one monitoring cycle and return an honest report."""
     started = time.monotonic()
@@ -365,6 +372,15 @@ def run_cycle(
                 )
                 tr.leads.append(lead)
                 state.remember(event.id)
+            if config.dedupe and tr.changed:
+                try:
+                    from .dedupe import dedupe_target
+                    tr.known_issue = dedupe_target(
+                        target, searcher=dedupe_searcher,
+                        cache=dedupe_cache).to_dict()
+                except Exception as exc:  # noqa: BLE001 -- a lookup cannot kill the cycle
+                    tr.failures.append(
+                        f"{target.slug}: dedupe error {type(exc).__name__}: {exc}")
             state.mark_cycle(target.slug)
             if not target.contracts:
                 tr.gaps.append("no verified contract address recorded")
