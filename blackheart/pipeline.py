@@ -1152,6 +1152,30 @@ def _run_protocol_source_pipeline(
         result.reasons = ["no externally callable operation could be modelled"]
         return result
 
+    if config.manipulation:
+        try:
+            from .manipulation import build_plan, compose_chains, match_contract
+
+            targets = []
+            for name, surface in surfaces.items():
+                report = match_contract(surface)
+                plan = build_plan(report, compose_chains(report))
+                targets.append(plan.to_dict())
+            result.manipulation = {
+                "mode": "protocol",
+                "targets": targets,
+                "leads": sum(len(t["leads"]) for t in targets),
+                "chains": sum(len(t["chains"]) for t in targets),
+            }
+            _stage(result, "manipulation",
+                   "LEADS" if result.manipulation["leads"] else "NO_LEADS",
+                   f"{result.manipulation['leads']} lead(s) across "
+                   f"{len(targets)} contract(s)", result.manipulation)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.manipulation = {"status": "ERROR",
+                                   "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "manipulation", "ERROR", result.manipulation["detail"])
+
     try:
         cert = certify(target, CertifyConfig(max_depth=config.max_depth,
                                              price_findings=False))

@@ -39,6 +39,7 @@ class Candidate:
             "impact": self.primitive.impact,
             "outcome": self.primitive.outcome,
             "levers": list(self.primitive.levers),
+            "preconditions": list(self.primitive.preconditions),
             "probe": self.primitive.probe,
             "evidence": list(self.evidence),
             "reasons": list(self.reasons),
