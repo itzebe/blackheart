@@ -3576,6 +3576,121 @@ def cmd_doctrine(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_manipulation(args: argparse.Namespace) -> int:
+    """Manipulation ideation: catalog, surface match, chains, and an honest plan."""
+    from pathlib import Path
+
+    from .ingest.solidity import scan_source
+    from .manipulation import (
+        BY_FAMILY,
+        CATALOG,
+        build_plan,
+        compose_chains,
+        match_contract,
+        validate_catalog,
+    )
+    from .manipulation.catalog import MANIPULATION_DOCTRINE
+
+    action = getattr(args, "manip_cmd", "catalog")
+    if action == "catalog":
+        problems = validate_catalog()
+        if problems:
+            print("catalog is not sound:", file=sys.stderr)
+            for problem in problems:
+                print(f"  - {problem}", file=sys.stderr)
+            return 2
+        primitives = BY_FAMILY[args.family] if args.family else CATALOG
+        if args.json:
+            print(json.dumps({"doctrine": MANIPULATION_DOCTRINE,
+                              "primitives": [p.to_dict() for p in primitives]},
+                             indent=2))
+            return 0
+        print(MANIPULATION_DOCTRINE)
+        print()
+        for p in primitives:
+            print(f"[{p.family}] {p.id} -- {p.name}")
+            print(f"  mechanism: {p.mechanism}")
+            print(f"  impact:    {p.impact}")
+            print(f"  probe:     {p.probe}")
+            print(f"  limit:     {p.limitations}")
+        return 0
+
+    source = Path(args.source)
+    if not source.exists():
+        print(f"source not found: {source}", file=sys.stderr)
+        return 2
+    files = sorted(source.rglob("*.sol")) if source.is_dir() else [source]
+    if not files:
+        print(f"no .sol files under {source}", file=sys.stderr)
+        return 2
+    contracts = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            print(f"cannot read {path}: {exc}", file=sys.stderr)
+            return 2
+        contracts.extend(scan_source(text, str(path)))
+    if args.contract:
+        contracts = [c for c in contracts if c.name == args.contract]
+    if not contracts:
+        print(f"no contract matched {args.contract!r}", file=sys.stderr)
+        return 2
+
+    reports = [match_contract(c) for c in contracts]
+    if action == "match":
+        if args.json:
+            print(json.dumps([r.to_dict() for r in reports], indent=2))
+        else:
+            for report in reports:
+                print(f"# {report.target}")
+                if not report.candidates:
+                    print("  no manipulation lead")
+                for c in report.candidates:
+                    print(f"  [{c.status}] {c.primitive.id} ({c.score}) -- "
+                          f"{c.primitive.impact}")
+                    for reason in c.reasons[:3]:
+                        print(f"      {reason}")
+        return 0 if any(r.leads for r in reports) else 2
+
+    chains_by_target = {r.target: compose_chains(r, max_steps=args.max_steps)
+                        for r in reports}
+    if action == "chains":
+        payload = [{"target": r.target,
+                    "chains": [c.to_dict() for c in chains_by_target[r.target]]}
+                   for r in reports]
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            for item in payload:
+                print(f"# {item['target']}")
+                if not item["chains"]:
+                    print("  no chain composed")
+                for chain in item["chains"]:
+                    print(f"  [{chain['score']}] {chain['rationale']}")
+                    print(f"      probe: {chain['probe']}")
+        return 0 if any(chains_by_target.values()) else 2
+
+    plans = [build_plan(r, chains_by_target[r.target]) for r in reports]
+    if args.json:
+        print(json.dumps([p.to_dict() for p in plans], indent=2))
+    else:
+        for plan in plans:
+            print(f"# {plan.target}")
+            print(f"question: {plan.question}")
+            for lead in plan.leads:
+                print(f"  LEAD {lead['id']} ({lead['score']}) -- {lead['impact']}")
+                print(f"    probe: {lead['probe']}")
+                for ev in lead["evidence"][:3]:
+                    print(f"    evidence: {ev}")
+            for chain in plan.chains:
+                print(f"  CHAIN [{chain['score']}] {chain['rationale']}")
+            if plan.untestable:
+                print(f"  untestable: {', '.join(u['id'] for u in plan.untestable)}")
+            print(f"  honesty: {plan.honesty}")
+    return 0 if any(p.leads for p in plans) else 2
+
+
 def cmd_compat(args: argparse.Namespace) -> int:
     """Language-aware tool compatibility: registry, stack detection, gate, statuses."""
     from .toolchain import (
@@ -7878,6 +7993,38 @@ def build_parser() -> argparse.ArgumentParser:
     gl = gsub.add_parser("lineage", help="a node's lineage (goal -> finding)")
     gl.add_argument("node", type=int)
     gl.set_defaults(func=cmd_graph)
+
+    mp = sub.add_parser(
+        "manipulation",
+        help="how a protocol can be made to release value (catalog, match, chains, plan)",
+    )
+    mpsub = mp.add_subparsers(dest="manip_cmd", required=True)
+
+    mc = mpsub.add_parser("catalog", help="list the manipulation primitives")
+    mc.add_argument("--family", choices=("fund_release", "accounting",
+                                         "authorization", "market", "state_machine"))
+    mc.add_argument("--json", action="store_true")
+    mc.set_defaults(func=cmd_manipulation)
+
+    mm = mpsub.add_parser("match", help="match the catalog to a source tree")
+    mm.add_argument("--source", required=True, help="a .sol file or a directory")
+    mm.add_argument("--contract", help="limit to one contract name")
+    mm.add_argument("--json", action="store_true")
+    mm.set_defaults(func=cmd_manipulation)
+
+    mch = mpsub.add_parser("chains", help="compose matched primitives into chains")
+    mch.add_argument("--source", required=True)
+    mch.add_argument("--contract")
+    mch.add_argument("--max-steps", type=int, default=3)
+    mch.add_argument("--json", action="store_true")
+    mch.set_defaults(func=cmd_manipulation)
+
+    mpl = mpsub.add_parser("plan", help="assemble the leads, chains and honesty line")
+    mpl.add_argument("--source", required=True)
+    mpl.add_argument("--contract")
+    mpl.add_argument("--max-steps", type=int, default=3)
+    mpl.add_argument("--json", action="store_true")
+    mpl.set_defaults(func=cmd_manipulation)
 
     w = sub.add_parser(
         "watch",

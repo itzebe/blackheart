@@ -263,7 +263,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "fuzz", "fuzz-bench", "reproduce", "assure", "differential", "coverage",
         "coverage-engine", "graph", "targets", "value", "interrogate", "explore",
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
-        "search", "dedupe",
+        "search", "dedupe", "manipulation",
     ),
     "Ingest & model": (
         "ingest", "dossier", "dataflow", "verified-model", "pipeline", "mission", "cosmos", "closure",
