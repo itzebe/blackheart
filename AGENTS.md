@@ -260,7 +260,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   and `tests/test_ingest.py` pins that. `ingest --synthesize` builds a `Target`
   from a contract's own functions (a source-ordered statement subset:
   assignment and compound assignment, unary inc/dec, `delete`, mapping and
-  struct-field writes, arrays with `push`/`length`, function-local scalar
+  struct-field writes (including nested mappings `allowance[a][b]`), arrays with
+  `push`/`length`, function-local scalar
   declarations, nested `if/else if/else`, `require`/`if-revert`/direct `revert`
   in source order, an early `return` that halts later writes, inherited
   functions/state, literal-bound loops, statement-level external calls in source

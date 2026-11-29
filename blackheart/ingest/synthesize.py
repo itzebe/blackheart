@@ -375,6 +375,8 @@ class _Effect:
     #: A function-local scalar. It lives in the call frame's local map, never in
     #: the contract's persistent state, and it disappears when the frame ends.
     local: bool = False
+    #: A second mapping key for ``allowance[owner][spender]`` (nested mapping).
+    index2: Optional[tuple] = None
 
 
 @dataclass(frozen=True)
@@ -425,6 +427,7 @@ _LVALUE = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 #: pretending the whole struct is a scalar.
 _ASSIGN_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\[(?P<index2>[^\]]+)\])?"
     r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
     re.S)
 _UNARY_RE = re.compile(
@@ -789,18 +792,21 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _ASSIGN_RE.match(stmt)
     if m:
-        base, index_text, member, op, value_text = m.groups()
-        target = base if index_text else (f"{base}.{member}" if member else base)
+        base, index_text, index2_text, member, op, value_text = m.groups()
+        target = base if (index_text or index2_text) else (
+            f"{base}.{member}" if member else base)
         try:
             value = parse_expression(value_text)
             index = parse_expression(index_text) if index_text else None
+            index2 = parse_expression(index2_text) if index2_text else None
         except ValueError:
             unmodelled.append(stmt)
             return False
         kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
                 "/=": "div", "%=": "mod"}[op]
         effect = _Effect(kind, target, index, value, condition,
-                         member if index_text and member else "")
+                         member if (index_text or index2_text) and member else "",
+                         index2=index2)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -1288,10 +1294,19 @@ class SynthesizedTarget(Target, PureState):
         locals_ = ctx.setdefault("locals", {})
         if effect.local and effect.index is not None:
             raise ValueError("a local array element is not modelled")
+        key2 = None
         if effect.index is not None:
             key = _eval(effect.index, state, actor, params, ctx)
             container = state.setdefault(effect.target, {})
-            if effect.member:
+            if effect.index2 is not None:
+                key2 = _eval(effect.index2, state, actor, params, ctx)
+                inner = container.get(key, {})
+                if effect.member:
+                    entry = inner.get(key2, {}) if isinstance(inner, dict) else {}
+                    current = entry.get(effect.member, 0) if isinstance(entry, dict) else 0
+                else:
+                    current = inner.get(key2, 0) if isinstance(inner, dict) else 0
+            elif effect.member:
                 entry = container.get(key, {})
                 current = entry.get(effect.member, 0) if isinstance(entry, dict) else 0
             else:
@@ -1324,7 +1339,16 @@ class SynthesizedTarget(Target, PureState):
             locals_[effect.target] = result
             return
         if effect.index is not None:
-            if effect.member:
+            if key2 is not None:
+                inner = dict(state[effect.target].get(key, {}) or {})
+                if effect.member:
+                    entry = dict(inner.get(key2, {}) or {})
+                    entry[effect.member] = result
+                    inner[key2] = entry
+                else:
+                    inner[key2] = result
+                state[effect.target][key] = inner
+            elif effect.member:
                 entry = dict(state[effect.target].get(key, {}) or {})
                 entry[effect.member] = result
                 state[effect.target][key] = entry
