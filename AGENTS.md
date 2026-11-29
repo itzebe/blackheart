@@ -748,6 +748,16 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
   calldata. Acceptance bar: `tests/test_manipulation.py`; see
   `docs/MANIPULATION.md`.
+- **AST-grade synthesis** (`blackheart/ingest/ast_synth.py`, `blackheart ast-synth`) — the
+  lexer's brace matcher is no longer the ceiling. `synthesize_ast_units` walks the solc AST
+  (blocks, if/else, literal-bound index-free `for` loops with nested bodies, unchecked blocks,
+  if-revert guards) and hands each simple statement's exact source slice to the same
+  `_parse_simple`; expressions, invariants, the target and the certifier are unchanged.
+  Inline assembly, while/unbounded loops, try/catch, break/continue and index-dependent
+  bounds are named in `unmodelled`, never treated as a no-op. A function with no AST statement
+  nodes falls back to the lexer and the report says so. `pipeline --source --ast` /
+  `--compiler-ast` prefer it. Acceptance bar: `tests/test_ast_synthesis.py`; see
+  `docs/AST_SYNTHESIS.md`.
 - **Falsification-first belief gate** (`blackheart/belief/`, `blackheart belief`) — BLACKHEART
   does not believe what code says about itself until it has tried to break each claim.
   `believe()` derives the claims (`interrogate`) and records three outcomes: `believed` (an
