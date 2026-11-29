@@ -369,6 +369,13 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   stays quiet. It rediscovered Fractal FB-01 on the real source
   (`ProcessCommitFunctionSwap`, the `.Sub(` divisor). Acceptance bar:
   `tests/test_go_claims.py`.
+- **The language scanners are registered, not just installed.** `install.sh`
+  installs `cppcheck`, `clang-tidy`, `bandit`, `pip-audit`, `njsscan` and
+  `retire` (plus `gosec`/`govulncheck`/`staticcheck`), and `blackheart/tools`
+  (`LANGUAGE_TOOLCHAIN`) and `blackheart/engines/external.py` register them with
+  verified commands. `clang-tidy` and `pip-audit` are `MANUAL` because their CLI
+  needs a compile database or a requirements file, and the registry never guesses
+  a command line. Acceptance bar: `tests/test_language_scanners.py`.
 - **A branch on an external call return value is modelled, not refused**
   (`synthesize._opaque_condition`, `OpModel.opaques`). The call's outcome becomes
   a declared input with the domain `[0, 1, 10**18]`, so both branches are

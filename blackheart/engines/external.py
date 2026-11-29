@@ -112,7 +112,37 @@ EXTERNAL_TOOLS: dict[str, ExternalTool] = {
         "filesystem/image SBOM + vulnerability scan",
         install="brew install trivy  # or: apt-get install trivy",
         command=("fs", "--format", "json", "--quiet", "{target}"), format="json"),
+    "cppcheck": ExternalTool(
+        "cppcheck", "scanner", "GPL-3.0", "https://cppcheck.sourceforge.io/",
+        "C/C++ static analysis (Fireblocks MPC)",
+        install="apt-get install cppcheck  # or: brew install cppcheck",
+        command=("--enable=warning,style,performance,portability",
+                 "--template=gcc", "--quiet", "{target}"), format="text"),
+    "bandit": ExternalTool(
+        "bandit", "scanner", "Apache-2.0", "https://bandit.readthedocs.io/",
+        "Python security linter",
+        install="pipx install bandit  # or: ~/.blackheart/venvs/bandit/bin/pip install bandit",
+        command=("-r", "-f", "json", "-q", "{target}"), format="json"),
+    "njsscan": ExternalTool(
+        "njsscan", "scanner", "LGPL-3.0", "https://github.com/ajinabraham/njsscan",
+        "Node.js/JS static security (UMA, EvAA, Atlassian)",
+        install="pipx install njsscan  # or: ~/.blackheart/venvs/njsscan/bin/pip install njsscan",
+        command=("--sarif", "{target}"), format="sarif"),
+    "retire": ExternalTool(
+        "retire", "supply", "Apache-2.0", "https://retirejs.github.io/retire.js/",
+        "JavaScript dependency vulnerability scan",
+        install="npm install -g retire",
+        command=("--outputformat", "json", "--path", "{target}"), format="json"),
     # --- registered for manual use (documented, no guessed CLI) ----------------
+    "clang-tidy": ExternalTool(
+        "clang-tidy", "scanner", "Apache-2.0-with-LLVM-exception",
+        "https://clang.llvm.org/extra/clang-tidy/",
+        "C/C++ AST checks (needs a compile database for a project)",
+        install="apt-get install clang-tidy  # or: brew install llvm"),
+    "pip-audit": ExternalTool(
+        "pip-audit", "supply", "Apache-2.0", "https://pypi.org/project/pip-audit/",
+        "Python dependency advisory scan",
+        install="pipx install pip-audit  # or: ~/.blackheart/venvs/pip-audit/bin/pip install pip-audit"),
     "ityfuzz": ExternalTool(
         "ityfuzz", "fuzzer", "Apache-2.0", "https://github.com/fuzzland/ityfuzz",
         "real-EVM offensive coverage-guided fuzzing (closes the #1 fidelity gap)",
