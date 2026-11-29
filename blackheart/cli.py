@@ -1882,6 +1882,7 @@ def cmd_watch_cycle(args: argparse.Namespace) -> int:
         email=bool(getattr(args, "email", False)),
         email_to=getattr(args, "email_to", ""),
         source_diff=not bool(getattr(args, "skip_source", False)),
+        dedupe=bool(getattr(args, "dedupe", False)),
     )
     report = run_cycle(cfg)
     if args.json:
@@ -5821,8 +5822,23 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         if getattr(args, "deployment_truth", ""):
             record.deployment_truth = json.loads(
                 Path(args.deployment_truth).read_text(encoding="utf-8"))
+        dedupe_payload = None
+        if getattr(args, "dedupe", False):
+            from .bounty.dedupe import dedupe_candidate
+            from .intelligence import QueryCache, SearchRouter, default_cache_dir
+            cache = None if getattr(args, "no_cache", False) else QueryCache(
+                getattr(args, "cache", "") or default_cache_dir(),
+                ttl=getattr(args, "ttl", 86400))
+            result = dedupe_candidate(
+                record, searcher=SearchRouter(), cache=cache,
+                allow_fallback=getattr(args, "allow_fallback", False),
+                assume_known=getattr(args, "assume_known", False))
+            dedupe_payload = result.to_dict()
         out = gate_candidate(record)
-        print(json.dumps(out.to_dict(), indent=2, default=str))
+        payload = out.to_dict()
+        if dedupe_payload is not None:
+            payload["dedupe"] = dedupe_payload
+        print(json.dumps(payload, indent=2, default=str))
         if out.disposition == Disposition.NOT_ASSESSED and not out.policy_verified:
             return 2
         if getattr(args, "require_submission_ready", False) and not out.submission_ready:
@@ -7888,6 +7904,8 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--skip-contracts", action="store_true")
     wc.add_argument("--skip-source", action="store_true",
                     help="do not fetch verified source (Sourcify) when a deployment changes")
+    wc.add_argument("--dedupe", action="store_true",
+                    help="run the You.com known-issue lookup for changed targets")
     wc.add_argument("--max-policy", type=int, help="cap policy pages fetched this cycle")
     wc.add_argument("--max-repos", type=int, help="cap repositories checked this cycle")
     wc.add_argument("--max-contracts", type=int, help="cap contracts checked this cycle")
@@ -9398,6 +9416,15 @@ def build_parser() -> argparse.ArgumentParser:
                          "deployment_verified is true")
     bg.add_argument("--require-submission-ready", action="store_true",
                     help="exit 1 unless the disposition is A (submission-ready)")
+    bg.add_argument("--dedupe", action="store_true",
+                    help="run the You.com duplicate check and fill duplicate_check")
+    bg.add_argument("--assume-known", action="store_true",
+                    help="with --dedupe, set known_or_fixed when a strong match is found")
+    bg.add_argument("--cache", default="", help="dedupe cache directory")
+    bg.add_argument("--no-cache", action="store_true", help="disable the dedupe cache")
+    bg.add_argument("--ttl", type=int, default=86400, help="cache TTL in seconds")
+    bg.add_argument("--allow-fallback", action="store_true",
+                    help="opt in to keyless fallbacks when You.com fails")
     bg.set_defaults(func=cmd_bounty)
 
     bv = bos.add_parser("verify", help="verify the evaluation ledger's hash chain")

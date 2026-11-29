@@ -722,8 +722,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   Statuses are `LIKELY_DUPLICATE` / `KNOWN_FIXED` / `RELATED` / `NO_MATCH` /
   `UNKNOWN`; `UNKNOWN` is never `NO_MATCH`, a search result is a lead not a
   verdict, and `--apply` writes only `related`/`duplicate_of` (never a verdict).
-  `dedupe --json` carries `gate` hints for `bounty gate`. Acceptance bar:
-  `tests/test_search_dedupe.py`; see `docs/SEARCH.md`.
+  `dedupe --json` carries `gate` hints for `bounty gate`. It is wired into
+  `bounty gate --dedupe` (fills `duplicate_check`; `--assume-known` opts into
+  `known_or_fixed`) and `watch cycle --dedupe` (per-changed-target `known_issue`).
+  Acceptance bar: `tests/test_search_dedupe.py`; see `docs/SEARCH.md`.
 
 ## Research-depth additions (keep these wired, not decorative)
 
