@@ -67,6 +67,8 @@ __all__ = [
     "disposition_for",
     "PAYMENT_DETERMINATIONS",
     "payment_determination",
+    "dedupe_candidate",
+    "candidate_view",
 ]
 
 

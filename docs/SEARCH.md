@@ -47,6 +47,14 @@ finding's verdict.
 Exit codes: `0` (no strong match / related), `1` (likely duplicate / known
 fixed), `2` (unknown).
 
+## 3. Where it is wired
+
+- `bounty gate --dedupe` fills `duplicate_check` from the search and, with the
+  explicit `--assume-known`, sets `known_or_fixed` when a strong match exists.
+  The gate remains the authority; a lead never decides a disposition.
+- `watch cycle --dedupe` runs the lookup for each target that changed this cycle
+  and records `known_issue` on the target report.
+
 ## Honesty rules
 
 - A search result is a **lead**, not a verdict.
