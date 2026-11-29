@@ -595,3 +595,32 @@ def test_nested_mapping_write_is_modelled_and_underflow_reverts():
     assert not target.step(state, "transferFrom", "attacker",
                            {"from": "victim", "to": "attacker", "amount": 99})
     assert state["allowance"] == {"victim": {"attacker": 10}}
+
+
+CALL_RETURN_LVALUE = """
+pragma solidity 0.8.20;
+contract C {
+    mapping(address => uint256) public balanceOf;
+    address public token;
+    function sync() external {
+        balanceOf[msg.sender] = IERC20(token).balanceOf(msg.sender);
+    }
+}
+"""
+
+
+def test_call_return_into_mapping_is_modelled():
+    from blackheart.ingest.semantics import returned
+
+    target, report = synthesize(_contract(CALL_RETURN_LVALUE))
+    assert "sync" in report.modelled_ops
+    assert not report.unmodelled_statements
+
+    model = next(m for m in target.op_models() if m.name == "sync")
+    state = target.reset()
+
+    def on_call(call, st, ctx):
+        return returned(42)
+
+    assert target.apply_ordered(state, model, "attacker", {}, on_call=on_call)
+    assert state["balanceOf"] == {"attacker": 42}

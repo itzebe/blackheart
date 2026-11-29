@@ -374,6 +374,8 @@ class ProtocolTarget(Target, PureState):
                 return reverted(f"{callee_name}.{call.op} reverted")
             targets = call.assign_targets or (
                 (call.assign_to,) if call.assign_to else ())
+            if call.assign_lvalue is not None:
+                targets = ("__lvalue__",)
             if targets:
                 if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = (f"return value of {callee_name}.{call.op} is not "
