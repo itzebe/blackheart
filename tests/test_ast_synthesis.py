@@ -1,0 +1,231 @@
+"""The AST statement walk models what the lexer's brace matcher cannot.
+
+The bar: a literal-bound loop whose body contains a nested if/else is unmodelled
+by the lexer and fully modelled by the AST walk; a guarded twin keeps its guard;
+and the AST path never silently treats an unlowered construct as a no-op.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from blackheart.ingest.ast_synth import synthesize_ast_units
+from blackheart.ingest.ast_surface import surfaces_from_ast
+from blackheart.ingest.synthesize import synthesize
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SOURCE = """contract Loop {
+    uint256 public total;
+    mapping(address => uint256) public balances;
+
+    function bump(uint256 n) external {
+        for (uint256 i = 0; i < 3; i++) {
+            if (n > 0) {
+                total += 1;
+            } else {
+                total += 2;
+            }
+        }
+    }
+}
+"""
+
+GUARDED = """contract Loop {
+    address public owner;
+    uint256 public total;
+    mapping(address => uint256) public balances;
+
+    function bump(uint256 n) external {
+        require(msg.sender == owner);
+        for (uint256 i = 0; i < 3; i++) {
+            if (n > 0) {
+                total += 1;
+            } else {
+                total += 2;
+            }
+        }
+    }
+}
+"""
+
+
+def _span(source: str, text: str) -> str:
+    start = source.index(text)
+    return f"{start}:{len(text)}:0"
+
+
+def _param(name: str, typ: str) -> dict:
+    return {"nodeType": "VariableDeclaration", "name": name,
+            "typeDescriptions": {"typeString": typ}}
+
+
+def _expr(source: str, text: str) -> dict:
+    return {"nodeType": "ExpressionStatement", "src": _span(source, text),
+            "expression": {}}
+
+
+def _if(source: str) -> dict:
+    return {
+        "nodeType": "IfStatement",
+        "src": _span(source, "if (n > 0) {\n                total += 1;\n            } else {\n                total += 2;\n            }"),
+        "condition": {
+            "nodeType": "BinaryOperation", "operator": ">",
+            "src": _span(source, "n > 0"),
+            "left": {"nodeType": "Identifier", "name": "n"},
+            "right": {"nodeType": "Literal", "value": "0"},
+        },
+        "trueBody": {"nodeType": "Block", "statements": [
+            _expr(source, "total += 1;"),
+        ]},
+        "falseBody": {"nodeType": "Block", "statements": [
+            _expr(source, "total += 2;"),
+        ]},
+    }
+
+
+def _loop(source: str) -> dict:
+    loop_text = ("for (uint256 i = 0; i < 3; i++) {\n"
+                 "            if (n > 0) {\n"
+                 "                total += 1;\n"
+                 "            } else {\n"
+                 "                total += 2;\n"
+                 "            }\n"
+                 "        }")
+    return {
+        "nodeType": "ForStatement",
+        "src": _span(source, loop_text),
+        "condition": {
+            "nodeType": "BinaryOperation", "operator": "<",
+            "src": _span(source, "i < 3"),
+            "left": {"nodeType": "Identifier", "name": "i"},
+            "right": {"nodeType": "Literal", "value": "3"},
+        },
+        "body": {"nodeType": "Block", "statements": [_if(source)]},
+    }
+
+
+def _ast(source: str, *, guarded: bool = False) -> dict:
+    contract_text = source[source.index("contract Loop"):].rstrip()
+    nodes: list[dict] = [
+        {"nodeType": "VariableDeclaration", "name": "total",
+         "stateVariable": True, "src": _span(source, "uint256 public total;"),
+         "typeDescriptions": {"typeString": "uint256"}},
+        {"nodeType": "VariableDeclaration", "name": "balances",
+         "stateVariable": True,
+         "src": _span(source, "mapping(address => uint256) public balances;"),
+         "typeDescriptions": {"typeString": "mapping(address => uint256)"}},
+    ]
+    if guarded:
+        nodes.insert(0, {
+            "nodeType": "VariableDeclaration", "name": "owner",
+            "stateVariable": True,
+            "src": _span(source, "address public owner;"),
+            "typeDescriptions": {"typeString": "address"}})
+    function_text = source[source.index("function bump"):source.rindex("}") + 1]
+    body_statements: list[dict] = []
+    if guarded:
+        body_statements.append(_expr(source, "require(msg.sender == owner);"))
+    body_statements.append(_loop(source))
+    nodes.append({
+        "nodeType": "FunctionDefinition", "name": "bump", "kind": "function",
+        "visibility": "external", "stateMutability": "nonpayable",
+        "src": _span(source, function_text),
+        "parameters": {"parameters": [_param("n", "uint256")]},
+        "returnParameters": {"parameters": []},
+        "modifiers": [],
+        "body": {"nodeType": "Block", "src": _span(source, function_text),
+                 "statements": body_statements},
+    })
+    return {"nodeType": "SourceUnit", "nodes": [
+        {"nodeType": "ContractDefinition", "name": "Loop", "contractKind": "contract",
+         "src": _span(source, contract_text), "baseContracts": [], "nodes": nodes},
+    ]}
+
+
+def test_the_lexer_cannot_model_a_loop_with_a_nested_branch():
+    surfaces = surfaces_from_ast(_ast(SOURCE), {"Loop.sol": SOURCE})
+    contract = next(c for c in surfaces if c.name == "Loop")
+    _target, report = synthesize(contract)
+    assert "bump" not in report.modelled_ops
+    assert "bump" in report.unmodelled_ops
+    assert report.unmodelled_statements
+
+
+def test_the_ast_walk_models_the_same_loop_completely():
+    target, report = synthesize_ast_units(
+        [("Loop.sol", _ast(SOURCE))], {"Loop.sol": SOURCE}, contract_name="Loop")
+    assert report.modelled_ops == ("bump",)
+    assert report.unmodelled_ops == ()
+    assert report.unmodelled_statements == ()
+    model = target.op_model("bump")
+    assert model is not None
+    assert model.modelled
+    assert len(model.effects) == 6  # 3 iterations x (then + else)
+    assert model.guards == ()
+
+
+def test_the_guarded_twin_keeps_its_guard():
+    target, report = synthesize_ast_units(
+        [("Loop.sol", _ast(GUARDED, guarded=True))],
+        {"Loop.sol": GUARDED}, contract_name="Loop")
+    assert report.modelled_ops == ("bump",)
+    model = target.op_model("bump")
+    assert model is not None
+    assert model.guards
+    assert any("owner" in str(guard) for guard in model.guards)
+
+
+def test_inline_assembly_is_named_not_silently_dropped():
+    source = """contract Asm {
+    uint256 public total;
+    function bump() external {
+        assembly { let x := 1 }
+        total += 1;
+    }
+}
+"""
+    ast = {"nodeType": "SourceUnit", "nodes": [
+        {"nodeType": "ContractDefinition", "name": "Asm",
+         "contractKind": "contract",
+         "src": _span(source, source[source.index("contract Asm"):].rstrip()),
+         "baseContracts": [],
+         "nodes": [
+             {"nodeType": "VariableDeclaration", "name": "total",
+              "stateVariable": True, "src": _span(source, "uint256 public total;"),
+              "typeDescriptions": {"typeString": "uint256"}},
+             {"nodeType": "FunctionDefinition", "name": "bump", "kind": "function",
+              "visibility": "external", "stateMutability": "nonpayable",
+              "src": _span(source, "function bump() external {\n        assembly { let x := 1 }\n        total += 1;\n    }"),
+              "parameters": {"parameters": []},
+              "returnParameters": {"parameters": []}, "modifiers": [],
+              "body": {"nodeType": "Block", "statements": [
+                  {"nodeType": "InlineAssembly",
+                   "src": _span(source, "assembly { let x := 1 }")},
+                  _expr(source, "total += 1;"),
+              ]}},
+         ]},
+    ]}
+    _target, report = synthesize_ast_units(
+        [("Asm.sol", ast)], {"Asm.sol": source}, contract_name="Asm")
+    assert report.unmodelled_ops == ("bump",)
+    assert any("assembly" in statement.lower()
+               for statement in report.unmodelled_statements)
+
+
+def test_cli_ast_synth(tmp_path: Path):
+    ast_path = tmp_path / "ast.json"
+    source_path = tmp_path / "Loop.sol"
+    ast_path.write_text(json.dumps(_ast(SOURCE)), encoding="utf-8")
+    source_path.write_text(SOURCE, encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ast-synth", "--ast", str(ast_path),
+         "--source", str(source_path), "--contract", "Loop", "--json"],
+        capture_output=True, text=True, cwd=ROOT)
+    assert run.returncode == 0, run.stderr
+    payload = json.loads(run.stdout)
+    assert payload["modelled_ops"] == ["bump"]
+    assert payload["unmodelled_ops"] == []

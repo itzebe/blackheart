@@ -1,0 +1,369 @@
+"""Lower a solc AST into the same ``OpModel`` the lexer synthesiser builds.
+
+The lexer splits a function body by brace matching and re-parses each simple
+statement with a regex. The AST already knows the statement structure exactly,
+so this front-end walks it -- blocks, if/else, literal-bound loops, unchecked
+blocks -- and hands each simple statement's exact source slice to the same
+``_parse_simple``. Expressions, invariants, the target and the certifier are the
+existing ones; there is no second model.
+
+A construct the walk cannot lower is recorded in ``OpModel.unmodelled`` and the
+operation is marked unmodelled. Inline assembly, unbounded loops, try/catch and
+loop-variable-dependent bounds are named, never silently treated as a no-op.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Iterable
+
+from .ast_surface import _signature, _slice, _source_for, _src
+from .solidity import ContractSurface, FunctionSurface, strip_noise
+from .synthesize import (
+    MAX_UNROLL,
+    OpModel,
+    SynthesisReport,
+    SynthesizedTarget,
+    _authorization_invariants,
+    _conservation_invariants,
+    _owner_var,
+    _param_name,
+    _parse_simple,
+    _resolve_inheritance,
+    _return_expressions,
+    _state_shape,
+    interpret,
+    parse_expression,
+)
+
+
+def _texts(sources: dict[str, str] | Iterable[str] | None) -> list[str]:
+    if sources is None:
+        return []
+    if isinstance(sources, dict):
+        return [sources[k] for k in sorted(sources)]
+    return [str(s) for s in sources]
+
+
+def _text_for(path: str, files: dict[str, str]) -> str:
+    if path in files:
+        return files[path]
+    wanted = Path(path).name
+    for key, text in files.items():
+        if Path(key).name == wanted or key.endswith(path) or path.endswith(key):
+            return text
+    return ""
+
+
+def _stmt_text(text: str, node: dict) -> str:
+    return _slice(text, node.get("src")).strip().rstrip(";").strip()
+
+
+def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict, str]]:
+    """Map ``(contract, signature)`` to its AST node and source text."""
+    if not isinstance(ast, dict):
+        return {}
+    if "AST" in ast and isinstance(ast["AST"], dict):
+        ast = ast["AST"]
+    index: dict[tuple[str, str], tuple[dict, str]] = {}
+    for node in ast.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("nodeType") != "ContractDefinition":
+            continue
+        name = str(node.get("name") or "")
+        for child in node.get("nodes") or []:
+            if not isinstance(child, dict) or child.get("nodeType") != "FunctionDefinition":
+                continue
+            kind = str(child.get("kind") or "function")
+            if kind == "constructor":
+                continue
+            params = (child.get("parameters") or {}).get("parameters") or []
+            sig = _signature(str(child.get("name") or kind), params)
+            index[(name, sig)] = (
+                child, _source_for(texts, _src(child.get("src"))[2]))
+    return index
+
+
+def _walk(node: Any, condition: tuple | None, allow_guard: bool,
+          allow_locals: bool, guards: list[tuple], guard_text: list[str],
+          effects: list, calls: list, ordered: list, unmodelled: list[str],
+          text: str) -> bool:
+    """Lower one AST statement; return whether it can move state."""
+    if not isinstance(node, dict):
+        return False
+    kind = node.get("nodeType")
+    if kind in ("Block", "UncheckedBlock"):
+        wrote = False
+        for stmt in node.get("statements") or []:
+            if _walk(stmt, condition, allow_guard and not wrote, allow_locals,
+                     guards, guard_text, effects, calls, ordered, unmodelled, text):
+                wrote = True
+        return wrote
+    if kind in ("ExpressionStatement", "VariableDeclarationStatement"):
+        stmt = _stmt_text(text, node)
+        if not stmt:
+            return False
+        return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
+                             ordered, unmodelled, allow_guard=allow_guard,
+                             allow_locals=allow_locals)
+    if kind == "IfStatement":
+        cond_node = node.get("condition") or {}
+        cond_text = _slice(text, cond_node.get("src")).strip()
+        true_body = node.get("trueBody")
+        false_body = node.get("falseBody")
+        # ``if (c) revert();`` is a guard, exactly as the lexer treats it.
+        if (false_body is None and isinstance(true_body, dict)
+                and true_body.get("nodeType") == "ExpressionStatement"):
+            body_text = _stmt_text(text, true_body)
+            if re.match(r"revert\b", body_text):
+                return _parse_simple(
+                    f"if ({cond_text}) {body_text}", condition, guards, guard_text,
+                    effects, calls, ordered, unmodelled,
+                    allow_guard=allow_guard, allow_locals=allow_locals)
+        try:
+            cond = parse_expression(cond_text)
+        except ValueError:
+            unmodelled.append(f"if ({cond_text})")
+            return False
+        combined = cond if condition is None else ("bin", "&&", condition, cond)
+        wrote = _walk(true_body, combined, False, allow_locals, guards, guard_text,
+                      effects, calls, ordered, unmodelled, text)
+        if false_body is not None:
+            wrote = _walk(false_body, ("not", combined), False, allow_locals,
+                          guards, guard_text, effects, calls, ordered, unmodelled,
+                          text) or wrote
+        return wrote
+    if kind == "ForStatement":
+        return _walk_for(node, condition, allow_guard, allow_locals, guards,
+                         guard_text, effects, calls, ordered, unmodelled, text)
+    if kind == "WhileStatement":
+        unmodelled.append("while loop (unbounded)")
+        return False
+    if kind == "ReturnStatement":
+        stmt = _stmt_text(text, node) or "return"
+        return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
+                             ordered, unmodelled, allow_guard=allow_guard,
+                             allow_locals=allow_locals)
+    if kind == "EmitStatement":
+        return False
+    if kind == "InlineAssembly":
+        unmodelled.append("inline assembly")
+        return False
+    if kind == "TryStatement":
+        unmodelled.append("try/catch")
+        return False
+    if kind in ("PlaceholderStatement", "Break", "Continue"):
+        return False
+    unmodelled.append(str(kind or "unknown statement"))
+    return False
+
+
+def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
+              allow_locals: bool, guards: list[tuple], guard_text: list[str],
+              effects: list, calls: list, ordered: list, unmodelled: list[str],
+              text: str) -> bool:
+    """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
+    cond_node = node.get("condition")
+    if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
+        unmodelled.append("for loop with a non-literal bound")
+        return False
+    operator = cond_node.get("operator")
+    left = cond_node.get("left") or {}
+    right = cond_node.get("right") or {}
+    if operator not in ("<", "<=") or left.get("nodeType") != "Identifier" \
+            or right.get("nodeType") != "Literal":
+        unmodelled.append("for loop with a non-literal bound")
+        return False
+    variable = str(left.get("name") or "")
+    try:
+        bound = int(str(right.get("value") or "0"))
+    except ValueError:
+        unmodelled.append("for loop with a non-literal bound")
+        return False
+    if operator == "<=":
+        bound += 1
+    if bound < 0 or bound > MAX_UNROLL:
+        unmodelled.append("for loop bound outside the unroll cap")
+        return False
+    body = node.get("body")
+    body_text = _slice(text, body.get("src")) if isinstance(body, dict) else ""
+    if re.search(rf"\b{re.escape(variable)}\b", body_text):
+        unmodelled.append("for loop body reads its index")
+        return False
+    if re.search(r"\b(break|continue)\b", body_text):
+        unmodelled.append("for loop contains break/continue")
+        return False
+    wrote = False
+    for iteration in range(bound):
+        if _walk(body, condition, allow_guard and iteration == 0 and not wrote,
+                 allow_locals, guards, guard_text, effects, calls, ordered,
+                 unmodelled, text):
+            wrote = True
+    return wrote
+
+
+def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
+                  owner_var: str) -> OpModel:
+    """Interpret one function from its AST node into the shared ``OpModel``."""
+    guards: list[tuple] = []
+    guard_text: list[str] = []
+    effects: list = []
+    calls: list = []
+    ordered: list = []
+    unmodelled: list[str] = []
+
+    for mod in func.modifiers:
+        if mod.startswith("only"):
+            guards.append(("bin", "==", ("sender",), ("id", owner_var)))
+            guard_text.append(f"{mod} -> msg.sender == {owner_var}")
+
+    clean = strip_noise(text)
+    body = fn_node.get("body")
+    if isinstance(body, dict):
+        _walk(body, None, True, not func.state_changing, guards, guard_text,
+              effects, calls, ordered, unmodelled, clean)
+    else:
+        # No statement nodes: the AST cannot lower the body, and the caller must
+        # know. Falling back to the lexer here would hide that fact.
+        unmodelled.append("function body has no statement nodes")
+
+    return_exprs, return_text = _return_expressions(strip_noise(func.body))
+    return OpModel(
+        name=func.name,
+        params=tuple(_param_name(p) for p in func.params),
+        param_decls=tuple(func.params),
+        guard_text=tuple(guard_text),
+        guards=tuple(guards),
+        effects=tuple(effects),
+        calls=tuple(calls),
+        ordered=tuple(ordered),
+        return_expr=return_exprs[0] if return_exprs else None,
+        return_exprs=return_exprs,
+        return_names=tuple(_param_name(v) for v in func.returns),
+        return_text=return_text,
+        non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
+        modelled=not unmodelled,
+        unmodelled=tuple(unmodelled),
+    )
+
+
+def _pick(surfaces: tuple[ContractSurface, ...], name: str) -> ContractSurface:
+    if name:
+        for contract in surfaces:
+            if contract.name == name:
+                return contract
+        raise ValueError(f"contract {name!r} not found in the AST")
+    ranked = sorted(
+        surfaces,
+        key=lambda c: (-len([f for f in c.functions
+                              if f.externally_callable and not f.declaration_only]),
+                       c.line))
+    return ranked[0]
+
+
+def synthesize_ast_units(
+    units: Iterable[tuple[str, dict]], files: dict[str, str], *,
+    contract_name: str = "",
+    registry: dict[str, ContractSurface] | None = None,
+) -> tuple[SynthesizedTarget, SynthesisReport]:
+    """Synthesise a target from AST units, using the AST statement structure.
+
+    ``units`` is ``(source_path, ast)`` in the compilation's source order. A unit
+    with a path is sliced against the ordered text list; an unnamed unit against
+    ``files``. The surface, inheritance resolution, invariants and target are the
+    existing ones; only the statement walk is AST-grade.
+    """
+    from .ast_surface import surfaces_from_ast
+
+    units = list(units)
+    named = [(path, ast) for path, ast in units if path]
+    texts = [_text_for(path, files) for path, _ in named] if named else list(files.values())
+    surfaces: list[ContractSurface] = []
+    index: dict[tuple[str, str], tuple[dict, str]] = {}
+    for path, ast in units:
+        source_arg = texts if (named and path) else (
+            list(files.values()) if not named else files)
+        surfaces.extend(surfaces_from_ast(ast, source_arg))
+        index.update(_index_nodes(
+            ast, source_arg if isinstance(source_arg, list) else list(files.values())))
+    if not surfaces:
+        raise ValueError("the AST has no contract definitions")
+
+    contract = _pick(tuple(surfaces), contract_name)
+    resolved = _resolve_inheritance(
+        contract, registry or {c.name: c for c in surfaces})
+    owner_var = _owner_var(resolved)
+    mappings, scalars = _state_shape(resolved)
+
+    models: list[OpModel] = []
+    declarations: list[str] = []
+    fallback: list[str] = []
+    for func in resolved.functions:
+        if not func.externally_callable:
+            continue
+        if func.declaration_only:
+            declarations.append(func.name)
+            continue
+        entry = (index.get((func.contract, func.signature))
+                 or index.get((resolved.name, func.signature)))
+        if entry is None:
+            fallback.append(func.name)
+            models.append(interpret(func, owner_var))
+            continue
+        fn_node, text = entry
+        if not isinstance(fn_node.get("body"), dict):
+            # The AST carried no statement nodes for this function; the lexer
+            # body parser is the only honest option, and the note says so.
+            fallback.append(func.name)
+            models.append(interpret(func, owner_var))
+            continue
+        models.append(interpret_ast(func, fn_node, text, owner_var))
+
+    invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    invariants.extend(_authorization_invariants(owner_var, scalars))
+    target = SynthesizedTarget(resolved, tuple(models), tuple(invariants),
+                               owner_var, mappings, scalars)
+
+    modelled = tuple(m.name for m in models if m.modelled)
+    unmodelled = tuple(m.name for m in models if not m.modelled)
+    statements = tuple(s for m in models for s in m.unmodelled)
+    notes: list[str] = []
+    if not invariants:
+        notes.append("no conservation invariant derived: the contract has no "
+                     "balance-like mapping paired with a supply scalar")
+    if declarations:
+        notes.append(
+            f"{len(declarations)} interface declaration(s) have no body and are not "
+            f"modelled: {', '.join(declarations)}")
+    if fallback:
+        notes.append(
+            f"{len(fallback)} function(s) had no AST statement nodes in the supplied "
+            f"units and fell back to the lexer body parser: {', '.join(fallback)}")
+    if unmodelled:
+        notes.append(f"{len(unmodelled)} operation(s) are unmodelled and do not move "
+                     "state; their reachability is not explored")
+    external_calls = tuple(f"{m.name}->{c.receiver}.{c.op}"
+                           for m in models for c in m.calls)
+    if external_calls:
+        notes.append(f"{len(external_calls)} external call(s) recorded; their effects "
+                     "are applied only by a protocol composition, never by a "
+                     "single-contract step")
+    report = SynthesisReport(
+        contract=resolved.name,
+        path=resolved.path,
+        modelled_ops=modelled,
+        unmodelled_ops=unmodelled,
+        unmodelled_statements=statements,
+        invariants=tuple(i.inv_id for i in invariants),
+        notes=tuple(notes),
+        external_calls=external_calls,
+    )
+    from .model_coverage import coverage_for_contract
+
+    coverage = coverage_for_contract(resolved, report, target)
+    report.model_coverage = coverage.to_dict()
+    target.model_coverage = report.model_coverage
+    return target, report
+
+
+__all__ = ["interpret_ast", "synthesize_ast_units"]
