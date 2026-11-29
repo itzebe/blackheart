@@ -1474,9 +1474,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     surface_source = "scanner"
     ast_reason = ""
     contracts = ()
+    ast_units: list[tuple[str, dict]] = []
     if config.ast_path:
         try:
-            contracts = _ast_contracts_units(_load_ast_units(config.ast_path), files)
+            ast_units = _load_ast_units(config.ast_path)
+            contracts = _ast_contracts_units(ast_units, files)
         except (OSError, ValueError, TypeError) as exc:
             result.status = "ERROR"
             result.reasons = [f"could not read AST {config.ast_path!r}: {exc}"]
@@ -1503,6 +1505,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             contracts = _ast_contracts_from_artifacts(compiled.artifacts, files)
             if contracts:
                 surface_source = "ast"
+                ast_units = sorted(
+                    {str(a.path).split(":", 1)[0]: a.ast
+                     for a in compiled.artifacts.values()
+                     if getattr(a, "ast", None)}.items())
             else:
                 ast_reason = "the compiler produced no source-unit AST"
         else:
@@ -1526,15 +1532,22 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     result.target = identity.name
     result.identity = identity.to_dict()
 
+    def _synthesise():
+        if surface_source == "ast" and ast_units:
+            from .ingest.ast_synth import synthesize_ast_units
+            return synthesize_ast_units(
+                ast_units, files, contract_name=contract.name, registry=registry)
+        return synthesize(contract, registry=registry)
+
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
-                target, report = synthesize(contract, registry=registry)
+                target, report = _synthesise()
         else:
             # A local source model is a repository fixture execution. It is
             # gated by the same record as every other fixture, not exempted.
             with self_test_authority("source-pipeline"):
-                target, report = synthesize(contract, registry=registry)
+                target, report = _synthesise()
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]

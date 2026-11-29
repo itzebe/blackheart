@@ -3576,6 +3576,43 @@ def cmd_doctrine(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ast_synth(args: argparse.Namespace) -> int:
+    """Synthesise a model from a solc AST, using the AST statement structure."""
+    from .ingest.ast_synth import synthesize_ast_units
+    from .pipeline import _load_ast_units, _read_source_files
+
+    try:
+        units = _load_ast_units(args.ast)
+        files = _read_source_files(args.source)
+        _target, report = synthesize_ast_units(
+            units, files, contract_name=args.contract)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"AST synthesis failed: {exc}", file=sys.stderr)
+        return 2
+    payload = {
+        "contract": report.contract,
+        "path": report.path,
+        "modelled_ops": list(report.modelled_ops),
+        "unmodelled_ops": list(report.unmodelled_ops),
+        "unmodelled_statements": list(report.unmodelled_statements),
+        "invariants": list(report.invariants),
+        "notes": list(report.notes),
+        "model_coverage": report.model_coverage,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"{report.contract} ({report.path})")
+        print(f"  modelled: {', '.join(report.modelled_ops) or '-'}")
+        print(f"  unmodelled: {', '.join(report.unmodelled_ops) or '-'}")
+        for statement in report.unmodelled_statements:
+            print(f"    ! {statement}")
+        print(f"  invariants: {', '.join(report.invariants) or '-'}")
+        for note in report.notes:
+            print(f"  - {note}")
+    return 0 if report.modelled_ops else 2
+
+
 def cmd_belief(args: argparse.Namespace) -> int:
     """Falsify the target's claims; refuse to proceed on an untested belief."""
     from pathlib import Path
@@ -8147,6 +8184,18 @@ def build_parser() -> argparse.ArgumentParser:
     gl = gsub.add_parser("lineage", help="a node's lineage (goal -> finding)")
     gl.add_argument("node", type=int)
     gl.set_defaults(func=cmd_graph)
+
+    astr = sub.add_parser(
+        "ast-synth",
+        help="synthesise the model from a solc AST (statement structure from the AST)",
+    )
+    astr.add_argument("--ast", required=True,
+                      help="source-unit AST, combined-json, build-info file or directory")
+    astr.add_argument("--source", required=True,
+                      help="the Solidity source tree the AST was produced from")
+    astr.add_argument("--contract", default="")
+    astr.add_argument("--json", action="store_true")
+    astr.set_defaults(func=cmd_ast_synth)
 
     bl = sub.add_parser(
         "belief",
