@@ -44,11 +44,11 @@ class ToolSpec:
 # install.sh. Nothing requires a paid key.
 DEFAULT_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("forge", "solidity", ["forge", "--version"], ["forge", "--version"],
-             "forge", pinned="1.9.0"),
+             "forge", pinned="1.10.1"),
     ToolSpec("cast", "solidity", ["cast", "--version"], ["cast", "to-hex", "255"],
-             "0xff", pinned="1.9.0"),
+             "0xff", pinned="1.10.1"),
     ToolSpec("anvil", "solidity", ["anvil", "--version"], ["anvil", "--version"],
-             "anvil", pinned="1.9.0"),
+             "anvil", pinned="1.10.1"),
     ToolSpec("slither", "solidity", ["slither", "--version"],
              ["slither", "--version"], "0.", pinned="0.11.6"),
     ToolSpec("echidna", "fuzzing", ["echidna", "--version"],
