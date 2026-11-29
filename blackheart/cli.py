@@ -2883,11 +2883,13 @@ def cmd_external(args: argparse.Namespace) -> int:
     except (OSError, ValueError, TypeError) as exc:
         print(f"could not load compatibility record: {exc}", file=sys.stderr)
         return 2
+    spec = EXTERNAL_TOOLS.get(args.run)
     outcome = run_external(
         args.run, args.target, compatibility=record,
         repository=args.repository or getattr(record, "repository", "") or "",
         commit=args.commit or getattr(record, "commit", "") or "",
         timeout=args.timeout,
+        cwd=args.target if spec is not None and spec.cwd == "target" else ".",
     )
     promotion = None
     if getattr(args, "to_hypotheses", False):
@@ -2958,6 +2960,52 @@ def cmd_external(args: argparse.Namespace) -> int:
             print(f"  finding {fnd['finding_id']}: {fnd['verdict']} — {fnd['detail']}")
     return 0 if outcome.status in ("COMPLETED", "MANUAL") else 2
 
+
+
+def cmd_arsenal(args: argparse.Namespace) -> int:
+    """Plan or run the language scanners over a source tree -- leads only.
+
+    A run needs a compatibility record bound to the target; a missing tool is
+    reported missing; parsed output is a list of leads, never a finding.
+    """
+    from .arsenal import plan, render_json, render_markdown, run_plan
+    from .toolchain.enforce import load_record
+
+    target = plan(args.target)
+    if args.action == "plan":
+        if args.json:
+            print(json.dumps(render_json(target, []), indent=2))
+        else:
+            print(render_markdown(target, []))
+        return 0
+    if not args.compatibility:
+        print(
+            "arsenal run needs --compatibility RECORD: a scanner run is an engine "
+            "execution and must declare the stack it was verified against "
+            "(docs/SECURITY_TOOL_COMPATIBILITY.md, section E)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        record = load_record(args.compatibility)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"could not load compatibility record: {exc}", file=sys.stderr)
+        return 2
+    outcomes = run_plan(
+        target, compatibility=record,
+        repository=args.repository or getattr(record, "repository", "") or "",
+        commit=args.commit or getattr(record, "commit", "") or "",
+        timeout=args.timeout,
+    )
+    outdir = Path(args.out or (Path(args.target) / ".blackheart-arsenal"))
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "arsenal.json").write_text(
+        json.dumps(render_json(target, outcomes), indent=2), encoding="utf-8")
+    markdown = render_markdown(target, outcomes)
+    (outdir / "arsenal.md").write_text(markdown, encoding="utf-8")
+    print(markdown)
+    return 0 if all(o.status not in ("BLOCKED", "INCOMPLETE", "NOT_INSTALLED")
+                    for o in outcomes) else 1
 
 def cmd_autohunt(args: argparse.Namespace) -> int:
     """Autonomous hunt across in-scope targets; stop only for a human reviewer.
@@ -8463,6 +8511,22 @@ def build_parser() -> argparse.ArgumentParser:
                      help="record the review as INDEPENDENT_MODEL provenance")
     ext.add_argument("--json", action="store_true")
     ext.set_defaults(func=cmd_external)
+
+    ars = sub.add_parser(
+        "arsenal",
+        help="plan/run the language scanners over any source tree (leads only)")
+    ars.add_argument("action", nargs="?", choices=("plan", "run"), default="plan")
+    ars.add_argument("target", help="the source tree to inventory and scan")
+    ars.add_argument("--compatibility", metavar="RECORD",
+                     help="compatibility record (required for run)")
+    ars.add_argument("--repository", default="")
+    ars.add_argument("--commit", default="")
+    ars.add_argument("--out", default="",
+                     help="output directory (default: <target>/.blackheart-arsenal)")
+    ars.add_argument("--timeout", type=int, default=300,
+                     help="seconds per tool (default 300)")
+    ars.add_argument("--json", action="store_true")
+    ars.set_defaults(func=cmd_arsenal)
 
     aht = sub.add_parser(
         "autohunt",
