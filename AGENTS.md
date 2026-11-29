@@ -360,6 +360,26 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   rules are load-bearing and must not be loosened: a bare `ensure!` is not an
   origin check, and a bare `msg.sender` is not a guard. Acceptance bar:
   `tests/test_interrogate.py`. See `docs/INTERROGATE.md`.
+- **The Go claim model reaches arithmetic and HTTP entry points.**
+  `_go_claims` adds `divide-by-zero` (a divisor that contains a subtraction,
+  `.Sub(` or `.Div(`, with no zero guard in the preceding window), `uint-bound`
+  (a narrow `uint8/16/32/64/128` cast or `.UintN()` with no bound check) and
+  `http-auth` (an exported `*gin.Context`/`http.ResponseWriter` handler that
+  writes state with no auth token). The claims are signal-gated so the ledger
+  stays quiet. It rediscovered Fractal FB-01 on the real source
+  (`ProcessCommitFunctionSwap`, the `.Sub(` divisor). Acceptance bar:
+  `tests/test_go_claims.py`.
+- **A branch on an external call return value is modelled, not refused**
+  (`synthesize._opaque_condition`, `OpModel.opaques`). The call's outcome becomes
+  a declared input with the domain `[0, 1, 10**18]`, so both branches are
+  explored; it is a bounded over-approximation, recorded in
+  `SynthesisReport.notes`, never a proof. Acceptance bar:
+  `tests/test_opaque_branch.py`.
+- **An oracle lead resolves its consumer**
+  (`manipulation.match.resolve_oracle_consumers`). A manipulable oracle is a lead
+  only when a contract reads it; the lead carries `consumer` and
+  `consumer_status` (`RESOLVED`/`UNRESOLVED`), and `UNRESOLVED` is never "no
+  consumer exists". Acceptance bar: `tests/test_oracle_consumer.py`.
 - **Model coverage is a contract, not a footnote** (`blackheart/ingest/model_coverage.py`,
   `blackheart closure coverage`, `ingest --coverage`). Every function, statement,
   call edge and function-level path is classified `MODELLED` / `UNMODELLED` /

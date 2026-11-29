@@ -517,7 +517,14 @@ def _go_claims(report) -> list[Verdict]:
     for func in report.functions:
         if func.stub or func.path.endswith(".pb.go"):
             continue
-        if not (func.is_handler or func.is_consensus):
+        entry = func.is_handler or func.is_consensus or func.is_http_handler
+        if not entry:
+            # An exported helper is still reachable; it gets the signal-gated
+            # arithmetic claims, not the authority/consensus vocabulary.
+            if func.is_exported:
+                helper_subject = f"{func.receiver + '.' if func.receiver else ''}{func.name}"
+                verdicts.extend(_go_arithmetic_claims(
+                    func, helper_subject, f"{func.path}:{func.line}"))
             continue
         location = f"{func.path}:{func.line}"
         subject = f"{func.receiver + '.' if func.receiver else ''}{func.name}"
@@ -643,7 +650,126 @@ def _go_claims(report) -> list[Verdict]:
             blind_spot=("a transfer that returns an error but is checked by a later balance "
                         "read is not caught here"),
         ))
+
+        verdicts.extend(_go_arithmetic_claims(func, subject, location))
+        if func.is_http_handler:
+            verdicts.append(_go_http_auth_claim(func, subject, location))
     return verdicts
+
+
+_NARROW_UINT = re.compile(
+    r"\buint(?:8|16|32|64|128)\b|\.Uint(?:8|16|32|64|128)\(\)")
+_NARROW_CAST = re.compile(
+    r"\buint(?:8|16|32|64|128)\s*\(|\.Uint(?:8|16|32|64|128)\(\)")
+
+
+def _risky_division(body: str) -> str:
+    """A division whose divisor contains a subtraction, so it can reach zero.
+
+    Parentheses are balanced by hand: ``/ ((R_out - out) * (1000 - fee))`` has a
+    nested divisor that a flat regex cannot see.
+    """
+    for match in re.finditer(r"/\s*\(", body):
+        segment = body[match.end():match.end() + 240]
+        depth = 1
+        for index, char in enumerate(segment):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    divisor = segment[:index]
+                    if "-" in divisor:
+                        return "/ (" + divisor.strip() + ")"
+                    break
+    for match in re.finditer(r"\.(?:Div|Quo|QuoRem)\(", body):
+        segment = body[match.end():match.end() + 200].split(")")[0]
+        if "-" in segment or ".Sub(" in segment:
+            return f".{match.group(0).split('.')[1]}({segment})"
+    return ""
+
+
+def _go_arithmetic_claims(func, subject: str, location: str) -> list[Verdict]:
+    """Divide-by-zero and narrow-unsigned claims, emitted only on a signal.
+
+    The signal gate keeps the ledger quiet on the functions that neither divide
+    by a subtraction nor touch a uint8/16/32/64/128. A fired claim is a lead: the
+    blind spot names the caller-side value the scan cannot see.
+    """
+    out: list[Verdict] = []
+    body = func.body
+    division = _risky_division(body)
+    if division:
+        position = body.find(division)
+        window = body[max(0, position - 240):position] if position >= 0 else ""
+        guarded = re.search(
+            r"if\s+[^\{]{0,160}(?:==|!=)\s*0\b|\.IsZero\(\)|"
+            r"if\s+[^\{]{0,160}(?:==|!=)\s*[A-Za-z_]\w*", window)
+        out.append(Verdict(
+            claim=Claim(
+                key=f"divide-by-zero:{subject}", subject=subject,
+                statement=f"{subject} cannot divide by zero on a caller-supplied amount",
+                location=location,
+                question=(f"Can I make the divisor in {subject} zero with an input any "
+                          "account can supply?"),
+            ),
+            status=SURVIVED if guarded else FALSIFIED,
+            method="static: divisor contains a subtraction, zero-guard scan",
+            evidence=division,
+            counterexample="" if guarded else f"the divisor in {subject} can reach zero",
+            blind_spot=("a zero divisor can arrive through a value this scan cannot see; "
+                        "confirm the path and the reserve bound"),
+        ))
+    cast = _NARROW_CAST.search(body)
+    narrow = _NARROW_UINT.search(func.signature + " " + body)
+    arithmetic = re.search(r"(?:\+=|-=|\*=|/=|[-+]\s*[A-Za-z_0-9])", body)
+    if (cast or narrow) and arithmetic:
+        bounded = re.search(
+            r"\bMaxUint(?:8|16|32|64|128)\b|math\.MaxUint|"
+            r"if\s+[^\{]{0,160}(?:>=|>)\s*[A-Za-z_]\w*|"
+            r"if\s+[^\{]{0,160}(?:<=|<)\s*[A-Za-z_]\w*", body)
+        signal = cast.group(0) if cast else narrow.group(0)
+        out.append(Verdict(
+            claim=Claim(
+                key=f"uint-bound:{subject}", subject=subject,
+                statement=f"{subject} bounds every narrow unsigned value before it is used",
+                location=location,
+                question=f"Can I overflow or underflow a uint8/16/32/64/128 in {subject}?",
+            ),
+            status=SURVIVED if bounded else FALSIFIED,
+            method="static: narrow-unsigned cast/arithmetic, bound-guard scan",
+            evidence=signal,
+            counterexample="" if bounded else f"a narrow unsigned value in {subject} has no bound check",
+            blind_spot=("a value that is provably in range through a caller's earlier check "
+                        "is not visible here; confirm the call path"),
+        ))
+    return out
+
+
+def _go_http_auth_claim(func, subject: str, location: str) -> Verdict:
+    """An HTTP handler that writes state must carry an auth token in its body."""
+    body = func.body
+    writes = re.search(
+        r"\.(?:Create|Update|Delete|Save|Set|Insert|Exec|Commit|Write|Remove|Publish)\("
+        r"|\b(?:db|tx|store|repo)\.", body)
+    auth = re.search(
+        r"(?i)\b(?:auth|token|session|jwt|signature|middleware|apikey|api_key|"
+        r"userid|user_id|getuser|verify|permission|role|admin)\b", body)
+    return Verdict(
+        claim=Claim(
+            key=f"http-auth:{subject}", subject=subject,
+            statement=f"an unauthenticated HTTP request cannot change state through {subject}",
+            location=location,
+            question=f"Can I reach a state write in {subject} with no credential?",
+        ),
+        status=FALSIFIED if (writes and not auth) else SURVIVED,
+        method="static: HTTP handler write vs auth token",
+        evidence=writes.group(0) if writes else "",
+        counterexample=(f"{subject} writes state with no auth token in its body"
+                        if writes and not auth else ""),
+        blind_spot=("auth may be applied by a route-group middleware this function body "
+                    "does not show; confirm the router registration"),
+    )
 
 
 def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, tuple[str, ...]]:
