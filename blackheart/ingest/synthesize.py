@@ -389,6 +389,9 @@ class _Call:
     assign_to: str = ""
     #: ``(x, y) = callee()``: one target per returned value, in order.
     assign_targets: tuple[str, ...] = ()
+    #: ``balances[msg.sender] = token.balanceOf(...)``: an lvalue
+    #: ``(base, index, index2, member)`` the first return value is written to.
+    assign_lvalue: Optional[tuple] = None
 
 
 @dataclass
@@ -440,6 +443,12 @@ _CALL_STMT_RE = re.compile(
 _CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_CALL_ASSIGN_LVALUE_RE = re.compile(
+    r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\[(?P<index2>[^\]]+)\])?"
+    r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*=\s*"
+    r"(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
 _TUPLE_CALL_ASSIGN_RE = re.compile(
     r"^\(([^()]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
@@ -789,6 +798,30 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effect = _Effect(kind, target, None, ("num", 1), condition)
         effects.append(effect)
         ordered.append(effect)
+        return True
+    m = _CALL_ASSIGN_LVALUE_RE.match(stmt)
+    if m:
+        base = m.group("base")
+        index_text = m.group("index")
+        index2_text = m.group("index2")
+        member = m.group("member")
+        receiver = m.group("receiver")
+        op = m.group("op")
+        args_text = m.group("args")
+        if receiver in _IGNORED_CALL_RECEIVERS:
+            unmodelled.append(stmt)
+            return False
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            index = parse_expression(index_text) if index_text else None
+            index2 = parse_expression(index2_text) if index2_text else None
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(receiver, op, args, condition,
+                     assign_lvalue=(base, index, index2, member or ""))
+        calls.append(call)
+        ordered.append(call)
         return True
     m = _ASSIGN_RE.match(stmt)
     if m:
@@ -1201,6 +1234,15 @@ class SynthesizedTarget(Target, PureState):
                         if isinstance(result, CallResult):
                             if not result.returned:
                                 return False
+                            if item.assign_lvalue is not None:
+                                if not result.values:
+                                    return False
+                                try:
+                                    self._write_lvalue(candidate, item.assign_lvalue,
+                                                       result.values[0], actor,
+                                                       params, ctx)
+                                except (ValueError, TypeError, KeyError):
+                                    return False
                             targets = item.assign_targets or (
                                 (item.assign_to,) if item.assign_to else ())
                             if targets:
@@ -1252,6 +1294,12 @@ class SynthesizedTarget(Target, PureState):
             try:
                 ctx.setdefault("locals", {})[call.assign_to] = _eval_function(
                     model, state, actor, bound, ctx)
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                return False
+        elif call.assign_lvalue is not None:
+            try:
+                value = _eval_function(model, state, actor, bound, ctx)
+                self._write_lvalue(state, call.assign_lvalue, value, actor, bound, ctx)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
         return True
@@ -1356,6 +1404,31 @@ class SynthesizedTarget(Target, PureState):
                 state[effect.target][key] = result
         else:
             state[effect.target] = result
+
+    def _write_lvalue(self, state: dict, lvalue: tuple, value,
+                      actor: str, params: dict, ctx: Optional[dict]) -> None:
+        base, index, index2, member = lvalue
+        key = _eval(index, state, actor, params, ctx) if index is not None else None
+        key2 = _eval(index2, state, actor, params, ctx) if index2 is not None else None
+        if key is None:
+            state[f"{base}.{member}" if member else base] = value
+            return
+        container = state.setdefault(base, {})
+        if key2 is not None:
+            inner = dict(container.get(key, {}) or {})
+            if member:
+                entry = dict(inner.get(key2, {}) or {})
+                entry[member] = value
+                inner[key2] = entry
+            else:
+                inner[key2] = value
+            container[key] = inner
+        elif member:
+            entry = dict(container.get(key, {}) or {})
+            entry[member] = value
+            container[key] = entry
+        else:
+            container[key] = value
 
 
 def _owner_var(contract: ContractSurface) -> str:
