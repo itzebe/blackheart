@@ -722,7 +722,8 @@ def _go_arithmetic_claims(func, subject: str, location: str) -> list[Verdict]:
         ))
     cast = _NARROW_CAST.search(body)
     narrow = _NARROW_UINT.search(func.signature + " " + body)
-    arithmetic = re.search(r"(?:\+=|-=|\*=|/=|[-+]\s*[A-Za-z_0-9])", body)
+    arithmetic = re.search(
+        r"(?:\+=|-=|\*=|/=|[-+]\s*[A-Za-z_0-9]|\.(?:Add|Sub|Mul|Div)\()", body)
     if (cast or narrow) and arithmetic:
         bounded = re.search(
             r"\bMaxUint(?:8|16|32|64|128)\b|math\.MaxUint|"
@@ -743,15 +744,73 @@ def _go_arithmetic_claims(func, subject: str, location: str) -> list[Verdict]:
             blind_spot=("a value that is provably in range through a caller's earlier check "
                         "is not visible here; confirm the call path"),
         ))
+    balance_ops = [m for m in _BALANCE_OP.finditer(body)
+                   if _BALANCE_NAME.search(m.group(1))]
+    if balance_ops:
+        unguarded = next(
+            (m for m in balance_ops
+             if not _balance_guarded(body, m.group(1), m.start())), None)
+        chosen = unguarded or balance_ops[0]
+        receiver, method = chosen.group(1), chosen.group(2)
+        guarded = unguarded is None
+        key = "addition-overflow" if method == "Add" else "subtraction-underflow"
+        out.append(Verdict(
+            claim=Claim(
+                key=f"{key}:{subject}", subject=subject,
+                statement=f"{subject} bounds {receiver} before every {method}",
+                location=location,
+                question=(f"Can I push {receiver} past its range with a "
+                          f"{'deposit' if method == 'Add' else 'withdrawal'}?"),
+            ),
+            status=SURVIVED if guarded else FALSIFIED,
+            method=f"static: balance .{method} without a same-field bound",
+            evidence=chosen.group(0),
+            counterexample="" if guarded else (
+                f"{receiver} is {'incremented' if method == 'Add' else 'decremented'} "
+                "with no bound on the field itself"),
+            blind_spot=("the field may be bounded by an earlier check on a different "
+                        "field or path this scan cannot see; confirm the call path"),
+        ))
     return out
+
+
+_BALANCE_OP = re.compile(r"([A-Za-z_][\w.]*?)\.(Add|Sub)\(([^)]*)\)")
+_BALANCE_NAME = re.compile(r"(?i)balance|amount|total|supply|ready|withdraw|safe")
+
+
+def _balance_guarded(body: str, receiver: str, position: int) -> bool:
+    window = body[max(0, position - 400):position]
+    return bool(re.search(
+        rf"{re.escape(receiver)}[^;\n]{{0,100}}(?:Cmp\(|>=|<=|>|<)|"
+        rf"MaxUint|math\.MaxUint", window))
+
+
+def _go_state_write(body: str) -> str:
+    """A state write, including a bare assignment to a package global.
+
+    ``brc20Enable = false`` has no ``.Set(`` or ``db.`` prefix; a handler that
+    only flips a global must still be treated as a write. A local declared with
+    ``var`` or ``:=`` is not a package global.
+    """
+    call = re.search(
+        r"\.(?:Create|Update|Delete|Save|Set|Insert|Exec|Commit|Write|Remove|Publish)\("
+        r"|\b(?:db|tx|store|repo)\.", body)
+    if call:
+        return call.group(0)
+    for match in re.finditer(r"(?m)^\s*([A-Za-z]\w*|_\w+)\s*=\s*(?!=)", body):
+        name = match.group(1)
+        if not re.search(
+                rf"\b(?:var\s+(?:[A-Za-z_]\w*\s*,\s*)*{name}\b|"
+                rf"{name}\s*(?:,\s*[A-Za-z_]\w*\s*)*:=)",
+                body):
+            return match.group(0).strip()
+    return ""
 
 
 def _go_http_auth_claim(func, subject: str, location: str) -> Verdict:
     """An HTTP handler that writes state must carry an auth token in its body."""
     body = func.body
-    writes = re.search(
-        r"\.(?:Create|Update|Delete|Save|Set|Insert|Exec|Commit|Write|Remove|Publish)\("
-        r"|\b(?:db|tx|store|repo)\.", body)
+    writes = _go_state_write(body)
     auth = re.search(
         r"(?i)\b(?:auth|token|session|jwt|signature|middleware|apikey|api_key|"
         r"userid|user_id|getuser|verify|permission|role|admin)\b", body)
@@ -764,7 +823,7 @@ def _go_http_auth_claim(func, subject: str, location: str) -> Verdict:
         ),
         status=FALSIFIED if (writes and not auth) else SURVIVED,
         method="static: HTTP handler write vs auth token",
-        evidence=writes.group(0) if writes else "",
+        evidence=writes,
         counterexample=(f"{subject} writes state with no auth token in its body"
                         if writes and not auth else ""),
         blind_spot=("auth may be applied by a route-group middleware this function body "

@@ -93,7 +93,7 @@ install_python_tools() {
   # package. The tool registry resolves these venvs directly, so they never need
   # to be on PATH.
   local tool
-  for tool in semgrep sqlmap wafw00f arjun; do
+  for tool in semgrep sqlmap wafw00f arjun bandit pip-audit njsscan; do
     if [ -x "$VENV_DIR/$tool/bin/$tool" ]; then say "$tool already present"; continue; fi
     say "installing $tool in its own venv"
     python3 -m venv "$VENV_DIR/$tool" 2>/dev/null && \
@@ -278,12 +278,25 @@ install_system_pkgs() {
   have apt-get && sudo -n true 2>/dev/null || { say "no passwordless apt; skipping system packages (nmap, libpcap-dev)"; return 0; }
   local pkgs=()
   have nmap || pkgs+=(nmap)
+  # C/C++ static analysis (Fireblocks MPC) and the SMT solver Halmos uses.
+  have clang-tidy || pkgs+=(clang-tidy)
+  have cppcheck || pkgs+=(cppcheck)
+  have z3 || pkgs+=(z3)
   # libpcap is required by naabu's SYN scanner.
   dpkg -s libpcap-dev >/dev/null 2>&1 || pkgs+=(libpcap-dev)
   [ "${#pkgs[@]}" -eq 0 ] && { say "system packages already present"; return 0; }
   say "installing system packages: ${pkgs[*]}"
   sudo apt-get update -qq >/dev/null 2>&1
   sudo apt-get install -y -qq "${pkgs[@]}" >/dev/null 2>&1 || say "WARN: system package install failed"
+}
+
+install_npm_tools() {
+  [ "$CORE_ONLY" = 1 ] && return 0
+  have npm || { say "npm unavailable; skipping retire"; return 0; }
+  if have retire; then say "retire already present"; return 0; fi
+  say "installing retire (JavaScript dependency scan)"
+  sudo npm install -g retire >/dev/null 2>&1 || npm install -g retire >/dev/null 2>&1 || \
+    say "WARN: retire install failed"
 }
 
 # --------------------------------------------------------------------------- #
@@ -337,6 +350,7 @@ if [ "$VERIFY_ONLY" = 0 ]; then
   install_cargo_tools
   install_binaries
   install_python_tools
+  install_npm_tools
   install_go_tools
   install_python_pkg
 fi
