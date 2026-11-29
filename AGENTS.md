@@ -732,6 +732,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 
 ## Research-depth additions (keep these wired, not decorative)
 
+- **Manipulation ideation** (`blackheart/manipulation/`, `blackheart manipulation`) — the
+  "how can this be made to release value" layer. A 31-primitive catalog across
+  fund-release / accounting / authorization / market / state-machine families, each
+  with a mechanism, impact, outcome, levers, preconditions, distinctive signals, a
+  probe, the evidence to capture, the honest limit and references. The matcher
+  requires a **distinctive** signal plus its context (a generic word never carries a
+  match, and a present defence such as SafeERC20 defeats the primitive), so a partial
+  hit is `UNTESTABLE`, not a lead. A bounded chain composer joins matched primitives
+  (flash-loan -> oracle -> drain) and the plan layer is always **leads, never
+  findings**. `manipulation catalog|match|chains|plan`. Acceptance bar:
+  `tests/test_manipulation.py`; see `docs/MANIPULATION.md`.
 - **Compiler-accurate ABI model** (`blackheart/solidity/abi.py`) and fail-closed
   project compilation (`blackheart/ingest/compile.py`). `ingest --compile` requires
   a `--compatibility RECORD`; no record exits 2, a missing tool is `BLOCKED`, never
