@@ -3755,6 +3755,7 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
         build_plan,
         compose_chains,
         match_contract,
+        match_contracts,
         validate_catalog,
     )
     from .manipulation.catalog import MANIPULATION_DOCTRINE
@@ -3807,7 +3808,7 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
         print(f"no contract matched {args.contract!r}", file=sys.stderr)
         return 2
 
-    reports = [match_contract(c) for c in contracts]
+    reports = list(match_contracts(contracts))
     if action == "match":
         if args.json:
             print(json.dumps([r.to_dict() for r in reports], indent=2))

@@ -23,6 +23,7 @@ from .match import (
     ManipulationReport,
     match_contract,
     match_contracts,
+    resolve_oracle_consumers,
 )
 from .plan import HONESTY, ManipulationPlan, build_plan
 from .prober import (
@@ -57,6 +58,7 @@ __all__ = [
     "plan_to_finding_records",
     "probe_template",
     "render_probe",
+    "resolve_oracle_consumers",
     "run_probe",
     "validate_catalog",
     "write_plan_findings",
