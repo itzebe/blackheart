@@ -23,10 +23,10 @@ are not installed by `bootstrap`; install them from the official releases and
 verify the published checksum:
 
 ```bash
-curl -sSLO https://github.com/foundry-rs/foundry/releases/download/v1.10.0/foundry_v1.10.0_linux_amd64.tar.gz
-curl -sSLO https://github.com/foundry-rs/foundry/releases/download/v1.10.0/foundry_v1.10.0_linux_amd64.sha256
-sha256sum -c foundry_v1.10.0_linux_amd64.sha256
-tar xzf foundry_v1.10.0_linux_amd64.tar.gz
+curl -sSLO https://github.com/foundry-rs/foundry/releases/download/v1.10.1/foundry_v1.10.1_linux_amd64.tar.gz
+curl -sSLO https://github.com/foundry-rs/foundry/releases/download/v1.10.1/foundry_v1.10.1_linux_amd64.sha256
+sha256sum -c foundry_v1.10.1_linux_amd64.sha256
+tar xzf foundry_v1.10.1_linux_amd64.tar.gz
 install -m755 forge anvil cast chisel ~/.foundry/bin/
 ~/.blackheart/venvs/slither/bin/solc-select install 0.8.26
 ~/.blackheart/venvs/slither/bin/solc-select use 0.8.26
@@ -113,7 +113,7 @@ a command line.
 
 ```
 slither 0.11.3 · wake 4.22.2 · halmos 0.3.3 · echidna 2.4.0 · medusa 1.5.1
-forge 1.10.0 · solc 0.8.26
+forge 1.10.1 · solc 0.8.26
 ```
 
 Real runs, not probes:
