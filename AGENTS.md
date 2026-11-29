@@ -714,6 +714,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 
+- **Search is cached and de-duplicated, and findings are checked for duplicates.**
+  `blackheart search <query>` and `blackheart dedupe --finding ID` run through
+  `blackheart/intelligence/cache.py` (a content-addressed query cache, so the same
+  query is never asked twice while its entry is fresh) and
+  `blackheart/intelligence/dedupe.py` (a You.com-powered known-issue check).
+  Statuses are `LIKELY_DUPLICATE` / `KNOWN_FIXED` / `RELATED` / `NO_MATCH` /
+  `UNKNOWN`; `UNKNOWN` is never `NO_MATCH`, a search result is a lead not a
+  verdict, and `--apply` writes only `related`/`duplicate_of` (never a verdict).
+  `dedupe --json` carries `gate` hints for `bounty gate`. Acceptance bar:
+  `tests/test_search_dedupe.py`; see `docs/SEARCH.md`.
+
 ## Research-depth additions (keep these wired, not decorative)
 
 - **Compiler-accurate ABI model** (`blackheart/solidity/abi.py`) and fail-closed

@@ -3994,6 +3994,84 @@ def cmd_intel(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_search(args: argparse.Namespace) -> int:
+    """Cached, de-duplicated web search (You.com first; keyless fallback opt-in)."""
+    from .intelligence import (QueryCache, SearchRouter, default_cache_dir,
+                               normalise_url)
+    from .intelligence.dedupe import cached_search
+
+    order = tuple(p.strip() for p in args.order.split(",") if p.strip())
+    cache = None if args.no_cache else QueryCache(
+        args.cache or default_cache_dir(), ttl=args.ttl)
+    routed = cached_search(SearchRouter(), cache, args.query, count=args.count,
+                           order=order, allow_fallback=args.allow_fallback,
+                           timeout=args.timeout)
+    result = routed.result
+    sources, seen = [], set()
+    if result is not None:
+        for source in result.sources:
+            identity = normalise_url(source.url)
+            if identity and identity not in seen:
+                seen.add(identity)
+                sources.append(source)
+    payload = {
+        "query": args.query, "ok": bool(routed.ok), "provider": routed.provider,
+        "sources": [s.to_dict() for s in sources], "attempts": routed.attempts,
+        "cached": any(a.get("cached") for a in routed.attempts),
+        "error": result.error if result is not None else "",
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0 if routed.ok else 1
+    if not sources:
+        reason = result.error if result is not None and result.error else "no results"
+        print(reason, file=sys.stderr)
+        return 1
+    print(f"{len(sources)} result(s) via {routed.provider}")
+    for source in sources:
+        print(f"- {source.title or source.url}")
+        print(f"  {source.url}")
+        if source.snippets:
+            print(f"  {source.snippets[0][:240]}")
+    return 0
+
+
+def cmd_dedupe(args: argparse.Namespace) -> int:
+    """Search for an existing report of a finding; optionally record the links."""
+    from .findings import FindingRepository
+    from .intelligence import (QueryCache, SearchRouter, apply_dedupe,
+                               check_duplicate, default_cache_dir)
+
+    repo = FindingRepository(args.dir, args.name)
+    record = repo.get(args.finding)
+    if record is None:
+        print(f"no such finding: {args.finding}", file=sys.stderr)
+        return 2
+
+    order = tuple(p.strip() for p in args.order.split(",") if p.strip())
+    cache = None if args.no_cache else QueryCache(
+        args.cache or default_cache_dir(), ttl=args.ttl)
+    result = check_duplicate(record, searcher=SearchRouter(), cache=cache,
+                             count=args.count, max_queries=args.max_queries,
+                             allow_fallback=args.allow_fallback, order=order,
+                             timeout=args.timeout)
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(result.to_markdown())
+
+    if args.apply and result.matches:
+        added = apply_dedupe(record, result, mark_duplicate=args.mark_duplicate)
+        if added or args.mark_duplicate:
+            repo.save(record)
+        print(f"applied: {added} related link(s) recorded", file=sys.stderr)
+
+    if result.status == "UNKNOWN":
+        return 2
+    return 1 if result.duplicate else 0
+
+
 def cmd_findings(args: argparse.Namespace) -> int:
     """The persistent findings repository: document, search, verify, export."""
     from .doctrine import FINDING_SECTIONS
@@ -8521,6 +8599,44 @@ def build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--force", action="store_true", help="overwrite an existing mcp.json")
     ib.add_argument("--json", action="store_true")
     ib.set_defaults(func=cmd_intel)
+
+    se = sub.add_parser("search",
+                        help="cached, de-duplicated web search (You.com first)")
+    se.add_argument("query")
+    se.add_argument("--count", type=int, default=10)
+    se.add_argument("--order", default=",".join(DEFAULT_ORDER),
+                    help="comma-separated provider preference order")
+    se.add_argument("--allow-fallback", action="store_true",
+                    help="opt in to the keyless fallbacks when the primary fails")
+    se.add_argument("--cache", default="", help="cache directory (default: user cache)")
+    se.add_argument("--no-cache", action="store_true", help="disable the query cache")
+    se.add_argument("--ttl", type=int, default=86400, help="cache TTL in seconds")
+    se.add_argument("--timeout", type=int, default=20)
+    se.add_argument("--json", action="store_true")
+    se.set_defaults(func=cmd_search)
+
+    dd = sub.add_parser("dedupe",
+                        help="search for an existing report of a finding (You.com)")
+    dd.add_argument("--finding", required=True, help="finding id, e.g. FB-04")
+    dd.add_argument("--dir", default="research/private/findings",
+                    help="findings repository directory")
+    dd.add_argument("--name", default="findings", help="repository log name")
+    dd.add_argument("--count", type=int, default=8)
+    dd.add_argument("--max-queries", type=int, default=3)
+    dd.add_argument("--order", default=",".join(DEFAULT_ORDER),
+                    help="comma-separated provider preference order")
+    dd.add_argument("--allow-fallback", action="store_true",
+                    help="opt in to the keyless fallbacks when the primary fails")
+    dd.add_argument("--cache", default="", help="cache directory (default: user cache)")
+    dd.add_argument("--no-cache", action="store_true", help="disable the query cache")
+    dd.add_argument("--ttl", type=int, default=86400, help="cache TTL in seconds")
+    dd.add_argument("--timeout", type=int, default=20)
+    dd.add_argument("--json", action="store_true")
+    dd.add_argument("--apply", action="store_true",
+                    help="record matched URLs in the finding's `related` list")
+    dd.add_argument("--mark-duplicate", action="store_true",
+                    help="set duplicate_of to the top match (requires --apply)")
+    dd.set_defaults(func=cmd_dedupe)
 
     ss = sub.add_parser(
         "statespace",
