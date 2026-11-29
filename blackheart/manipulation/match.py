@@ -9,7 +9,8 @@ match weight.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from typing import Iterable, Optional
 
 from ..ingest.solidity import ContractSurface
@@ -27,6 +28,11 @@ class Candidate:
     evidence: tuple[str, ...]
     reasons: tuple[str, ...]
     status: str = LEAD
+    #: The protocol function(s) that read the oracle price. A manipulable oracle
+    #: is a lead only when something consumes it; ``UNRESOLVED`` says the tree
+    #: does not show the consumer, not that none exists.
+    consumer: tuple[str, ...] = ()
+    consumer_status: str = "UNRESOLVED"
 
     def to_dict(self) -> dict:
         return {
@@ -35,6 +41,8 @@ class Candidate:
             "family": self.primitive.family,
             "status": self.status,
             "score": self.score,
+            "consumer": list(self.consumer),
+            "consumer_status": self.consumer_status,
             "mechanism": self.primitive.mechanism,
             "impact": self.primitive.impact,
             "outcome": self.primitive.outcome,
@@ -131,14 +139,49 @@ def _match(primitive: ManipulationPrimitive,
     )
 
 
-def match_contract(contract: ContractSurface, catalog=CATALOG) -> ManipulationReport:
+_ORACLE_READ_METHODS = (
+    "getPrices", "getPrice", "latestAnswer", "latestRoundData", "peek",
+)
+
+
+def resolve_oracle_consumers(contracts: Iterable[ContractSurface]) -> tuple[str, ...]:
+    """Find the functions that read an oracle price, across every contract.
+
+    This is the link a single-contract match lacks: a manipulable oracle is only
+    a finding when a protocol contract consumes its price. The consumer is a
+    resolved lead, not a priced manipulation.
+    """
+    out: list[str] = []
+    for contract in contracts:
+        for func in contract.functions:
+            for method in _ORACLE_READ_METHODS:
+                if func.name == method:
+                    continue
+                if re.search(rf"\.\s*{method}\s*\(", func.body):
+                    out.append(f"{contract.name}.{func.name}:{func.line}")
+                    break
+    return tuple(dict.fromkeys(out))
+
+
+def match_contract(contract: ContractSurface, catalog=CATALOG,
+                   surfaces: Iterable[ContractSurface] = ()) -> ManipulationReport:
     """Match one contract's surface against the catalog (leads only)."""
     chunks = _chunks(contract)
     candidates = [c for p in catalog if (c := _match(p, chunks)) is not None]
+    surfaces = tuple(surfaces)
+    if surfaces:
+        consumers = resolve_oracle_consumers(surfaces)
+        candidates = [
+            replace(c, consumer=consumers,
+                    consumer_status="RESOLVED" if consumers else "UNRESOLVED")
+            if c.primitive.id == "oracle-manipulation" else c
+            for c in candidates
+        ]
     candidates.sort(key=lambda c: (-c.score, c.primitive.id))
     return ManipulationReport(target=contract.name, candidates=tuple(candidates))
 
 
 def match_contracts(contracts: Iterable[ContractSurface],
                     catalog=CATALOG) -> tuple[ManipulationReport, ...]:
-    return tuple(match_contract(c, catalog) for c in contracts)
+    contracts = tuple(contracts)
+    return tuple(match_contract(c, catalog, surfaces=contracts) for c in contracts)

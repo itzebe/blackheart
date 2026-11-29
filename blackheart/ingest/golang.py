@@ -242,6 +242,16 @@ class GoFunction:
             "BeginBlock", "EndBlock", "InitGenesis", "ExportGenesis",
         )
 
+    @property
+    def is_http_handler(self) -> bool:
+        """An exported function that takes an HTTP framework's request context."""
+        if not self.is_exported:
+            return False
+        return any(token in self.signature for token in (
+            "gin.Context", "http.ResponseWriter", "*http.Request",
+            "echo.Context", "fiber.Ctx", "iris.Context", "mux.Params",
+        ))
+
 
 @dataclass(frozen=True)
 class GoType:
