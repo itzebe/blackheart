@@ -3576,6 +3576,58 @@ def cmd_doctrine(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_manipulation_probe(args: argparse.Namespace) -> int:
+    """Run a lead's probe as a declarative, compatibility-gated fork scenario."""
+    from pathlib import Path
+
+    from .manipulation import BY_ID
+    from .manipulation.prober import probe_template, render_probe, run_probe
+
+    if args.lead not in BY_ID:
+        print(f"unknown lead {args.lead!r}; see `manipulation catalog`",
+              file=sys.stderr)
+        return 2
+    if args.template:
+        print(json.dumps(probe_template(args.lead), indent=2))
+        return 0
+    if not args.scenario:
+        print("probe needs --scenario FILE (or --template for a skeleton); the "
+              "probe text names the test", file=sys.stderr)
+        return 2
+    try:
+        payload = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"cannot read scenario: {exc}", file=sys.stderr)
+        return 2
+    if args.render:
+        try:
+            print(render_probe(payload))
+        except ValueError as exc:
+            print(f"scenario is invalid: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    record = None
+    if args.compatibility:
+        from .toolchain.enforce import load_record
+
+        try:
+            record = load_record(args.compatibility)
+        except Exception as exc:  # noqa: BLE001
+            print(f"could not load compatibility record: {exc}", file=sys.stderr)
+            return 2
+    run = run_probe(
+        args.lead, payload, compatibility=record,
+        target_component=args.target_component or args.lead,
+        repository=args.repository, commit=args.commit, rpc_url=args.rpc,
+        block=args.block, timeout=args.timeout)
+    if args.json:
+        print(json.dumps(run.to_dict(), indent=2))
+    else:
+        print(f"[{run.status}] {run.lead}: {run.detail}")
+        print(f"  honesty: {run.to_dict()['honesty']}")
+    return 0 if run.status in ("PASS", "FAIL") else 2
+
+
 def cmd_manipulation(args: argparse.Namespace) -> int:
     """Manipulation ideation: catalog, surface match, chains, and an honest plan."""
     from pathlib import Path
@@ -3592,6 +3644,8 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
     from .manipulation.catalog import MANIPULATION_DOCTRINE
 
     action = getattr(args, "manip_cmd", "catalog")
+    if action == "probe":
+        return _cmd_manipulation_probe(args)
     if action == "catalog":
         problems = validate_catalog()
         if problems:
@@ -3672,6 +3726,25 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
         return 0 if any(chains_by_target.values()) else 2
 
     plans = [build_plan(r, chains_by_target[r.target]) for r in reports]
+    if action == "record":
+        from .findings import FindingRepository
+        from .manipulation.finding import write_plan_findings
+
+        repo = FindingRepository(args.findings, args.findings_name)
+        written = []
+        for plan in plans:
+            for record in write_plan_findings(repo, plan, repository=args.repository):
+                written.append({"finding_id": record.finding_id,
+                                "title": record.title, "verdict": record.status})
+        if args.json:
+            print(json.dumps({"repository": str(args.findings),
+                              "recorded": written}, indent=2))
+        else:
+            print(f"recorded {len(written)} lead(s) in {args.findings}")
+            for item in written:
+                print(f"  [{item['verdict']}] {item['finding_id']} -- {item['title']}")
+        return 0 if written else 2
+
     if args.json:
         print(json.dumps([p.to_dict() for p in plans], indent=2))
     else:
@@ -8026,6 +8099,33 @@ def build_parser() -> argparse.ArgumentParser:
     mpl.add_argument("--max-steps", type=int, default=3)
     mpl.add_argument("--json", action="store_true")
     mpl.set_defaults(func=cmd_manipulation)
+
+    mrec = mpsub.add_parser("record", help="write each lead to the findings repository")
+    mrec.add_argument("--source", required=True)
+    mrec.add_argument("--contract")
+    mrec.add_argument("--max-steps", type=int, default=3)
+    mrec.add_argument("--findings", required=True, help="findings repository directory")
+    mrec.add_argument("--findings-name", default="findings")
+    mrec.add_argument("--repository", default="", help="target repository URL (provenance)")
+    mrec.add_argument("--json", action="store_true")
+    mrec.set_defaults(func=cmd_manipulation)
+
+    mpr = mpsub.add_parser("probe", help="run a lead's probe as a gated fork scenario")
+    mpr.add_argument("--lead", required=True)
+    mpr.add_argument("--scenario", help="JSON scenario file (calls/fund/balance_deltas)")
+    mpr.add_argument("--template", action="store_true",
+                     help="print a JSON skeleton and exit")
+    mpr.add_argument("--render", action="store_true",
+                     help="print the rendered Foundry test and exit")
+    mpr.add_argument("--rpc", default="", help="fork RPC URL")
+    mpr.add_argument("--compatibility", help="compatibility record path or JSON")
+    mpr.add_argument("--target-component", default="")
+    mpr.add_argument("--repository", default="")
+    mpr.add_argument("--commit", default="")
+    mpr.add_argument("--block", type=int)
+    mpr.add_argument("--timeout", type=int, default=600)
+    mpr.add_argument("--json", action="store_true")
+    mpr.set_defaults(func=cmd_manipulation)
 
     w = sub.add_parser(
         "watch",

@@ -272,3 +272,37 @@ def test_source_pipeline_adds_manipulation_leads(tmp_path):
     assert result.manipulation["leads"]
     assert result.manipulation["honesty"]
     assert any(stage.stage == "manipulation" for stage in result.stages)
+
+
+PROTOCOL = """
+contract A {
+    uint256 public totalAssets;
+    uint256 public totalSupply;
+    mapping(address => uint256) public shares;
+    function deposit(uint256 a) external { totalAssets += a; totalSupply += a; shares[msg.sender] += a; }
+    function convertToShares(uint256 a) external view returns (uint256) { return a; }
+}
+contract B {
+    function flashLoan(uint256 a) external { }
+    function getReserves() external view returns (uint256, uint256) { return (1, 1); }
+    function borrow(uint256 a) external { }
+}
+"""
+
+
+def test_protocol_pipeline_adds_manipulation_targets(tmp_path):
+    path = tmp_path / "Proto.sol"
+    path.write_text(PROTOCOL, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="proto",
+        protocol=True,
+        max_depth=3,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+        manipulation=True,
+    ))
+    assert result.manipulation["mode"] == "protocol"
+    assert len(result.manipulation["targets"]) >= 2
+    assert result.manipulation["leads"] >= 1
+    assert any(stage.stage == "manipulation" for stage in result.stages)

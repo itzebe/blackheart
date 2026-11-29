@@ -19,7 +19,12 @@ from blackheart.manipulation import (
     build_plan,
     compose_chains,
     match_contract,
+    plan_to_finding_records,
+    probe_template,
+    render_probe,
+    run_probe,
     validate_catalog,
+    write_plan_findings,
 )
 from blackheart.mindset import ATTACKER_QUESTION, LEVERS, OUTCOMES
 
@@ -209,3 +214,104 @@ def test_cli_no_lead_exits_two(tmp_path: Path):
                    encoding="utf-8")
     result = _run("manipulation", "match", "--source", str(src), "--json")
     assert result.returncode == 2
+
+
+# -- fork prober ---------------------------------------------------------- #
+
+def _scenario() -> dict:
+    target = "0x" + "0" * 39 + "1"
+    caller = "0x" + "0" * 39 + "2"
+    return {
+        "name": "double-claim",
+        "calls": [
+            {"target": target, "data": "0x12345678", "caller": caller},
+            {"target": target, "data": "0x12345678", "caller": caller,
+             "expect_revert": True},
+        ],
+        "fund": {caller: 1000},
+        "balance_deltas": [{"address": caller, "delta": 0}],
+    }
+
+
+class _CountingRunner:
+    calls = 0
+
+    def __call__(self, command, cwd, timeout):
+        type(self).calls += 1
+        raise AssertionError("the runner must not be called when blocked")
+
+
+def test_probe_template_is_incomplete():
+    template = probe_template("double-claim")
+    assert template["status"] == "INCOMPLETE"
+    assert template["probe"]
+    assert template["scenario"]["calls"]
+
+
+def test_probe_render_produces_a_foundry_test():
+    source = render_probe(_scenario())
+    assert "vm.prank" in source
+    assert "was expected to revert" in source
+
+
+def test_probe_blocks_without_rpc_and_never_calls_the_runner():
+    _CountingRunner.calls = 0
+    run = run_probe("double-claim", _scenario(), compatibility=None,
+                    target_component="double-claim", repository="blackheart",
+                    rpc_url="", runner=_CountingRunner())
+    assert run.status == "BLOCKED"
+    assert _CountingRunner.calls == 0
+
+
+def test_probe_blocks_without_compatibility_and_never_calls_the_runner():
+    _CountingRunner.calls = 0
+    run = run_probe("double-claim", _scenario(), compatibility=None,
+                    target_component="double-claim", repository="blackheart",
+                    rpc_url="https://example.invalid", runner=_CountingRunner())
+    assert run.status == "BLOCKED"
+    assert _CountingRunner.calls == 0
+
+
+def test_probe_invalid_scenario_is_incomplete():
+    run = run_probe("double-claim", {"calls": []}, compatibility=None,
+                    target_component="double-claim", repository="blackheart")
+    assert run.status == "INCOMPLETE"
+
+
+# -- findings bridge ------------------------------------------------------ #
+
+def _plan():
+    contract = _contract("""
+contract V {
+    uint256 public totalAssets;
+    uint256 public totalSupply;
+    mapping(address => uint256) public shares;
+    function deposit(uint256 a) external { totalAssets += a; totalSupply += a; shares[msg.sender] += a; }
+    function convertToShares(uint256 a) external view returns (uint256) { return a; }
+}
+""")
+    report = match_contract(contract)
+    return build_plan(report, compose_chains(report))
+
+
+def test_plan_to_finding_records_are_unconfirmed():
+    plan = _plan()
+    records = plan_to_finding_records(plan)
+    assert records
+    for record in records:
+        assert record.status == "UNCONFIRMED"
+        assert not record.is_confirmed()
+        assert record.repro_steps
+        assert record.source_refs
+
+
+def test_write_plan_findings_persists(tmp_path: Path):
+    from blackheart.findings import FindingRepository
+
+    repo = FindingRepository(tmp_path / "findings")
+    records = write_plan_findings(repo, _plan())
+    assert records
+    for record in records:
+        stored = repo.get(record.finding_id)
+        assert stored is not None
+        assert stored.status == "UNCONFIRMED"

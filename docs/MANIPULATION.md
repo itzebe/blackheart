@@ -72,11 +72,45 @@ blackheart manipulation catalog [--family F] [--json]
 blackheart manipulation match   --source PATH [--contract NAME] [--json]
 blackheart manipulation chains  --source PATH [--contract NAME] [--max-steps N] [--json]
 blackheart manipulation plan    --source PATH [--contract NAME] [--max-steps N] [--json]
+blackheart manipulation record  --source PATH --findings DIR [--repository URL] [--json]
+blackheart manipulation probe   --lead ID [--scenario FILE] [--template] [--render]
+                                [--rpc URL] [--compatibility RECORD] [--json]
 ```
+
+`pipeline --source PATH --manipulation` attaches the same plan to the pipeline
+result; with `--protocol` it matches **every** recovered contract and reports
+one plan per contract.
 
 `match`, `chains` and `plan` exit `2` when there is no lead (an honest "nothing
 found", never "clean"). `catalog` exits `2` only if the catalog itself is
 unsound.
+
+## Running a probe
+
+The probe text names the test; the calldata is the operator's. `manipulation
+probe` turns a declarative scenario (calls, caller, calldata, value, funding,
+balance deltas) into a Foundry test through `blackheart/fork_scenario.py` and
+runs it through the compatibility-gated fork runner. The statuses are the
+runner's own:
+
+- `PASS` — the declared scenario held (the attack reproduced);
+- `FAIL` — the test ran and an assertion did not hold (the guard held);
+- `BLOCKED` — no `--rpc`, no compatibility record bound to the target, or forge
+  is absent; **nothing was run**;
+- `INCOMPLETE` — the scenario is invalid or the build/output could not be read.
+
+`--template` prints the JSON skeleton (status `INCOMPLETE`); `--render` prints
+the Solidity without running. A `PASS` is a reproduction of a declared scenario,
+never a finding.
+
+## Findings
+
+`manipulation record` writes one `UNCONFIRMED` record per lead to the findings
+repository: the mechanism, the preconditions, the probe, the evidence lines, the
+chain (as a related id) and the honest limitation. The id is content-derived, so
+re-recording a lead appends a new state rather than creating a second identity.
+A lead can never read back as a confirmed vulnerability; confirmation still
+requires evidence and an independent verification.
 
 ## Honest limits
 
@@ -88,7 +122,9 @@ unsound.
   `UNTESTABLE` until a protocol composition or a fork supplies it.
 - A chain is a plausible sequence, not a proven one. Each step still needs its
   probe.
-- This layer never executes anything and never submits anything.
+- The prober never invents calldata: an empty scenario is `INCOMPLETE`, not a
+  fake pass. A `PASS` is a reproduction, not a finding.
+- This layer never broadcasts a transaction and never submits a report.
 
 ## Acceptance bar
 
@@ -97,4 +133,8 @@ primitive answers the question; a generic word is not a lead; `SafeERC20`
 defeats the raw-transfer check; an ERC-4626 vault matches donation inflation; a
 call-before-debit matches reentrancy and a bare withdraw does not; a flash-loan
 surface composes with an oracle lead; the plan is always leads, never findings;
-the CLI catalog/match/plan work and a no-lead run exits 2.
+the CLI catalog/match/plan work and a no-lead run exits 2; the probe renders a
+Foundry test, blocks without an RPC or a compatibility record without ever
+calling the runner, and is `INCOMPLETE` on an invalid scenario; the findings
+bridge produces `UNCONFIRMED` records and persists them.
+`tests/test_pipeline_source.py` pins the single-contract and protocol stages.

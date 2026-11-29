@@ -15,6 +15,7 @@ from .catalog import (
     validate_catalog,
 )
 from .chains import Chain, COMPOSES, compose_chains
+from .finding import plan_to_finding_records, write_plan_findings
 from .match import (
     LEAD,
     UNTESTABLE,
@@ -24,6 +25,13 @@ from .match import (
     match_contracts,
 )
 from .plan import HONESTY, ManipulationPlan, build_plan
+from .prober import (
+    HONESTY as PROBE_HONESTY,
+    ProbeRun,
+    probe_template,
+    render_probe,
+    run_probe,
+)
 
 __all__ = [
     "BY_FAMILY",
@@ -39,10 +47,17 @@ __all__ = [
     "ManipulationPlan",
     "ManipulationPrimitive",
     "ManipulationReport",
+    "PROBE_HONESTY",
+    "ProbeRun",
     "UNTESTABLE",
     "build_plan",
     "compose_chains",
     "match_contract",
     "match_contracts",
+    "plan_to_finding_records",
+    "probe_template",
+    "render_probe",
+    "run_probe",
     "validate_catalog",
+    "write_plan_findings",
 ]
