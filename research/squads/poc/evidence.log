@@ -1,0 +1,251 @@
+### squads v4, built from source at 3a39735
+### solana-cli 2.2.20 (src:dabc99a5; feat:3073396398, client:Agave) ; program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD (--features testing)
+
+############ 1. SQD-01 buffer-close refund
+solana-core: 2.2.20
+  program_config_init: sig=4nGeeqBqUrNSojFHkV9DNVxLVC2nxK6ZjHMFRqREHhLi98uxmgNvSXY8d43nmFxUxLDRKYZ9iWx1dE8NvShNvXio err=None
+  multisig_create_v2: sig=4kBMvzYGcDSuzssJfYeKzaDqyVpiVKJteB2qL2xxkPGR9mWB4nq6o1LFSQtGVHLmyvdia4AKyxvaRbH4pMW1qxvn err=None
+  transaction_buffer_create: sig=2dNEbwcPu1JFTWtK12sSRdWqhiGZ1uMCDwVXCeAnMP9m2ep86SxJs8eN8Di3hN6gkFrzijjcEpBk28N3jmNQbaBz err=None
+  buffer rent lamports: 3062400
+
+CASE A: close with fee payer != creator (creator read-only)
+  simulate err: {'InstructionError': [0, 'ReadonlyLamportChange']}
+  simulate logs: ['Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD consumed 5827 of 200000 compute units', 'Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: instruction changed the balance of a read-only account']
+  on-chain: sig=23EXqTX96b6KXHfbUo3oi621P4uwJCvwAF1borQS1Vb24E5xqesLcx4RjsB2MC24aYjDNieuetub4mtLP9cKT2uF err={'InstructionError': [0, 'ReadonlyLamportChange']}
+  buffer still present: True
+
+CASE B: close with fee payer == creator (creator writable)
+  simulate err: None
+  on-chain: sig=2UUa5diY1ADCUPvaZB4iWhFXKQkNbQsY6GNU23w9PzqksBNC2W3mEkZefwA461eYqSCHAAGeQrDyArmCQ1jJMV62 err=None
+  buffer closed: True
+
+======================================================================
+Case A (creator != fee payer): REJECTED
+Case B (creator == fee payer): CLOSED OK
+======================================================================
+SQD-01 CONFIRMED: the close refund is rejected when the creator is not writable.
+
+############ 2. vault_transaction_execute account-mapping guards
+solana-core: 2.2.20
+program_config treasury: 7DZZyjJv6WJ2hxcniYkLcjB3nox5nn9GEhbittm6Skxu
+multisig_create_v2 err: None
+fund vault err: None
+vault balance: 5000000000
+S1 positive            err=None  -> AS EXPECTED  (valid transfer)
+   recipient delta: 100000000 lamports (vault 5000000000 -> 4900000000)
+S2 substitution        err={'InstructionError': [0, {'Custom': 6014}]}  -> AS EXPECTED  (wrong pubkey in slot)
+S3 downgrade           err={'InstructionError': [0, {'Custom': 6014}]}  -> AS EXPECTED  (writable slot passed read-only)
+S4 protected           err={'InstructionError': [0, {'Custom': 6029}]}  -> AS EXPECTED  (proposal passed writable to a CPI)
+S5 foreign signer      err={'InstructionError': [0, {'Custom': 6014}]}  -> AS EXPECTED  (signer the executor does not hold)
+S6 replay              err={'InstructionError': [0, {'Custom': 6008}]}  -> AS EXPECTED  (second execution of S1)
+
+==============================================================================
+S1 positive            OK  None
+S2 substitution        OK  {'InstructionError': [0, {'Custom': 6014}]}
+S3 downgrade           OK  {'InstructionError': [0, {'Custom': 6014}]}
+S4 protected           OK  {'InstructionError': [0, {'Custom': 6029}]}
+S5 foreign signer      OK  {'InstructionError': [0, {'Custom': 6014}]}
+S6 replay              OK  {'InstructionError': [0, {'Custom': 6008}]}
+==============================================================================
+ALL GUARDS HELD
+
+############ 3. batch content freeze + spending limit
+solana-core: 2.2.20
+
+PART A — can an approved batch be extended?
+  multisig DYsHp3hN4XtBndoEGCybTi27rTiiduJK1Mj5JocKEApc vault balance 5000000000
+  batch_create err: None
+  proposal_create(draft) err: None
+  add tx1 (draft, 0.1 SOL -> vendor): None
+  proposal_activate err: None
+  approve A err: None
+  approve B err: None
+  add tx2 AFTER approval (1 SOL -> attacker):       ↳ Program log: AnchorError thrown in programs/squads_multisig_program/src/instructions/batch_add_transaction.rs:99. Error Code: InvalidProposalStatus. Error Number: 6008. Error Message: Invalid proposal status.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x1778
+{'InstructionError': [0, {'Custom': 6008}]}
+  A1 append after approval           err={'InstructionError': [0, {'Custom': 6008}]}  AS EXPECTED  (must be InvalidProposalStatus 6008)
+  A2 legitimate batch execution      err=None  AS EXPECTED  (0.1 SOL moves to vendor)
+     vendor +100000000, attacker +0
+
+PART B — spending limit abuse (single-signature value path)
+  controlled multisig D1tYfLxg5JmoPUkoZZGbx9G8L8y1FmZCYXRmRAGuL8ab vault 5000000000
+  add spending limit FGQE51GxRGBvARVfPdpegvZi32ULMcg3GcKNFV2j3Bra err=None
+  B1 spend 0.5 SOL inside limit      err=None  AS EXPECTED  (delegate transfers)
+     dest1 +500000000
+      ↳ Program log: AnchorError occurred. Error Code: SpendingLimitExceeded. Error Number: 6026. Error Message: Spending limit exceeded.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x178a
+  B2 spend 0.6 SOL past remaining    err={'InstructionError': [0, {'Custom': 6026}]}  AS EXPECTED  (SpendingLimitExceeded 6026)
+      ↳ Program log: AnchorError thrown in programs/squads_multisig_program/src/instructions/spending_limit_use.rs:99. Error Code: Unauthorized. Error Number: 6004. Error Message: Attempted to perform an unauthorized action.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x1774
+  B3 outsider uses the limit         err={'InstructionError': [0, {'Custom': 6004}]}  AS EXPECTED  (Unauthorized 6004)
+  add spending limit Gf5vAbFqQRP3gxw9Ass2pdfMiFFaQNxXKmVM7FVAm2cL err=None
+      ↳ Program log: AnchorError thrown in programs/squads_multisig_program/src/instructions/spending_limit_use.rs:124. Error Code: InvalidDestination. Error Number: 6025. Error Message: Invalid destination.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x1789
+  B4 send to unlisted destination    err={'InstructionError': [0, {'Custom': 6025}]}  AS EXPECTED  (InvalidDestination 6025)
+  B5 send to listed destination      err=None  AS EXPECTED  (allowed by the list)
+
+==============================================================================
+A1 append after approval           OK  {'InstructionError': [0, {'Custom': 6008}]}
+A2 legitimate batch execution      OK  None
+B1 spend 0.5 SOL inside limit      OK  None
+B2 spend 0.6 SOL past remaining    OK  {'InstructionError': [0, {'Custom': 6026}]}
+B3 outsider uses the limit         OK  {'InstructionError': [0, {'Custom': 6004}]}
+B4 send to unlisted destination    OK  {'InstructionError': [0, {'Custom': 6025}]}
+B5 send to listed destination      OK  None
+==============================================================================
+ALL GUARDS HELD
+
+############ 4. config actions (threshold / member changes)
+solana-core: 2.2.20
+multisig_create_v2 err: None
+  state: {'threshold': 2, 'members': [('9LWqJgivtU89sZM3UtGVAC4jwhEVgbs4VvmnX4QgdRLQ', 7), ('Ah5JRWRKBiHm9b8rTFX6YuqVgTuSUvxjJ1qG8Pdx9zYk', 7)]}
+
+C1 — ChangeThreshold(0)
+  C1 threshold=0: executing ->       ↳ AnchorError thrown in programs/squads_multisig_program/src/state/multisig.rs:175. Error Code: InvalidThreshold. Error Number: 6003. Error Message: Invalid threshold, must be between 1 and number of me
+{'InstructionError': [0, {'Custom': 6003}]}
+  C1 threshold=0: AS EXPECTED
+  state after: {'threshold': 2, 'members': [('9LWqJgivtU89sZM3UtGVAC4jwhEVgbs4VvmnX4QgdRLQ', 7), ('Ah5JRWRKBiHm9b8rTFX6YuqVgTuSUvxjJ1qG8Pdx9zYk', 7)]}
+
+C2 — RemoveMember(B) without lowering threshold (would brick voting)
+  C2 remove-only: executing ->       ↳ AnchorError thrown in programs/squads_multisig_program/src/state/multisig.rs:178. Error Code: InvalidThreshold. Error Number: 6003. Error Message: Invalid threshold, must be between 1 and number of me
+{'InstructionError': [0, {'Custom': 6003}]}
+  C2 remove-only: AS EXPECTED
+  state after: {'threshold': 2, 'members': [('9LWqJgivtU89sZM3UtGVAC4jwhEVgbs4VvmnX4QgdRLQ', 7), ('Ah5JRWRKBiHm9b8rTFX6YuqVgTuSUvxjJ1qG8Pdx9zYk', 7)]}
+
+C3 — valid change [ChangeThreshold(1), RemoveMember(B)]
+  C3 valid change: executing -> None
+  C3 valid change: AS EXPECTED
+  state after: {'threshold': 1, 'members': [('Ah5JRWRKBiHm9b8rTFX6YuqVgTuSUvxjJ1qG8Pdx9zYk', 7)]}
+
+C4 — removed member B acts afterwards
+      ↳ AnchorError thrown in programs/squads_multisig_program/src/instructions/config_transaction_create.rs:56. Error Code: NotAMember. Error Number: 6005. Error Message: Provided pubkey is not a member of m
+  C4 removed member creates config tx: {'InstructionError': [0, {'Custom': 6005}]}  AS EXPECTED
+
+############ 5. SQD-02 hypothesis (rent_collector unset)
+
+A: rent_collector = None
+  A: execute err None
+  A: CLOSE err={'InstructionError': [0, {'Custom': 6032}]} closed=False reclaimable_lamports=3869760
+
+B: rent_collector = Some(payer)
+  B: execute err None
+  B: CLOSE err=None closed=True reclaimable_lamports=3869760
+
+======================================================================
+A (None)  : CLOSE REJECTED
+B (Some)  : CLOSE OK
+======================================================================
+Hypothesis REFUTED: the close is refused with RentReclamationDisabled
+(error 6032), i.e. an ordered, deliberate guard -- NOT a panic and NOT a bug.
+
+=== ROUND 3: address-lookup-table message path (sqd_alt.py, 2026-11-29) ===
+Setup: 1-member/threshold-1 autonomous multisig, vault funded 5 SOL. ALT-A (authority=member)
+addresses[0]=vendor; ALT-B (authority=attacker) addresses[0]=attacker.
+Message: static [vault, system_program]; lookup ALT-A writable_indexes=[0]; ix system.transfer
+program_id_index=1 accounts=[0,2] 0.1 SOL. remaining = [table] + [vault, system_program, vendor].
+A0 control (ALT-A, vendor)                    err=None                      -> PASS
+A1 substitute table (ALT-B, attacker)         Custom 6014 InvalidAccount    -> REJECTED
+A2 substitute account only (ALT-A, attacker)  Custom 6014 InvalidAccount    -> REJECTED
+A3 substitute table only (ALT-B, vendor)      Custom 6014 InvalidAccount    -> REJECTED
+Real execution of A0: err=None, vendor +100000000 lamports, attacker +0.
+=> The table key is bound positionally to message.address_table_lookups[i].account_key and each
+   loaded account is bound to lookup_table.addresses[index]; substitution after approval fails.
+
+=== ROUND 4: SPL-token spending limit (sqd_spl.py, 2026-11-29) ===
+Controlled multisig (config_authority=cfg), 1 member/threshold 1. Real SPL mint (6 decimals),
+vault ATA owned by the vault PDA funded with 1000 tokens. SpendingLimit: 100 tokens, OneTime,
+members=[member], destinations=[dest].
+C0 control 10 tokens -> dest                      err=None                    -> PASS
+S1 destination not in allowlist                   Custom 6025 InvalidDestination   -> REJECTED
+S2 dest allowlisted, ATA owned by attacker        Custom 2015 ConstraintTokenOwner -> REJECTED
+S3 vault ATA owned by attacker                    Custom 2015 ConstraintTokenOwner -> REJECTED
+S4 wrong mint (mint2 passed)                      Custom 2014 ConstraintTokenMint  -> REJECTED
+S5 amount 200 > remaining 100                     Custom 6026 SpendingLimitExceeded-> REJECTED
+S6 signer is not a spending-limit member          Custom 6004 Unauthorized         -> REJECTED
+Real execution of C0: dest +10000000, vault 1000000000 -> 990000000.
+=> mint, vault token account, destination token account and allowlist are all bound; a delegate
+   cannot redirect, over-spend, or use another member's limit.
+
+=== ROUND 5: Squads v3 executed campaign (sqd_v3.py, 2026-11-29) ===
+Target: the REAL mainnet bytecode of SMPLecH534NA9acpos4G6x7uf3LWbCAwZQE9e8ZekMu, fetched from
+mainnet RPC (794016 bytes, sha256 757fb8ad1ebce912970d59c2022f1fd0…), deployed to
+solana-test-validator 2.2.20. Preserved at /workspace/reviews/v3-deployed.so.
+Setup: 2 members (A,B), threshold 1; authority-1 PDA funded 5 SOL.
+V1  control: execute 0.1 SOL -> recipient            err=None                      PASS (+100000000)
+V2  re-execute the same transaction                  Custom 6001 InvalidTransactionState
+V3  approve by a non-member                          Custom 6000 KeyNotInMultisig
+V4  change_threshold signed by a MEMBER (not ms PDA) Custom 2002 ConstraintSigner
+V5  add_member signed by a MEMBER                    Custom 2002 ConstraintSigner
+V6  add_instruction to an ACTIVE transaction         Custom 6001 InvalidTransactionState
+V7  substitute recipient at execute time             Custom 6003 InvalidInstructionAccount
+V8  substitute the MsInstruction account             Custom 6003 InvalidInstructionAccount
+V9  authority-0 executes execute_transaction         Custom 6004 InvalidAuthorityIndex (blacklist)
+V10 authority-0 instruction to a foreign program     Custom 6004 InvalidAuthorityIndex
+V11 config change via the ms PDA (legitimate)        err=None                      PASS
+V12 approve a pre-change ACTIVE transaction          Custom 6008 DeprecatedTransaction
+V13 READY transaction executed after config change   err=None  +100000000          (NP5 documented)
+=> 13/13. Config mutation requires the multisig PDA signature (a member cannot self-escalate),
+   the authority-0 callee-re-entry blacklist is live in the deployed bytecode, account and
+   instruction substitution at execute time is rejected, and the NP5 "ready tx survives a config
+   change" behaviour is confirmed as designed.
+
+=== ROUND 6: replay class, both programs (2026-11-29) ===
+v3 partial execution (sqd_v3_replay.py, mainnet bytecode):
+E1 execute_instruction #1                        err=None        r1 +100000000
+E2 execute_transaction after partial execution   Custom 6012 PartialExecution   r1 +0  (no double pay)
+E3 re-execute instruction #1                     Custom 2006 ConstraintSeeds    r1 +0
+E4 execute_instruction #2 (legit)                err=None        r2 +100000000
+v4 batch replay (sqd_v4_replay.py, source build):
+B1 execute batch tx #1                           err=None        recipient +100000000
+B2 replay batch tx #1                            Custom 2006 ConstraintSeeds    +0
+B3 execute batch tx #2                           err=None        +100000000
+B4 execute after batch complete                  Custom 2006 ConstraintSeeds    +0
+=> The transaction account is seeded with executed_transaction_index+1 (v4) and the
+   execute_transaction context carries `executed_index < 1` (v3); neither program can replay an
+   approved instruction.
+
+Source passes this round, all negative: vote dedup in v3 (every caller guards with
+has_voted_*().is_none(), Vec::remove preserves the sorted invariant binary_search relies on);
+v4 approve() rejects AlreadyApproved; all 8 config instructions validate config_authority ==
+multisig.config_authority; ConfigTransactionExecute applies actions directly and enforces
+invariant() (no duplicates, threshold <= voters, stale <= transaction_index); transaction buffers
+are creator-bound for both extend and create-from-buffer; batch transaction account is bound to
+executed_transaction_index+1.
+
+=== ROUND 7: SDK / UI / policy artefact, and v3 append-after-approval (2026-11-29) ===
+SCOPE: docs.squads.so/main/security/bug-bounty lists BOTH v4 (SQDS4ep65…) and v3 (SMPLecH…)
+       as in scope. The repo SECURITY.md names only v4 and is stale on that point.
+SDK (@sqds/multisig 2.1.4): transactionMessageBeet matches the Rust TransactionMessage field for
+  field; isStaticWritableIndex/isSignerIndex are line-for-line the Rust helpers;
+  accountsForTransactionExecute emits [tables, static, loaded-writable, loaded-readonly] = the
+  program's remaining_accounts order; vault + ephemeral signers correctly non-signer on the outer
+  tx. No mismatch found.
+UI (Squads-Protocol/squads-v4-public-ui): no dangerouslySetInnerHTML / innerHTML / eval / document.write
+  sinks. x-program-id, x-rpc-url, x-multisig are set only by explicit user forms (no URL param
+  sets a cookie), so no link-based program-id or RPC substitution. x-rpc-url is consumed server-side
+  (new Connection(rpcUrl)) but is user-entered, not attacker-injected.
+v3 append-after-approval (sqd_v3_append.py, mainnet bytecode):
+V20 add_instruction #2 after A approved (tx Active)   Custom 6001 InvalidTransactionState
+V21 control execute (only the approved ix)            err=None   r1 +100000000   r2 +0
+=> v3 has no message hash, but AddInstruction requires status == Draft AND creator == signer while
+   VoteTransaction requires Active, so instructions cannot be appended once voting starts. The one
+   shape that would make v3 approvals non-binding is closed.
+
+=== ROUND 8: SQD-P1 reachable panic in spending_limit_use (PROVEN, NOT PAYABLE) ===
+Deployed v4 build (GyhGAqjok…, cargo-build-sbf 2.2.20 --features testing), fresh validator.
+Setup: controlled multisig, 1 member/threshold 1; SPL mint 6dp; vault ATA funded 1000; SpendingLimit
+100 tokens OneTime, members=[member], destinations=[dest].
+C0 control (all accounts passed)              err=None  dest ATA +10000000
+P1 SPL spending limit, `mint` account OMITTED  InstructionError ProgramFailedToComplete
+   log: panicked at .../spending_limit_use.rs:113:54: called `Option::unwrap()` on a `None` value
+   log: failed: SBF program panicked
+Root cause: SpendingLimitUse::validate does `spending_limit.mint == mint.as_ref().unwrap().key()`
+  in the SPL branch; `mint: Option<Account<Mint>>` is None when the caller omits it, so the program
+  panics instead of returning MultisigError::InvalidMint.
+Severity (honest): Low / Informational. The panic aborts the caller's own transaction — no state
+  change, no lamports moved, no third-party effect. The caller must be an SL member/delegate
+  (checked before the mint branch), so it is a self-inflicted DoS. It is NOT theft, NOT a freeze of
+  anyone's funds, NOT replay, NOT an unauthorised settings change => outside every bounty tier.
+  (External PR #206 rates it "High"; that rating is not defensible.)
+Related: spending_limit_use.rs:150/155/160 use checked_*().unwrap() in the period reset; the divisor
+  is a closed enum (Day/Week/Month), so no zero-division; overflow needs an unrealistic last_reset.
