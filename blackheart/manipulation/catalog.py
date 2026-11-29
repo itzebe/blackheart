@@ -1,0 +1,769 @@
+"""A catalog of ways to manipulate a protocol into releasing value.
+
+Each primitive is a *mechanism*, not a class label: the concrete thing an
+unprivileged actor does to make the code do what it was not meant to. This is a
+lead source, never a finding. Every primitive names the probe that would prove
+it and the limitation that keeps it honest.
+
+The catalog is deliberately about *how*, not *what*: "make the claim marker lag
+the transfer" is a mechanism; "double claim" is only its name. A hypothesis
+built from a primitive still has to be matched to the target's own surface and
+run before it means anything.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+from ..mindset import LEVERS, OUTCOMES
+
+#: The mechanism families. A chain usually starts in ``market`` (borrow power),
+#: moves through ``accounting`` or ``authorization`` (change what the code
+#: believes), and ends in ``fund_release`` (take the value out).
+FAMILIES: tuple[str, ...] = (
+    "fund_release",
+    "accounting",
+    "authorization",
+    "market",
+    "state_machine",
+)
+
+
+@dataclass(frozen=True)
+class ManipulationPrimitive:
+    """One concrete way to make a protocol release value or mis-account."""
+
+    id: str
+    name: str
+    family: str
+    #: How it works, in one sentence. This is the part that travels.
+    mechanism: str
+    #: What the attacker gains if it is real.
+    impact: str
+    #: One of ``mindset.OUTCOMES``.
+    outcome: str
+    #: A subset of ``mindset.LEVERS``.
+    levers: tuple[str, ...]
+    #: What must be true in the target for the mechanism to apply.
+    preconditions: tuple[str, ...]
+    #: Substrings to look for in function names, bodies, modifiers and state.
+    signals: tuple[str, ...]
+    #: The distinctive subset of ``signals``; a lead needs at least one of these,
+    #: so a generic word ("transfer", "owner") never carries a match on its own.
+    required_any: tuple[str, ...]
+    #: The concrete, bounded test that would prove or disprove it.
+    probe: str
+    #: What must be captured if the probe fires.
+    evidence: str
+    #: The honest limit: what this primitive cannot see or does not claim.
+    limitations: str
+    #: A second group that must also match when non-empty (a conjunction), e.g.
+    #: an external call *and* a value-out path.
+    context_any: tuple[str, ...] = ()
+    #: Signals that defeat the primitive when present (e.g. SafeERC20).
+    absent_any: tuple[str, ...] = ()
+    references: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "family": self.family,
+            "mechanism": self.mechanism,
+            "impact": self.impact,
+            "outcome": self.outcome,
+            "levers": list(self.levers),
+            "preconditions": list(self.preconditions),
+            "signals": list(self.signals),
+            "required_any": list(self.required_any),
+            "context_any": list(self.context_any),
+            "absent_any": list(self.absent_any),
+            "probe": self.probe,
+            "evidence": self.evidence,
+            "limitations": self.limitations,
+            "references": list(self.references),
+        }
+
+
+_RECEIVE = OUTCOMES[0]
+_BYPASS = OUTCOMES[1]
+_ABSORB = OUTCOMES[2]
+
+CATALOG: tuple[ManipulationPrimitive, ...] = (
+    # ------------------------------------------------------------------ #
+    # fund_release: make a value-out path give more than it should
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="double-claim",
+        name="Double claim",
+        family="fund_release",
+        mechanism="Claim or redeem twice for one entitlement because the "
+                  "claimed marker is written after the transfer, keyed wrong, or "
+                  "cleared on a path the attacker can re-enter.",
+        impact="Receive a second payout for an entitlement already consumed.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state"),
+        preconditions=("a claim/redeem path", "a per-user or per-id marker"),
+        signals=("claim", "redeem", "hasclaimed", "claimed", "entitlement",
+                 "withdraw"),
+        required_any=("claim", "redeem", "hasclaimed", "claimed", "entitlement"),
+        probe="Call the claim twice in one transaction/sequence; the second call "
+              "must revert or the balance must not double.",
+        evidence="the two call traces, the marker read/write order, and the "
+                 "before/after balance of the attacker and the protocol",
+        limitations="A correct checks-effects-interactions order or a consumed "
+                    "nonce defeats it; the probe must run to tell.",
+        references=("SWC-107", "ConsenSys smart-contract best practices"),
+    ),
+    ManipulationPrimitive(
+        id="reentrancy",
+        name="Reentrancy before the debit",
+        family="fund_release",
+        mechanism="Re-enter the withdraw/claim path from a callback before the "
+                  "balance or entitlement is debited, so the same balance is "
+                  "spent twice.",
+        impact="Drain more than the attacker's balance.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "inputs"),
+        preconditions=("an external call before a state write", "no reentrancy guard"),
+        signals=("call{value", ".call{", ".call(", "transfer(", "transferfrom(",
+                 "send(", "nonreentrant", "withdraw", "claim", "redeem"),
+        required_any=("call{value", ".call{", ".call(", "transfer(", "transferfrom(",
+                      "send("),
+        context_any=("withdraw", "claim", "redeem"),
+        probe="Deploy a receiver whose fallback re-enters the same function; "
+              "compare the drained amount with the honest single call.",
+        evidence="the reentrant trace, the write-after-call ordering, and the "
+                 "protocol balance delta",
+        limitations="A `nonReentrant` guard or a checks-effects-interactions "
+                    "order blocks it; cross-function and read-only reentrancy "
+                    "need their own probes.",
+        references=("SWC-107", "EIP-1153 (transient storage guards)"),
+    ),
+    ManipulationPrimitive(
+        id="callback-reorder",
+        name="Callback reorders accounting",
+        family="fund_release",
+        mechanism="A token or recipient hook (ERC-721/1155 receiver, ERC-777 "
+                  "tokensReceived, a custom hook) runs before the protocol "
+                  "commits the accounting, so the hook sees stale state.",
+        impact="Mint, redeem, or claim against state that is about to change.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "inputs"),
+        preconditions=("a receiver/hook callback", "accounting written after it"),
+        signals=("onerc721received", "onerc1155received", "tokensreceived", "hook",
+                 "callback", "transferfrom("),
+        required_any=("onerc721received", "onerc1155received", "tokensreceived",
+                      "hook", "callback"),
+        probe="Use a receiver that re-enters or reads the protocol inside the "
+              "hook; check whether the stale state is exploitable.",
+        evidence="the hook trace, the state the hook observed, and the state "
+                 "after the outer call",
+        limitations="A plain ERC-20 with no hook is not this primitive; a "
+                    "pull-over-push design removes the callback.",
+        references=("ERC-721 receiver", "ERC-777 tokensReceived"),
+    ),
+    ManipulationPrimitive(
+        id="signature-replay",
+        name="Signature replay",
+        family="fund_release",
+        mechanism="A signed authorization is accepted more than once because no "
+                  "nonce is consumed, the nonce is not bound to the signer, or "
+                  "the domain/chain id is missing.",
+        impact="Repeat a permit/withdraw/claim authorization.",
+        outcome=_RECEIVE,
+        levers=("inputs", "transaction sequence"),
+        preconditions=("an ecrecover/permit path", "a signature the protocol trusts"),
+        signals=("permit", "ecrecover", "signature", "nonce", "domain_separator",
+                 "chainid"),
+        required_any=("permit", "ecrecover", "domain_separator", "nonce"),
+        probe="Submit the same signature twice (and on a second chain id); the "
+              "second use must revert.",
+        evidence="the two submissions, the nonce/domain reads, and the resulting "
+                 "allowance or withdrawal",
+        limitations="EIP-2612 with a consumed nonce and a chain-bound domain "
+                    "defeats it; a relayer-only path changes the actor.",
+        references=("EIP-2612", "EIP-712", "SWC-121"),
+    ),
+    ManipulationPrimitive(
+        id="permit-frontrun",
+        name="Permit front-run",
+        family="fund_release",
+        mechanism="A pending `permit` is observed and its signature is used by "
+                  "the attacker first, or a permit path lets the attacker set an "
+                  "allowance the victim did not intend.",
+        impact="Spend an allowance the victim meant for someone else.",
+        outcome=_RECEIVE,
+        levers=("timing", "inputs"),
+        preconditions=("a permit path", "a mempool the attacker can watch"),
+        signals=("permit", "approve", "allowance", "deadline"),
+        required_any=("permit",),
+        probe="Front-run a permit with the same signature; check who receives "
+              "the allowance and whether a nonce binds it.",
+        evidence="the ordering, the recovered signer, and the allowance delta",
+        limitations="A private-mempool or atomic permit+action removes the "
+                    "window; the probe needs a real ordering model.",
+        references=("EIP-2612",),
+    ),
+    ManipulationPrimitive(
+        id="allowance-reuse",
+        name="Allowance reuse / not decremented",
+        family="fund_release",
+        mechanism="A `transferFrom` path does not decrement the allowance (or "
+                  "decrements it after the transfer), so the same allowance is "
+                  "spent repeatedly.",
+        impact="Spend one approval many times.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "inputs"),
+        preconditions=("an allowance-gated transferFrom",),
+        signals=("allowance", "transferfrom", "approve"),
+        required_any=("allowance",),
+        context_any=("transferfrom(", "approve"),
+        probe="Spend the allowance twice; the second spend must revert unless "
+              "the spender re-approved.",
+        evidence="the allowance before/after each spend and the token balance delta",
+        limitations="An infinite-allowance convention is intentional, not a bug; "
+                    "the probe must distinguish the two.",
+        references=("ERC-20",),
+    ),
+    ManipulationPrimitive(
+        id="fake-token-return",
+        name="Ignored / fake transfer return",
+        family="fund_release",
+        mechanism="A token returns `false` or no data and the protocol does not "
+                  "check it, so a failed transfer is recorded as paid.",
+        impact="Credit a deposit or settle a withdrawal that never moved value.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("a raw transfer/transferFrom", "no SafeERC20 or return check"),
+        signals=("transfer(", "transferfrom(", "safeerc20", "safetransfer"),
+        required_any=("transfer(", "transferfrom("),
+        absent_any=("safeerc20", "safetransfer"),
+        probe="Use a token that returns false / reverts / returns nothing; check "
+              "whether the protocol still credits the amount.",
+        evidence="the token behaviour, the unchecked return, and the credited state",
+        limitations="SafeERC20 or an explicit return check defeats it; a token "
+                    "that reverts is a different (DoS) outcome.",
+        references=("ERC-20 return-value ambiguity", "SafeERC20"),
+    ),
+    ManipulationPrimitive(
+        id="fee-on-transfer",
+        name="Fee-on-transfer under-credit",
+        family="fund_release",
+        mechanism="The protocol credits the requested amount while the token "
+                  "delivers less (a transfer fee), so the protocol's accounting "
+                  "exceeds its real balance.",
+        impact="Withdraw more than was actually deposited.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("a fee-on-transfer token", "credit by requested amount"),
+        signals=("transferfrom(", "balanceof(", "amount"),
+        required_any=("transferfrom(",),
+        context_any=("balanceof(", "amount"),
+        probe="Deposit with a token that takes a fee; compare the credited "
+              "amount with the received amount.",
+        evidence="the requested amount, the received amount, and the credited state",
+        limitations="A balance-delta accounting defeats it; the token must "
+                    "actually charge a fee.",
+        references=("fee-on-transfer token accounting",),
+    ),
+    ManipulationPrimitive(
+        id="rebasing-token",
+        name="Rebasing balance desync",
+        family="fund_release",
+        mechanism="A rebasing token changes balances without a transfer, so a "
+                  "cached balance or share price is stale.",
+        impact="Redeem against a balance that no longer exists, or capture a rebase.",
+        outcome=_RECEIVE,
+        levers=("timing", "market conditions"),
+        preconditions=("a rebasing token", "a cached balance/share price"),
+        signals=("balanceof(", "shares", "rebasing", "totalassets"),
+        required_any=("shares", "rebasing"),
+        probe="Move the rebase and check whether the protocol's cached value "
+              "diverges from the token's real balance.",
+        evidence="the cached value, the real balance, and the redeem delta",
+        limitations="A per-share accounting that reads the token live defeats it.",
+        references=("rebasing token accounting",),
+    ),
+    ManipulationPrimitive(
+        id="decimals-mismatch",
+        name="Decimals mismatch",
+        family="fund_release",
+        mechanism="Two tokens with different decimals are treated as 1:1, so a "
+                  "6-decimal token is credited as if it were 18-decimal.",
+        impact="Mint or borrow against a 10^12 over-credit.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("two tokens", "a hardcoded 1e18 or a missing scale"),
+        signals=("decimals", "1e18", "1e6", "scale", "price"),
+        required_any=("decimals", "1e18", "1e6", "scale"),
+        probe="Use a 6-decimal and an 18-decimal token in the same path; compare "
+              "the credited value with the real value.",
+        evidence="both decimals, the conversion, and the credited state",
+        limitations="A correct `10**decimals()` scale defeats it; a single-asset "
+                    "protocol has no mismatch.",
+        references=("ERC-20 decimals",),
+    ),
+    ManipulationPrimitive(
+        id="donation-inflation",
+        name="Donation / share-price inflation",
+        family="fund_release",
+        mechanism="An attacker donates assets directly to inflate the share "
+                  "price, so a later depositor mints zero (or fewer) shares and "
+                  "the attacker redeems the donation.",
+        impact="Capture a later depositor's deposit.",
+        outcome=_ABSORB,
+        levers=("transaction sequence", "market conditions"),
+        preconditions=("a share/asset vault", "a balance-based share price"),
+        signals=("deposit", "mint", "totalassets", "totalsupply", "previewdeposit",
+                 "converttoshares"),
+        required_any=("totalassets", "previewdeposit", "converttoshares"),
+        context_any=("deposit", "mint"),
+        probe="Mint 1 wei, donate a large amount, then deposit 1 wei from a "
+              "second actor; check the shares minted.",
+        evidence="the share price before/after the donation and the victim's "
+                 "minted shares",
+        limitations="Virtual shares/assets or a minimum-liquidity lock defeats "
+                    "it; the probe must run on the real vault.",
+        references=("ERC-4626 inflation attack", "EIP-4626"),
+    ),
+    ManipulationPrimitive(
+        id="first-depositor",
+        name="First-depositor capture",
+        family="fund_release",
+        mechanism="The first depositor mints the smallest unit and donates, so "
+                  "the next depositor rounds to zero shares.",
+        impact="Take the next depositor's principal.",
+        outcome=_ABSORB,
+        levers=("transaction sequence",),
+        preconditions=("an empty vault", "a rounding-down share calculation"),
+        signals=("deposit", "mint", "shares", "totalsupply"),
+        required_any=("shares",),
+        context_any=("deposit", "mint"),
+        probe="Be the first depositor, donate, then have a second actor deposit "
+              "one unit; check their shares.",
+        evidence="the first deposit, the donation, and the second actor's shares",
+        limitations="A dead-shares / minimum-liquidity design defeats it.",
+        references=("ERC-4626", "first-depositor attack"),
+    ),
+    ManipulationPrimitive(
+        id="rounding-direction",
+        name="Rounding in the attacker's favour",
+        family="fund_release",
+        mechanism="A division rounds the wrong way for one side, so repeated "
+                  "small operations accumulate value to the attacker.",
+        impact="Accumulate dust/value over many operations.",
+        outcome=_RECEIVE,
+        levers=("inputs", "transaction sequence"),
+        preconditions=("integer division", "a value path"),
+        signals=("/", "muldiv", "preview", "converttoshares", "convertoassets"),
+        required_any=("muldiv", "preview", "converttoshares", "convertoassets"),
+        probe="Run many minimum-size operations; measure the attacker's net "
+              "value against the protocol's.",
+        evidence="the per-operation deltas and the cumulative attacker profit",
+        limitations="A correct rounding direction plus a minimum size defeats it.",
+        references=("integer division rounding",),
+    ),
+    # ------------------------------------------------------------------ #
+    # accounting: change what the code believes
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="share-asset-desync",
+        name="Share/asset desync",
+        family="accounting",
+        mechanism="Shares and assets diverge (fees, interest, direct transfers, "
+                  "a rebase), so one side of the conversion is stale.",
+        impact="Redeem more assets than the shares represent.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "market conditions"),
+        preconditions=("a share/asset conversion", "an external balance change"),
+        signals=("totalsupply", "totalassets", "converttoshares", "convertoassets",
+                 "exchange_rate"),
+        required_any=("totalassets", "converttoshares", "convertoassets",
+                      "exchange_rate"),
+        probe="Change one side without the other (donate, accrue, transfer) and "
+              "redeem; compare assets out with shares in.",
+        evidence="the two sides before/after and the redemption",
+        limitations="A live conversion that reads both sides defeats it.",
+        references=("ERC-4626",),
+    ),
+    ManipulationPrimitive(
+        id="interest-rounding",
+        name="Interest / debt rounding",
+        family="accounting",
+        mechanism="Interest or debt accrual rounds down to zero (or up against "
+                  "the user), so debt can be made to disappear or explode.",
+        impact="Erase debt or force another user's debt up.",
+        outcome=_ABSORB,
+        levers=("inputs", "timing"),
+        preconditions=("an accrual path", "integer rounding"),
+        signals=("accrue", "interest", "debt", "rate", "borrow", "repay"),
+        required_any=("accrue", "interest", "debt"),
+        probe="Borrow the minimum, wait one block, repay; check the debt delta "
+              "and who absorbs the rounding.",
+        evidence="the accrual inputs, the rounded debt, and the residual",
+        limitations="A high-precision index defeats it; the probe must use the "
+                    "real time step.",
+        references=("interest accrual rounding",),
+    ),
+    ManipulationPrimitive(
+        id="queue-window",
+        name="Queue / window gaming",
+        family="accounting",
+        mechanism="A withdrawal queue or time window can be entered or claimed "
+                  "outside the intended state (after finalisation, while paused, "
+                  "or against a stale exchange rate).",
+        impact="Withdraw at a better rate or claim twice.",
+        outcome=_RECEIVE,
+        levers=("timing", "transaction sequence"),
+        preconditions=("a queue/window", "a rate fixed at request time"),
+        signals=("queue", "requestwithdraw", "finalize", "claim", "window",
+                 "exchange_rate"),
+        required_any=("queue", "requestwithdraw", "finalize", "window"),
+        probe="Request, let the rate move, then claim; check which rate is paid.",
+        evidence="the request rate, the claim rate, and the paid amount",
+        limitations="A claim-time rate defeats it; a paused queue is a "
+                    "different (availability) outcome.",
+        references=("withdrawal queue design",),
+    ),
+    ManipulationPrimitive(
+        id="paused-bypass",
+        name="Paused-path bypass",
+        family="accounting",
+        mechanism="A pause guard covers some entry points but not all, so value "
+                  "can still move while the protocol believes it is frozen.",
+        impact="Move value during an emergency pause.",
+        outcome=_BYPASS,
+        levers=("transaction sequence",),
+        preconditions=("a pause mechanism", "an unguarded sibling path"),
+        signals=("whennotpaused", "paused", "pause", "mint", "deposit", "withdraw"),
+        required_any=("whennotpaused", "paused"),
+        probe="Pause, then call every value path; any that still moves value is "
+              "the bypass.",
+        evidence="the pause state and the path that still executed",
+        limitations="A global modifier on every path defeats it.",
+        references=("Pausable",),
+    ),
+    ManipulationPrimitive(
+        id="storage-collision",
+        name="Proxy storage collision",
+        family="accounting",
+        mechanism="An upgradeable proxy and its implementation disagree on the "
+                  "storage layout, so an upgrade overwrites a critical slot.",
+        impact="Overwrite an owner/balance slot and take the protocol.",
+        outcome=_BYPASS,
+        levers=("account state",),
+        preconditions=("a proxy/upgrade path", "a hand-managed layout"),
+        signals=("delegatecall", "implementation", "__gap", "upgrade", "proxy"),
+        required_any=("delegatecall", "implementation", "upgrade", "__gap"),
+        probe="Diff the storage layouts of the two implementations; check for a "
+              "moved or type-changed slot.",
+        evidence="both layouts, the colliding slot, and the post-upgrade value",
+        limitations="EIP-1967 slots and a checked layout defeat it; the probe "
+                    "needs both implementations.",
+        references=("EIP-1967", "SWC-124"),
+    ),
+    ManipulationPrimitive(
+        id="one-shot-init",
+        name="Re-initialisable / unguarded init",
+        family="accounting",
+        mechanism="An initializer can be called twice or by anyone, so the "
+                  "attacker sets the owner, the implementation, or a critical "
+                  "parameter.",
+        impact="Take ownership or redirect the implementation.",
+        outcome=_BYPASS,
+        levers=("transaction sequence", "account state"),
+        preconditions=("an initializer", "no initialised flag or initializer guard"),
+        signals=("initialize", "initializer", "reinitializer", "owner", "init"),
+        required_any=("initialize", "initializer", "reinitializer"),
+        probe="Call the initializer again (and from a second actor); the second "
+              "call must revert.",
+        evidence="the two calls and the resulting owner/implementation",
+        limitations="OpenZeppelin `initializer`/`reinitializer` defeats it.",
+        references=("OpenZeppelin Initializable", "SWC-118"),
+    ),
+    # ------------------------------------------------------------------ #
+    # authorization: make the code accept the wrong actor
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="access-confusion",
+        name="Access-control confusion",
+        family="authorization",
+        mechanism="A privileged write is reachable by the wrong actor: a missing "
+                  "modifier, a `tx.origin` check, a public setter, or a role that "
+                  "can be self-granted.",
+        impact="Set the owner, the fee recipient, or a critical parameter.",
+        outcome=_BYPASS,
+        levers=("account state", "inputs"),
+        preconditions=("a privileged write", "a weak or missing check"),
+        signals=("owner", "onlyowner", "tx.origin", "setowner", "admin", "role",
+                 "grantrole"),
+        required_any=("onlyowner", "tx.origin", "setowner", "grantrole"),
+        probe="Call every privileged write from an unprivileged actor; any that "
+              "succeeds is the confusion.",
+        evidence="the actor, the write, and the changed privilege",
+        limitations="A correct `onlyOwner`/role check defeats it; the probe must "
+                    "use an actor with no role.",
+        references=("SWC-105", "SWC-115"),
+    ),
+    ManipulationPrimitive(
+        id="delegatecall-confusion",
+        name="Delegatecall to an attacker target",
+        family="authorization",
+        mechanism="A `delegatecall` target is attacker-influenced, so the "
+                  "attacker's code runs in the protocol's storage context.",
+        impact="Execute arbitrary writes as the protocol.",
+        outcome=_BYPASS,
+        levers=("inputs",),
+        preconditions=("a delegatecall", "an attacker-influenced target"),
+        signals=("delegatecall", "target", "call(", "implementation"),
+        required_any=("delegatecall",),
+        probe="Point the delegatecall at a contract that writes the owner slot; "
+              "check the protocol's storage.",
+        evidence="the target, the calldata, and the written slot",
+        limitations="A fixed, trusted implementation defeats it.",
+        references=("SWC-112",),
+    ),
+    ManipulationPrimitive(
+        id="signature-domain",
+        name="Signature domain confusion",
+        family="authorization",
+        mechanism="A signature is valid on another chain or contract because the "
+                  "domain separator omits the chain id or the verifying address.",
+        impact="Reuse a signature across chains/contracts.",
+        outcome=_BYPASS,
+        levers=("inputs",),
+        preconditions=("an ecrecover path", "a domain separator"),
+        signals=("ecrecover", "domain_separator", "chainid", "verifyingcontract"),
+        required_any=("ecrecover", "domain_separator"),
+        probe="Replay the signature on a second chain id / contract; it must "
+              "revert.",
+        evidence="the domain inputs and the second-chain result",
+        limitations="A correct EIP-712 domain defeats it.",
+        references=("EIP-712",),
+    ),
+    ManipulationPrimitive(
+        id="role-confusion",
+        name="Role self-grant",
+        family="authorization",
+        mechanism="A role can grant itself another role, or the admin role's "
+                  "admin is a role the attacker can reach.",
+        impact="Escalate to the privileged role.",
+        outcome=_BYPASS,
+        levers=("account state",),
+        preconditions=("a role system", "a grant path"),
+        signals=("grantrole", "hasrole", "role_admin", "admin_role", "role"),
+        required_any=("grantrole", "role_admin", "admin_role"),
+        probe="From the attacker's role, try to grant the privileged role; the "
+              "call must revert.",
+        evidence="the grant path and the resulting role set",
+        limitations="A correct role-admin hierarchy defeats it.",
+        references=("OpenZeppelin AccessControl",),
+    ),
+    # ------------------------------------------------------------------ #
+    # market: create the conditions
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="oracle-manipulation",
+        name="Oracle / spot-price manipulation",
+        family="market",
+        mechanism="A price is read from a spot pool the attacker can move in the "
+                  "same transaction (or a stale/round-incomplete feed), so the "
+                  "protocol values collateral or debt at a chosen price.",
+        impact="Borrow or liquidate at a price the attacker set.",
+        outcome=_RECEIVE,
+        levers=("market conditions", "timing"),
+        preconditions=("a manipulable price source", "a value path that trusts it"),
+        signals=("getreserves", "slot0", "price", "oracle", "latestrounddata",
+                 "twap", "observe"),
+        required_any=("getreserves", "slot0", "oracle", "latestrounddata", "twap"),
+        probe="Move the pool price in one transaction, then borrow/liquidate; "
+              "check the value the protocol used.",
+        evidence="the price before/after and the value the protocol accepted",
+        limitations="A TWAP/Chainlink feed with sane bounds defeats it; the "
+                    "probe needs the real pool.",
+        references=("TWAP oracle design", "Chainlink feed best practices"),
+    ),
+    ManipulationPrimitive(
+        id="flash-loan",
+        name="Flash-loan capital",
+        family="market",
+        mechanism="Unbounded capital is available in one transaction, so an "
+                  "attack that needs a large position no longer needs the "
+                  "attacker's own funds.",
+        impact="Fund an otherwise capital-bound attack.",
+        outcome=_RECEIVE,
+        levers=("market conditions", "transaction sequence"),
+        preconditions=("a flash-loan/flash-swap source", "a profitable path"),
+        signals=("flashloan", "flashswap", "borrow", "swap", "callback"),
+        required_any=("flashloan", "flashswap"),
+        probe="Borrow the maximum, run the candidate attack, repay in the same "
+              "transaction; check net profit.",
+        evidence="the borrowed amount, the attack steps, and the repayment",
+        limitations="It is an enabler, not an exploit; it needs a target that "
+                    "misprices or mis-accounts.",
+        references=("flash-loan attack pattern",),
+    ),
+    ManipulationPrimitive(
+        id="sandwich",
+        name="Sandwich / ordering attack",
+        family="market",
+        mechanism="The attacker front-runs a swap and back-runs it, moving the "
+                  "price against the victim and taking the difference.",
+        impact="Extract the victim's slippage.",
+        outcome=_ABSORB,
+        levers=("timing", "market conditions"),
+        preconditions=("a swap with slippage", "a mempool the attacker can order"),
+        signals=("swap", "amountoutmin", "deadline", "slippage", "router"),
+        required_any=("amountoutmin", "slippage"),
+        probe="Model front-run + victim + back-run against the real reserves; "
+              "price the net of gas and fees.",
+        evidence="the reserve moves, the victim's min-out, and the net profit",
+        limitations="Private order flow and tight slippage defeat it; the value "
+                    "engine must price it net of gas.",
+        references=("MEV sandwich",),
+    ),
+    ManipulationPrimitive(
+        id="liquidation-window",
+        name="Liquidation window / threshold",
+        family="market",
+        mechanism="A position can be pushed just under the health threshold (or "
+                  "liquidated in a window that favours the attacker), so the "
+                  "attacker liquidates at a discount.",
+        impact="Seize collateral below its value.",
+        outcome=_ABSORB,
+        levers=("timing", "market conditions"),
+        preconditions=("a liquidation path", "a health factor"),
+        signals=("liquidate", "health", "closefactor", "collateral", "debt"),
+        required_any=("liquidate", "health", "closefactor"),
+        probe="Push the price/health just below the threshold and liquidate; "
+              "compare the seized collateral with the repaid debt.",
+        evidence="the health before/after and the seizure value",
+        limitations="A bonus cap and a healthy buffer defeat it.",
+        references=("lending liquidation design",),
+    ),
+    ManipulationPrimitive(
+        id="governance-flashloan",
+        name="Governance flash-loan",
+        family="market",
+        mechanism="Voting power is measured by a spot balance, so borrowed votes "
+                  "pass a proposal and are returned in the same transaction.",
+        impact="Pass a malicious proposal.",
+        outcome=_BYPASS,
+        levers=("market conditions", "transaction sequence"),
+        preconditions=("a vote counted on a spot balance", "no snapshot"),
+        signals=("vote", "delegate", "balanceof", "snapshot", "proposal"),
+        required_any=("vote", "delegate", "proposal"),
+        probe="Borrow votes, propose/vote, return them; check whether the vote "
+              "counted.",
+        evidence="the borrowed votes and the recorded tally",
+        limitations="A snapshot/escrow design defeats it.",
+        references=("governance flash-loan",),
+    ),
+    # ------------------------------------------------------------------ #
+    # state_machine: choose the order or the moment
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="order-dependence",
+        name="Unenforced operation order",
+        family="state_machine",
+        mechanism="The protocol assumes an operation order it does not enforce, "
+                  "so a different order reaches a state the author did not model.",
+        impact="Reach an inconsistent state and take value.",
+        outcome=_BYPASS,
+        levers=("transaction sequence",),
+        preconditions=("a multi-step flow", "a state flag"),
+        signals=("state", "step", "require", "phase", "status"),
+        required_any=("phase", "status", "step"),
+        probe="Run the flow's operations in every order; any that reaches an "
+              "unintended state is the gap.",
+        evidence="the order, the state reached, and the value moved",
+        limitations="A strict state machine defeats it.",
+        references=("state-machine design",),
+    ),
+    ManipulationPrimitive(
+        id="timestamp-dependence",
+        name="Timestamp / deadline dependence",
+        family="state_machine",
+        mechanism="`block.timestamp` gates a value release or a price, so the "
+                  "attacker chooses the block that maximises the payout.",
+        impact="Release value at a chosen moment.",
+        outcome=_RECEIVE,
+        levers=("timing",),
+        preconditions=("a timestamp-gated path",),
+        signals=("block.timestamp", "deadline", "start", "end", "period"),
+        required_any=("block.timestamp", "deadline", "period"),
+        probe="Run the path at the boundary timestamps; check the payout.",
+        evidence="the timestamp and the payout at each boundary",
+        limitations="A miner-controlled timestamp is bounded; the probe must "
+                    "state the bound.",
+        references=("SWC-116",),
+    ),
+    ManipulationPrimitive(
+        id="frontrun",
+        name="Front-run a pending action",
+        family="state_machine",
+        mechanism="A profitable pending action (deposit, claim, liquidation) can "
+                  "be front-run or copied for the attacker's benefit.",
+        impact="Take a pending user's profit or position.",
+        outcome=_ABSORB,
+        levers=("timing",),
+        preconditions=("a profitable pending action", "a public mempool"),
+        signals=("deposit", "claim", "withdraw", "swap", "liquidate"),
+        required_any=("liquidate", "claim"),
+        probe="Model the victim's pending call and an attacker call before it; "
+              "check the value transfer.",
+        evidence="the two orderings and the value delta",
+        limitations="Commit-reveal and private mempools defeat it.",
+        references=("front-running",),
+    ),
+)
+
+BY_ID: dict[str, ManipulationPrimitive] = {p.id: p for p in CATALOG}
+BY_FAMILY: dict[str, tuple[ManipulationPrimitive, ...]] = {
+    family: tuple(p for p in CATALOG if p.family == family) for family in FAMILIES
+}
+
+
+def validate_catalog() -> list[str]:
+    """Return every structural problem; empty means the catalog is sound."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    for primitive in CATALOG:
+        if primitive.id in seen:
+            problems.append(f"duplicate id {primitive.id!r}")
+        seen.add(primitive.id)
+        if primitive.family not in FAMILIES:
+            problems.append(f"{primitive.id}: unknown family {primitive.family!r}")
+        if primitive.outcome not in OUTCOMES:
+            problems.append(f"{primitive.id}: outcome {primitive.outcome!r} "
+                            "is not one of the three")
+        if not primitive.levers or any(l not in LEVERS for l in primitive.levers):
+            problems.append(f"{primitive.id}: levers {primitive.levers!r} "
+                            "are outside the question")
+        if not primitive.required_any:
+            problems.append(f"{primitive.id}: no distinctive signal")
+        if not set(primitive.required_any) <= set(primitive.signals):
+            problems.append(f"{primitive.id}: required_any not a subset of signals")
+        for field_name in ("mechanism", "impact", "probe", "evidence",
+                           "limitations"):
+            if not getattr(primitive, field_name).strip():
+                problems.append(f"{primitive.id}: empty {field_name}")
+        if not primitive.references:
+            problems.append(f"{primitive.id}: no reference")
+    for family in FAMILIES:
+        if not BY_FAMILY[family]:
+            problems.append(f"family {family!r} is empty")
+    return problems
+
+
+MANIPULATION_DOCTRINE = (
+    "To find how a protocol can be made to release value, do not start from the "
+    "code's categories: start from the value-out paths and ask what the code "
+    "believes when it releases. Change that belief (accounting, authorization, "
+    "market price, state order) or make the release happen twice, and price the "
+    "result. Every mechanism is a lead until its probe runs; a probe that fails "
+    "is NOT_REPRODUCED, never clean. The catalog is a map of known mechanisms, "
+    "not a list of findings."
+)
