@@ -3576,6 +3576,38 @@ def cmd_doctrine(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_intake(args: argparse.Namespace) -> int:
+    """Traverse any tree and report what can and cannot be modelled."""
+    from pathlib import Path
+
+    from .intake import DEFAULT_SKIP_DIRS, intake
+
+    path = Path(args.path)
+    if not path.exists():
+        print(f"path not found: {path}", file=sys.stderr)
+        return 2
+    skip = frozenset(DEFAULT_SKIP_DIRS | set(args.skip_dir or ()))
+    result = intake(path, max_file_bytes=args.max_file_bytes,
+                    allow_unscanned=tuple(args.allow_unscanned or ()),
+                    skip_dirs=skip)
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"{result.status}: {result.root}")
+        print(f"  production files: {sum(result.languages.values())} across "
+              f"{len(result.languages)} language(s)")
+        for report in result.reports:
+            line = (f"  [{report.status}] {report.language}: {report.files} file(s), "
+                    f"{report.units} unit(s)")
+            if report.errors:
+                line += f", {len(report.errors)} error(s)"
+            print(line)
+        for reason in result.reasons:
+            print(f"  - {reason}")
+        print(f"  skipped dirs: {len(result.skipped_dirs)}")
+    return 0 if result.status in ("COMPLETE", "PARTIAL") else 2
+
+
 def _cmd_manipulation_probe(args: argparse.Namespace) -> int:
     """Run a lead's probe as a declarative, compatibility-gated fork scenario."""
     from pathlib import Path
@@ -8067,6 +8099,17 @@ def build_parser() -> argparse.ArgumentParser:
     gl = gsub.add_parser("lineage", help="a node's lineage (goal -> finding)")
     gl.add_argument("node", type=int)
     gl.set_defaults(func=cmd_graph)
+
+    it = sub.add_parser(
+        "intake",
+        help="traverse any tree and report what can and cannot be modelled",
+    )
+    it.add_argument("path")
+    it.add_argument("--json", action="store_true")
+    it.add_argument("--max-file-bytes", type=int, default=2_000_000)
+    it.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG")
+    it.add_argument("--skip-dir", action="append", default=[], metavar="NAME")
+    it.set_defaults(func=cmd_intake)
 
     mp = sub.add_parser(
         "manipulation",
