@@ -553,3 +553,45 @@ def test_a_direct_revert_stops_the_path_instead_of_becoming_unmodelled():
     assert state["x"] == 0
     assert target.step(state, "maybe", "attacker", {"stop": False})
     assert state["x"] == 1
+
+
+NESTED_MAPPING = """
+pragma solidity 0.8.20;
+contract Token {
+    mapping(address => mapping(address => uint256)) public allowance;
+    mapping(address => uint256) public balanceOf;
+
+    function mint(uint256 amount) external { balanceOf[msg.sender] += amount; }
+    function approve(address spender, uint256 amount) external {
+        allowance[msg.sender][spender] = amount;
+    }
+    function transferFrom(address from, address to, uint256 amount) external {
+        require(allowance[from][msg.sender] >= amount);
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+    }
+}
+"""
+
+
+def test_nested_mapping_write_is_modelled_and_underflow_reverts():
+    target, report = synthesize(_contract(NESTED_MAPPING))
+    assert {"mint", "approve", "transferFrom"} <= set(report.modelled_ops)
+    assert "allowance" not in " ".join(report.unmodelled_statements)
+
+    state = target.reset()
+    assert target.step(state, "mint", "victim", {"amount": 100})
+    assert target.step(state, "approve", "victim",
+                       {"spender": "attacker", "amount": 40})
+    assert state["allowance"] == {"victim": {"attacker": 40}}
+
+    assert target.step(state, "transferFrom", "attacker",
+                       {"from": "victim", "to": "attacker", "amount": 30})
+    assert state["allowance"] == {"victim": {"attacker": 10}}
+    assert state["balanceOf"] == {"victim": 70, "attacker": 30}
+
+    # Spending more than the remaining allowance reverts; state is untouched.
+    assert not target.step(state, "transferFrom", "attacker",
+                           {"from": "victim", "to": "attacker", "amount": 99})
+    assert state["allowance"] == {"victim": {"attacker": 10}}
