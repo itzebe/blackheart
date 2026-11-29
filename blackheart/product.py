@@ -267,7 +267,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "Ingest & model": (
         "ingest", "dossier", "dataflow", "verified-model", "pipeline", "mission", "cosmos", "closure",
-        "deployed", "deployment", "intake",
+        "deployed", "deployment", "intake", "belief",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
         "forge-gen",
     ),
