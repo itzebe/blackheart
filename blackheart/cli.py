@@ -3576,6 +3576,53 @@ def cmd_doctrine(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_belief(args: argparse.Namespace) -> int:
+    """Falsify the target's claims; refuse to proceed on an untested belief."""
+    from pathlib import Path
+
+    from .belief import BeliefError, BeliefLedger, believe, require_belief
+
+    path = Path(args.path)
+    if not path.exists():
+        print(f"path not found: {path}", file=sys.stderr)
+        return 2
+    if args.check:
+        try:
+            payload = json.loads(Path(args.check).read_text(encoding="utf-8"))
+            ledger = BeliefLedger.from_dict(payload)
+        except (OSError, json.JSONDecodeError, KeyError) as exc:
+            print(f"cannot read ledger: {exc}", file=sys.stderr)
+            return 2
+        try:
+            require_belief(path, ledger)
+        except BeliefError as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 2
+        print(f"BELIEF OK: {path} was falsified "
+              f"({len(ledger.believed)} believed, {len(ledger.refuted)} refuted)")
+        return 0
+    ledger = believe(path, language=args.language)
+    if args.out:
+        Path(args.out).write_text(json.dumps(ledger.to_dict(), indent=2),
+                                  encoding="utf-8")
+    if args.json:
+        print(json.dumps(ledger.to_dict(), indent=2))
+    else:
+        print(f"{ledger.status}: {ledger.root} ({ledger.language})")
+        print(f"  believed: {len(ledger.believed)}")
+        for claim in ledger.believed:
+            print(f"    + {claim.statement}  [{claim.location}]")
+        print(f"  refuted: {len(ledger.refuted)}")
+        for claim in ledger.refuted:
+            print(f"    ! {claim.statement}  [{claim.location}]")
+        print(f"  untestable: {len(ledger.untestable)}")
+        for claim in ledger.untestable:
+            print(f"    ? {claim.statement}  [{claim.location}]")
+        for reason in ledger.reasons:
+            print(f"  - {reason}")
+    return 0 if ledger.tested else 2
+
+
 def cmd_intake(args: argparse.Namespace) -> int:
     """Traverse any tree and report what can and cannot be modelled."""
     from pathlib import Path
@@ -7182,6 +7229,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
         allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+        require_belief=getattr(args, "require_belief", False),
     )
     result = (run_source_pipeline(config) if config.source_path
               else run_pipeline(config))
@@ -8099,6 +8147,18 @@ def build_parser() -> argparse.ArgumentParser:
     gl = gsub.add_parser("lineage", help="a node's lineage (goal -> finding)")
     gl.add_argument("node", type=int)
     gl.set_defaults(func=cmd_graph)
+
+    bl = sub.add_parser(
+        "belief",
+        help="falsify a target's claims before believing anything about it",
+    )
+    bl.add_argument("path")
+    bl.add_argument("--language", default="auto")
+    bl.add_argument("--json", action="store_true")
+    bl.add_argument("--out", help="write the belief ledger to this file")
+    bl.add_argument("--check", metavar="LEDGER",
+                    help="refuse unless LEDGER falsified this exact target")
+    bl.set_defaults(func=cmd_belief)
 
     it = sub.add_parser(
         "intake",
@@ -10189,6 +10249,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "STRONGLY_SUPPORTED, never CONFIRMED")
     pl.add_argument("--max-depth", type=int, default=4,
                     help="bounded-exhaustive certifier depth over the source model")
+    pl.add_argument("--require-belief", action="store_true",
+                    help="falsify the target's claims first and refuse to run if any "
+                         "claim was never actually tested (status UNFALSIFIED)")
     pl.add_argument("--repository", default="",
                     help="identity the compatibility record is bound to "
                          "(default: sourcify:<chain>:<address>)")

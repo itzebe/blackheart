@@ -101,6 +101,10 @@ class PipelineConfig:
     control_source: str = ""
     control_contract: str = ""
     max_depth: int = 4
+    #: Falsify the target's claims before believing anything about it. When set,
+    #: an UNTESTED belief refuses the run (status UNFALSIFIED, exit 2).
+    require_belief: bool = False
+    belief_language: str = "auto"
     #: Identity the compatibility record is bound to. Empty repository/commit
     #: default to the Sourcify source identity, which the result prints.
     repository: str = ""
@@ -212,6 +216,7 @@ class PipelineResult:
     source_trace: list[dict] = field(default_factory=list)
     dataflow: dict = field(default_factory=dict)
     manipulation: dict = field(default_factory=dict)
+    belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     mutation: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
@@ -302,6 +307,11 @@ class PipelineResult:
 def _stage(result: PipelineResult, stage: str, status: str,
            summary: str, detail: Optional[dict] = None) -> None:
     result.stages.append(PipelineStage(stage, status, summary, detail or {}))
+
+
+def _belief_blocks_clean(result: PipelineResult) -> bool:
+    """A clean search is not a clean target while the belief is untested."""
+    return not result.belief.get("tested", False)
 
 
 def _verifier_engine(config: PipelineConfig, result: PipelineResult) -> str:
@@ -1191,6 +1201,14 @@ def _run_protocol_source_pipeline(
         return result
 
     if not cert.broke:
+        if _belief_blocks_clean(result):
+            detail = ("; ".join(result.belief.get("reasons", []))
+                      or "no claim was actually tested")
+            result.status = "INCOMPLETE"
+            result.reasons = [f"belief is UNTESTED: {detail}; a clean search "
+                              "is not a clean target"]
+            _stage(result, "certify", "INCOMPLETE", result.reasons[0])
+            return result
         if not model_coverage.get("complete", True):
             gaps = model_coverage.get("gaps") or []
             first = gaps[0] if gaps else {}
@@ -1417,6 +1435,24 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     result = PipelineResult(
         address=f"local:{config.contract_name or Path(config.source_path).name}",
         chain_id=0)
+
+    from .belief import believe, require_belief
+    from .belief.gate import BeliefError
+
+    ledger = believe(config.source_path, language=config.belief_language)
+    result.belief = ledger.to_dict()
+    _stage(result, "belief", ledger.status,
+           "claims falsified" if ledger.tested else
+           ("; ".join(ledger.reasons) or "belief untested"),
+           ledger.to_dict())
+    if config.require_belief:
+        try:
+            require_belief(config.source_path, ledger)
+        except BeliefError as exc:
+            result.status = "UNFALSIFIED"
+            result.reasons = [str(exc)]
+            return result
+
     from .ingest import assess_coverage
 
     coverage = assess_coverage(
@@ -1590,6 +1626,14 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     if not cert.broke:
+        if _belief_blocks_clean(result):
+            detail = ("; ".join(result.belief.get("reasons", []))
+                      or "no claim was actually tested")
+            result.status = "INCOMPLETE"
+            result.reasons = [f"belief is UNTESTED: {detail}; a clean search "
+                              "is not a clean target"]
+            _stage(result, "certify", "INCOMPLETE", result.reasons[0])
+            return result
         if not model_coverage.get("complete", True):
             gaps = model_coverage.get("gaps") or []
             first = gaps[0] if gaps else {}

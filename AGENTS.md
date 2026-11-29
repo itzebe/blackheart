@@ -748,6 +748,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
   calldata. Acceptance bar: `tests/test_manipulation.py`; see
   `docs/MANIPULATION.md`.
+- **Falsification-first belief gate** (`blackheart/belief/`, `blackheart belief`) — BLACKHEART
+  does not believe what code says about itself until it has tried to break each claim.
+  `believe()` derives the claims (`interrogate`) and records three outcomes: `believed` (an
+  attempt ran and found no counterexample, with its blind spot), `refuted` (the claim
+  broke), `untestable` (never actually tested). A ledger is `TESTED` only when every claim
+  got a real attempt and the scanner read the whole surface; otherwise `UNTESTED`.
+  `require_belief` refuses an absent, `UNTESTED` or stale ledger (bound by `tree_digest`).
+  `run_source_pipeline` runs the belief stage first and records `result.belief`; with
+  `--require-belief` an untested target returns `UNFALSIFIED` (exit 2), and without it an
+  untested belief can never yield `NO_VIOLATION` (it is `INCOMPLETE`). Acceptance bar:
+  `tests/test_belief.py`; see `docs/BELIEF.md`.
 - **Universal intake** (`blackheart/intake/`, `blackheart intake`) walks *any* tree — old,
   huge, mixed, malformed, binary, oversized, symlinked — without crashing, detects the
   language of every file by extension then shebang/content, opens the languages that have
