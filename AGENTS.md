@@ -265,7 +265,9 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   declarations, nested `if/else if/else`, `require`/`if-revert`/direct `revert`
   in source order, an early `return` that halts later writes, inherited
   functions/state, literal-bound loops, statement-level external calls in source
-  order, and a single unconditional call return value; anything else is marked
+  order (including a return assigned to a scalar or mapping element, and
+  `require(token.transfer(...))` as a gated call), and a single unconditional
+  call return value; anything else is marked
   unmodelled and not simulated) and runs the certifier on it — scoped to unprivileged
   actors only, so a guarded function is unreachable until an unguarded one takes
   the owner slot. It derives conservation and `authorization:<owner>`
