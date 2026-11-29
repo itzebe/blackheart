@@ -50,6 +50,9 @@ class ExternalTool:
     command: tuple[str, ...] = ()
     #: How to parse stdout: sarif | json | text | "" (raw artifact only).
     format: str = ""
+    #: ``"target"`` runs the command with the target directory as cwd (the Go
+    #: tools take a ``./...`` package pattern); empty runs from the caller's cwd.
+    cwd: str = ""
 
     @property
     def runnable(self) -> bool:
@@ -64,7 +67,7 @@ class ExternalTool:
             "name": self.name, "kind": self.kind, "license": self.license,
             "docs": self.docs, "gap": self.gap, "install": self.install,
             "command": list(self.command), "format": self.format,
-            "runnable": self.runnable,
+            "cwd": self.cwd, "runnable": self.runnable,
         }
 
 
@@ -76,22 +79,22 @@ EXTERNAL_TOOLS: dict[str, ExternalTool] = {
         "semgrep", "scanner", "LGPL-2.1", "https://semgrep.dev/docs/",
         "cheap multi-language breadth (custom rules in minutes)",
         install="pipx install semgrep  # or: brew install semgrep",
-        command=("--sarif", "--config", "auto", "--quiet", "{target}"), format="sarif"),
+        command=("--sarif", "--config", "p/default", "--quiet", "{target}"), format="sarif"),
     "gosec": ExternalTool(
         "gosec", "scanner", "Apache-2.0", "https://github.com/securego/gosec",
         "Go client static security (BSC/op-geth are Go)",
         install="go install github.com/securego/gosec/v2/cmd/gosec@latest",
-        command=("-fmt=json", "-quiet", "{target}"), format="json"),
+        command=("-fmt=json", "-quiet", "./..."), format="json", cwd="target"),
     "govulncheck": ExternalTool(
         "govulncheck", "scanner", "BSD-3-Clause", "https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck",
         "Go vulnerability database matching",
         install="go install golang.org/x/vuln/cmd/govulncheck@latest",
-        command=("-json", "{target}"), format="json"),
+        command=("-json", "./..."), format="jsonl", cwd="target"),
     "staticcheck": ExternalTool(
         "staticcheck", "scanner", "MIT", "https://staticcheck.dev/",
         "Go static analysis beyond the compiler",
         install="go install honnef.co/go/tools/cmd/staticcheck@latest",
-        command=("-f", "json", "{target}"), format="json"),
+        command=("-f", "json", "./..."), format="jsonl", cwd="target"),
     "osv-scanner": ExternalTool(
         "osv-scanner", "supply", "Apache-2.0", "https://google.github.io/osv-scanner/",
         "dependency supply-chain matching (OSV database)",
@@ -273,6 +276,62 @@ def parse_text(text: str, limit: int = _MAX_TEXT_LEADS) -> list[dict]:
     return leads
 
 
+def _normalise_lead(document: Any) -> list[dict]:
+    """Normalise a per-item JSON object into the common lead shape."""
+    if not isinstance(document, dict):
+        return []
+    finding = document.get("finding")
+    if isinstance(finding, dict):  # govulncheck stream
+        osv = finding.get("osv")
+        if isinstance(osv, str):
+            rule, summary = osv, ""
+        elif isinstance(osv, dict):
+            rule = osv.get("id", "")
+            summary = osv.get("summary", "") or osv.get("details", "")
+        else:
+            rule, summary = "", ""
+        trace = finding.get("trace") or []
+        first = trace[0] if trace and isinstance(trace[0], dict) else {}
+        position = first.get("position") or {}
+        module = first.get("module", "")
+        return [{
+            "rule": rule, "level": "warning",
+            "message": summary or f"vulnerable dependency: {module}",
+            "path": position.get("filename", ""), "line": position.get("line", 0),
+            "module": module,
+        }]
+    location = document.get("location")
+    if isinstance(location, dict):  # staticcheck line
+        return [{
+            "rule": document.get("code", ""),
+            "level": document.get("severity", "warning"),
+            "message": document.get("message", ""),
+            "path": location.get("file", ""), "line": location.get("line", 0),
+        }]
+    if document.get("rule") or document.get("message"):
+        return [document]
+    return parse_json(document)
+
+
+def _parse_jsonl(stdout: str) -> tuple[list[dict], bool]:
+    """Parse a stream of JSON objects (govulncheck) or JSON lines (staticcheck)."""
+    decoder = json.JSONDecoder()
+    text = (stdout or "").strip()
+    leads: list[dict] = []
+    index = 0
+    while index < len(text):
+        while index < len(text) and text[index] in " \t\r\n":
+            index += 1
+        if index >= len(text):
+            break
+        try:
+            document, index = decoder.raw_decode(text, index)
+        except ValueError:
+            return [], False
+        leads.extend(_normalise_lead(document))
+    return leads, True
+
+
 def _parse(fmt: str, stdout: str) -> tuple[list[dict], bool]:
     """Return (leads, parsed_ok). An unparseable body is not a clean result."""
     if fmt in ("sarif", "json"):
@@ -281,6 +340,8 @@ def _parse(fmt: str, stdout: str) -> tuple[list[dict], bool]:
         except (ValueError, TypeError):
             return [], False
         return (parse_sarif(document) if fmt == "sarif" else parse_json(document)), True
+    if fmt == "jsonl":
+        return _parse_jsonl(stdout)
     if fmt == "text":
         return parse_text(stdout), True
     return [], True
@@ -295,6 +356,7 @@ def run_external(
     commit: str = "",
     timeout: int = 300,
     runner: Any = None,
+    cwd: str = ".",
 ) -> ExternalOutcome:
     """Run one registered external tool behind the gate; return an honest outcome."""
     spec = EXTERNAL_TOOLS.get(name)
@@ -321,7 +383,7 @@ def run_external(
     invoke = runner or (lambda cmd, cwd, t: subprocess.run(
         cmd, cwd=cwd, capture_output=True, text=True, timeout=t))
     try:
-        proc = invoke(command, ".", timeout)
+        proc = invoke(command, cwd, timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return ExternalOutcome(name, "INCOMPLETE", f"could not complete: {exc}", command=command)
     stdout = getattr(proc, "stdout", "") or ""

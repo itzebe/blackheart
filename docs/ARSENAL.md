@@ -145,6 +145,30 @@ Acceptance bar: `tests/test_engine_workspace.py`.
 This is the failure mode the doctrine warns about — an engine's *output* is not the
 same as its *verdict*, and a lost artifact must never read as "nothing found".
 
+## Any target: `blackheart arsenal`
+
+The one-off sweep generalises. `blackheart arsenal plan <path>` inventories a source
+tree by extension (pruning `node_modules`, `vendor`, `target` and build output),
+maps each language to the verified tools in `engines.external`, and names the
+deeper engines that are not external scanners. `arsenal run <path> --compatibility RECORD`
+runs them behind the same gate every engine uses and writes
+`<path>/.blackheart-arsenal/arsenal.{md,json}`.
+
+```
+blackheart arsenal plan ./target
+blackheart arsenal run ./target --compatibility record.json --out ./leads
+```
+
+It is general by construction: a new language is added to
+`blackheart/toolchain/` (with official documentation and a verification date) and
+to `LANGUAGE_TOOLS` in `blackheart/arsenal.py`, never guessed. Each tool gets a
+per-tool compatibility record derived from the operator's base record, because a
+record authorises one tool for one language, not a suite. A missing tool is
+reported `NOT_INSTALLED`, a crash is `INCOMPLETE`, and a clean run is never
+"secure" — the register itself says *a lead is not a finding*.
+
+Acceptance bar: `tests/test_arsenal.py`.
+
 ## Reading the output honestly
 
 - A static hit is a **lead**. It becomes a finding only after the differential or

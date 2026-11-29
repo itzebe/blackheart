@@ -308,6 +308,7 @@ that is `python3 -m blackheart tools verify`.
 | Echidna | https://github.com/crytic/echidna | property-based fuzzing, invariant violation, stateful sequences |
 | Medusa | https://github.com/crytic/medusa | stateful fuzzing, invariant violation, coverage |
 | Halmos | https://github.com/a16z/halmos | symbolic execution, assertion violation, bounded input space |
+| semgrep | https://semgrep.dev/docs/ | multi-language static analysis, pattern-based leads |
 
 Native approaches:
 
@@ -339,6 +340,7 @@ Known incompatibilities:
 | Slither | https://github.com/crytic/slither | static analysis, reentrancy, access control, dangerous constructs |
 | Titanoboa | https://github.com/vyperlang/titanoboa | in-process EVM harness, unit tests, trace debugging, stateful sequences |
 | Hypothesis | https://hypothesis.readthedocs.io/ | property-based fuzzing, invariant violation, stateful sequences |
+| semgrep | https://semgrep.dev/docs/ | multi-language static analysis, pattern-based leads |
 
 Native approaches:
 
@@ -369,6 +371,8 @@ Known incompatibilities:
 | Cargo | https://doc.rust-lang.org/cargo/commands/cargo-test.html | unit tests, integration tests, doc tests |
 | proptest | https://docs.rs/proptest/latest/proptest/ | property-based testing, input-space exploration |
 | cargo-fuzz | https://rust-fuzz.github.io/book/cargo-fuzz.html | coverage-guided fuzzing, parser and codec bugs, panic reachability |
+| cargo-audit | https://rustsec.org/ | dependency vulnerabilities, advisory matching |
+| semgrep | https://semgrep.dev/docs/ | multi-language static analysis, pattern-based leads |
 
 Native approaches:
 
@@ -397,6 +401,7 @@ Known incompatibilities:
 | pytest | https://docs.pytest.org/en/stable/ | unit tests, integration tests, regression tests |
 | Hypothesis | https://hypothesis.readthedocs.io/en/latest/ | property-based testing, boundary conditions, stateful testing |
 | Bandit | https://bandit.readthedocs.io/en/latest/ | static analysis, injection, credential handling, unsafe deserialization |
+| semgrep | https://semgrep.dev/docs/ | multi-language static analysis, pattern-based leads |
 
 Native approaches:
 
@@ -422,6 +427,9 @@ Known incompatibilities:
 | go test | https://pkg.go.dev/testing | unit tests, integration tests, race detection |
 | native fuzzing | https://go.dev/doc/security/fuzz/ | coverage-guided fuzzing, parser bugs, panics |
 | govulncheck | https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck | dependency vulnerabilities, reachable-vulnerability analysis |
+| gosec | https://github.com/securego/gosec | static analysis, injection, credential handling, unsafe file access |
+| staticcheck | https://staticcheck.dev/ | static analysis, dead code, suspicious constructs |
+| semgrep | https://semgrep.dev/docs/ | multi-language static analysis, pattern-based leads |
 
 Native approaches:
 
@@ -447,6 +455,9 @@ Known incompatibilities:
 | compiler sanitizers | https://clang.llvm.org/docs/AddressSanitizer.html | memory safety, undefined behaviour, use-after-free, buffer overflow |
 | libFuzzer | https://llvm.org/docs/LibFuzzer.html | coverage-guided fuzzing, parser bugs, memory safety |
 | AFL++ | https://github.com/AFLplusplus/AFLplusplus | coverage-guided fuzzing, binary-only targets, long-running campaigns |
+| cppcheck | https://cppcheck.sourceforge.io/ | static analysis, undefined behaviour, buffer overflow, resource leaks |
+| clang-tidy | https://clang.llvm.org/extra/clang-tidy/ | static analysis, bug-prone constructs, modernisation |
+| semgrep | https://semgrep.dev/docs/ | multi-language static analysis, pattern-based leads |
 
 Native approaches:
 
@@ -524,6 +535,8 @@ Known incompatibilities:
 | Vitest | https://vitest.dev/ | unit tests, mocking, coverage |
 | fast-check | https://fast-check.dev/ | property-based testing, boundary conditions, stateful model testing |
 | Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| njsscan | https://github.com/ajinabraham/njsscan | static analysis, Node.js patterns, secrets |
+| retire | https://retirejs.github.io/retire.js/ | dependency vulnerabilities, known-CVE matching |
 
 Native approaches:
 

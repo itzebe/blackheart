@@ -225,7 +225,7 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **CLI**: `python3 -m blackheart <command>`. Relevant here:
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
-  `differential`, `hunt`, `interrogate`, `intel`, `tools`, `schedule`, `compat`.
+  `differential`, `hunt`, `interrogate`, `intel`, `tools`, `arsenal`, `schedule`, `compat`.
 - **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
   metadata, a tag-triggered `.github/workflows/release.yml` that builds and
   smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and
