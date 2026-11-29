@@ -83,6 +83,30 @@ These are reachability and evidence tools, not oracles. A nuclei template that
 does not fire proves the template did not match; it does not prove the endpoint
 is safe.
 
+### Language scanners beyond Solidity
+
+`install.sh` also installs the scanners a non-Solidity target needs, and they are
+registered in `blackheart/tools` (`LANGUAGE_TOOLCHAIN`) and
+`blackheart/engines/external.py`:
+
+| tool | language | runnable | gap |
+|---|---|---|---|
+| `cppcheck` | C/C++ | yes | Fireblocks MPC static analysis |
+| `clang-tidy` | C/C++ | manual (compile DB) | AST checks |
+| `bandit` | Python | yes (`-r -f json`) | Python security linter |
+| `pip-audit` | Python | manual (requirements/env) | dependency advisories |
+| `njsscan` | JS/TS | yes (`--sarif`) | Node.js static security (UMA, EvAA, Atlassian) |
+| `retire` | JS/TS | yes (`--outputformat json --path`) | dependency advisories |
+| `gosec`, `govulncheck`, `staticcheck` | Go | yes | Go static/security |
+| `cargo-audit`, `cargo-deny` | Rust | yes (`RUST_TOOLCHAIN`) | RustSec / policy |
+
+A scanner run is a **lead**, never a finding. A missing scanner is
+`NOT_INSTALLED` with its install hint, and a clean run says "not a proof of
+safety". `clang-tidy` and `pip-audit` are registered `MANUAL` because their CLI
+needs a compile database or a requirements file, and the registry does not guess
+a command line.
+
+
 ## Verified on this host (2026-11-21)
 
 `blackheart engines doctor` → `result: all pinned tools present`:
