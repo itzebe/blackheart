@@ -40,7 +40,7 @@ def _runner(stdout: str, returncode: int = 0):
 def test_registry_is_honest_runnable_entries_have_a_command_and_format():
     for tool in EXTERNAL_TOOLS.values():
         if tool.runnable:
-            assert tool.command and tool.format in ("sarif", "json", "text"), tool.name
+            assert tool.command and tool.format in ("sarif", "json", "jsonl", "text"), tool.name
         else:
             assert tool.manual and tool.docs and tool.gap, tool.name
 
@@ -134,3 +134,27 @@ def test_cli_list_and_doctor_and_failclosed_run(tmp_path, capsys):
     # run without a record is fail-closed
     assert main(["external", "--run", "semgrep", "--target", str(tmp_path)]) == 2
     assert "needs --compatibility" in capsys.readouterr().err
+
+
+def test_jsonl_staticcheck_is_parsed():
+    from blackheart.engines.external import _parse
+    out = ('{"code":"SA1000","severity":"error","location":{"file":"a.go","line":7},'
+           '"message":"bad"}\n')
+    leads, ok = _parse("jsonl", out)
+    assert ok and leads == [{"rule": "SA1000", "level": "error",
+                             "message": "bad", "path": "a.go", "line": 7}]
+
+
+def test_jsonl_govulncheck_stream_is_parsed():
+    from blackheart.engines.external import _parse
+    out = ('{"config":{"protocol_version":"v1.0.0"}}\n'
+           '{"finding":{"osv":{"id":"GO-2024-0001","summary":"bad dep"},'
+           '"trace":[{"position":{"filename":"b.go","line":3}}]}}\n')
+    leads, ok = _parse("jsonl", out)
+    assert ok and leads[0]["rule"] == "GO-2024-0001" and leads[0]["path"] == "b.go"
+
+
+def test_jsonl_garbage_is_not_clean():
+    from blackheart.engines.external import _parse
+    leads, ok = _parse("jsonl", "not json")
+    assert not ok and leads == []
