@@ -131,6 +131,32 @@ RUST_TOOLCHAIN: list[ToolSpec] = [
 ]
 
 # Tools that require isolation (their own venv) and are invoked by absolute path.
+# Language scanners beyond Solidity: the static/supply tools a Go, Rust, C/C++,
+# Python, or JavaScript/TypeScript target needs. They generate leads; the
+# compatibility gate and BLACKHEART's verification gate still decide what a
+# finding is. cargo-audit/cargo-deny already live in RUST_TOOLCHAIN.
+LANGUAGE_TOOLCHAIN: list[ToolSpec] = [
+    ToolSpec("cppcheck", "cpp", ["cppcheck", "--version"],
+             ["cppcheck", "--version"], "Cppcheck", pinned="2.17.1",
+             notes="C/C++ static analysis (Fireblocks MPC)"),
+    ToolSpec("clang-tidy", "cpp", ["clang-tidy", "--version"],
+             ["clang-tidy", "--version"], "LLVM", pinned="19.1.7",
+             notes="C/C++ AST checks; a project needs a compile database"),
+    ToolSpec("bandit", "python", ["bandit", "--version"],
+             ["bandit", "--version"], "bandit", pinned="1.9.4", venv="bandit",
+             notes="Python security linter"),
+    ToolSpec("pip-audit", "python", ["pip-audit", "--version"],
+             ["pip-audit", "--version"], "pip-audit", pinned="2.10.1",
+             venv="pip-audit", notes="Python dependency advisory scan"),
+    ToolSpec("njsscan", "javascript", ["njsscan", "--version"],
+             ["njsscan", "--version"], "njsscan", pinned="1.0.2", venv="njsscan",
+             notes="Node.js/JS static security (UMA, EvAA, Atlassian)"),
+    ToolSpec("retire", "javascript", ["retire", "--version"],
+             ["retire", "--version"], "6.", pinned="6.1.2",
+             notes="JavaScript dependency vulnerability scan"),
+]
+
+
 ISOLATED_TOOLS: list[ToolSpec] = [
     ToolSpec("myth", "solidity",
              ["{venv}/bin/myth", "version"], ["{venv}/bin/myth", "version"],
@@ -250,6 +276,7 @@ class ToolRegistry:
             list(DEFAULT_TOOLCHAIN)
             + list(LIVE_TOOLCHAIN)
             + list(RUST_TOOLCHAIN)
+            + list(LANGUAGE_TOOLCHAIN)
             + list(ISOLATED_TOOLS)
             + list(extra or [])
         )
