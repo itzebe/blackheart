@@ -392,6 +392,9 @@ class _Call:
     #: ``balances[msg.sender] = token.balanceOf(...)``: an lvalue
     #: ``(base, index, index2, member)`` the first return value is written to.
     assign_lvalue: Optional[tuple] = None
+    #: ``require(token.transfer(...))``: the call's boolean return gates the
+    #: rest of the function; an unknown outcome aborts the path.
+    require_return: bool = False
 
 
 @dataclass
@@ -461,6 +464,9 @@ _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
 })
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
+_REQUIRE_CALL_RE = re.compile(
+    r"^require\s*\(\s*(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)\s*\)$", re.S)
 _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\))?$", re.S)
@@ -670,6 +676,18 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if "{" in stmt or "}" in stmt:
         unmodelled.append(stmt)
         return False
+    m = _REQUIRE_CALL_RE.match(stmt)
+    if m and m.group("receiver") not in _IGNORED_CALL_RECEIVERS:
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(m.group("args")))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(m.group("receiver"), m.group("op"), args, condition,
+                     require_return=True)
+        calls.append(call)
+        ordered.append(call)
+        return True
     m = _REQUIRE_RE.match(stmt) or _ASSERT_RE.match(stmt)
     if m:
         cond_text = _first_arg(m.group(1))
@@ -1234,6 +1252,9 @@ class SynthesizedTarget(Target, PureState):
                         if isinstance(result, CallResult):
                             if not result.returned:
                                 return False
+                            if item.require_return:
+                                if not result.values or not result.values[0]:
+                                    return False
                             if item.assign_lvalue is not None:
                                 if not result.values:
                                     return False
@@ -1256,6 +1277,10 @@ class SynthesizedTarget(Target, PureState):
                                         candidate[target] = value
                         elif not result:
                             return False
+                    elif item.require_return or item.assign_lvalue is not None:
+                        # An external call with no link is unmodelled: never
+                        # treat an unknown outcome as success.
+                        return False
                     continue
                 try:
                     if item.condition is not None and not _eval(

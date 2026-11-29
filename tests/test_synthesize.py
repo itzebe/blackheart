@@ -624,3 +624,42 @@ def test_call_return_into_mapping_is_modelled():
 
     assert target.apply_ordered(state, model, "attacker", {}, on_call=on_call)
     assert state["balanceOf"] == {"attacker": 42}
+
+
+REQUIRE_CALL = """
+pragma solidity 0.8.20;
+contract C {
+    uint256 public x;
+    address public token;
+    function safeTransfer(address to, uint256 amt) external {
+        require(IERC20(token).transfer(to, amt));
+        x += 1;
+    }
+}
+"""
+
+
+def test_require_external_call_is_modelled_and_gates():
+    from blackheart.ingest.semantics import returned
+
+    target, report = synthesize(_contract(REQUIRE_CALL))
+    assert "safeTransfer" in report.modelled_ops
+    assert not report.unmodelled_statements
+
+    model = next(m for m in target.op_models() if m.name == "safeTransfer")
+    params = {"to": "b", "amt": 1}
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker", params,
+                                on_call=lambda c, s, ctx: returned(True))
+    assert state["x"] == 1
+
+    state = target.reset()
+    assert not target.apply_ordered(state, model, "attacker", params,
+                                    on_call=lambda c, s, ctx: returned(False))
+    assert state["x"] == 0
+
+    # No link: an unknown outcome aborts, never treated as success.
+    state = target.reset()
+    assert not target.apply_ordered(state, model, "attacker", params)
+    assert state["x"] == 0
