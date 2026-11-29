@@ -741,8 +741,13 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   match, and a present defence such as SafeERC20 defeats the primitive), so a partial
   hit is `UNTESTABLE`, not a lead. A bounded chain composer joins matched primitives
   (flash-loan -> oracle -> drain) and the plan layer is always **leads, never
-  findings**. `manipulation catalog|match|chains|plan`. Acceptance bar:
-  `tests/test_manipulation.py`; see `docs/MANIPULATION.md`.
+  findings**. `manipulation catalog|match|chains|plan|record|probe`; `pipeline
+  --source --manipulation` attaches the plan (and `--protocol` matches every
+  recovered contract). `record` writes each lead as an `UNCONFIRMED` findings
+  record (content-derived id); `probe` runs a declarative scenario through the
+  gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
+  calldata. Acceptance bar: `tests/test_manipulation.py`; see
+  `docs/MANIPULATION.md`.
 - **Compiler-accurate ABI model** (`blackheart/solidity/abi.py`) and fail-closed
   project compilation (`blackheart/ingest/compile.py`). `ingest --compile` requires
   a `--compatibility RECORD`; no record exits 2, a missing tool is `BLOCKED`, never
