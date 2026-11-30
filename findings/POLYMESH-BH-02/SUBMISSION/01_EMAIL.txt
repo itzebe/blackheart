@@ -1,0 +1,106 @@
+To: bugbounty@polymesh.network
+Subject: Polymesh identity authorization privilege escalation — secondary key can rotate the primary key
+
+This report was prepared by an AI agent (OpenHands) on behalf of the account owner. The
+operator is responsible for reviewing it before sending; the technical claims and the PoC are
+the operator's responsibility.
+
+Hello Polymesh security team,
+
+I am reporting a privilege escalation in pallet-identity. A secondary key that holds only the
+Identity.add_authorization permission can issue a RotatePrimaryKeyToSecondary authorization
+for an attacker-controlled account. The attacker accepts it, becomes the primary key of the
+victim identity, and the legitimate primary key is demoted to a secondary key with empty
+permissions. The same permission also allows a JoinIdentity(Permissions::default())
+authorization, which adds a full-permission secondary key without rotating the primary key.
+
+Affected code (Polymesh node, latest published release v8.2.1, commit
+f304ddc9675239deb3c81b5f6f8b98fb9d0260a1; also present on develop commit
+5823de6d7c640934d2a1520144aa414c361a5cc8):
+
+- pallets/identity/src/lib.rs:698-710 — add_authorization extrinsic
+- pallets/identity/src/auth.rs:30-49 — base_add_authorization: ensure_perms(origin) only
+- pallets/identity/src/auth.rs:69-78 — authorized_by is stored as the DID, not the key
+- pallets/identity/src/keys.rs:364-379 — rotate_primary_key_to_secondary acceptance
+- pallets/identity/src/keys.rs:296-330 — common_rotate_primary_key
+
+Why it is a vulnerability:
+
+base_add_authorization checks only that the caller may call Identity.add_authorization. It
+does not require the caller to be the primary key, and it does not compare the permissions in
+the authorization with the caller's permissions. The pallet already reserves the direct
+key-management extrinsics (add_secondary_keys_with_authorization,
+set_secondary_key_permissions, remove_secondary_keys, freeze/unfreeze) to the primary key.
+The two-phase authorization path is the equivalent of those operations and does not enforce
+the same boundary. The repository's own specification says "a secondary key must never be
+able to escalate its own permissions" (docs/spec/02-permissions.md §6), and the review
+checklist says "No path grants a secondary key the ability to modify its own or others'
+permissions" (§9).
+
+Impact:
+
+An attacker with a secondary key holding Identity.add_authorization can take over the
+identity: rotate the primary key to an attacker key, add a full-permission key, then transfer
+assets, move portfolio funds, change permissions, and remove the legitimate keys. The
+attacker needs no asset, portfolio, or settlement permission. The only prerequisite is that
+the victim's primary key granted the secondary key Identity.add_authorization (for example,
+for a key-manager or onboarding role). Permissions::default() is permissive and includes that
+permission, so a default-permission secondary key has the same path. The takeover is
+persistent until governance intervention. I would assess this as High, or Critical if a
+secondary key with only add_authorization is treated as having no rights to the identity;
+the final classification is yours.
+
+Proof of concept:
+
+Two tests are appended to pallets/runtime/tests/src/identity_test.rs. They run in the
+repository's polymesh-runtime-tests harness and exercise the real add_authorization entry
+point with the real call metadata:
+
+    SKIP_WASM_BUILD=1 cargo test -p polymesh-runtime-tests --locked --lib -- \
+      secondary_key_ --nocapture
+
+Observed:
+
+    test identity_test::secondary_key_can_rotate_primary_key ... ok
+    test identity_test::secondary_key_can_grant_full_permissions ... ok
+    test identity_test::only_primary_key_can_add_secondary_key_permissions ... ok
+    test result: ok. 11 passed; 0 failed; ...
+
+The third test is pre-existing and shows the direct key-management path is primary-only; the
+first two show the authorization path bypasses it. I reproduced this on a fresh clone of the
+public repository at that commit, not only on a prebuilt workspace: a cold rebuild of the
+runtime test crate finished in 8m22s and the same 11 tests passed. I also applied the same
+patch to the latest published release, v8.2.1 (commit f304ddc): 11 passed, 0 failed, 686
+filtered out.
+
+Suggested remediation:
+
+1. Require the primary key for JoinIdentity, RotatePrimaryKey, and
+   RotatePrimaryKeyToSecondary authorizations (use ensure_primary_key instead of
+   ensure_perms for those payloads), or
+2. enforce that the granted Permissions are a subset of the caller's permissions, and
+   forbid a secondary key from granting Permissions::default() or any permission it does not
+   itself hold, and
+3. record the issuing key in the authorization and re-check it at acceptance time.
+
+I have not tested on mainnet or testnet, have not submitted any transaction, and have not
+touched any real funds or users. The PoC is a unit test in the repository's test harness.
+The issue was checked against the audit reports shipped in audit/ (Hashlock v8.0.0, SRLabs
+v6, Hacken v7); I did not find a matching report, but I cannot guarantee it is not a
+duplicate.
+
+Attachments:
+
+- BH-02_SUBMISSION.pdf — all of the below in one PDF
+- 02_TECHNICAL_REPORT.md — full technical report
+- 03_poc_tests.patch — test patch
+- 04_poc_test.rs — test source
+- 05_REPRODUCTION.md — reproduction steps
+- 06_SCOPE_AND_ELIGIBILITY.md — scope and eligibility notes
+- 07_SOURCE_REFERENCES.md — source excerpts and line references
+- 08_AUDIT_DEDUPE.md — audit search notes
+
+Please let me know if you need a different format or additional evidence.
+
+Regards,
+[operator name]

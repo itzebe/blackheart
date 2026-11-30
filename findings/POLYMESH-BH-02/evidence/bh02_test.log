@@ -1,0 +1,47 @@
+POLYMESH-BH-02 — PoC test evidence (earlier workspace run)
+==========================================================
+
+NOTE: This is the earlier workspace run (690 filtered out). The clean-clone
+reproduction in `bh02_fresh_repro.log` is the authoritative run (686 filtered
+out); the difference is the number of unrelated tests in the two workspaces.
+
+Source tree: /workspace/build/polymesh-node
+Commit:      5823de6d7c640934d2a1520144aa414c361a5cc8 (5823de6)
+Toolchain:   /workspace/build/cargo/bin/cargo (rustup), RUSTUP_HOME=/workspace/build/rustup
+Command:     SKIP_WASM_BUILD=1 cargo test -p polymesh-runtime-tests --locked --lib -- secondary_key_ --nocapture
+Date:        2026-11-30
+
+------------------------------------------------------------
+Command output
+------------------------------------------------------------
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.81s
+     Running unittests src/lib.rs (target/debug/build/polymesh-runtime-tests/b94b11f15e072cc8/out/polymesh_runtime_tests-b94b11f15e072cc8)
+
+running 11 tests
+test identity_test::secondary_key_can_rotate_primary_key ... ok
+test identity_test::secondary_key_can_grant_full_permissions ... ok
+test identity_test::only_primary_key_can_add_secondary_key_permissions ... ok
+test asset_test::secondary_key_not_authorized_for_asset_test ... ok
+test multisig::multisig_as_secondary_key_default_perms ... ok
+test portfolio::restricted_secondary_key_cannot_quit_unscoped_portfolio_custody ... ok
+test identity_test::secondary_key_with_bad_permissions ... ok
+test identity_test::set_secondary_key_permissions_with_bad_perms ... ok
+test settlement_pallet::transfer_funds::reject_secondary_key_transfer_without_permission ... ok
+test staking_extra_tests::remove_permissioned_validator_chills_frozen_secondary_key_stashes ... ok
+test settlement_pallet::transfer_funds::same_identity_transfer_rejects_receiver_portfolio_without_secondary_key_permission ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 690 filtered out; finished in 0.04s
+
+------------------------------------------------------------
+Notes
+------------------------------------------------------------
+
+- The two BH-02 tests are the first two lines of the run.
+- `only_primary_key_can_add_secondary_key_permissions` also passes: the direct
+  key-management path is primary-only, which is the boundary the authorization
+  path bypasses.
+- The test binary was already built; the incremental compile finished in 0.81 s.
+  A cold build of the runtime test crate is much slower and is not required to
+  reproduce the result.
+- No live network, node, or credentials were used.

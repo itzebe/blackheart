@@ -1,0 +1,5 @@
+download/
+SUBMISSION/BH-02_SUBMISSION.html
+
+# These logs are the finding's reproduction evidence, not build noise.
+!evidence/*.log

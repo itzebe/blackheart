@@ -1,0 +1,49 @@
+POLYMESH-BH-02 — fresh reproduction on a clean clone
+=====================================================
+
+Source:     PolymeshAssociation/Polymesh
+Commit:     5823de6d7c640934d2a1520144aa414c361a5cc8 (5823de6, develop)
+Clone:      fresh `git init` + `git fetch --depth=1 origin <commit>` (148 MB)
+Host:       Docker `rust:latest` (Debian trixie), 4 vCPU, 15 GiB RAM
+Toolchain:  nightly-2026-09-01 (1.100.0-nightly, 0dfb098f3 2026-08-31),
+            auto-installed by rustup from rust-toolchain.toml
+Patch:      git apply /bh02/SUBMISSION/03_poc_tests.patch
+Command:    SKIP_WASM_BUILD=1 CARGO_TARGET_DIR=/target \
+            cargo test -p polymesh-runtime-tests --locked --lib -- \
+            secondary_key_ --nocapture
+Exit code:  0
+
+------------------------------------------------------------
+Output
+------------------------------------------------------------
+
+   Compiling polymesh-runtime-tests v1.0.0 (/work/pallets/runtime/tests)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8m 22s
+     Running unittests src/lib.rs (/target/debug/build/polymesh-runtime-tests/b94b11f15e072cc8/out/polymesh_runtime_tests-b94b11f15e072cc8)
+
+running 11 tests
+test identity_test::secondary_key_can_rotate_primary_key ... ok
+test identity_test::secondary_key_can_grant_full_permissions ... ok
+test identity_test::only_primary_key_can_add_secondary_key_permissions ... ok
+test asset_test::secondary_key_not_authorized_for_asset_test ... ok
+test multisig::multisig_as_secondary_key_default_perms ... ok
+test identity_test::set_secondary_key_permissions_with_bad_perms ... ok
+test identity_test::secondary_key_with_bad_permissions ... ok
+test portfolio::restricted_secondary_key_cannot_quit_unscoped_portfolio_custody ... ok
+test staking_extra_tests::remove_permissioned_validator_chills_frozen_secondary_key_stashes ... ok
+test settlement_pallet::transfer_funds::reject_secondary_key_transfer_without_permission ... ok
+test settlement_pallet::transfer_funds::same_identity_transfer_rejects_receiver_portfolio_without_secondary_key_permission ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 686 filtered out; finished in 0.04s
+
+------------------------------------------------------------
+Notes
+------------------------------------------------------------
+
+- The two BH-02 tests are the first two lines of the run.
+- `only_primary_key_can_add_secondary_key_permissions` is pre-existing and passes in the
+  same run: the direct key-management path is primary-only, which is the boundary the
+  authorization path bypasses.
+- The build was a cold build into an empty /target (8m 22s); the test run itself took 0.04s.
+- No live network, node, or credentials were used for the test. The container used the
+  public crates.io and GitHub dependencies only to compile.
