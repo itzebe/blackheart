@@ -71,11 +71,12 @@ CATEGORY_KIND: dict[str, str] = {
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
-    "erc4626": "share-accounting / first-depositor inflation",
+    "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic",
     "wrapper": "wrapper-share vs rebasing-underlying divergence",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
               "no freshness check",
-    "permit": "single-use signed authorization; an allowance that is never decremented",
+    "permit": "single-use signed authorization; an allowance that is never decremented; "
+              "a malleable signature that bypasses a used-bytes check",
     "proxy": "re-callable initializer / upgrade path",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price",
@@ -92,7 +93,8 @@ KIND_NOTE: dict[str, str] = {
     "silent-transfer": "credit issued for more than the token actually moved "
                        "(silent no-op, or fee-on-transfer under-credit)",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance",
-    "griefing": "one actor's state blocks a shared critical path",
+    "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
+                "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint",
     "storage-collision": "implementation logic overwriting a reserved proxy slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value",
