@@ -122,6 +122,14 @@ from .entropy_targets import (
     WeakRandomness,
     ZeroDeadlinePermit,
 )
+from .escrow_targets import (
+    DelegatecallLoopReentrancy,
+    EscrowReleaseWrongParty,
+    GuardedDelegatecallLoopReentrancy,
+    GuardedEscrowReleaseWrongParty,
+    GuardedUnstakeWithoutStake,
+    UnstakeWithoutStake,
+)
 from .order_targets import (
     ApproveRace,
     GuardedApproveRace,
@@ -443,6 +451,16 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("access-control-renounce", "access-control", RenounceOwnership),
     TargetSpec("access-control-renounce-guarded", "access-control",
                GuardedRenounceOwnership, guarded=True),
+    TargetSpec("delegatecall-loop-reentrancy", "reentrancy",
+               DelegatecallLoopReentrancy),
+    TargetSpec("delegatecall-loop-reentrancy-guarded", "reentrancy",
+               GuardedDelegatecallLoopReentrancy, guarded=True),
+    TargetSpec("staking-unstake-without-stake", "reward", UnstakeWithoutStake),
+    TargetSpec("staking-unstake-without-stake-guarded", "reward",
+               GuardedUnstakeWithoutStake, guarded=True),
+    TargetSpec("escrow-release-wrong-party", "settlement", EscrowReleaseWrongParty),
+    TargetSpec("escrow-release-wrong-party-guarded", "settlement",
+               GuardedEscrowReleaseWrongParty, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -673,6 +691,13 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("access-control-renounce", "access-control-renounce-guarded",
      "an unguarded renounceOwnership sets the owner to address(0), leaving the "
      "contract ownerless"),
+    ("delegatecall-loop-reentrancy", "delegatecall-loop-reentrancy-guarded",
+     "a loop delegatecalls each target and one target re-enters the loop, so it "
+     "pays one extra time"),
+    ("staking-unstake-without-stake", "staking-unstake-without-stake-guarded",
+     "unstake never checks a prior stake, so an attacker drains the pool with no stake"),
+    ("escrow-release-wrong-party", "escrow-release-wrong-party-guarded",
+     "release pays msg.sender instead of the beneficiary, so the caller takes the escrow"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
