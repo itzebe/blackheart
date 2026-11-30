@@ -77,11 +77,11 @@ KIND_NOTE: dict[str, str] = {
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
               "no freshness check; a fallback to spot when the TWAP is unavailable; "
-              "a zero price accepted",
+              "a zero price accepted; an answer from an incomplete round",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
-              "function selector",
+              "function selector; a zero deadline treated as never expiring",
     "proxy": "re-callable initializer / an unguarded upgrade entry point; an arbitrary "
              "call to a caller-supplied target; a delegatecall that overwrites the "
              "owner slot",
@@ -126,6 +126,7 @@ KIND_NOTE: dict[str, str] = {
                   "paths; a refund replayed with no idempotency check",
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
                  "a signature from a non-owner counted toward the quorum",
+    "randomness": "a lottery whose outcome is a block value the attacker can bias",
 }
 
 # Categories that deliberately have **no** executable model, with the reason. The
