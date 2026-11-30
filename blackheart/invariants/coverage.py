@@ -71,7 +71,8 @@ CATEGORY_KIND: dict[str, str] = {
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
-    "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic",
+    "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
+               "a fee multiplication that wraps",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -88,7 +89,7 @@ KIND_NOTE: dict[str, str] = {
                       "boundary; a reporter registration with no identity check",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
     "access-control": "ungated privileged state write; a tx.origin gate a phishing "
-                      "contract passes",
+                      "contract passes; an unchecked ecrecover that accepts the zero address",
     "rounding": "share issuance that rounds in the user's favour",
     "timing": "an operation accepted after its deadline (expiry race)",
     "info": "object read gated on authentication, not ownership (IDOR)",
@@ -97,7 +98,8 @@ KIND_NOTE: dict[str, str] = {
     "outcome": "prediction-market merge accounting",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
-    "amm": "swap output that ignores the input, decreasing k = rx*ry",
+    "amm": "swap output that ignores the input, decreasing k = rx*ry; a first depositor "
+           "who donates to inflate the share price",
     "silent-transfer": "credit issued for more than the token actually moved "
                        "(silent no-op, or fee-on-transfer under-credit)",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
