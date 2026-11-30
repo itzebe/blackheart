@@ -194,6 +194,14 @@ from .market_targets import (
     GuardedUncheckedMulOverflow,
     UncheckedMulOverflow,
 )
+from .fromzero_targets import (
+    DepositSelfReceiver,
+    GuardedDepositSelfReceiver,
+    GuardedTransferFromZero,
+    GuardedUnstakeZero,
+    TransferFromZero,
+    UnstakeZero,
+)
 from .guard_targets import (
     GuardedNativeReceiveReentrancy,
     GuardedStaleRateWrapper,
@@ -600,6 +608,17 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("oracle-decimals-zero", "oracle", DecimalsZero),
     TargetSpec("oracle-decimals-zero-guarded", "oracle",
                GuardedDecimalsZero, guarded=True),
+    TargetSpec("erc20-transfer-from-zero", "silent-transfer",
+               TransferFromZero),
+    TargetSpec("erc20-transfer-from-zero-guarded", "silent-transfer",
+               GuardedTransferFromZero, guarded=True),
+    TargetSpec("staking-unstake-zero", "reward", UnstakeZero),
+    TargetSpec("staking-unstake-zero-guarded", "reward",
+               GuardedUnstakeZero, guarded=True),
+    TargetSpec("vault-deposit-self-receiver", "erc4626",
+               DepositSelfReceiver),
+    TargetSpec("vault-deposit-self-receiver-guarded", "erc4626",
+               GuardedDepositSelfReceiver, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -887,6 +906,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a proposal with executor == address(0) still executes"),
     ("oracle-decimals-zero", "oracle-decimals-zero-guarded",
      "a feed with decimals == 0 prices a borrow"),
+    ("erc20-transfer-from-zero", "erc20-transfer-from-zero-guarded",
+     "a transferFrom from address(0) mints"),
+    ("staking-unstake-zero", "staking-unstake-zero-guarded",
+     "a zero-amount unstake pays out"),
+    ("vault-deposit-self-receiver", "vault-deposit-self-receiver-guarded",
+     "a deposit to address(this) parks shares in the vault"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
