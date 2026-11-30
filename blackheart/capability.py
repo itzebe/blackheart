@@ -143,6 +143,21 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Flags are leads. Precision over recall; a miss is not a proof of safety.",
     ),
     Capability(
+        "universal-rule-scan",
+        "yes",
+        "A dependency-free rule pack per language over any source tree: Solidity, "
+        "Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#, "
+        "Go, Rust/Substrate and TON FunC/Tact, plus a generic secrets/debug pack over "
+        "every text file. Each rule carries a guard so the safe form stays clean, and "
+        "the coverage ledger is fail-closed: a production language with no pack is "
+        "BLOCKED, never clean.",
+        "`python3 -m blackheart scan <path>`; tests/test_scan.py",
+        "A rule is a regex over source text, not a type-aware dataflow analysis, and a "
+        "flag is a lead, never a finding. Languages detected without a pack (Kotlin, "
+        "Swift, Scala, Dart, Elixir, Perl, Lua, Zig, Objective-C) block the scan until "
+        "an operator records an explicit partial exception.",
+    ),
+    Capability(
         "value-accounting",
         "yes",
         "Prices a sequence as attacker profit, victim loss, protocol loss and repeatability.",
@@ -1039,13 +1054,25 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "unresolved, and the report says so.",
     ),
     Diagnosis(
-        "Only three environments are scannable",
-        "Solidity, Rust/Substrate and Go/Cosmos are ingested. Vyper reaches the model "
-        "but has no rule engine; Move, Cairo and JavaScript services are detected by "
-        "`compat detect` but have no scanner here.",
+        "Only four environments had a deep scanner",
+        "Solidity, Rust/Substrate, Go/Cosmos and Vyper had a scanner; Move, Cairo, "
+        "JavaScript/TypeScript, Java, PHP, Ruby and C# were detected by `compat detect` "
+        "but had no in-engine rule set, so a bug there was invisible.",
+        "partial",
+        "`blackheart scan` adds a dependency-free rule pack for 14 languages and a "
+        "generic secrets/debug pack over every text file, with a fail-closed coverage "
+        "ledger. The deep engines remain the four above; the rest are breadth, not a "
+        "certified model.",
+    ),
+    Diagnosis(
+        "A rule lead is not a certified finding outside Solidity",
+        "The synthesiser, certifier, dataflow and symbolic engines model Solidity "
+        "(and, in part, Rust/Go/Vyper). A `scan` lead in Java, PHP, Ruby, C#, Move or "
+        "Cairo has no executable model behind it, so it cannot be certified in-engine.",
         "open",
-        "Add a scanner and a rule set per environment, reusing the flag and "
-        "interrogation contracts so a new language cannot invent a new verdict.",
+        "Extend the model/synthesis/verification contract to those languages so a lead "
+        "can be reproduced and certified, not only surfaced; until then a lead is a "
+        "lead and a human owns the reproduction.",
     ),
 )
 
@@ -1055,6 +1082,7 @@ def as_dict() -> dict:
         "can_find_payable_bug_unaided": False,
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 27 of 30 objective categories, "
+            "scans any tree with a fail-closed rule pack for 14 languages, "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
             "source-ordered requires, bounded loop unrolling, statement-level external "
@@ -1097,7 +1125,8 @@ def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, search state machines, read real source, synthesise a model for a common "
+        "classes, scan any tree with a fail-closed rule pack for 14 languages, search "
+        "state machines, read real source, synthesise a model for a common "
         "statement subset (branches, struct fields, arrays, inheritance, source-ordered "
         "requires, bounded loops, statement-level external calls), bind a recompilation "
         "to deployed runtime, recover a closed component's surface, reason symbolically "

@@ -1,0 +1,54 @@
+"""Universal, dependency-free, fail-closed rule scanning.
+
+The scanner opens every production language it has a pack for, surfaces
+high-signal shapes as ``CandidateFlag`` leads, and reports a coverage ledger
+that refuses to call an unopened language clean.
+
+It adds no engine: the deep passes remain ``ingest``, ``interrogate``,
+``dataflow``, ``symbolic``, ``assure`` and the external tools in ``arsenal``.
+A lead is never a finding.
+
+    >>> from blackheart.scan import scan_tree
+    >>> report = scan_tree("path/to/repo")
+    >>> report.verdict in {"SCANNED", "PARTIAL", "BLOCKED"}
+    True
+"""
+
+from .engine import (
+    EXTENSIONS,
+    detect_languages,
+    iter_files,
+    scan_text,
+    scan_tree,
+)
+from .model import (
+    ALLOWED,
+    GENERIC,
+    SCANNED,
+    UNSUPPORTED,
+    CandidateFlag,
+    LanguageCoverage,
+    ScanReport,
+    ScanRule,
+)
+from .packs import RULES, SUPPORTED_LANGUAGES, all_rules, rules_for
+
+__all__ = [
+    "ALLOWED",
+    "GENERIC",
+    "SCANNED",
+    "UNSUPPORTED",
+    "CandidateFlag",
+    "EXTENSIONS",
+    "LanguageCoverage",
+    "RULES",
+    "SUPPORTED_LANGUAGES",
+    "ScanReport",
+    "ScanRule",
+    "all_rules",
+    "detect_languages",
+    "iter_files",
+    "rules_for",
+    "scan_text",
+    "scan_tree",
+]
