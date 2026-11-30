@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .trust_targets import (
+    FacetStorageCollision,
+    GovernanceDoubleExecution,
+    GuardedFacetStorageCollision,
+    GuardedGovernanceDoubleExecution,
+    GuardedTxOriginAuth,
+    TxOriginAuth,
+)
 from .edge_targets import (
     GuardedLiquidationOverpay,
     GuardedOracleDecimalMismatch,
@@ -174,6 +182,8 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedStrategyVault, guarded=True),
     TargetSpec("access-control", "access-control", AccessRegistry),
     TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
+    TargetSpec("tx-origin-auth", "access-control", TxOriginAuth),
+    TargetSpec("tx-origin-auth-guarded", "access-control", GuardedTxOriginAuth, guarded=True),
     TargetSpec("rounding-precision", "rounding", RoundingVault),
     TargetSpec("rounding-guarded", "rounding", GuardedRoundingVault, guarded=True),
     TargetSpec("timing-expiry", "timing", ExpiringOffer),
@@ -206,6 +216,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("fee-on-transfer-guarded", "silent-transfer", GuardedFeeOnTransferVault, guarded=True),
     TargetSpec("flashloan-governance", "governance", Governor),
     TargetSpec("flashloan-governance-guarded", "governance", GuardedGovernor, guarded=True),
+    TargetSpec("governance-double-execution", "governance", GovernanceDoubleExecution),
+    TargetSpec("governance-double-execution-guarded", "governance",
+               GuardedGovernanceDoubleExecution, guarded=True),
     TargetSpec("griefing-dos", "griefing", Liquidator),
     TargetSpec("griefing-guarded", "griefing", GuardedLiquidator, guarded=True),
     TargetSpec("unbounded-loop-dos", "griefing", UnboundedLoopDistributor),
@@ -216,6 +229,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("reward-double-claim-guarded", "reward", GuardedRewardDoubleClaim, guarded=True),
     TargetSpec("storage-collision", "storage-collision", ProxyStorage),
     TargetSpec("storage-guarded", "storage-collision", GuardedProxyStorage, guarded=True),
+    TargetSpec("facet-storage-collision", "storage-collision", FacetStorageCollision),
+    TargetSpec("facet-storage-collision-guarded", "storage-collision",
+               GuardedFacetStorageCollision, guarded=True),
     TargetSpec("decimals-mismatch", "decimals", DecimalVault),
     TargetSpec("decimals-guarded", "decimals", GuardedDecimalVault, guarded=True),
     TargetSpec("oracle-decimals-mismatch", "decimals", OracleDecimalMismatch),
@@ -281,6 +297,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "so an attacker who controls the strategy redeems more than it holds"),
     ("access-control", "access-guarded",
      "ungated privileged setter lets a non-owner overwrite protected state"),
+    ("tx-origin-auth", "tx-origin-auth-guarded",
+     "a privileged function authorises on tx.origin, so a phishing contract the owner is "
+     "tricked into calling passes the check and drains the owner"),
     ("rounding-precision", "rounding-guarded",
      "deposit mints shares with a ceiling, so a dust deposit buys a whole share and "
      "redeems for far more (rounding-direction bug)"),
@@ -319,6 +338,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("flashloan-governance", "flashloan-governance-guarded",
      "governance counts a voter's current balance instead of a proposal snapshot, so a "
      "flash loan passes a proposal the attacker never held power for"),
+    ("governance-double-execution", "governance-double-execution-guarded",
+     "a passed proposal has no executed flag, so it is executed repeatedly and pays its "
+     "grant each time"),
     ("griefing-dos", "griefing-guarded",
      "one frozen position blocks the entire liquidation path, so an attacker griefs the "
      "protocol into permanent bad debt"),
@@ -333,6 +355,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("storage-collision", "storage-guarded",
      "unprivileged implementation logic can write the proxy's reserved admin slot and "
      "take ownership"),
+    ("facet-storage-collision", "facet-storage-collision-guarded",
+     "two facets declare variables at the same storage slot, so writing the setting "
+     "corrupts the vault balance and the vault pays out the corrupted value"),
     ("decimals-mismatch", "decimals-guarded",
      "the vault assumes every token has 6 decimals, so an 18-decimal deposit is credited "
      "1e12x its real value"),
