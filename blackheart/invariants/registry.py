@@ -61,6 +61,14 @@ from .hyperliquid_targets import (
     PortfolioMarginSupply,
     QuestionMarket,
 )
+from .quorum_targets import (
+    ApproveSelfContract,
+    GuardedApproveSelfContract,
+    GuardedQuorumZero,
+    GuardedWithdrawZeroReceiver,
+    QuorumZero,
+    WithdrawZeroReceiver,
+)
 from .receiver_targets import (
     BorrowZero,
     DepositZeroReceiver,
@@ -563,6 +571,17 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("oracle-round-regression", "oracle", RoundRegression),
     TargetSpec("oracle-round-regression-guarded", "oracle",
                GuardedRoundRegression, guarded=True),
+    TargetSpec("vault-withdraw-zero-receiver", "erc4626",
+               WithdrawZeroReceiver),
+    TargetSpec("vault-withdraw-zero-receiver-guarded", "erc4626",
+               GuardedWithdrawZeroReceiver, guarded=True),
+    TargetSpec("governance-quorum-zero", "governance", QuorumZero),
+    TargetSpec("governance-quorum-zero-guarded", "governance",
+               GuardedQuorumZero, guarded=True),
+    TargetSpec("erc20-approve-self-contract", "silent-transfer",
+               ApproveSelfContract),
+    TargetSpec("erc20-approve-self-contract-guarded", "silent-transfer",
+               GuardedApproveSelfContract, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -838,6 +857,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a zero-debt liquidation seizes collateral"),
     ("oracle-round-regression", "oracle-round-regression-guarded",
      "a consumer accepts an older round"),
+    ("vault-withdraw-zero-receiver", "vault-withdraw-zero-receiver-guarded",
+     "a withdraw to address(0) burns shares"),
+    ("governance-quorum-zero", "governance-quorum-zero-guarded",
+     "a proposal with a zero quorum passes with no votes"),
+    ("erc20-approve-self-contract", "erc20-approve-self-contract-guarded",
+     "an approve to address(this) grants the contract an allowance over itself"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
