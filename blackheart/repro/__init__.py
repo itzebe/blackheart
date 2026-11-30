@@ -1,0 +1,34 @@
+"""Fork reproduction: declarative specs -> generated Foundry tests -> measured.
+
+``blackheart repro`` runs each historical-corpus case on a real fork, generates
+the Foundry test from the spec (no hand-written harness), and requires the
+patched control to reject the same witness before reporting ``REPRODUCED``.
+"""
+
+from .corpus import CASES, SOURCE, case
+from .render import render_case
+from .run import (
+    STATUSES,
+    ReproMeasurement,
+    ReproOutcome,
+    measure,
+    run_case,
+)
+from .spec import Assertion, Call, Fund, ReproCase, SpecError
+
+__all__ = [
+    "CASES",
+    "SOURCE",
+    "STATUSES",
+    "Assertion",
+    "Call",
+    "Fund",
+    "ReproCase",
+    "ReproMeasurement",
+    "ReproOutcome",
+    "SpecError",
+    "case",
+    "measure",
+    "render_case",
+    "run_case",
+]

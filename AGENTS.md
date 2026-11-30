@@ -238,6 +238,15 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   exportable as SARIF 2.1.0 (`--sarif`). The coverage ledger is fail-closed: a
   production language with no pack is `BLOCKED`, never clean. A flag is a lead,
   never a finding. Acceptance bar: `tests/test_scan.py`; see `docs/SCAN.md`.
+- **Fork reproduction** lives in `blackheart/repro/` and is driven by
+  `blackheart fork-repro`. A `ReproCase` is declarative data (contracts, setup,
+  witness calls, assertions); the renderer emits a Foundry test, and the runner
+  executes it on a real fork plus the patched control. `REPRODUCED` requires the
+  witness to hold on the target *and* the control to reject it; no RPC is
+  `UNAVAILABLE`, a refused gate or absent forge is `BLOCKED`, and a pass is a
+  reproduction, never a priced finding. The historical corpus reproduces 3/3
+  with a median time-to-PoC under a second on a mainnet fork. Acceptance bar:
+  `tests/test_repro.py` (the live case is `-m slow`); see `docs/REPRO.md`.
 - **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
   metadata, a tag-triggered `.github/workflows/release.yml` that builds and
   smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and
