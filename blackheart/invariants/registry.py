@@ -202,6 +202,14 @@ from .preview_targets import (
     PreviewMismatch,
     RoundZero,
 )
+from .regression_targets import (
+    DepositArbitraryReceiver,
+    GuardedDepositArbitraryReceiver,
+    GuardedLiquidateZeroDebt,
+    GuardedRoundRegression,
+    LiquidateZeroDebt,
+    RoundRegression,
+)
 from .renounce_targets import (
     GuardedRenounceOwnership,
     GuardedSelfLiquidation,
@@ -544,6 +552,17 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("governance-voting-period-zero", "governance", VotingPeriodZero),
     TargetSpec("governance-voting-period-zero-guarded", "governance",
                GuardedVotingPeriodZero, guarded=True),
+    TargetSpec("vault-deposit-arbitrary-receiver", "erc4626",
+               DepositArbitraryReceiver),
+    TargetSpec("vault-deposit-arbitrary-receiver-guarded", "erc4626",
+               GuardedDepositArbitraryReceiver, guarded=True),
+    TargetSpec("lending-liquidate-zero-debt", "portfolio-margin",
+               LiquidateZeroDebt),
+    TargetSpec("lending-liquidate-zero-debt-guarded", "portfolio-margin",
+               GuardedLiquidateZeroDebt, guarded=True),
+    TargetSpec("oracle-round-regression", "oracle", RoundRegression),
+    TargetSpec("oracle-round-regression-guarded", "oracle",
+               GuardedRoundRegression, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -813,6 +832,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a claim with no stake pays out"),
     ("governance-voting-period-zero", "governance-voting-period-zero-guarded",
      "a proposal with a zero voting period executes immediately"),
+    ("vault-deposit-arbitrary-receiver", "vault-deposit-arbitrary-receiver-guarded",
+     "a deposit that spends a third party's assets"),
+    ("lending-liquidate-zero-debt", "lending-liquidate-zero-debt-guarded",
+     "a zero-debt liquidation seizes collateral"),
+    ("oracle-round-regression", "oracle-round-regression-guarded",
+     "a consumer accepts an older round"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
