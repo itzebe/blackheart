@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .market_targets import (
+    AmmFirstDepositorDonation,
+    EcrecoverZeroSigner,
+    GuardedAmmFirstDepositorDonation,
+    GuardedEcrecoverZeroSigner,
+    GuardedUncheckedMulOverflow,
+    UncheckedMulOverflow,
+)
 from .guard_targets import (
     GuardedNativeReceiveReentrancy,
     GuardedStaleRateWrapper,
@@ -167,6 +175,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("safe", "erc4626", SafeVault, guarded=True),
     TargetSpec("unchecked-underflow", "erc4626", UncheckedUnderflowToken),
     TargetSpec("unchecked-underflow-guarded", "erc4626", GuardedUncheckedUnderflowToken, guarded=True),
+    TargetSpec("unchecked-mul-overflow", "erc4626", UncheckedMulOverflow),
+    TargetSpec("unchecked-mul-overflow-guarded", "erc4626", GuardedUncheckedMulOverflow, guarded=True),
     TargetSpec("wrapper", "wrapper", WrapperTarget),
     TargetSpec("wrapper-guarded", "wrapper", GuardedWrapper, guarded=True),
     TargetSpec("wrapper-stale-rate", "wrapper", StaleRateWrapper),
@@ -215,6 +225,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
     TargetSpec("tx-origin-auth", "access-control", TxOriginAuth),
     TargetSpec("tx-origin-auth-guarded", "access-control", GuardedTxOriginAuth, guarded=True),
+    TargetSpec("ecrecover-zero-signer", "access-control", EcrecoverZeroSigner),
+    TargetSpec("ecrecover-zero-signer-guarded", "access-control",
+               GuardedEcrecoverZeroSigner, guarded=True),
     TargetSpec("rounding-precision", "rounding", RoundingVault),
     TargetSpec("rounding-guarded", "rounding", GuardedRoundingVault, guarded=True),
     TargetSpec("timing-expiry", "timing", ExpiringOffer),
@@ -241,6 +254,9 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedCrossChainSignatureReplay, guarded=True),
     TargetSpec("amm-slippage", "amm", SlippageAmm),
     TargetSpec("amm-guarded", "amm", GuardedSlippageAmm, guarded=True),
+    TargetSpec("amm-first-depositor-donation", "amm", AmmFirstDepositorDonation),
+    TargetSpec("amm-first-depositor-donation-guarded", "amm",
+               GuardedAmmFirstDepositorDonation, guarded=True),
     TargetSpec("silent-transfer-failure", "silent-transfer", SilentFailBridge),
     TargetSpec("silent-transfer-guarded", "silent-transfer", GuardedSilentFailBridge, guarded=True),
     TargetSpec("fee-on-transfer", "silent-transfer", FeeOnTransferVault),
@@ -292,6 +308,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("unchecked-underflow", "unchecked-underflow-guarded",
      "a transfer subtracts from a balance without a check, so a transfer larger than "
      "the balance wraps to a huge value and breaks conservation (unchecked arithmetic)"),
+    ("unchecked-mul-overflow", "unchecked-mul-overflow-guarded",
+     "a fee computed in an unchecked block overflows on a large amount, so the fee wraps "
+     "to zero and the swap pays no fee"),
     ("wrapper", "wrapper-guarded",
      "wrapper-share / aToken accounting divergence under rebase and donation"),
     ("wrapper-stale-rate", "wrapper-stale-rate-guarded",
@@ -349,6 +368,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("tx-origin-auth", "tx-origin-auth-guarded",
      "a privileged function authorises on tx.origin, so a phishing contract the owner is "
      "tricked into calling passes the check and drains the owner"),
+    ("ecrecover-zero-signer", "ecrecover-zero-signer-guarded",
+     "a signature check compares ecrecover's result to an uninitialised owner, so an "
+     "invalid signature that recovers to the zero address passes"),
     ("rounding-precision", "rounding-guarded",
      "deposit mints shares with a ceiling, so a dust deposit buys a whole share and "
      "redeems for far more (rounding-direction bug)"),
@@ -378,6 +400,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("amm-slippage", "amm-guarded",
      "a swap output divides by the reserve instead of the reserve plus the input, so "
      "the pool invariant k = rx*ry decreases and the trader drains value"),
+    ("amm-first-depositor-donation", "amm-first-depositor-donation-guarded",
+     "the first LP mints one wei of shares and donates to the pool, so a later depositor's "
+     "shares round to zero and the attacker withdraws the victim's deposit"),
     ("silent-transfer-failure", "silent-transfer-guarded",
      "a bridge credits a deposit even when the token transfer silently moved nothing "
      "(unchecked return / non-standard token)"),
