@@ -43,6 +43,14 @@ from .logic_targets import (
     ObjectStore,
     RoundingVault,
 )
+from .heartbeat_targets import (
+    GuardedHeartbeatZero,
+    GuardedRedeemZero,
+    GuardedRepayZero,
+    HeartbeatZero,
+    RedeemZero,
+    RepayZero,
+)
 from .hyperliquid_targets import (
     GuardedOutcomeMarket,
     GuardedPortfolioMarginLiquidation,
@@ -509,6 +517,15 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("lending-borrow-zero", "portfolio-margin", BorrowZero),
     TargetSpec("lending-borrow-zero-guarded", "portfolio-margin",
                GuardedBorrowZero, guarded=True),
+    TargetSpec("vault-redeem-zero-assets", "erc4626", RedeemZero),
+    TargetSpec("vault-redeem-zero-assets-guarded", "erc4626",
+               GuardedRedeemZero, guarded=True),
+    TargetSpec("lending-repay-zero", "portfolio-margin", RepayZero),
+    TargetSpec("lending-repay-zero-guarded", "portfolio-margin",
+               GuardedRepayZero, guarded=True),
+    TargetSpec("oracle-heartbeat-zero", "oracle", HeartbeatZero),
+    TargetSpec("oracle-heartbeat-zero-guarded", "oracle",
+               GuardedHeartbeatZero, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -766,6 +783,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a transferFrom with from == to mints a balance"),
     ("lending-borrow-zero", "lending-borrow-zero-guarded",
      "a borrow of amount == 0 still pays out"),
+    ("vault-redeem-zero-assets", "vault-redeem-zero-assets-guarded",
+     "a redeem of assets == 0 burns shares for nothing"),
+    ("lending-repay-zero", "lending-repay-zero-guarded",
+     "a repay of amount == 0 clears the debt"),
+    ("oracle-heartbeat-zero", "oracle-heartbeat-zero-guarded",
+     "a feed with no heartbeat is never stale, so a borrow is priced on a dead feed"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
