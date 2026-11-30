@@ -106,6 +106,14 @@ from .custody_targets import (
     GuardedNonOwnerSignature,
     NonOwnerSignature,
 )
+from .entropy_targets import (
+    GuardedIncompleteRound,
+    GuardedWeakRandomness,
+    GuardedZeroDeadlinePermit,
+    IncompleteRound,
+    WeakRandomness,
+    ZeroDeadlinePermit,
+)
 from .order_targets import (
     ApproveRace,
     GuardedApproveRace,
@@ -362,6 +370,14 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("threshold-non-owner", "threshold", NonOwnerSignature),
     TargetSpec("threshold-non-owner-guarded", "threshold",
                GuardedNonOwnerSignature, guarded=True),
+    TargetSpec("weak-randomness", "randomness", WeakRandomness),
+    TargetSpec("weak-randomness-guarded", "randomness", GuardedWeakRandomness, guarded=True),
+    TargetSpec("oracle-incomplete-round", "oracle", IncompleteRound),
+    TargetSpec("oracle-incomplete-round-guarded", "oracle",
+               GuardedIncompleteRound, guarded=True),
+    TargetSpec("permit-zero-deadline", "permit", ZeroDeadlinePermit),
+    TargetSpec("permit-zero-deadline-guarded", "permit",
+               GuardedZeroDeadlinePermit, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -552,6 +568,15 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "single share (or one repeated share) authorises a transaction (threshold bypass)"),
     ("threshold-non-owner", "threshold-non-owner-guarded",
      "a multisig counts a signature from a non-owner, so a non-owner completes the quorum"),
+    ("weak-randomness", "weak-randomness-guarded",
+     "a lottery derives its outcome from a block value the attacker can bias, so the "
+     "attacker grinds until it wins"),
+    ("oracle-incomplete-round", "oracle-incomplete-round-guarded",
+     "a consumer uses an answer whose answeredInRound is behind roundId, so it borrows "
+     "against a price that has not settled for the current round"),
+    ("permit-zero-deadline", "permit-zero-deadline-guarded",
+     "a permit treats deadline == 0 as never expiring, so a signature with no real "
+     "deadline authorises"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
