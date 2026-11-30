@@ -83,7 +83,8 @@ KIND_NOTE: dict[str, str] = {
                   "inconsistent price; a sibling function re-entered mid-callback",
     "cross-contract": "consumer trusts a second contract's report across a trust boundary",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
-    "access-control": "ungated privileged state write",
+    "access-control": "ungated privileged state write; a tx.origin gate a phishing "
+                      "contract passes",
     "rounding": "share issuance that rounds in the user's favour",
     "timing": "an operation accepted after its deadline (expiry race)",
     "info": "object read gated on authentication, not ownership (IDOR)",
@@ -95,12 +96,14 @@ KIND_NOTE: dict[str, str] = {
     "amm": "swap output that ignores the input, decreasing k = rx*ry",
     "silent-transfer": "credit issued for more than the token actually moved "
                        "(silent no-op, or fee-on-transfer under-credit)",
-    "governance": "flash-loaned voting power against a live (un-snapshotted) balance",
+    "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
+                  "passed proposal with no executed flag (re-execution)",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
               "zeroes the accrued amount (double payout)",
-    "storage-collision": "implementation logic overwriting a reserved proxy slot",
+    "storage-collision": "implementation logic overwriting a reserved proxy slot; two "
+                         "facets sharing a storage slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "
                 "exponent that is not the assumed decimals",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
