@@ -187,3 +187,47 @@ def test_hunt_verified_finding_has_no_blind_spots():
                         "invariant_id": "inv"}],
     )
     assert result.blind_spots().complete is True
+
+
+# -- SARIF carries the ledger ----------------------------------------------- #
+
+def test_finding_record_round_trips_blind_spots_through_sarif():
+    from blackheart.findings import FindingRecord
+    from blackheart.findings.sarif import from_sarif, result_for, to_sarif
+    from blackheart.limits import caveat
+
+    record = FindingRecord(finding_id="F-1", title="t", target="0xabc")
+    record.attach_blind_spots(caveat("NO_FINDING"))
+    assert record.to_dict()["blind_spot_ledger"]["complete"] is False
+
+    # through dict
+    assert FindingRecord.from_dict(record.to_dict()).blind_spot_ledger["count"] >= 1
+    # as a first-class SARIF property
+    assert result_for(record)["properties"]["blind_spots"]["complete"] is False
+    # and back through the lossless SARIF round-trip
+    recovered = from_sarif(to_sarif([record]))
+    assert recovered[0].blind_spot_ledger["complete"] is False
+
+
+def test_confirmed_finding_carries_no_blind_spots():
+    from blackheart.findings import FindingRecord
+    from blackheart.limits import caveat
+
+    class _Confirmed(FindingRecord):
+        def is_confirmed(self) -> bool:
+            return True
+
+    record = _Confirmed(finding_id="F-3", title="t", target="0xabc")
+    record.attach_blind_spots(caveat("NO_FINDING"))
+    assert record.blind_spot_ledger == {}
+
+
+def test_scan_sarif_carries_blind_spots_and_suppressed(tmp_path: Path):
+    from blackheart.scan import scan_tree
+    from blackheart.scan.sarif import to_sarif
+
+    (tmp_path / "a.vy").write_text(_GUARDED_VYPER)
+    props = to_sarif(scan_tree(tmp_path))["runs"][0]["properties"]
+    assert props["blind_spots"]["complete"] is False
+    assert "suppressed" in props
+    assert "suppressed_count" in props

@@ -117,6 +117,7 @@ def result_for(record: Any) -> dict:
             "component": getattr(record, "component", ""),
             "evidence_ids": list(getattr(record, "evidence_ids", None) or []),
             "review_independence": getattr(record, "review_independence", ""),
+            "blind_spots": getattr(record, "blind_spot_ledger", None) or {},
             "record_sha256": content_hash(record.to_dict()),
             "record": record.to_dict(),
         },
@@ -237,6 +238,8 @@ def validate(document: dict) -> list[str]:
             props = result.get("properties") or {}
             if props.get("confirmed") is not None and not isinstance(props["confirmed"], bool):
                 errors.append(f"{rp}.properties.confirmed must be a boolean")
+            if props.get("blind_spots") is not None and not isinstance(props["blind_spots"], dict):
+                errors.append(f"{rp}.properties.blind_spots must be an object")
             if props.get("finding_id") and isinstance(props.get("record"), dict):
                 if props["record"].get("finding_id") != props["finding_id"]:
                     errors.append(f"{rp}.properties.record.finding_id disagrees with properties.finding_id")
