@@ -170,6 +170,14 @@ from .preview_targets import (
     PreviewMismatch,
     RoundZero,
 )
+from .renounce_targets import (
+    GuardedRenounceOwnership,
+    GuardedSelfLiquidation,
+    GuardedZeroBurn,
+    RenounceOwnership,
+    SelfLiquidation,
+    ZeroBurn,
+)
 from .tolerance_targets import (
     GuardedMaxDepositBypass,
     GuardedProxySelfdestruct,
@@ -427,6 +435,14 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("info-getter-leak-guarded", "info", GuardedGetterLeak, guarded=True),
     TargetSpec("oracle-round-zero", "oracle", RoundZero),
     TargetSpec("oracle-round-zero-guarded", "oracle", GuardedRoundZero, guarded=True),
+    TargetSpec("erc20-zero-burn", "silent-transfer", ZeroBurn),
+    TargetSpec("erc20-zero-burn-guarded", "silent-transfer", GuardedZeroBurn, guarded=True),
+    TargetSpec("self-liquidation", "portfolio-margin", SelfLiquidation),
+    TargetSpec("self-liquidation-guarded", "portfolio-margin",
+               GuardedSelfLiquidation, guarded=True),
+    TargetSpec("access-control-renounce", "access-control", RenounceOwnership),
+    TargetSpec("access-control-renounce-guarded", "access-control",
+               GuardedRenounceOwnership, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -650,6 +666,13 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a view returns the contract's secret to any caller, with no owner check"),
     ("oracle-round-zero", "oracle-round-zero-guarded",
      "a consumer accepts an uninitialised feed (roundId == 0) and borrows against it"),
+    ("erc20-zero-burn", "erc20-zero-burn-guarded",
+     "a transfer to address(0) succeeds and burns the supply"),
+    ("self-liquidation", "self-liquidation-guarded",
+     "a borrower liquidates its own healthy position for a bonus"),
+    ("access-control-renounce", "access-control-renounce-guarded",
+     "an unguarded renounceOwnership sets the owner to address(0), leaving the "
+     "contract ownerless"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

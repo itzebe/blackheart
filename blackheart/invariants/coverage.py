@@ -97,7 +97,8 @@ KIND_NOTE: dict[str, str] = {
     "cross-protocol": "consumer prices off a second contract's self-reported holdings; "
                       "a rate any caller can set",
     "access-control": "ungated privileged state write; a tx.origin gate a phishing "
-                      "contract passes; an unchecked ecrecover that accepts the zero address",
+                      "contract passes; an unchecked ecrecover that accepts the zero "
+                      "address; an unguarded renounceOwnership",
     "rounding": "share issuance that rounds in the user's favour; a fee that floors "
                 "to zero",
     "timing": "an operation accepted after its deadline (expiry race); a claim before "
@@ -107,14 +108,16 @@ KIND_NOTE: dict[str, str] = {
             "returns the contract secret",
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held; "
-                        "the same collateral counted twice",
+                        "the same collateral counted twice; a self-liquidation of a "
+                        "healthy position",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
     "amm": "swap output that ignores the input, decreasing k = rx*ry; a first depositor "
            "who donates to inflate the share price",
     "silent-transfer": "credit issued for more than the token actually moved "
-                       "(silent no-op, or fee-on-transfer under-credit)",
+                       "(silent no-op, or fee-on-transfer under-credit); a transfer to "
+                       "address(0) burns",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay",
