@@ -91,6 +91,8 @@ NEGATIVE_VERDICTS: tuple[str, ...] = (
     "CLEAN",
     "SURVIVED",
     "UNTESTABLE",
+    "NOT_VERIFIED",
+    "UNMODELLED",
 )
 
 

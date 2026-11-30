@@ -284,6 +284,22 @@ class PipelineResult:
                     "; ".join(self.reasons or ["reachable model gaps remain"]))
         return f"ERROR: {'; '.join(self.reasons) or 'the pipeline did not complete'}"
 
+    def blind_spots(self):
+        """The blind spots that qualify this result; a negative is never 'safe'."""
+        from .limits import Ledger, caveat
+
+        if self.confirmed:
+            return Ledger(subject=f"pipeline:{self.address}")
+        ledger = caveat(self.status)
+        ledger.subject = f"pipeline:{self.address}"
+        if not ledger.blind_spots:
+            ledger.add_code("verdict:evidence-gate")
+            ledger.add_code("verdict:scope-authorization")
+        model_coverage = self.model_coverage or {}
+        if model_coverage and not model_coverage.get("complete", True):
+            ledger.add_code("synthesis:unmodelled-statement")
+        return ledger
+
     def to_dict(self) -> dict:
         return {
             "chain_id": self.chain_id,
@@ -310,6 +326,7 @@ class PipelineResult:
             "identity": dict(self.identity),
             "coverage": dict(self.coverage),
             "model_coverage": dict(self.model_coverage),
+            "blind_spots": self.blind_spots().to_dict(),
             "verdict": self.verdict_line(),
         }
 

@@ -121,3 +121,69 @@ def test_for_scan_ledger_reflects_the_report(tmp_path: Path):
     codes = {s.code for s in ledger.blind_spots}
     assert "scanner:regex" in codes
     assert "scanner:guard-suppressed" in codes
+
+
+# -- result objects carry the caveat ---------------------------------------- #
+
+def test_pipeline_negative_carries_blind_spots():
+    from blackheart.pipeline import PipelineResult
+
+    result = PipelineResult(address="0xabc", chain_id=1, status="NO_VIOLATION")
+    codes = {s.code for s in result.blind_spots().blind_spots}
+    assert "class-model:no-pair" in codes
+    assert "scanner:regex" in codes
+    assert result.to_dict()["blind_spots"]["complete"] is False
+
+
+def test_pipeline_confirmed_has_no_blind_spots():
+    from blackheart.findings import FindingVerdict
+    from blackheart.pipeline import PipelineResult
+
+    result = PipelineResult(
+        address="0xabc", chain_id=1, status="VERIFIED",
+        finding_status=FindingVerdict.CONFIRMED.value,
+    )
+    assert result.confirmed is True
+    assert result.blind_spots().complete is True
+
+
+def test_pipeline_lead_without_confirmation_carries_verdict_gap():
+    from blackheart.pipeline import PipelineResult
+
+    result = PipelineResult(
+        address="0xabc", chain_id=1, status="VERIFIED",
+        finding_status="STRONGLY_SUPPORTED",
+    )
+    codes = {s.code for s in result.blind_spots().blind_spots}
+    assert "verdict:evidence-gate" in codes
+    assert "verdict:scope-authorization" in codes
+
+
+def test_pipeline_incomplete_model_adds_unmodelled_gap():
+    from blackheart.pipeline import PipelineResult
+
+    result = PipelineResult(
+        address="0xabc", chain_id=1, status="NO_VIOLATION",
+        model_coverage={"complete": False},
+    )
+    codes = {s.code for s in result.blind_spots().blind_spots}
+    assert "synthesis:unmodelled-statement" in codes
+
+
+def test_hunt_negative_carries_blind_spots():
+    from blackheart.hunt.orchestrator import HuntResult
+
+    result = HuntResult(target="t")
+    assert result.blind_spots().complete is False
+    assert result.to_dict()["blind_spots"]["complete"] is False
+
+
+def test_hunt_verified_finding_has_no_blind_spots():
+    from blackheart.hunt.orchestrator import HuntResult
+
+    result = HuntResult(
+        target="t",
+        verifications=[{"disposition": "INDEPENDENTLY_VERIFIED",
+                        "invariant_id": "inv"}],
+    )
+    assert result.blind_spots().complete is True
