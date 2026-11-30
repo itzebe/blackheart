@@ -186,6 +186,14 @@ from .renounce_targets import (
     SelfLiquidation,
     ZeroBurn,
 )
+from .zero_targets import (
+    DerivedPriceDecimals,
+    GuardedDerivedPriceDecimals,
+    GuardedZeroBid,
+    GuardedZeroDeposit,
+    ZeroBid,
+    ZeroDeposit,
+)
 from .tolerance_targets import (
     GuardedMaxDepositBypass,
     GuardedProxySelfdestruct,
@@ -461,6 +469,13 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("escrow-release-wrong-party", "settlement", EscrowReleaseWrongParty),
     TargetSpec("escrow-release-wrong-party-guarded", "settlement",
                GuardedEscrowReleaseWrongParty, guarded=True),
+    TargetSpec("vault-zero-deposit", "erc4626", ZeroDeposit),
+    TargetSpec("vault-zero-deposit-guarded", "erc4626", GuardedZeroDeposit, guarded=True),
+    TargetSpec("auction-zero-bid", "settlement", ZeroBid),
+    TargetSpec("auction-zero-bid-guarded", "settlement", GuardedZeroBid, guarded=True),
+    TargetSpec("oracle-derived-decimals", "decimals", DerivedPriceDecimals),
+    TargetSpec("oracle-derived-decimals-guarded", "decimals",
+               GuardedDerivedPriceDecimals, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -698,6 +713,13 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "unstake never checks a prior stake, so an attacker drains the pool with no stake"),
     ("escrow-release-wrong-party", "escrow-release-wrong-party-guarded",
      "release pays msg.sender instead of the beneficiary, so the caller takes the escrow"),
+    ("vault-zero-deposit", "vault-zero-deposit-guarded",
+     "a deposit of assets == 0 mints a share"),
+    ("auction-zero-bid", "auction-zero-bid-guarded",
+     "a zero bid wins the auction"),
+    ("oracle-derived-decimals", "oracle-derived-decimals-guarded",
+     "a derived price divides two feeds of different decimals without normalising, "
+     "so the price is off by a power of ten"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

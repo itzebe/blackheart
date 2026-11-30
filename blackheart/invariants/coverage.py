@@ -73,7 +73,7 @@ CATEGORY_KIND: dict[str, str] = {
 KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
-               "pays less than previewRedeem",
+               "pays less than previewRedeem; a zero-asset deposit that mints a share",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -129,12 +129,13 @@ KIND_NOTE: dict[str, str] = {
     "storage-collision": "implementation logic overwriting a reserved proxy slot; two "
                          "facets sharing a storage slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "
-                "exponent that is not the assumed decimals",
+                "exponent that is not the assumed decimals; a derived price that divides "
+                "two feeds without normalising decimals",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
     "settlement": "a deposit or egress settled more than once across two settlement "
                   "paths; a refund replayed with no idempotency check; a release to a "
-                  "non-beneficiary",
+                  "non-beneficiary; a zero bid that wins the auction",
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
                  "a signature from a non-owner counted toward the quorum",
     "randomness": "a lottery whose outcome is a block value the attacker can bias",
