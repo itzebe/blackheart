@@ -162,6 +162,14 @@ from .boundary_targets import (
     OracleTwapFallback,
     SignatureDomainCollision,
 )
+from .preview_targets import (
+    GetterLeak,
+    GuardedGetterLeak,
+    GuardedPreviewMismatch,
+    GuardedRoundZero,
+    PreviewMismatch,
+    RoundZero,
+)
 from .tolerance_targets import (
     GuardedMaxDepositBypass,
     GuardedProxySelfdestruct,
@@ -412,6 +420,13 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("timing-tolerance", "timing", TimestampTolerance),
     TargetSpec("timing-tolerance-guarded", "timing",
                GuardedTimestampTolerance, guarded=True),
+    TargetSpec("erc4626-preview-mismatch", "erc4626", PreviewMismatch),
+    TargetSpec("erc4626-preview-mismatch-guarded", "erc4626",
+               GuardedPreviewMismatch, guarded=True),
+    TargetSpec("info-getter-leak", "info", GetterLeak),
+    TargetSpec("info-getter-leak-guarded", "info", GuardedGetterLeak, guarded=True),
+    TargetSpec("oracle-round-zero", "oracle", RoundZero),
+    TargetSpec("oracle-round-zero-guarded", "oracle", GuardedRoundZero, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -628,6 +643,13 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("timing-tolerance", "timing-tolerance-guarded",
      "an entry window accepts a 15-second tolerance, so a miner shifts the block "
      "timestamp and enters after the close"),
+    ("erc4626-preview-mismatch", "erc4626-preview-mismatch-guarded",
+     "a vault's redeem pays less than previewRedeem, so an integrator that lends "
+     "against the preview is short"),
+    ("info-getter-leak", "info-getter-leak-guarded",
+     "a view returns the contract's secret to any caller, with no owner check"),
+    ("oracle-round-zero", "oracle-round-zero-guarded",
+     "a consumer accepts an uninitialised feed (roundId == 0) and borrows against it"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
