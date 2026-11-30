@@ -72,7 +72,7 @@ CATEGORY_KIND: dict[str, str] = {
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
-               "a fee multiplication that wraps",
+               "a fee multiplication that wraps; a deposit above the cap",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -84,7 +84,7 @@ KIND_NOTE: dict[str, str] = {
               "function selector; a zero deadline treated as never expiring",
     "proxy": "re-callable initializer / an unguarded upgrade entry point; an arbitrary "
              "call to a caller-supplied target; a delegatecall that overwrites the "
-             "owner slot",
+             "owner slot; a selfdestruct in the implementation destroys the proxy",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback; "
                   "a native-transfer receive() re-enters; an ERC721 safeTransferFrom "
@@ -99,7 +99,8 @@ KIND_NOTE: dict[str, str] = {
     "rounding": "share issuance that rounds in the user's favour; a fee that floors "
                 "to zero",
     "timing": "an operation accepted after its deadline (expiry race); a claim before "
-              "the vesting cliff; an allowance reduction the spender front-runs",
+              "the vesting cliff; an allowance reduction the spender front-runs; "
+              "a timestamp tolerance a miner can exploit",
     "info": "object read gated on authentication, not ownership (IDOR)",
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held; "
