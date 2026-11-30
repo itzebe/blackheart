@@ -23,6 +23,13 @@ _LEVEL = {
 }
 
 
+def _blind_spots(report: ScanReport) -> dict:
+    """The scan's blind-spot ledger, carried into the CI artifact."""
+    from ..limits import for_scan
+
+    return for_scan(report).to_dict()
+
+
 def to_sarif(report: ScanReport) -> dict:
     """Render a scan report as a SARIF 2.1.0 log."""
     rules: list[dict] = []
@@ -87,7 +94,13 @@ def to_sarif(report: ScanReport) -> dict:
                     }
                 },
                 "results": results,
-                "properties": {"verdict": report.verdict, "root": report.root},
+                "properties": {
+                    "verdict": report.verdict,
+                    "root": report.root,
+                    "suppressed": [s.as_dict() for s in report.suppressed],
+                    "suppressed_count": len(report.suppressed),
+                    "blind_spots": _blind_spots(report),
+                },
             }
         ],
     }

@@ -246,6 +246,11 @@ class FindingRecord:
     #: binds verified source to the runtime. Declared last for positional safety.
     deployment_truth: dict = field(default_factory=dict)
     deployment_truth_required: bool = False
+    #: The blind spots that qualify this record's conclusion, as a serialised
+    #: ``blackheart.limits.Ledger``. A finding is never a proof of safety, so the
+    #: ledger travels with it into SARIF and back. Declared last for positional
+    #: safety.
+    blind_spot_ledger: dict = field(default_factory=dict)
 
     # -- serialisation --------------------------------------------------- #
     def to_dict(self) -> dict:
@@ -279,6 +284,15 @@ class FindingRecord:
     def may_be_read_as_vulnerability(self) -> bool:
         """Only a CONFIRMED finding may be read back as a real vulnerability."""
         return self.is_confirmed()
+
+    def attach_blind_spots(self, ledger) -> None:
+        """Record the blind spots that qualify this finding.
+
+        A confirmed finding carries none; every other record keeps the ledger so
+        a reader sees what the conclusion rests on.
+        """
+        self.blind_spot_ledger = {} if self.is_confirmed() else ledger.to_dict()
+        self.updated_at = utcnow()
 
     def requires_deployment_truth(self) -> bool:
         """Whether this finding makes a claim about a deployed address."""
