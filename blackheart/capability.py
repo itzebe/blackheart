@@ -604,6 +604,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "means the witness reproduced; it does not price the impact or prove a finding.",
     ),
     Capability(
+        "fork-reproduction",
+        "partial",
+        "A declarative `ReproCase` renders a standalone Foundry test (no hand-written "
+        "harness), runs it on a real fork, and runs the patched control; REPRODUCED "
+        "requires the witness to hold on the target and the control to reject it. The "
+        "historical corpus reproduces 3/3 with a median time-to-PoC under a second.",
+        "`blackheart fork-repro`; tests/test_repro.py",
+        "The spec is authored, not derived from an arbitrary finding; the corpus is a "
+        "faithful synthetic model, not the original protocol source; and a call is "
+        "resolved by name, so an overloaded function needs unambiguous argument types.",
+    ),
+    Capability(
         "calldata-minimization",
         "yes",
         "Deterministic delta debugging over 32-byte calldata words: zero, halve, clear a "

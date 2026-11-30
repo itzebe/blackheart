@@ -3047,6 +3047,58 @@ def cmd_scan(args: argparse.Namespace) -> int:
         return 1
     return 0
 
+
+def cmd_fork_repro(args: argparse.Namespace) -> int:
+    """Run declarative reproduction specs on a fork, with a patched control.
+
+    Each case is data: the Foundry test is generated, not hand-written. A case is
+    only ``REPRODUCED`` when the witness holds on the target and the patched
+    control rejects it. A reproduction is not a priced finding.
+    """
+    from .repro import CASES, case as repro_case, measure
+    from .toolchain.enforce import self_test_record
+
+    if args.list:
+        for item in CASES:
+            print(f"{item.case_id}\t{item.title}")
+        return 0
+    try:
+        selected = [repro_case(case_id) for case_id in args.case] if args.case else list(CASES)
+    except KeyError as exc:
+        print(exc.args[0] if exc.args else str(exc), file=sys.stderr)
+        return 2
+    if args.limit:
+        selected = selected[: args.limit]
+    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC", "")
+    if not rpc:
+        from .rpc import resolve_rpc
+
+        resolution = resolve_rpc("mainnet")
+        rpc = resolution.url or ""
+        if not rpc:
+            print(
+                f"UNAVAILABLE: no RPC resolved ({resolution.error or 'no endpoint answered'})",
+                file=sys.stderr,
+            )
+            return 2
+    measurement = measure(
+        selected,
+        compatibility=self_test_record(),
+        repository="blackheart",
+        rpc_url=rpc,
+        block=args.block,
+    )
+    if args.json:
+        print(json.dumps(measurement.to_dict(), indent=2))
+    else:
+        print(measurement.render_markdown(), end="")
+    if measurement.reproduced == measurement.total:
+        return 0
+    if measurement.reproduced == 0:
+        return 2
+    return 1
+
+
 def cmd_autohunt(args: argparse.Namespace) -> int:
     """Autonomous hunt across in-scope targets; stop only for a human reviewer.
 
@@ -8583,6 +8635,18 @@ def build_parser() -> argparse.ArgumentParser:
     scn.add_argument("--sarif", metavar="PATH",
                      help="write SARIF 2.1.0 (use '-' for stdout)")
     scn.set_defaults(func=cmd_scan)
+
+    frp = sub.add_parser(
+        "fork-repro",
+        help="run declarative reproduction specs on a fork and their patched control")
+    frp.add_argument("--case", action="append", default=[], metavar="ID",
+                     help="run only this corpus case (repeatable)")
+    frp.add_argument("--list", action="store_true", help="list the corpus cases")
+    frp.add_argument("--rpc", help="fork RPC; defaults to $BLACKHEART_ETH_RPC, then discovery")
+    frp.add_argument("--block", type=int, help="pin the fork block")
+    frp.add_argument("--limit", type=int, help="run at most N cases")
+    frp.add_argument("--json", action="store_true")
+    frp.set_defaults(func=cmd_fork_repro)
 
     aht = sub.add_parser(
         "autohunt",
