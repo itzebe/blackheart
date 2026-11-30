@@ -242,6 +242,23 @@ class HuntResult:
             )
         return "".join(parts)
 
+    def blind_spots(self):
+        """The blind spots that qualify this result; a negative is never 'safe'."""
+        from ..limits import Ledger, caveat
+
+        ledger = Ledger(subject=f"hunt:{self.target}")
+        if self.verified:
+            return ledger
+        ledger = caveat("NO_FINDING")
+        ledger.subject = f"hunt:{self.target}"
+        if self.reproduced or self.certified:
+            ledger.add_code("verdict:evidence-gate")
+        if self.unevaluable:
+            ledger.add_code("search:budget")
+        if not self.coverage_complete:
+            ledger.add_code("synthesis:unmodelled-statement")
+        return ledger
+
     def to_dict(self) -> dict:
         return {
             "target": self.target,
@@ -257,6 +274,7 @@ class HuntResult:
             "oracle_audit": self.oracle_audit,
             "unevaluable": list(self.unevaluable),
             "model_coverage": dict(self.model_coverage),
+            "blind_spots": self.blind_spots().to_dict(),
             "verdict": self.verdict_line(),
         }
 
