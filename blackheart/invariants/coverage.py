@@ -76,7 +76,8 @@ KIND_NOTE: dict[str, str] = {
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
                "a zero-share withdrawal that pays out; a deposit to a zero receiver that "
                "burns shares; a zero-asset redeem that burns shares; a deposit that spends "
-               "a third party's assets; a withdraw to address(0) that burns shares",
+               "a third party's assets; a withdraw to address(0) that burns shares; a deposit "
+               "to address(this) that parks shares",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -125,7 +126,7 @@ KIND_NOTE: dict[str, str] = {
                        "(silent no-op, or fee-on-transfer under-credit); a transfer to "
                        "address(0) burns; a self-transfer that mints; a transfer to address(this) "
                        "that parks tokens; an approve to address(this) that grants a "
-                       "self-allowance",
+                       "self-allowance; a transferFrom from address(0) that mints",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay; a proposal with an unset ETA "
@@ -135,7 +136,7 @@ KIND_NOTE: dict[str, str] = {
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
               "zeroes the accrued amount (double payout); an unstake without a prior "
-              "stake; a claim with no stake",
+              "stake; a claim with no stake; a zero-amount unstake that pays out",
     "storage-collision": "implementation logic overwriting a reserved proxy slot; two "
                          "facets sharing a storage slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "
