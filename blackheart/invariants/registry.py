@@ -210,6 +210,14 @@ from .renounce_targets import (
     SelfLiquidation,
     ZeroBurn,
 )
+from .voting_targets import (
+    ClaimZeroStake,
+    GuardedClaimZeroStake,
+    GuardedTransferToSelfContract,
+    GuardedVotingPeriodZero,
+    TransferToSelfContract,
+    VotingPeriodZero,
+)
 from .zero_targets import (
     DerivedPriceDecimals,
     GuardedDerivedPriceDecimals,
@@ -526,6 +534,16 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("oracle-heartbeat-zero", "oracle", HeartbeatZero),
     TargetSpec("oracle-heartbeat-zero-guarded", "oracle",
                GuardedHeartbeatZero, guarded=True),
+    TargetSpec("erc20-transfer-self-contract", "silent-transfer",
+               TransferToSelfContract),
+    TargetSpec("erc20-transfer-self-contract-guarded", "silent-transfer",
+               GuardedTransferToSelfContract, guarded=True),
+    TargetSpec("staking-claim-zero-stake", "reward", ClaimZeroStake),
+    TargetSpec("staking-claim-zero-stake-guarded", "reward",
+               GuardedClaimZeroStake, guarded=True),
+    TargetSpec("governance-voting-period-zero", "governance", VotingPeriodZero),
+    TargetSpec("governance-voting-period-zero-guarded", "governance",
+               GuardedVotingPeriodZero, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -789,6 +807,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a repay of amount == 0 clears the debt"),
     ("oracle-heartbeat-zero", "oracle-heartbeat-zero-guarded",
      "a feed with no heartbeat is never stale, so a borrow is priced on a dead feed"),
+    ("erc20-transfer-self-contract", "erc20-transfer-self-contract-guarded",
+     "a transfer to address(this) parks the tokens in the contract"),
+    ("staking-claim-zero-stake", "staking-claim-zero-stake-guarded",
+     "a claim with no stake pays out"),
+    ("governance-voting-period-zero", "governance-voting-period-zero-guarded",
+     "a proposal with a zero voting period executes immediately"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
