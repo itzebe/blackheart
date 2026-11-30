@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .custody_targets import (
+    DoubleCollateral,
+    ERC721CallbackReentrancy,
+    GuardedDoubleCollateral,
+    GuardedERC721CallbackReentrancy,
+    GuardedNonOwnerSignature,
+    NonOwnerSignature,
+)
 from .order_targets import (
     ApproveRace,
     GuardedApproveRace,
@@ -230,6 +238,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("native-receive-reentrancy", "reentrancy", NativeReceiveReentrancy),
     TargetSpec("native-receive-reentrancy-guarded", "reentrancy",
                GuardedNativeReceiveReentrancy, guarded=True),
+    TargetSpec("erc721-callback-reentrancy", "reentrancy", ERC721CallbackReentrancy),
+    TargetSpec("erc721-callback-reentrancy-guarded", "reentrancy",
+               GuardedERC721CallbackReentrancy, guarded=True),
     TargetSpec("cross-contract-oracle", "cross-contract", TrustingMarket),
     TargetSpec("cross-contract-oracle-guarded", "cross-contract",
                GuardedTrustingMarket, guarded=True),
@@ -264,6 +275,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("hl-pm-liquidation", "portfolio-margin", PortfolioMarginLiquidation),
     TargetSpec("hl-pm-liquidation-guarded", "portfolio-margin",
                GuardedPortfolioMarginLiquidation, guarded=True),
+    TargetSpec("portfolio-margin-double-collateral", "portfolio-margin", DoubleCollateral),
+    TargetSpec("portfolio-margin-double-collateral-guarded", "portfolio-margin",
+               GuardedDoubleCollateral, guarded=True),
     TargetSpec("liquidation-overpay", "portfolio-margin", LiquidationOverpay),
     TargetSpec("liquidation-overpay-guarded", "portfolio-margin",
                GuardedLiquidationOverpay, guarded=True),
@@ -329,6 +343,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("threshold-signing", "threshold", ThresholdSigning),
     TargetSpec("threshold-signing-guarded", "threshold", GuardedThresholdSigning,
                guarded=True),
+    TargetSpec("threshold-non-owner", "threshold", NonOwnerSignature),
+    TargetSpec("threshold-non-owner-guarded", "threshold",
+               GuardedNonOwnerSignature, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -387,6 +404,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("native-receive-reentrancy", "native-receive-reentrancy-guarded",
      "a native-ETH withdrawal sends before zeroing the balance, so the attacker's receive() "
      "re-enters and withdraws again"),
+    ("erc721-callback-reentrancy", "erc721-callback-reentrancy-guarded",
+     "a redeem pays before burning the NFT, so safeTransferFrom's onERC721Received "
+     "re-enters and pays again"),
     ("cross-contract-oracle", "cross-contract-oracle-guarded",
      "a market trusts an external oracle contract's report, so an attacker who "
      "controls that contract borrows far beyond their collateral's true value"),
@@ -426,6 +446,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "portfolio-margin supplier withdraws lent-out funds, leaving debt unbacked"),
     ("hl-pm-liquidation", "hl-pm-liquidation-guarded",
      "liquidation uses the borrow LTV instead of 0.5 + 0.5*LTV, seizing healthy positions"),
+    ("portfolio-margin-double-collateral", "portfolio-margin-double-collateral-guarded",
+     "a deposit credits collateral without debiting the source, so the same tokens are "
+     "counted twice and the account borrows more than it posted"),
     ("liquidation-overpay", "liquidation-overpay-guarded",
      "a liquidation seizes a bonus computed on the debt without capping it at the "
      "collateral actually held, so the protocol pays out more than the position is worth"),
@@ -503,6 +526,8 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("threshold-signing", "threshold-signing-guarded",
      "a vault executes on a caller-claimed quorum instead of distinct key shares, so a "
      "single share (or one repeated share) authorises a transaction (threshold bypass)"),
+    ("threshold-non-owner", "threshold-non-owner-guarded",
+     "a multisig counts a signature from a non-owner, so a non-owner completes the quorum"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

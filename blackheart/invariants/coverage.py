@@ -85,7 +85,8 @@ KIND_NOTE: dict[str, str] = {
              "call to a caller-supplied target",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback; "
-                  "a native-transfer receive() re-enters",
+                  "a native-transfer receive() re-enters; an ERC721 safeTransferFrom "
+                  "callback re-enters",
     "cross-contract": "consumer trusts a second contract's report across a trust "
                       "boundary; a reporter registration with no identity check",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
@@ -97,7 +98,8 @@ KIND_NOTE: dict[str, str] = {
               "the vesting cliff; an allowance reduction the spender front-runs",
     "info": "object read gated on authentication, not ownership (IDOR)",
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
-                        "seizes a bonus on the debt without capping at the collateral held",
+                        "seizes a bonus on the debt without capping at the collateral held; "
+                        "the same collateral counted twice",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -119,7 +121,8 @@ KIND_NOTE: dict[str, str] = {
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
     "settlement": "a deposit or egress settled more than once across two settlement "
                   "paths; a refund replayed with no idempotency check",
-    "threshold": "a vault action authorised by fewer distinct key shares than the threshold",
+    "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
+                 "a signature from a non-owner counted toward the quorum",
 }
 
 # Categories that deliberately have **no** executable model, with the reason. The
