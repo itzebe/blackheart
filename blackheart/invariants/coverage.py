@@ -72,12 +72,14 @@ CATEGORY_KIND: dict[str, str] = {
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
-               "a fee multiplication that wraps; a deposit above the cap",
+               "a fee multiplication that wraps; a deposit above the cap; a redeem that "
+               "pays less than previewRedeem",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
               "no freshness check; a fallback to spot when the TWAP is unavailable; "
-              "a zero price accepted; an answer from an incomplete round",
+              "a zero price accepted; an answer from an incomplete round; an "
+              "uninitialised round (roundId == 0)",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
@@ -101,7 +103,8 @@ KIND_NOTE: dict[str, str] = {
     "timing": "an operation accepted after its deadline (expiry race); a claim before "
               "the vesting cliff; an allowance reduction the spender front-runs; "
               "a timestamp tolerance a miner can exploit",
-    "info": "object read gated on authentication, not ownership (IDOR)",
+    "info": "object read gated on authentication, not ownership (IDOR); a getter that "
+            "returns the contract secret",
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held; "
                         "the same collateral counted twice",
