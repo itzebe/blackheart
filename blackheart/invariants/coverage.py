@@ -76,7 +76,8 @@ KIND_NOTE: dict[str, str] = {
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
               "no freshness check",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
-              "a malleable signature that bypasses a used-bytes check",
+              "a malleable signature that bypasses a used-bytes check; an expired "
+              "signature accepted past its deadline",
     "proxy": "re-callable initializer / upgrade path",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback",
@@ -86,7 +87,8 @@ KIND_NOTE: dict[str, str] = {
     "rounding": "share issuance that rounds in the user's favour",
     "timing": "an operation accepted after its deadline (expiry race)",
     "info": "object read gated on authentication, not ownership (IDOR)",
-    "portfolio-margin": "cross-margin solvency / liquidation LTV",
+    "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
+                        "seizes a bonus on the debt without capping at the collateral held",
     "outcome": "prediction-market merge accounting",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -99,7 +101,8 @@ KIND_NOTE: dict[str, str] = {
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
               "zeroes the accrued amount (double payout)",
     "storage-collision": "implementation logic overwriting a reserved proxy slot",
-    "decimals": "amounts scaled by a hard-coded (wrong) decimals value",
+    "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "
+                "exponent that is not the assumed decimals",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
     "settlement": "a deposit or egress settled more than once across two settlement paths",

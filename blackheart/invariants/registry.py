@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .edge_targets import (
+    GuardedLiquidationOverpay,
+    GuardedOracleDecimalMismatch,
+    GuardedPermitDeadlineBypass,
+    LiquidationOverpay,
+    OracleDecimalMismatch,
+    PermitDeadlineBypass,
+)
 from .flow_targets import (
     CrossChainSignatureReplay,
     CrossFunctionReentrancyVault,
@@ -147,6 +155,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("allowance-reuse-guarded", "permit", GuardedAllowanceReuseToken, guarded=True),
     TargetSpec("signature-malleability", "permit", SignatureMalleabilityToken),
     TargetSpec("signature-malleability-guarded", "permit", GuardedSignatureMalleabilityToken, guarded=True),
+    TargetSpec("permit-deadline-bypass", "permit", PermitDeadlineBypass),
+    TargetSpec("permit-deadline-bypass-guarded", "permit", GuardedPermitDeadlineBypass, guarded=True),
     TargetSpec("proxy-initializer", "proxy", ProxyVault),
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
@@ -176,6 +186,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("hl-pm-liquidation", "portfolio-margin", PortfolioMarginLiquidation),
     TargetSpec("hl-pm-liquidation-guarded", "portfolio-margin",
                GuardedPortfolioMarginLiquidation, guarded=True),
+    TargetSpec("liquidation-overpay", "portfolio-margin", LiquidationOverpay),
+    TargetSpec("liquidation-overpay-guarded", "portfolio-margin",
+               GuardedLiquidationOverpay, guarded=True),
     TargetSpec("hl-outcome", "outcome", OutcomeMarket),
     TargetSpec("hl-outcome-guarded", "outcome", GuardedOutcomeMarket, guarded=True),
     TargetSpec("hl-question", "outcome", QuestionMarket),
@@ -205,6 +218,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("storage-guarded", "storage-collision", GuardedProxyStorage, guarded=True),
     TargetSpec("decimals-mismatch", "decimals", DecimalVault),
     TargetSpec("decimals-guarded", "decimals", GuardedDecimalVault, guarded=True),
+    TargetSpec("oracle-decimals-mismatch", "decimals", OracleDecimalMismatch),
+    TargetSpec("oracle-decimals-mismatch-guarded", "decimals",
+               GuardedOracleDecimalMismatch, guarded=True),
     TargetSpec("sandwich-slippage", "ordering", SandwichPool),
     TargetSpec("sandwich-guarded", "ordering", GuardedSandwichPool, guarded=True),
     TargetSpec("mcp-cors", "mcp-cors", CorsResource),
@@ -244,6 +260,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("signature-malleability", "signature-malleability-guarded",
      "a permit deduplicates by raw signature bytes, so a malleated twin (r, n-s) of the "
      "same nonce spends the authorization a second time (ECDSA malleability)"),
+    ("permit-deadline-bypass", "permit-deadline-bypass-guarded",
+     "a permit accepts a signature past its deadline because the expiry is never checked, "
+     "so an old signature is replayed after it should have expired"),
     ("proxy-initializer", "proxy-guarded",
      "re-callable initializer hands the owner role to an attacker"),
     ("callback-reentrancy", "callback-guarded",
@@ -275,6 +294,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "portfolio-margin supplier withdraws lent-out funds, leaving debt unbacked"),
     ("hl-pm-liquidation", "hl-pm-liquidation-guarded",
      "liquidation uses the borrow LTV instead of 0.5 + 0.5*LTV, seizing healthy positions"),
+    ("liquidation-overpay", "liquidation-overpay-guarded",
+     "a liquidation seizes a bonus computed on the debt without capping it at the "
+     "collateral actually held, so the protocol pays out more than the position is worth"),
     ("hl-outcome", "hl-outcome-guarded",
      "HIP-4 outcome merge refunds quote for unmatched Yes/No shares, minting value"),
     ("hl-question", "hl-question-guarded",
@@ -314,6 +336,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("decimals-mismatch", "decimals-guarded",
      "the vault assumes every token has 6 decimals, so an 18-decimal deposit is credited "
      "1e12x its real value"),
+    ("oracle-decimals-mismatch", "oracle-decimals-mismatch-guarded",
+     "a price feed's exponent is not the decimals the consumer assumes, so the price is off "
+     "by orders of magnitude and an attacker borrows far beyond the collateral's value"),
     ("sandwich-slippage", "sandwich-guarded",
      "a front-run / victim-swap / back-run sandwich extracts the victim's price impact "
      "because the victim's slippage limit is not enforced (ordering / MEV)"),
