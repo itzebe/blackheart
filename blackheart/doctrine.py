@@ -179,10 +179,13 @@ LIFECYCLE: tuple[Phase, ...] = (
             "Does the evidence show the violated security property?",
             "What are the realistic attack prerequisites?",
             "What alternative explanations exist?",
+            "Was the witness reproduced on a fork, with a patched control that "
+            "rejects it?",
         ),
         produces="a verdict from the finding-verdict set, with evidence",
         gate="missing or invalid evidence cannot produce a confirmed vulnerability",
-        modules=("blackheart.investigation", "blackheart.evidence", "blackheart.verify"),
+        modules=("blackheart.investigation", "blackheart.evidence",
+                 "blackheart.verify", "blackheart.repro"),
     ),
     Phase(
         number=6,

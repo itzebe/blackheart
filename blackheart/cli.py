@@ -472,6 +472,7 @@ def cmd_environment(args: argparse.Namespace) -> int:
     from .environments import (
         DevnetAdapter,
         EnvironmentRegistry,
+        ForkEvmAdapter,
         HttpServiceAdapter,
         LocalSourceAdapter,
         SequenceModelAdapter,
@@ -487,6 +488,9 @@ def cmd_environment(args: argparse.Namespace) -> int:
         from .invariants.registry import make_target
 
         reg.register(SequenceModelAdapter(make_target(args.model)))
+    rpc = getattr(args, "rpc", "") or os.environ.get("BLACKHEART_ETH_RPC", "")
+    if rpc:
+        reg.register(ForkEvmAdapter(rpc_url=rpc, block=getattr(args, "block", None)))
     reg.probe_all()
 
     if args.env_sub == "route":
@@ -7409,6 +7413,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         manipulation=getattr(args, "manipulation", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
+        fork_repro_spec=getattr(args, "fork_repro", "") or "",
+        fork_repro_rpc=getattr(args, "fork_repro_rpc", "") or "",
+        fork_repro_block=getattr(args, "fork_repro_block", None),
         allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
         require_belief=getattr(args, "require_belief", False),
     )
@@ -10139,6 +10146,10 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="restrict the HTTP backend to this host (repeatable)")
         env_parser.add_argument("--model", default="",
                                 help="register a sequence-model backend for this target")
+        env_parser.add_argument("--rpc", default="",
+                                help="register the fork-evm backend at this RPC")
+        env_parser.add_argument("--block", type=int,
+                                help="pin the fork-evm block")
 
     prog = sub.add_parser(
         "program",
@@ -10509,6 +10520,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--authorized", action="store_true",
                     help="active testing was authorized by the scope gate")
     pl.add_argument("--scope-reference", default="")
+    pl.add_argument("--fork-repro", default="",
+                    help="with --source, run a declarative reproduction spec on a "
+                         "fork as evidence (recorded, never a verdict)")
+    pl.add_argument("--fork-repro-rpc", default="",
+                    help="RPC for --fork-repro (default: $BLACKHEART_ETH_RPC)")
+    pl.add_argument("--fork-repro-block", type=int, default=None)
     pl.add_argument("--compatibility", metavar="RECORD",
                     help="language-aware compatibility record (JSON) bound to this target")
     pl.add_argument("--json", action="store_true")

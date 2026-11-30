@@ -44,6 +44,7 @@ from .capabilities import (
     validate_declaration,
 )
 from .devnet import DevnetAdapter
+from .fork_evm import ForkEvmAdapter
 from .http_service import HttpServiceAdapter
 from .local_source import LocalSourceAdapter
 from .registry import (
@@ -64,6 +65,7 @@ __all__ = [
     "EnvironmentRegistry",
     "EVIDENCE_TIERS",
     "ExecutionAdapter",
+    "ForkEvmAdapter",
     "HttpServiceAdapter",
     "LocalSourceAdapter",
     "Observation",

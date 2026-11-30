@@ -39,7 +39,8 @@ ReproCase(
 )
 ```
 
-* `Call` names a `role` (`target` or `harness`), a typed signature
+* `Call` names a `role` (a deploy variable: `target`/`harness` in the legacy
+  form, or `token`/`vault`/`atk` in a deploy plan), a typed signature
   (`permit(address,address,uint256)`), Solidity-literal args, an optional
   `caller` (emits `vm.prank`) and an optional `value`.
 * The argument count must match the signature, and each argument is **cast to
@@ -57,6 +58,38 @@ ReproCase(
 Every Solidity fragment is validated as a single expression: a spec that tries
 to smuggle a statement (`;`, braces, comment markers) is rejected, because the
 data is concatenated into generated source.
+
+## Multi-contract targets
+
+A real target is usually more than one file and more than one contract. Two
+optional fields carry that without a hand-written harness:
+
+```python
+ReproCase(
+    ...,
+    imports=(
+        Import("token/Token.sol", "harnesses/adversarial/src/token/Token.sol",
+               ("Token",)),
+        Import("vault/Vault.sol", "harnesses/adversarial/src/vault/Vault.sol",
+               ("Vault",)),
+    ),
+    deploys=(
+        Deploy("token", "Token", ("0",)),
+        Deploy("vault", "{target}", ("token",)),   # {target} is vulnerable/control
+        Deploy("atk", "Attacker"),
+    ),
+    setup=(Call("token", "mint(address,uint256)", ("address(0xBEEF)", "900 ether")),),
+    attack=(Call("atk", "attack(address,Token,uint256)",
+                 ("address(vault)", "token", "100 ether")),),
+)
+```
+
+`imports` keeps each file at the path its own relative imports expect under
+`src/`; `deploys` names each variable the calls use. `{target}` resolves to
+`vulnerable` in the vulnerable test and `control` in the control test, so the
+same attack runs against both. The real paired harness `harnesses/adversarial`
+(a vault, a hostile token, an attacker and a guarded twin) is the fourth corpus
+case and reproduces live.
 
 ## The generated test
 
@@ -107,6 +140,13 @@ case = spec_from_steps(
 A step that names an unknown function, a non-external function, another
 contract, or an actor with no rendered address is refused, never guessed.
 
+`spec_from_certificate(certificate, surface, steps, ...)` also derives the
+**assertion** from the certificate's invariant id: `conservation:<mapping>-<total>`
+becomes `mapping(attacker) + mapping(victim) != total`, `solvency:<asset>-<liability>`
+becomes `asset() < liability()`, and `bounded:<field>-<bound>` becomes
+`field() > bound`. An `authorization:<field>` invariant needs the pre-attack
+owner, which the id does not carry, so it is refused rather than guessed.
+
 ## External specs
 
 `--spec PATH` runs a JSON spec (`ReproCase.to_dict()` / `from_dict`), so a
@@ -140,23 +180,41 @@ status. Exit codes: `0` all reproduced, `1` some, `2` none.
 Measured on a mainnet fork (Foundry 1.10.1, keyless RPC):
 
 ```
-cases: 3
-reproduced: 3 (100.0%)
-median time-to-PoC: 0.64s
+cases: 4
+reproduced: 4 (100.0%)
+median time-to-PoC: 0.73s
 ```
+
+## Universal wiring
+
+The reproduction is not a side command. It is wired into the two composition
+layers so any engine or workflow can reach it:
+
+* **Environment registry** -- `ForkEvmAdapter` declares `evm-chain` +
+  `reproduce` at the `real-execution` tier. `blackheart environment list --rpc
+  <url>` probes it and `environment route --target-type evm-chain --operation
+  reproduce` routes to it; a run without an RPC is `MISCONFIGURED`, never
+  assumed ready.
+* **Source pipeline** -- `pipeline --source ... --fork-repro spec.json
+  [--fork-repro-rpc ...]` runs the spec as a recorded `fork-repro` stage. It is
+  **evidence, not a verdict**: the model verifier still decides, and the fork
+  result is carried on `PipelineResult.fork_repro` for the finding and the
+  bounty gate.
 
 ## Honesty
 
-* The built-in corpus is a faithful **synthetic model** of three classes, not
-  third-party source. A real target is supplied with `--spec` plus
-  `vulnerable_address`; that path is supported and tested, but the built-in
-  cases prove the mechanism and the control, not a live bug.
-* The attack can be derived from an engine witness (`spec_from_steps`), but the
-  **patched control** and the **assertions** are still operator-supplied. The
-  engine does not invent a fix or an invariant.
+* The built-in corpus is now four cases: three faithful synthetic models in
+  `harnesses/historical-corpus` and one real paired multi-contract harness in
+  `harnesses/adversarial` (a vault, a hostile token, an attacker and a guarded
+  twin). It proves the mechanism and the control on real paired source; it is
+  not a live third-party bug.
+* The attack and the violated property can be derived (`spec_from_steps`,
+  `spec_from_certificate`); the **patched control** and its own assertions
+  remain operator-supplied, because the engine does not invent a fix.
 * An attached address is resolved read-only; the run is an ephemeral fork with
   no broadcast, so no production state is touched.
 * A `REPRODUCED` result still has to be priced and deduplicated before it is a
   submission.
-* Fork execution is a Solidity/EVM capability. Extending execution to another
-  language is a different engine, not a limitation of this one.
+* Fork execution is a Solidity/EVM capability. It is registered as a backend so
+  another language can add its own `reproduce` backend rather than bending this
+  one.

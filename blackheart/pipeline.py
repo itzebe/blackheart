@@ -151,6 +151,11 @@ class PipelineConfig:
     #: Constructor arguments and a proxy deployment for the source PoC.
     constructor_args: list = field(default_factory=list)
     proxy: bool = False
+    #: An optional declarative reproduction spec to run on a fork as part of the
+    #: loop. It is recorded as evidence; it does not change the model verdict.
+    fork_repro_spec: str = ""
+    fork_repro_rpc: str = ""
+    fork_repro_block: Optional[int] = None
     #: Languages the operator explicitly allows to remain unscanned. This is a
     #: recorded partial exception, never a coverage claim.
     allow_unscanned: tuple[str, ...] = ()
@@ -197,6 +202,9 @@ class PipelineConfig:
             "manipulation": self.manipulation,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
+            "fork_repro_spec": self.fork_repro_spec,
+            "fork_repro_rpc": bool(self.fork_repro_rpc),
+            "fork_repro_block": self.fork_repro_block,
             "allow_unscanned": list(self.allow_unscanned),
         }
 
@@ -218,6 +226,8 @@ class PipelineResult:
     manipulation: dict = field(default_factory=dict)
     belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
+    #: A declarative reproduction run on a fork, when a spec was supplied.
+    fork_repro: dict = field(default_factory=dict)
     mutation: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
@@ -312,6 +322,31 @@ def _stage(result: PipelineResult, stage: str, status: str,
 def _belief_blocks_clean(result: PipelineResult) -> bool:
     """A clean search is not a clean target while the belief is untested."""
     return not result.belief.get("tested", False)
+
+
+def _run_fork_repro(config: PipelineConfig, result: PipelineResult) -> None:
+    """Run a declarative reproduction on a fork as evidence, never a verdict."""
+    if not config.fork_repro_spec:
+        return
+    from .repro import load_specs, run_case
+
+    try:
+        case = load_specs([config.fork_repro_spec])[0]
+        outcome = run_case(
+            case,
+            compatibility=config.compatibility,
+            repository=config.repository or "blackheart",
+            commit=config.commit,
+            rpc_url=config.fork_repro_rpc,
+            block=config.fork_repro_block,
+        )
+        result.fork_repro = outcome.to_dict()
+        _stage(result, "fork-repro", outcome.status, outcome.reason,
+               outcome.to_dict())
+    except Exception as exc:  # noqa: BLE001 - a bad spec is a recorded gap
+        result.fork_repro = {"status": "ERROR",
+                             "reason": f"{type(exc).__name__}: {exc}"}
+        _stage(result, "fork-repro", "ERROR", result.fork_repro["reason"])
 
 
 def _verifier_engine(config: PipelineConfig, result: PipelineResult) -> str:
@@ -1471,6 +1506,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = [f"no Solidity source found at {config.source_path!r}"]
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
+
+    _run_fork_repro(config, result)
 
     surface_source = "scanner"
     ast_reason = ""
