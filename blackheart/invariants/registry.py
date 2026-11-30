@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .flow_targets import (
+    CrossChainSignatureReplay,
+    CrossFunctionReentrancyVault,
+    GuardedCrossChainSignatureReplay,
+    GuardedCrossFunctionReentrancyVault,
+    GuardedRewardDoubleClaim,
+    RewardDoubleClaim,
+)
 from .mev_targets import GuardedSandwichPool, SandwichPool
 from .multicontract_targets import (
     GuardedStrategyVault,
@@ -145,6 +153,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
     TargetSpec("readonly-reentrancy", "reentrancy", ReadOnlyReentrancyVault),
     TargetSpec("readonly-reentrancy-guarded", "reentrancy", GuardedReadOnlyReentrancyVault, guarded=True),
+    TargetSpec("cross-function-reentrancy", "reentrancy", CrossFunctionReentrancyVault),
+    TargetSpec("cross-function-reentrancy-guarded", "reentrancy",
+               GuardedCrossFunctionReentrancyVault, guarded=True),
     TargetSpec("cross-contract-oracle", "cross-contract", TrustingMarket),
     TargetSpec("cross-contract-oracle-guarded", "cross-contract",
                GuardedTrustingMarket, guarded=True),
@@ -171,6 +182,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("hl-question-guarded", "outcome", GuardedQuestionMarket, guarded=True),
     TargetSpec("cross-chain-replay", "cross-chain", CrossDomainBridge),
     TargetSpec("cross-chain-guarded", "cross-chain", GuardedCrossDomainBridge, guarded=True),
+    TargetSpec("cross-chain-signature-replay", "cross-chain", CrossChainSignatureReplay),
+    TargetSpec("cross-chain-signature-replay-guarded", "cross-chain",
+               GuardedCrossChainSignatureReplay, guarded=True),
     TargetSpec("amm-slippage", "amm", SlippageAmm),
     TargetSpec("amm-guarded", "amm", GuardedSlippageAmm, guarded=True),
     TargetSpec("silent-transfer-failure", "silent-transfer", SilentFailBridge),
@@ -185,6 +199,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("unbounded-loop-dos-guarded", "griefing", GuardedUnboundedLoopDistributor, guarded=True),
     TargetSpec("reward-manipulation", "reward", RewardPool),
     TargetSpec("reward-guarded", "reward", GuardedRewardPool, guarded=True),
+    TargetSpec("reward-double-claim", "reward", RewardDoubleClaim),
+    TargetSpec("reward-double-claim-guarded", "reward", GuardedRewardDoubleClaim, guarded=True),
     TargetSpec("storage-collision", "storage-collision", ProxyStorage),
     TargetSpec("storage-guarded", "storage-collision", GuardedProxyStorage, guarded=True),
     TargetSpec("decimals-mismatch", "decimals", DecimalVault),
@@ -235,6 +251,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("readonly-reentrancy", "readonly-reentrancy-guarded",
      "a price view is read during a withdrawal callback before settlement, so it "
      "reports an inflated price and a consumer lends against it (read-only reentrancy)"),
+    ("cross-function-reentrancy", "cross-function-reentrancy-guarded",
+     "a withdrawal calls out before burning shares, so a callback re-enters a different "
+     "function and moves the still-unburned shares before the payout lands"),
     ("cross-contract-oracle", "cross-contract-oracle-guarded",
      "a market trusts an external oracle contract's report, so an attacker who "
      "controls that contract borrows far beyond their collateral's true value"),
@@ -263,6 +282,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("cross-chain-replay", "cross-chain-guarded",
      "a cross-domain message is replayed, or executed on the wrong chain, because it "
      "carries no executed-marker and no destination binding"),
+    ("cross-chain-signature-replay", "cross-chain-signature-replay-guarded",
+     "a signature omits chainId from its domain, so the same signature is valid on a "
+     "second chain and spends the authorization twice"),
     ("amm-slippage", "amm-guarded",
      "a swap output divides by the reserve instead of the reserve plus the input, so "
      "the pool invariant k = rx*ry decreases and the trader drains value"),
@@ -284,6 +306,8 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("reward-manipulation", "reward-guarded",
      "a stake fails to checkpoint the staker's reward debt, so an attacker stakes after a "
      "distribution and claims rewards they never accrued"),
+    ("reward-double-claim", "reward-double-claim-guarded",
+     "a claim pays the accrued reward but never zeroes it, so a second claim pays it again"),
     ("storage-collision", "storage-guarded",
      "unprivileged implementation logic can write the proxy's reserved admin slot and "
      "take ownership"),
