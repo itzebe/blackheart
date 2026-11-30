@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .payout_targets import (
+    ArbitraryCall,
+    ClaimBeforeCliff,
+    GuardedArbitraryCall,
+    GuardedClaimBeforeCliff,
+    GuardedLosingSidePayout,
+    LosingSidePayout,
+)
 from .market_targets import (
     AmmFirstDepositorDonation,
     EcrecoverZeroSigner,
@@ -202,6 +210,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
     TargetSpec("proxy-unguarded-upgrade", "proxy", UnguardedUpgrade),
     TargetSpec("proxy-unguarded-upgrade-guarded", "proxy", GuardedUnguardedUpgrade, guarded=True),
+    TargetSpec("arbitrary-call", "proxy", ArbitraryCall),
+    TargetSpec("arbitrary-call-guarded", "proxy", GuardedArbitraryCall, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
     TargetSpec("readonly-reentrancy", "reentrancy", ReadOnlyReentrancyVault),
@@ -232,6 +242,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("rounding-guarded", "rounding", GuardedRoundingVault, guarded=True),
     TargetSpec("timing-expiry", "timing", ExpiringOffer),
     TargetSpec("timing-guarded", "timing", GuardedExpiringOffer, guarded=True),
+    TargetSpec("timing-cliff", "timing", ClaimBeforeCliff),
+    TargetSpec("timing-cliff-guarded", "timing", GuardedClaimBeforeCliff, guarded=True),
     TargetSpec("info-disclosure", "info", ObjectStore),
     TargetSpec("info-guarded", "info", GuardedObjectStore, guarded=True),
     TargetSpec("hl-pm-supply", "portfolio-margin", PortfolioMarginSupply),
@@ -247,6 +259,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("hl-outcome-guarded", "outcome", GuardedOutcomeMarket, guarded=True),
     TargetSpec("hl-question", "outcome", QuestionMarket),
     TargetSpec("hl-question-guarded", "outcome", GuardedQuestionMarket, guarded=True),
+    TargetSpec("outcome-losing-side-payout", "outcome", LosingSidePayout),
+    TargetSpec("outcome-losing-side-payout-guarded", "outcome",
+               GuardedLosingSidePayout, guarded=True),
     TargetSpec("cross-chain-replay", "cross-chain", CrossDomainBridge),
     TargetSpec("cross-chain-guarded", "cross-chain", GuardedCrossDomainBridge, guarded=True),
     TargetSpec("cross-chain-signature-replay", "cross-chain", CrossChainSignatureReplay),
@@ -343,6 +358,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("proxy-unguarded-upgrade", "proxy-unguarded-upgrade-guarded",
      "the proxy's upgrade entry point has no admin check, so an unprivileged caller "
      "points it at a malicious implementation and drains the vault"),
+    ("arbitrary-call", "arbitrary-call-guarded",
+     "a batch executor calls a caller-supplied target from its own address, so the attacker "
+     "makes it call a token's transfer and drains the vault"),
     ("callback-reentrancy", "callback-guarded",
      "reentrant withdrawal drains the vault before state is updated"),
     ("readonly-reentrancy", "readonly-reentrancy-guarded",
@@ -377,6 +395,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("timing-expiry", "timing-guarded",
      "an offer is accepted after its deadline because the clock is never checked "
      "(ordering/timing bug)"),
+    ("timing-cliff", "timing-cliff-guarded",
+     "a vesting claim checks the end of the schedule but not the cliff, so the beneficiary "
+     "claims before the vesting start"),
     ("info-disclosure", "info-guarded",
      "object read is gated on authentication, not ownership, so any caller reads "
      "another principal's record (IDOR / object-level authorization)"),
@@ -391,6 +412,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "HIP-4 outcome merge refunds quote for unmatched Yes/No shares, minting value"),
     ("hl-question", "hl-question-guarded",
      "HIP-4 question merge pays n quote for a full No set instead of n-1, minting value"),
+    ("outcome-losing-side-payout", "outcome-losing-side-payout-guarded",
+     "a resolved market pays a position without checking it matches the winning outcome, "
+     "so the losing side redeems"),
     ("cross-chain-replay", "cross-chain-guarded",
      "a cross-domain message is replayed, or executed on the wrong chain, because it "
      "carries no executed-marker and no destination binding"),
