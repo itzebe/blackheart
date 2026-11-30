@@ -77,6 +77,14 @@ from .receiver_targets import (
     GuardedSelfTransfer,
     SelfTransfer,
 )
+from .redeem_targets import (
+    BorrowZeroOnBehalf,
+    GuardedBorrowZeroOnBehalf,
+    GuardedRedeemZeroReceiver,
+    GuardedStakeZeroRewards,
+    RedeemZeroReceiver,
+    StakeZeroRewards,
+)
 from .reference_targets import SafeVault, VulnerableVault
 from .wrapper_targets import GuardedWrapper, WrapperTarget
 from .defi_targets import (
@@ -619,6 +627,17 @@ TARGET_SPECS: list[TargetSpec] = [
                DepositSelfReceiver),
     TargetSpec("vault-deposit-self-receiver-guarded", "erc4626",
                GuardedDepositSelfReceiver, guarded=True),
+    TargetSpec("lending-borrow-zero-onbehalf", "portfolio-margin",
+               BorrowZeroOnBehalf),
+    TargetSpec("lending-borrow-zero-onbehalf-guarded", "portfolio-margin",
+               GuardedBorrowZeroOnBehalf, guarded=True),
+    TargetSpec("staking-stake-zero-rewards", "reward", StakeZeroRewards),
+    TargetSpec("staking-stake-zero-rewards-guarded", "reward",
+               GuardedStakeZeroRewards, guarded=True),
+    TargetSpec("vault-redeem-zero-receiver", "erc4626",
+               RedeemZeroReceiver),
+    TargetSpec("vault-redeem-zero-receiver-guarded", "erc4626",
+               GuardedRedeemZeroReceiver, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -912,6 +931,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a zero-amount unstake pays out"),
     ("vault-deposit-self-receiver", "vault-deposit-self-receiver-guarded",
      "a deposit to address(this) parks shares in the vault"),
+    ("lending-borrow-zero-onbehalf", "lending-borrow-zero-onbehalf-guarded",
+     "a borrow with onBehalfOf == address(0) mints debt to nobody"),
+    ("staking-stake-zero-rewards", "staking-stake-zero-rewards-guarded",
+     "a zero-amount stake accrues rewards"),
+    ("vault-redeem-zero-receiver", "vault-redeem-zero-receiver-guarded",
+     "a redeem to address(0) burns shares"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
