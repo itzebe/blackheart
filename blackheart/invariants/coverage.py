@@ -75,13 +75,15 @@ KIND_NOTE: dict[str, str] = {
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
                "a zero-share withdrawal that pays out; a deposit to a zero receiver that "
-               "burns shares; a zero-asset redeem that burns shares",
+               "burns shares; a zero-asset redeem that burns shares; a deposit that spends "
+               "a third party's assets",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
               "no freshness check; a fallback to spot when the TWAP is unavailable; "
               "a zero price accepted; an answer from an incomplete round; an "
-              "uninitialised round (roundId == 0); a feed with no heartbeat",
+              "uninitialised round (roundId == 0); a feed with no heartbeat; a round "
+              "that regresses",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
@@ -112,7 +114,8 @@ KIND_NOTE: dict[str, str] = {
                         "seizes a bonus on the debt without capping at the collateral held; "
                         "the same collateral counted twice; a self-liquidation of a "
                         "healthy position; a repay that debits the onBehalfOf account; a zero "
-                        "borrow that pays out; a zero-amount repay that clears debt",
+                        "borrow that pays out; a zero-amount repay that clears debt; a zero-debt "
+                        "liquidation that seizes collateral",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
