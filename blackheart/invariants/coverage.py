@@ -76,20 +76,23 @@ KIND_NOTE: dict[str, str] = {
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
-              "no freshness check; a fallback to spot when the TWAP is unavailable",
+              "no freshness check; a fallback to spot when the TWAP is unavailable; "
+              "a zero price accepted",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
               "function selector",
     "proxy": "re-callable initializer / an unguarded upgrade entry point; an arbitrary "
-             "call to a caller-supplied target",
+             "call to a caller-supplied target; a delegatecall that overwrites the "
+             "owner slot",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback; "
                   "a native-transfer receive() re-enters; an ERC721 safeTransferFrom "
                   "callback re-enters",
     "cross-contract": "consumer trusts a second contract's report across a trust "
                       "boundary; a reporter registration with no identity check",
-    "cross-protocol": "consumer prices off a second contract's self-reported holdings",
+    "cross-protocol": "consumer prices off a second contract's self-reported holdings; "
+                      "a rate any caller can set",
     "access-control": "ungated privileged state write; a tx.origin gate a phishing "
                       "contract passes; an unchecked ecrecover that accepts the zero address",
     "rounding": "share issuance that rounds in the user's favour; a fee that floors "

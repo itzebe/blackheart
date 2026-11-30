@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .compose_targets import (
+    DelegateStorageOverwrite,
+    GuardedDelegateStorageOverwrite,
+    GuardedUnguardedRate,
+    GuardedZeroPriceRepay,
+    UnguardedRate,
+    ZeroPriceRepay,
+)
 from .custody_targets import (
     DoubleCollateral,
     ERC721CallbackReentrancy,
@@ -211,6 +219,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("oracle-staleness-guarded", "oracle", GuardedOracleStalenessMarket, guarded=True),
     TargetSpec("oracle-twap-fallback", "oracle", OracleTwapFallback),
     TargetSpec("oracle-twap-fallback-guarded", "oracle", GuardedOracleTwapFallback, guarded=True),
+    TargetSpec("oracle-zero-price", "oracle", ZeroPriceRepay),
+    TargetSpec("oracle-zero-price-guarded", "oracle", GuardedZeroPriceRepay, guarded=True),
     TargetSpec("permit-replay", "permit", PermitToken),
     TargetSpec("permit-guarded", "permit", SafePermitToken, guarded=True),
     TargetSpec("allowance-reuse", "permit", AllowanceReuseToken),
@@ -228,6 +238,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("proxy-unguarded-upgrade-guarded", "proxy", GuardedUnguardedUpgrade, guarded=True),
     TargetSpec("arbitrary-call", "proxy", ArbitraryCall),
     TargetSpec("arbitrary-call-guarded", "proxy", GuardedArbitraryCall, guarded=True),
+    TargetSpec("delegatecall-storage-overwrite", "proxy", DelegateStorageOverwrite),
+    TargetSpec("delegatecall-storage-overwrite-guarded", "proxy",
+               GuardedDelegateStorageOverwrite, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
     TargetSpec("readonly-reentrancy", "reentrancy", ReadOnlyReentrancyVault),
@@ -250,6 +263,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("cross-protocol-strategy", "cross-protocol", StrategyVault),
     TargetSpec("cross-protocol-strategy-guarded", "cross-protocol",
                GuardedStrategyVault, guarded=True),
+    TargetSpec("cross-protocol-unguarded-rate", "cross-protocol", UnguardedRate),
+    TargetSpec("cross-protocol-unguarded-rate-guarded", "cross-protocol",
+               GuardedUnguardedRate, guarded=True),
     TargetSpec("access-control", "access-control", AccessRegistry),
     TargetSpec("access-guarded", "access-control", GuardedAccessRegistry, guarded=True),
     TargetSpec("tx-origin-auth", "access-control", TxOriginAuth),
@@ -371,6 +387,8 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("oracle-twap-fallback", "oracle-twap-fallback-guarded",
      "a consumer falls back to the spot price when the TWAP is unavailable, so an attacker "
      "makes the TWAP unavailable and moves spot to borrow against a manipulated price"),
+    ("oracle-zero-price", "oracle-zero-price-guarded",
+     "a consumer accepts a zero oracle price, so a debt is cleared for free"),
     ("permit-replay", "permit-guarded",
      "replay of a signed authorization with no single-use binding"),
     ("allowance-reuse", "allowance-reuse-guarded",
@@ -393,6 +411,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("arbitrary-call", "arbitrary-call-guarded",
      "a batch executor calls a caller-supplied target from its own address, so the attacker "
      "makes it call a token's transfer and drains the vault"),
+    ("delegatecall-storage-overwrite", "delegatecall-storage-overwrite-guarded",
+     "a contract delegatecalls to a caller-supplied target, which writes the owner slot "
+     "in the contract's own storage and then drains it"),
     ("callback-reentrancy", "callback-guarded",
      "reentrant withdrawal drains the vault before state is updated"),
     ("readonly-reentrancy", "readonly-reentrancy-guarded",
@@ -416,6 +437,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("cross-protocol-strategy", "cross-protocol-strategy-guarded",
      "a vault prices redemptions off a strategy contract's self-reported assets, "
      "so an attacker who controls the strategy redeems more than it holds"),
+    ("cross-protocol-unguarded-rate", "cross-protocol-unguarded-rate-guarded",
+     "a consumer prices collateral off a second contract's rate that any caller can set, "
+     "so the attacker inflates the rate and borrows against it"),
     ("access-control", "access-guarded",
      "ungated privileged setter lets a non-owner overwrite protected state"),
     ("tx-origin-auth", "tx-origin-auth-guarded",
