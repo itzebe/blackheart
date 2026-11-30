@@ -162,6 +162,14 @@ from .boundary_targets import (
     OracleTwapFallback,
     SignatureDomainCollision,
 )
+from .tolerance_targets import (
+    GuardedMaxDepositBypass,
+    GuardedProxySelfdestruct,
+    GuardedTimestampTolerance,
+    MaxDepositBypass,
+    ProxySelfdestruct,
+    TimestampTolerance,
+)
 from .trust_targets import (
     FacetStorageCollision,
     GovernanceDoubleExecution,
@@ -395,6 +403,15 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("governance-no-timelock", "governance", NoTimelock),
     TargetSpec("governance-no-timelock-guarded", "governance",
                GuardedNoTimelock, guarded=True),
+    TargetSpec("proxy-selfdestruct", "proxy", ProxySelfdestruct),
+    TargetSpec("proxy-selfdestruct-guarded", "proxy",
+               GuardedProxySelfdestruct, guarded=True),
+    TargetSpec("erc4626-max-deposit-bypass", "erc4626", MaxDepositBypass),
+    TargetSpec("erc4626-max-deposit-bypass-guarded", "erc4626",
+               GuardedMaxDepositBypass, guarded=True),
+    TargetSpec("timing-tolerance", "timing", TimestampTolerance),
+    TargetSpec("timing-tolerance-guarded", "timing",
+               GuardedTimestampTolerance, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -603,6 +620,14 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("governance-no-timelock", "governance-no-timelock-guarded",
      "a queued proposal executes with no delay because eta is set to now instead of "
      "now + delay"),
+    ("proxy-selfdestruct", "proxy-selfdestruct-guarded",
+     "a proxy delegatecalls to an implementation that can selfdestruct, which destroys "
+     "the proxy's code and strands its balance"),
+    ("erc4626-max-deposit-bypass", "erc4626-max-deposit-bypass-guarded",
+     "a vault's deposit never checks maxDeposit, so the vault exceeds its own cap"),
+    ("timing-tolerance", "timing-tolerance-guarded",
+     "an entry window accepts a 15-second tolerance, so a miner shifts the block "
+     "timestamp and enters after the close"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
