@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .boundary_targets import (
+    CrossContractReporterSpoof,
+    GuardedCrossContractReporterSpoof,
+    GuardedOracleTwapFallback,
+    GuardedSignatureDomainCollision,
+    OracleTwapFallback,
+    SignatureDomainCollision,
+)
 from .trust_targets import (
     FacetStorageCollision,
     GovernanceDoubleExecution,
@@ -157,6 +165,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("lending-oracle-guarded", "oracle", GuardedLendingPool, guarded=True),
     TargetSpec("oracle-staleness", "oracle", OracleStalenessMarket),
     TargetSpec("oracle-staleness-guarded", "oracle", GuardedOracleStalenessMarket, guarded=True),
+    TargetSpec("oracle-twap-fallback", "oracle", OracleTwapFallback),
+    TargetSpec("oracle-twap-fallback-guarded", "oracle", GuardedOracleTwapFallback, guarded=True),
     TargetSpec("permit-replay", "permit", PermitToken),
     TargetSpec("permit-guarded", "permit", SafePermitToken, guarded=True),
     TargetSpec("allowance-reuse", "permit", AllowanceReuseToken),
@@ -165,6 +175,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("signature-malleability-guarded", "permit", GuardedSignatureMalleabilityToken, guarded=True),
     TargetSpec("permit-deadline-bypass", "permit", PermitDeadlineBypass),
     TargetSpec("permit-deadline-bypass-guarded", "permit", GuardedPermitDeadlineBypass, guarded=True),
+    TargetSpec("signature-domain-collision", "permit", SignatureDomainCollision),
+    TargetSpec("signature-domain-collision-guarded", "permit",
+               GuardedSignatureDomainCollision, guarded=True),
     TargetSpec("proxy-initializer", "proxy", ProxyVault),
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
@@ -177,6 +190,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("cross-contract-oracle", "cross-contract", TrustingMarket),
     TargetSpec("cross-contract-oracle-guarded", "cross-contract",
                GuardedTrustingMarket, guarded=True),
+    TargetSpec("reporter-spoof", "cross-contract", CrossContractReporterSpoof),
+    TargetSpec("reporter-spoof-guarded", "cross-contract",
+               GuardedCrossContractReporterSpoof, guarded=True),
     TargetSpec("cross-protocol-strategy", "cross-protocol", StrategyVault),
     TargetSpec("cross-protocol-strategy-guarded", "cross-protocol",
                GuardedStrategyVault, guarded=True),
@@ -268,6 +284,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("oracle-staleness", "oracle-staleness-guarded",
      "a borrow prices collateral off a feed with no freshness check, so after the "
      "real price crashes the stale feed still lends beyond the true collateral value"),
+    ("oracle-twap-fallback", "oracle-twap-fallback-guarded",
+     "a consumer falls back to the spot price when the TWAP is unavailable, so an attacker "
+     "makes the TWAP unavailable and moves spot to borrow against a manipulated price"),
     ("permit-replay", "permit-guarded",
      "replay of a signed authorization with no single-use binding"),
     ("allowance-reuse", "allowance-reuse-guarded",
@@ -279,6 +298,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("permit-deadline-bypass", "permit-deadline-bypass-guarded",
      "a permit accepts a signature past its deadline because the expiry is never checked, "
      "so an old signature is replayed after it should have expired"),
+    ("signature-domain-collision", "signature-domain-collision-guarded",
+     "a signature is deduplicated per function because the domain omits the selector, so one "
+     "signature is replayed on a second function"),
     ("proxy-initializer", "proxy-guarded",
      "re-callable initializer hands the owner role to an attacker"),
     ("callback-reentrancy", "callback-guarded",
@@ -292,6 +314,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("cross-contract-oracle", "cross-contract-oracle-guarded",
      "a market trusts an external oracle contract's report, so an attacker who "
      "controls that contract borrows far beyond their collateral's true value"),
+    ("reporter-spoof", "reporter-spoof-guarded",
+     "a consumer trusts a price report from whoever registered as the reporter, and "
+     "registration is unguarded, so an attacker becomes the reporter and reports any price"),
     ("cross-protocol-strategy", "cross-protocol-strategy-guarded",
      "a vault prices redemptions off a strategy contract's self-reported assets, "
      "so an attacker who controls the strategy redeems more than it holds"),
