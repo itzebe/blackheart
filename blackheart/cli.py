@@ -2788,6 +2788,25 @@ def cmd_capability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_limits(args: argparse.Namespace) -> int:
+    """Print every way the engine can miss a bug, and gate the taxonomy."""
+    from .limits import as_dict, inconsistencies, render_markdown
+
+    if getattr(args, "check", False):
+        problems = inconsistencies()
+        if problems:
+            for problem in problems:
+                print(f"INCONSISTENT: {problem}")
+            return 1
+        print("OK — blind-spot taxonomy is consistent and complete.")
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(as_dict(), indent=2))
+    else:
+        print(render_markdown())
+    return 0
+
+
 def _render_symbolic_reachability(items: list[dict]) -> str:
     lines = ["## Symbolic reachability", ""]
     for item in items:
@@ -8431,6 +8450,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cap.add_argument("--json", action="store_true", help="emit the matrix as JSON")
     cap.set_defaults(func=cmd_capability)
+
+    lim = sub.add_parser(
+        "limits",
+        help="every way the engine can miss a bug (the universal blind-spot ledger)",
+    )
+    lim.add_argument("--json", action="store_true", help="emit the ledger as JSON")
+    lim.add_argument(
+        "--check",
+        action="store_true",
+        help="exit 1 if the blind-spot taxonomy is inconsistent or incomplete",
+    )
+    lim.set_defaults(func=cmd_limits)
 
     dfl = sub.add_parser(
         "dataflow",

@@ -26,8 +26,9 @@ from .model import (
     UNSUPPORTED,
     LanguageCoverage,
     ScanReport,
+    SuppressedLead,
 )
-from .packs import RULES, SUPPORTED_LANGUAGES, rules_for
+from .packs import SUPPORTED_LANGUAGES, rules_for
 
 #: Extension -> canonical language name. A file with no entry is ignored.
 EXTENSIONS: dict[str, str] = {
@@ -181,18 +182,31 @@ def _context(text: str, line_start: int, line_end: int, guard_lines: int) -> str
     return text[ctx_start:ctx_end]
 
 
-def scan_text(text: str, path: str | os.PathLike[str], language: str) -> list[CandidateFlag]:
-    """Apply the language pack + generic pack to one file's text."""
+def _scan_text(
+    text: str, path: str | os.PathLike[str], language: str
+) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
+    """Apply the language pack to one file: leads plus the leads a guard dropped."""
     flags: list[CandidateFlag] = []
+    suppressed: list[SuppressedLead] = []
     name = Path(path).stem
     for rule in rules_for(language):
         for match in re.finditer(rule.pattern, text, re.M):
             line_no, line_start, line_end = _line_bounds(text, match.start(), match.end())
+            evidence = " ".join(text[line_start:line_end].split())[:240]
             if rule.guard:
                 context = _context(text, line_start, line_end, rule.guard_lines)
                 if re.search(rule.guard, context, re.M | re.I):
+                    suppressed.append(
+                        SuppressedLead(
+                            rule=rule.name,
+                            category=rule.category,
+                            path=str(path),
+                            line=line_no,
+                            guard=rule.guard,
+                            evidence=evidence,
+                        )
+                    )
                     continue
-            evidence = " ".join(text[line_start:line_end].split())[:240]
             flags.append(
                 CandidateFlag(
                     rule=rule.name,
@@ -207,7 +221,19 @@ def scan_text(text: str, path: str | os.PathLike[str], language: str) -> list[Ca
                     question=rule.question,
                 )
             )
-    return flags
+    return flags, suppressed
+
+
+def scan_text(text: str, path: str | os.PathLike[str], language: str) -> list[CandidateFlag]:
+    """Apply the language pack + generic pack to one file's text."""
+    return _scan_text(text, path, language)[0]
+
+
+def scan_text_with_suppressed(
+    text: str, path: str | os.PathLike[str], language: str
+) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
+    """Like :func:`scan_text`, but also return the leads a guard suppressed."""
+    return _scan_text(text, path, language)
 
 
 def scan_tree(
@@ -224,6 +250,7 @@ def scan_tree(
 
     coverage: list[LanguageCoverage] = []
     flags: list[CandidateFlag] = []
+    suppressed: list[SuppressedLead] = []
     scanned: list[str] = []
     scanned_files: set[str] = set()
 
@@ -243,7 +270,9 @@ def scan_tree(
             continue
         for path in iter_files(root_path, language):
             scanned_files.add(str(path))
-            flags.extend(scan_text(_read(path), path, language))
+            found, dropped = _scan_text(_read(path), path, language)
+            flags.extend(found)
+            suppressed.extend(dropped)
         coverage.append(LanguageCoverage(language, count, SCANNED, language))
         scanned.append(language)
 
@@ -254,7 +283,9 @@ def scan_tree(
         for path in iter_text_files(root_path):
             if str(path) in scanned_files:
                 continue
-            flags.extend(scan_text(_read(path), path, GENERIC))
+            found, dropped = _scan_text(_read(path), path, GENERIC)
+            flags.extend(found)
+            suppressed.extend(dropped)
 
     seen: set[tuple[str, str, int]] = set()
     unique: list[CandidateFlag] = []
@@ -266,9 +297,21 @@ def scan_tree(
         unique.append(flag)
 
     unique.sort(key=lambda f: (f.path, f.line, f.rule))
+
+    seen_suppressed: set[tuple[str, str, int]] = set()
+    unique_suppressed: list[SuppressedLead] = []
+    for lead in suppressed:
+        key = (lead.rule, lead.path, lead.line)
+        if key in seen_suppressed:
+            continue
+        seen_suppressed.add(key)
+        unique_suppressed.append(lead)
+    unique_suppressed.sort(key=lambda s: (s.path, s.line, s.rule))
+
     return ScanReport(
         root=str(root_path),
         coverage=tuple(coverage),
         flags=tuple(unique),
         scanned_languages=tuple(sorted(scanned)),
+        suppressed=tuple(unique_suppressed),
     )

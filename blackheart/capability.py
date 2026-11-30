@@ -888,6 +888,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "The gate proves the verified source reproduces this runtime, not that the "
         "runtime is safe; a closed implementation remains opaque.",
     ),
+    Capability(
+        "blind-spot-ledger",
+        "yes",
+        "One canonical ledger of every way the engine can miss a bug, across ten "
+        "miss-gates (intake, scanner, synthesis, coverage, class-model, search, "
+        "symbolic, execution, verdict, economics), derived from this capability "
+        "matrix so it cannot go stale, with a CI gate that fails if a non-`yes` "
+        "capability is not represented.",
+        "`python3 -m blackheart limits`; tests/test_limits.py",
+        "The ledger makes a miss non-silent; it does not close a miss. A clean or "
+        "negative result is only as strong as the blind spots it omits.",
+    ),
 )
 
 

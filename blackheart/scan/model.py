@@ -12,7 +12,7 @@ rule pack is ``UNSUPPORTED`` and the scan is ``BLOCKED`` -- never "clean".
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ..ingest.flags import CandidateFlag
 from ..objectives import _OBJECTIVE_CATALOG
@@ -86,6 +86,33 @@ class LanguageCoverage:
         }
 
 
+@dataclass(frozen=True)
+class SuppressedLead:
+    """A rule that matched but was suppressed by its guard regex.
+
+    Recorded, never silently dropped: a guard is a proximity heuristic, so a
+    real vulnerable shape next to an unrelated safe-looking token stays
+    reviewable instead of being lost.
+    """
+
+    rule: str
+    category: str
+    path: str
+    line: int
+    guard: str
+    evidence: str
+
+    def as_dict(self) -> dict:
+        return {
+            "rule": self.rule,
+            "category": self.category,
+            "path": self.path,
+            "line": self.line,
+            "guard": self.guard,
+            "evidence": self.evidence,
+        }
+
+
 @dataclass
 class ScanReport:
     """The result of scanning a tree: coverage, leads and an honest verdict."""
@@ -94,6 +121,7 @@ class ScanReport:
     coverage: tuple[LanguageCoverage, ...] = ()
     flags: tuple[CandidateFlag, ...] = ()
     scanned_languages: tuple[str, ...] = ()
+    suppressed: tuple[SuppressedLead, ...] = ()
 
     @property
     def blocked(self) -> bool:
@@ -119,6 +147,8 @@ class ScanReport:
             "coverage": [c.to_dict() for c in self.coverage],
             "flags": [f.as_dict() for f in self.flags],
             "flag_count": len(self.flags),
+            "suppressed": [s.as_dict() for s in self.suppressed],
+            "suppressed_count": len(self.suppressed),
             "honesty": (
                 "A flag is a lead, never a finding. A clean scan is not a proof "
                 "of safety."
@@ -155,6 +185,15 @@ class ScanReport:
                 )
         else:
             lines.append("No leads. This is not a proof of safety.")
+        if self.suppressed:
+            lines.append("")
+            lines.append(
+                f"## Suppressed by guard ({len(self.suppressed)}) — review these"
+            )
+            lines += ["| rule | location | evidence |", "|---|---|---|"]
+            for s in self.suppressed:
+                evidence = (s.evidence or "").replace("|", "\\|")[:120]
+                lines.append(f"| {s.rule} | {s.path}:{s.line} | {evidence} |")
         lines.append("")
         lines.append(
             "A flag is a lead, never a finding. Confirm it with a reproduction."
