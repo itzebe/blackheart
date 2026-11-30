@@ -73,7 +73,8 @@ CATEGORY_KIND: dict[str, str] = {
 KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
-               "pays less than previewRedeem; a zero-asset deposit that mints a share",
+               "pays less than previewRedeem; a zero-asset deposit that mints a share; "
+               "a zero-share withdrawal that pays out",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -109,7 +110,7 @@ KIND_NOTE: dict[str, str] = {
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held; "
                         "the same collateral counted twice; a self-liquidation of a "
-                        "healthy position",
+                        "healthy position; a repay that debits the onBehalfOf account",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -120,7 +121,8 @@ KIND_NOTE: dict[str, str] = {
                        "address(0) burns",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
                   "passed proposal with no executed flag (re-execution); a proposal "
-                  "that executes with no timelock delay",
+                  "that executes with no timelock delay; a proposal with an unset ETA "
+                  "that executes",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "

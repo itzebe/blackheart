@@ -130,6 +130,14 @@ from .escrow_targets import (
     GuardedUnstakeWithoutStake,
     UnstakeWithoutStake,
 )
+from .eta_targets import (
+    EtaZero,
+    GuardedEtaZero,
+    GuardedRepayOnBehalfOf,
+    GuardedZeroSharesWithdraw,
+    RepayOnBehalfOf,
+    ZeroSharesWithdraw,
+)
 from .order_targets import (
     ApproveRace,
     GuardedApproveRace,
@@ -476,6 +484,14 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("oracle-derived-decimals", "decimals", DerivedPriceDecimals),
     TargetSpec("oracle-derived-decimals-guarded", "decimals",
                GuardedDerivedPriceDecimals, guarded=True),
+    TargetSpec("lending-repay-onbehalfof", "portfolio-margin", RepayOnBehalfOf),
+    TargetSpec("lending-repay-onbehalfof-guarded", "portfolio-margin",
+               GuardedRepayOnBehalfOf, guarded=True),
+    TargetSpec("vault-withdraw-zero-shares", "erc4626", ZeroSharesWithdraw),
+    TargetSpec("vault-withdraw-zero-shares-guarded", "erc4626",
+               GuardedZeroSharesWithdraw, guarded=True),
+    TargetSpec("governance-eta-zero", "governance", EtaZero),
+    TargetSpec("governance-eta-zero-guarded", "governance", GuardedEtaZero, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -720,6 +736,13 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("oracle-derived-decimals", "oracle-derived-decimals-guarded",
      "a derived price divides two feeds of different decimals without normalising, "
      "so the price is off by a power of ten"),
+    ("lending-repay-onbehalfof", "lending-repay-onbehalfof-guarded",
+     "repay debits the onBehalfOf account instead of the payer, so an attacker "
+     "clears its debt with a victim's funds"),
+    ("vault-withdraw-zero-shares", "vault-withdraw-zero-shares-guarded",
+     "a withdrawal of shares == 0 still pays out"),
+    ("governance-eta-zero", "governance-eta-zero-guarded",
+     "a proposal with an unset eta executes immediately"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
