@@ -91,7 +91,7 @@ KIND_NOTE: dict[str, str] = {
                   "inconsistent price; a sibling function re-entered mid-callback; "
                   "a native-transfer receive() re-enters; an ERC721 safeTransferFrom "
                   "callback re-enters; an ERC1155 batch redeem pays per item but "
-                  "debits once",
+                  "debits once; a delegatecall loop re-entered",
     "cross-contract": "consumer trusts a second contract's report across a trust "
                       "boundary; a reporter registration with no identity check",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings; "
@@ -124,7 +124,8 @@ KIND_NOTE: dict[str, str] = {
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
-              "zeroes the accrued amount (double payout)",
+              "zeroes the accrued amount (double payout); an unstake without a prior "
+              "stake",
     "storage-collision": "implementation logic overwriting a reserved proxy slot; two "
                          "facets sharing a storage slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "
@@ -132,7 +133,8 @@ KIND_NOTE: dict[str, str] = {
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
     "settlement": "a deposit or egress settled more than once across two settlement "
-                  "paths; a refund replayed with no idempotency check",
+                  "paths; a refund replayed with no idempotency check; a release to a "
+                  "non-beneficiary",
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
                  "a signature from a non-owner counted toward the quorum",
     "randomness": "a lottery whose outcome is a block value the attacker can bias",
