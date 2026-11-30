@@ -178,7 +178,6 @@ def test_the_eight_new_categories_are_declared_and_modelled():
 
 
 def test_every_declared_category_still_resolves_to_a_real_pair():
-    kinds = {s.kind for s in TARGET_SPECS}
     for cov in coverage_report():
         if cov.coverage is not Coverage.MODELLED:
             continue
@@ -221,13 +220,13 @@ def test_doctor_reports_attack_class_coverage(capsys):
 def test_doctor_fails_on_an_unmodelled_category(monkeypatch, capsys):
     """A category with no model is a hard doctor failure, not a warning.
 
-    Simulated by removing a pair from the registry the ledger resolves against --
-    the ledger must notice the kind no longer has both members and fail closed.
+    Simulated by removing every guarded target of the 'rounding' kind -- the
+    ledger must notice the kind no longer has a guarded member and fail closed.
     """
     from blackheart.invariants import registry
 
-    # Drop the guarded half of the 'rounding' kind: the pair is no longer complete.
-    trimmed = [s for s in registry.TARGET_SPECS if s.name != "rounding-guarded"]
+    # The rounding kind has more than one pair now, so drop its whole guarded side.
+    trimmed = [s for s in registry.TARGET_SPECS if not (s.kind == "rounding" and s.guarded)]
     monkeypatch.setattr(registry, "TARGET_SPECS", trimmed)
     import blackheart.invariants.coverage as cov_mod
     monkeypatch.setattr(cov_mod, "TARGET_SPECS", trimmed)
@@ -242,7 +241,7 @@ def test_doctor_fails_on_an_unmodelled_category(monkeypatch, capsys):
 def test_cli_coverage_exits_nonzero_on_a_gap(monkeypatch, capsys):
     from blackheart.invariants import registry
 
-    trimmed = [s for s in registry.TARGET_SPECS if s.name != "rounding-guarded"]
+    trimmed = [s for s in registry.TARGET_SPECS if not (s.kind == "rounding" and s.guarded)]
     monkeypatch.setattr(registry, "TARGET_SPECS", trimmed)
     import blackheart.invariants.coverage as cov_mod
     monkeypatch.setattr(cov_mod, "TARGET_SPECS", trimmed)

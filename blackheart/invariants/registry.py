@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .order_targets import (
+    ApproveRace,
+    GuardedApproveRace,
+    GuardedRefundReplay,
+    GuardedRoundedDownFee,
+    RefundReplay,
+    RoundedDownFee,
+)
 from .payout_targets import (
     ArbitraryCall,
     ClaimBeforeCliff,
@@ -240,10 +248,14 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedEcrecoverZeroSigner, guarded=True),
     TargetSpec("rounding-precision", "rounding", RoundingVault),
     TargetSpec("rounding-guarded", "rounding", GuardedRoundingVault, guarded=True),
+    TargetSpec("rounding-fee-ceil", "rounding", RoundedDownFee),
+    TargetSpec("rounding-fee-ceil-guarded", "rounding", GuardedRoundedDownFee, guarded=True),
     TargetSpec("timing-expiry", "timing", ExpiringOffer),
     TargetSpec("timing-guarded", "timing", GuardedExpiringOffer, guarded=True),
     TargetSpec("timing-cliff", "timing", ClaimBeforeCliff),
     TargetSpec("timing-cliff-guarded", "timing", GuardedClaimBeforeCliff, guarded=True),
+    TargetSpec("approve-race", "timing", ApproveRace),
+    TargetSpec("approve-race-guarded", "timing", GuardedApproveRace, guarded=True),
     TargetSpec("info-disclosure", "info", ObjectStore),
     TargetSpec("info-guarded", "info", GuardedObjectStore, guarded=True),
     TargetSpec("hl-pm-supply", "portfolio-margin", PortfolioMarginSupply),
@@ -311,6 +323,9 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedCrossChainDeposit, guarded=True),
     TargetSpec("egress-retry", "settlement", EgressRetry),
     TargetSpec("egress-retry-guarded", "settlement", GuardedEgressRetry, guarded=True),
+    TargetSpec("settlement-refund-replay", "settlement", RefundReplay),
+    TargetSpec("settlement-refund-replay-guarded", "settlement",
+               GuardedRefundReplay, guarded=True),
     TargetSpec("threshold-signing", "threshold", ThresholdSigning),
     TargetSpec("threshold-signing-guarded", "threshold", GuardedThresholdSigning,
                guarded=True),
@@ -392,12 +407,18 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("rounding-precision", "rounding-guarded",
      "deposit mints shares with a ceiling, so a dust deposit buys a whole share and "
      "redeems for far more (rounding-direction bug)"),
+    ("rounding-fee-ceil", "rounding-fee-ceil-guarded",
+     "a fee floors instead of ceiling, so a dust transfer pays zero and the protocol "
+     "loses the rounding remainder"),
     ("timing-expiry", "timing-guarded",
      "an offer is accepted after its deadline because the clock is never checked "
      "(ordering/timing bug)"),
     ("timing-cliff", "timing-cliff-guarded",
      "a vesting claim checks the end of the schedule but not the cliff, so the beneficiary "
      "claims before the vesting start"),
+    ("approve-race", "approve-race-guarded",
+     "a spender front-runs an allowance reduction, spending the old allowance and then "
+     "the reduced one, so total spend exceeds the largest approval"),
     ("info-disclosure", "info-guarded",
      "object read is gated on authentication, not ownership, so any caller reads "
      "another principal's record (IDOR / object-level authorization)"),
@@ -477,6 +498,8 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("egress-retry", "egress-retry-guarded",
      "an egress id is paid again when its broadcast is retried, so one withdrawal is "
      "paid twice (egress retry double-settlement)"),
+    ("settlement-refund-replay", "settlement-refund-replay-guarded",
+     "a refund credits the escrow with no idempotency check, so it is paid twice"),
     ("threshold-signing", "threshold-signing-guarded",
      "a vault executes on a caller-claimed quorum instead of distinct key shares, so a "
      "single share (or one repeated share) authorises a transaction (threshold bypass)"),
