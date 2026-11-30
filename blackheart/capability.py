@@ -37,8 +37,11 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "invariant-modelling",
         "yes",
-        "25 objective categories modelled by 22 vulnerable/guarded executable pairs.",
-        "`python3 -m blackheart coverage`; tests/test_logic_classes.py, tests/test_defi_classes.py",
+        "25 objective categories modelled by 22 vulnerable/guarded executable pairs, plus "
+        "cross-chain settlement (deposit double-payment, egress retry) and threshold-quorum "
+        "models for the surfaces the objective catalogue does not name.",
+        "`python3 -m blackheart coverage`, `blackheart differential`; tests/test_logic_classes.py, "
+        "tests/test_defi_classes.py, tests/test_settlement_classes.py",
         "A model is a representative of a class, never proof the class is absent.",
     ),
     Capability(
