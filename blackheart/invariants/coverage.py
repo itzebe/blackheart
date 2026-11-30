@@ -87,7 +87,8 @@ KIND_NOTE: dict[str, str] = {
     "outcome": "prediction-market merge accounting",
     "cross-chain": "replay / wrong-domain execution of a bridge message",
     "amm": "swap output that ignores the input, decreasing k = rx*ry",
-    "silent-transfer": "credit issued although the token transfer moved nothing",
+    "silent-transfer": "credit issued for more than the token actually moved "
+                       "(silent no-op, or fee-on-transfer under-credit)",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance",
     "griefing": "one actor's state blocks a shared critical path",
     "reward": "reward claimed without a stake-time debt checkpoint",

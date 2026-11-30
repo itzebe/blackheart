@@ -73,6 +73,7 @@ from .defi_targets import (
     SilentFailBridge,
     SlippageAmm,
 )
+from .fee_targets import FeeOnTransferVault, GuardedFeeOnTransferVault
 from .mev_targets import GuardedSandwichPool, SandwichPool
 from .multicontract_targets import (
     GuardedStrategyVault,
@@ -148,6 +149,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("amm-guarded", "amm", GuardedSlippageAmm, guarded=True),
     TargetSpec("silent-transfer-failure", "silent-transfer", SilentFailBridge),
     TargetSpec("silent-transfer-guarded", "silent-transfer", GuardedSilentFailBridge, guarded=True),
+    TargetSpec("fee-on-transfer", "silent-transfer", FeeOnTransferVault),
+    TargetSpec("fee-on-transfer-guarded", "silent-transfer", GuardedFeeOnTransferVault, guarded=True),
     TargetSpec("flashloan-governance", "governance", Governor),
     TargetSpec("flashloan-governance-guarded", "governance", GuardedGovernor, guarded=True),
     TargetSpec("griefing-dos", "griefing", Liquidator),
@@ -223,6 +226,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("silent-transfer-failure", "silent-transfer-guarded",
      "a bridge credits a deposit even when the token transfer silently moved nothing "
      "(unchecked return / non-standard token)"),
+    ("fee-on-transfer", "fee-on-transfer-guarded",
+     "a deposit credits the requested amount while a fee-on-transfer token delivers "
+     "less, so the ledger over-states the vault's holdings (fee-on-transfer accounting)"),
     ("flashloan-governance", "flashloan-governance-guarded",
      "governance counts a voter's current balance instead of a proposal snapshot, so a "
      "flash loan passes a proposal the attacker never held power for"),
