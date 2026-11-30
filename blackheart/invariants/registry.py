@@ -90,6 +90,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .guard_targets import (
+    GuardedNativeReceiveReentrancy,
+    GuardedStaleRateWrapper,
+    GuardedUnguardedUpgrade,
+    NativeReceiveReentrancy,
+    StaleRateWrapper,
+    UnguardedUpgrade,
+)
 from .boundary_targets import (
     CrossContractReporterSpoof,
     GuardedCrossContractReporterSpoof,
@@ -161,6 +169,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("unchecked-underflow-guarded", "erc4626", GuardedUncheckedUnderflowToken, guarded=True),
     TargetSpec("wrapper", "wrapper", WrapperTarget),
     TargetSpec("wrapper-guarded", "wrapper", GuardedWrapper, guarded=True),
+    TargetSpec("wrapper-stale-rate", "wrapper", StaleRateWrapper),
+    TargetSpec("wrapper-stale-rate-guarded", "wrapper", GuardedStaleRateWrapper, guarded=True),
     TargetSpec("lending-oracle", "oracle", LendingPool),
     TargetSpec("lending-oracle-guarded", "oracle", GuardedLendingPool, guarded=True),
     TargetSpec("oracle-staleness", "oracle", OracleStalenessMarket),
@@ -180,6 +190,8 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedSignatureDomainCollision, guarded=True),
     TargetSpec("proxy-initializer", "proxy", ProxyVault),
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
+    TargetSpec("proxy-unguarded-upgrade", "proxy", UnguardedUpgrade),
+    TargetSpec("proxy-unguarded-upgrade-guarded", "proxy", GuardedUnguardedUpgrade, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
     TargetSpec("readonly-reentrancy", "reentrancy", ReadOnlyReentrancyVault),
@@ -187,6 +199,9 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("cross-function-reentrancy", "reentrancy", CrossFunctionReentrancyVault),
     TargetSpec("cross-function-reentrancy-guarded", "reentrancy",
                GuardedCrossFunctionReentrancyVault, guarded=True),
+    TargetSpec("native-receive-reentrancy", "reentrancy", NativeReceiveReentrancy),
+    TargetSpec("native-receive-reentrancy-guarded", "reentrancy",
+               GuardedNativeReceiveReentrancy, guarded=True),
     TargetSpec("cross-contract-oracle", "cross-contract", TrustingMarket),
     TargetSpec("cross-contract-oracle-guarded", "cross-contract",
                GuardedTrustingMarket, guarded=True),
@@ -279,6 +294,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "the balance wraps to a huge value and breaks conservation (unchecked arithmetic)"),
     ("wrapper", "wrapper-guarded",
      "wrapper-share / aToken accounting divergence under rebase and donation"),
+    ("wrapper-stale-rate", "wrapper-stale-rate-guarded",
+     "a wrapper mints shares at an exchange rate cached at deploy, so after the underlying "
+     "appreciates a depositor is over-minted and the vault is insolvent at the true rate"),
     ("lending-oracle", "lending-oracle-guarded",
      "borrow against a manipulable spot-price oracle"),
     ("oracle-staleness", "oracle-staleness-guarded",
@@ -303,6 +321,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "signature is replayed on a second function"),
     ("proxy-initializer", "proxy-guarded",
      "re-callable initializer hands the owner role to an attacker"),
+    ("proxy-unguarded-upgrade", "proxy-unguarded-upgrade-guarded",
+     "the proxy's upgrade entry point has no admin check, so an unprivileged caller "
+     "points it at a malicious implementation and drains the vault"),
     ("callback-reentrancy", "callback-guarded",
      "reentrant withdrawal drains the vault before state is updated"),
     ("readonly-reentrancy", "readonly-reentrancy-guarded",
@@ -311,6 +332,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("cross-function-reentrancy", "cross-function-reentrancy-guarded",
      "a withdrawal calls out before burning shares, so a callback re-enters a different "
      "function and moves the still-unburned shares before the payout lands"),
+    ("native-receive-reentrancy", "native-receive-reentrancy-guarded",
+     "a native-ETH withdrawal sends before zeroing the balance, so the attacker's receive() "
+     "re-enters and withdraws again"),
     ("cross-contract-oracle", "cross-contract-oracle-guarded",
      "a market trusts an external oracle contract's report, so an attacker who "
      "controls that contract borrows far beyond their collateral's true value"),
