@@ -74,6 +74,14 @@ from .defi_targets import (
     SlippageAmm,
 )
 from .fee_targets import FeeOnTransferVault, GuardedFeeOnTransferVault
+from .deep_targets import (
+    AllowanceReuseToken,
+    GuardedAllowanceReuseToken,
+    GuardedOracleStalenessMarket,
+    GuardedReadOnlyReentrancyVault,
+    OracleStalenessMarket,
+    ReadOnlyReentrancyVault,
+)
 from .mev_targets import GuardedSandwichPool, SandwichPool
 from .multicontract_targets import (
     GuardedStrategyVault,
@@ -113,12 +121,18 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("wrapper-guarded", "wrapper", GuardedWrapper, guarded=True),
     TargetSpec("lending-oracle", "oracle", LendingPool),
     TargetSpec("lending-oracle-guarded", "oracle", GuardedLendingPool, guarded=True),
+    TargetSpec("oracle-staleness", "oracle", OracleStalenessMarket),
+    TargetSpec("oracle-staleness-guarded", "oracle", GuardedOracleStalenessMarket, guarded=True),
     TargetSpec("permit-replay", "permit", PermitToken),
     TargetSpec("permit-guarded", "permit", SafePermitToken, guarded=True),
+    TargetSpec("allowance-reuse", "permit", AllowanceReuseToken),
+    TargetSpec("allowance-reuse-guarded", "permit", GuardedAllowanceReuseToken, guarded=True),
     TargetSpec("proxy-initializer", "proxy", ProxyVault),
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
     TargetSpec("callback-guarded", "reentrancy", GuardedCallbackVault, guarded=True),
+    TargetSpec("readonly-reentrancy", "reentrancy", ReadOnlyReentrancyVault),
+    TargetSpec("readonly-reentrancy-guarded", "reentrancy", GuardedReadOnlyReentrancyVault, guarded=True),
     TargetSpec("cross-contract-oracle", "cross-contract", TrustingMarket),
     TargetSpec("cross-contract-oracle-guarded", "cross-contract",
                GuardedTrustingMarket, guarded=True),
@@ -186,12 +200,21 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "wrapper-share / aToken accounting divergence under rebase and donation"),
     ("lending-oracle", "lending-oracle-guarded",
      "borrow against a manipulable spot-price oracle"),
+    ("oracle-staleness", "oracle-staleness-guarded",
+     "a borrow prices collateral off a feed with no freshness check, so after the "
+     "real price crashes the stale feed still lends beyond the true collateral value"),
     ("permit-replay", "permit-guarded",
      "replay of a signed authorization with no single-use binding"),
+    ("allowance-reuse", "allowance-reuse-guarded",
+     "a spend path checks the request against the total allowance instead of the "
+     "remaining allowance, so one approval is spent repeatedly"),
     ("proxy-initializer", "proxy-guarded",
      "re-callable initializer hands the owner role to an attacker"),
     ("callback-reentrancy", "callback-guarded",
      "reentrant withdrawal drains the vault before state is updated"),
+    ("readonly-reentrancy", "readonly-reentrancy-guarded",
+     "a price view is read during a withdrawal callback before settlement, so it "
+     "reports an inflated price and a consumer lends against it (read-only reentrancy)"),
     ("cross-contract-oracle", "cross-contract-oracle-guarded",
      "a market trusts an external oracle contract's report, so an attacker who "
      "controls that contract borrows far beyond their collateral's true value"),

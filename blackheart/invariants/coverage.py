@@ -73,10 +73,12 @@ CATEGORY_KIND: dict[str, str] = {
 KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation",
     "wrapper": "wrapper-share vs rebasing-underlying divergence",
-    "oracle": "borrow priced by a manipulable spot oracle",
-    "permit": "single-use signed authorization",
+    "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
+              "no freshness check",
+    "permit": "single-use signed authorization; an allowance that is never decremented",
     "proxy": "re-callable initializer / upgrade path",
-    "reentrancy": "callback-before-effects (checks-effects-interactions)",
+    "reentrancy": "callback-before-effects; a view read mid-callback returns an "
+                  "inconsistent price",
     "cross-contract": "consumer trusts a second contract's report across a trust boundary",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
     "access-control": "ungated privileged state write",
