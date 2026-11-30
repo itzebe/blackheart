@@ -1,0 +1,739 @@
+"""Language rule packs for the universal scanner.
+
+Each rule is a high-signal regex for a shape that is *usually* a weakness, plus
+an optional ``guard`` that suppresses the lead when the safe form is present on
+the same line (or a few lines above). That guard is what keeps the guarded twin
+clean, so the pack is a detector rather than a grep for a keyword.
+
+Every rule maps to a category in ``objectives._OBJECTIVE_CATALOG``; the mapping
+is validated at import by :class:`~blackheart.scan.model.ScanRule`. The
+``Generic`` pack (secrets, debug flags) runs on every file.
+
+A flag is a lead, never a finding.
+"""
+
+from __future__ import annotations
+
+from .model import GENERIC, ScanRule
+
+
+def _r(
+    name: str,
+    category: str,
+    severity: str,
+    languages: tuple[str, ...],
+    pattern: str,
+    guard: str = "",
+    guard_lines: int = 0,
+    rationale: str = "",
+    question: str = "",
+) -> ScanRule:
+    return ScanRule(
+        name=name,
+        category=category,
+        severity=severity,
+        languages=languages,
+        pattern=pattern,
+        guard=guard,
+        guard_lines=guard_lines,
+        rationale=rationale,
+        question=question,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Solidity (the deep pass is `blackheart ingest`; these are the high-signal
+# shapes an operator should never miss even without the full model).
+# ---------------------------------------------------------------------------
+
+_SOLIDITY: tuple[ScanRule, ...] = (
+    _r("sol-tx-origin", "auth-bypass", "medium", ("Solidity",),
+       r"\btx\.origin\b",
+       rationale="tx.origin authorizes the transaction's origin, not the caller; a phishing contract can relay the call.",
+       question="Can an attacker relay a call through a victim so tx.origin passes the check?"),
+    _r("sol-delegatecall", "cross-contract", "medium", ("Solidity",),
+       r"\.delegatecall\s*\(",
+       rationale="delegatecall executes foreign code in this contract's storage; a controllable target is arbitrary write.",
+       question="Can an attacker control the delegatecall target or calldata?"),
+    _r("sol-selfdestruct", "denial-of-service", "medium", ("Solidity",),
+       r"\bselfdestruct\s*\(",
+       rationale="selfdestruct can permanently disable a contract and change its balance semantics.",
+       question="Can an unprivileged caller reach selfdestruct, directly or through an upgrade?"),
+    _r("sol-low-level-call", "state-inconsistency", "low", ("Solidity",),
+       r"\.call\s*(?:\{[^}]*\})?\s*\(",
+       rationale="A low-level call returns a bool that is easy to ignore; a failed call then looks like success.",
+       question="Is the return value checked, and can the callee reenter or fail silently?"),
+    _r("sol-unlimited-approval", "asset-theft", "medium", ("Solidity",),
+       r"\.approve\s*\(\s*[^,]+,\s*(?:type\(uint256\)\.max|2\s*\*\*\s*256|uint256\(-1\)|0x[fF]{64})",
+       rationale="An unlimited approval lets a compromised or malicious spender drain the balance.",
+       question="Can the spender be changed, or the approval reused, to move more than intended?"),
+    _r("sol-timestamp-dependence", "ordering-timing", "low", ("Solidity",),
+       r"\bblock\.timestamp\b",
+       rationale="A validator can nudge block.timestamp within a window; a deadline or price that depends on it is gameable.",
+       question="Can a validator shift the timestamp enough to cross the boundary that matters?"),
+    _r("sol-gasprice", "ordering-timing", "low", ("Solidity",),
+       r"\btx\.gasprice\b",
+       rationale="tx.gasprice is set by the transaction, so a check on it can be gamed by the caller.",
+       question="Can the caller choose gasprice to satisfy the check?"),
+    _r("sol-weak-randomness", "info-disclosure", "medium", ("Solidity",),
+       r"\bblock\.(?:difficulty|prevrandao|blockhash)\b",
+       rationale="Block fields are public and miner-influenced; a value derived from them is predictable.",
+       question="Can an attacker predict or bias the derived value before acting?"),
+)
+
+# ---------------------------------------------------------------------------
+# Vyper
+# ---------------------------------------------------------------------------
+
+_VYPER: tuple[ScanRule, ...] = (
+    _r("vy-missing-nonreentrant", "callback-reentrancy", "medium", ("Vyper",),
+       r"^\s*@external\b",
+       guard=r"@nonreentrant",
+       guard_lines=3,
+       rationale="An external function without @nonreentrant can be re-entered before state settles.",
+       question="Can the callee re-enter this external function and observe stale state?"),
+    _r("vy-raw-call", "cross-contract", "medium", ("Vyper",),
+       r"\braw_call\s*\(",
+       rationale="raw_call forwards arbitrary calldata; an attacker-controlled target is an arbitrary call.",
+       question="Can an attacker control the target or calldata of the raw_call?"),
+    _r("vy-send", "silent-transfer-failure", "low", ("Vyper",),
+       r"\bsend\s*\(",
+       rationale="send forwards a fixed gas stipend; a contract recipient can fail and the failure is easy to miss.",
+       question="Is the send result checked, and can the recipient block or reenter?"),
+    _r("vy-selfdestruct", "denial-of-service", "medium", ("Vyper",),
+       r"\bselfdestruct\s*\(",
+       rationale="selfdestruct can permanently disable the contract.",
+       question="Can an unprivileged caller reach selfdestruct?"),
+    _r("vy-timestamp-dependence", "ordering-timing", "low", ("Vyper",),
+       r"\bblock\.timestamp\b",
+       rationale="A validator can nudge block.timestamp within a window.",
+       question="Can the timestamp be shifted across the boundary that matters?"),
+    _r("vy-owner-write", "access-control", "medium", ("Vyper",),
+       r"\bself\.owner\s*=",
+       guard=r"assert\s*\(\s*msg\.sender\s*==\s*self\.owner",
+       guard_lines=2,
+       rationale="A write to self.owner without an explicit caller check is an ownership takeover.",
+       question="Can an unprivileged caller set self.owner?"),
+    _r("vy-create-forwarder", "cross-contract", "low", ("Vyper",),
+       r"\bcreate_forwarder_to\b",
+       rationale="A forwarder proxy delegates to a target; a wrong target is arbitrary execution.",
+       question="Can an attacker influence the forwarder's target?"),
+)
+
+# ---------------------------------------------------------------------------
+# Move (Aptos / Sui)
+# ---------------------------------------------------------------------------
+
+_MOVE: tuple[ScanRule, ...] = (
+    _r("move-public-friend", "access-control", "low", ("Move",),
+       r"\bpublic\s*\(\s*friend\s*\)",
+       rationale="public(friend) widens the callable surface beyond the module; a friend can be added later.",
+       question="Can a friend module be added or abused to reach this entry point?"),
+    _r("move-public-script", "access-control", "medium", ("Move",),
+       r"\bpublic\s*\(\s*script\s*\)",
+       rationale="public(script) is callable by any script, so it is the attacker-reachable surface.",
+       question="What can an ordinary script do through this entry function?"),
+    _r("move-signer-no-assert", "auth-bypass", "medium", ("Move",),
+       r"\bsigner::address_of\s*\(",
+       guard=r"assert!",
+       guard_lines=2,
+       rationale="Reading a signer's address is not authorization; without an assert the signer can be anyone.",
+       question="Is the signer's address checked against the owner before the privileged write?"),
+    _r("move-borrow-global", "state-inconsistency", "medium", ("Move",),
+       r"\b(?:borrow_global_mut|move_from)\s*(?:<|::)",
+       guard=r"\bexists\s*<",
+       rationale="borrow_global_mut/move_from abort if the resource is absent; an unchecked path is a DoS or a wrong-resource write.",
+       question="Is the resource's existence checked before it is borrowed or moved?"),
+    _r("move-abort", "denial-of-service", "low", ("Move",),
+       r"\babort\s+\w",
+       rationale="An abort on a reachable path is a denial of service for that path.",
+       question="Can an attacker trigger this abort on a path other users depend on?"),
+    _r("move-vector-push", "denial-of-service", "low", ("Move",),
+       r"\bvector::push_back\b",
+       rationale="An unbounded vector grows with attacker input and can exhaust gas.",
+       question="Is the vector bounded before the push?"),
+    _r("move-coin-split", "accounting-manipulation", "medium", ("Move",),
+       r"\b(?:coin::split|balance::split|coin::extract)\b",
+       rationale="Splitting a coin/balance moves value; a wrong amount or recipient is a direct loss.",
+       question="Can the attacker choose the amount or recipient of the split?"),
+    _r("move-capability", "privilege-escalation", "medium", ("Move",),
+       r"\bCapability\b",
+       rationale="A capability token is authority; leaking or forging one escalates privilege.",
+       question="Can an attacker obtain or reuse a capability they should not hold?"),
+    _r("move-test-only", "info-disclosure", "info", ("Move",),
+       r"#\[test_only\]",
+       rationale="test_only code is not production; a helper it exposes may be assumed safe.",
+       question="Is any test-only helper reachable in production?"),
+    _r("move-friend", "access-control", "low", ("Move",),
+       r"^\s*friend\s+\w",
+       rationale="A friend declaration grants a module access to internals.",
+       question="Can the friend module be upgraded or abused to reach the internals?"),
+)
+
+# ---------------------------------------------------------------------------
+# Cairo
+# ---------------------------------------------------------------------------
+
+_CAIRO: tuple[ScanRule, ...] = (
+    _r("cairo-external", "access-control", "low", ("Cairo",),
+       r"#\[external",
+       rationale="An external entry point is the attacker-reachable surface.",
+       question="What can an unprivileged caller do through this external function?"),
+    _r("cairo-l1-handler", "cross-chain-replay", "medium", ("Cairo",),
+       r"#\[l1_handler\]",
+       rationale="An L1 handler trusts a message from L1; a missing sender or nonce check is a replay or forgery.",
+       question="Is the L1 sender and message nonce verified before the handler acts?"),
+    _r("cairo-panic", "denial-of-service", "low", ("Cairo",),
+       r"\bpanic!\s*\(|\bpanic_with_felt252\b",
+       rationale="A panic on a reachable path is a denial of service for that path.",
+       question="Can an attacker trigger this panic on a path other users depend on?"),
+    _r("cairo-call-contract", "cross-contract", "medium", ("Cairo",),
+       r"\bcall_contract_syscall\b|\blibrary_call\b",
+       rationale="A cross-contract call with an attacker-controlled target is arbitrary execution.",
+       question="Can the attacker control the callee or calldata?"),
+    _r("cairo-caller", "auth-bypass", "medium", ("Cairo",),
+       r"\bget_caller_address\s*\(",
+       guard=r"\bassert\b",
+       guard_lines=2,
+       rationale="Reading the caller is not authorization; without an assert the caller can be anyone.",
+       question="Is the caller checked against the owner before the privileged write?"),
+    _r("cairo-storage-write", "state-inconsistency", "low", ("Cairo",),
+       r"self\.\w+\.write\s*\(",
+       rationale="A storage write is the state change an attacker wants to steer.",
+       question="Can an unprivileged caller reach this write with attacker-chosen values?"),
+    _r("cairo-unwrap", "denial-of-service", "low", ("Cairo",),
+       r"\.unwrap\s*\(\)|\.expect\s*\(",
+       rationale="An unwrap/expect panics on the error path.",
+       question="Can an attacker make the unwrap fail on a path other users depend on?"),
+    _r("cairo-syscall", "cross-contract", "low", ("Cairo",),
+       r"\bsyscall\b",
+       rationale="A raw syscall bypasses the typed interface and its checks.",
+       question="Can an attacker influence the syscall's arguments?"),
+)
+
+# ---------------------------------------------------------------------------
+# JavaScript / TypeScript
+# ---------------------------------------------------------------------------
+
+_JS: tuple[ScanRule, ...] = (
+    _r("js-eval", "state-inconsistency", "high", ("JavaScript/TypeScript",),
+       r"\beval\s*\(",
+       rationale="eval executes attacker-influenced text as code.",
+       question="Can an attacker control any part of the evaluated string?"),
+    _r("js-new-function", "state-inconsistency", "high", ("JavaScript/TypeScript",),
+       r"new\s+Function\s*\(",
+       rationale="new Function compiles a string into code, the same risk as eval.",
+       question="Can an attacker control the function body?"),
+    _r("js-child-process", "state-inconsistency", "high", ("JavaScript/TypeScript",),
+       r"require\(\s*['\"]child_process['\"]\s*\)|from\s+['\"]child_process['\"]|execSync\s*\(",
+       rationale="Spawning a process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the spawned process?"),
+    _r("js-shell-true", "state-inconsistency", "high", ("JavaScript/TypeScript",),
+       r"shell\s*:\s*true",
+       rationale="shell:true passes the command through a shell, enabling injection.",
+       question="Can an attacker control the command string?"),
+    _r("js-innerhtml", "info-disclosure", "medium", ("JavaScript/TypeScript",),
+       r"innerHTML\s*=|dangerouslySetInnerHTML|document\.write\s*\(",
+       rationale="Writing attacker-influenced HTML is cross-site scripting.",
+       question="Can an attacker control any part of the HTML?"),
+    _r("js-jwt-decode", "token-audience-confusion", "high", ("JavaScript/TypeScript",),
+       r"jwt\.decode\s*\(",
+       guard=r"jwt\.verify",
+       rationale="jwt.decode does not verify the signature; trusting its claims is an auth bypass.",
+       question="Is the token verified, or is an unverified decode trusted?"),
+    _r("js-weak-hash", "info-disclosure", "medium", ("JavaScript/TypeScript",),
+       r"createHash\s*\(\s*['\"](?:md5|sha1)['\"]",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property (integrity, password, signature)?"),
+    _r("js-math-random", "info-disclosure", "medium", ("JavaScript/TypeScript",),
+       r"Math\.random\s*\(",
+       rationale="Math.random is not cryptographically secure; a token or nonce from it is predictable.",
+       question="Is the random value used for a security decision?"),
+    _r("js-tls-verify", "info-disclosure", "high", ("JavaScript/TypeScript",),
+       r"rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED",
+       rationale="Disabling certificate verification enables a man-in-the-middle.",
+       question="Can an attacker position themselves between the client and the server?"),
+    _r("js-cors-wildcard", "cors-credential-leak", "medium", ("JavaScript/TypeScript",),
+       r"cors\s*\(\s*\{\s*origin\s*:\s*['\"]\*",
+       rationale="A wildcard CORS origin with credentials leaks authenticated responses.",
+       question="Does the endpoint return credentialed data with a wildcard origin?"),
+    _r("js-proto-pollution", "state-inconsistency", "high", ("JavaScript/TypeScript",),
+       r"__proto__|constructor\.prototype|Object\.assign\(\s*\w+\s*,\s*req\.(?:body|query|params)",
+       rationale="Merging attacker input into an object can pollute Object.prototype.",
+       question="Can an attacker inject __proto__ through the merged input?"),
+    _r("js-ssrf", "access-control", "high", ("JavaScript/TypeScript",),
+       r"(?:fetch|axios\.(?:get|post|put)|http\.request)\s*\(\s*(?:req\.|params\.|query\.|body\.)",
+       rationale="Fetching an attacker-chosen URL is server-side request forgery.",
+       question="Can an attacker choose the URL or its host?"),
+    _r("js-path-traversal", "access-control", "high", ("JavaScript/TypeScript",),
+       r"fs\.(?:readFile|writeFile|createReadStream|readFileSync)\s*\(\s*(?:req\.|params\.|query\.)",
+       rationale="A filesystem path from attacker input enables traversal.",
+       question="Can an attacker escape the intended directory with ../ or an absolute path?"),
+    _r("js-open-redirect", "access-control", "medium", ("JavaScript/TypeScript",),
+       r"res\.redirect\s*\(\s*(?:req\.|params\.|query\.)",
+       rationale="Redirecting to an attacker-chosen URL enables phishing and token leakage.",
+       question="Can an attacker choose the redirect target?"),
+    _r("js-sql-injection", "state-inconsistency", "high", ("JavaScript/TypeScript",),
+       r"(?:query|execute)\s*\(\s*[`'\"].*\$\{",
+       rationale="Interpolating input into SQL is injection.",
+       question="Can an attacker control any interpolated value?"),
+    _r("js-hardcoded-secret", "info-disclosure", "medium", ("JavaScript/TypeScript",),
+       r"(?:api[_-]?key|secret|token|password)\s*[:=]\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+
+_PYTHON: tuple[ScanRule, ...] = (
+    _r("py-eval", "state-inconsistency", "high", ("Python",),
+       r"\beval\s*\(",
+       guard=r"ast\.literal_eval",
+       rationale="eval executes attacker-influenced text as code.",
+       question="Can an attacker control any part of the evaluated string?"),
+    _r("py-exec", "state-inconsistency", "high", ("Python",),
+       r"\bexec\s*\(",
+       rationale="exec executes attacker-influenced text as code.",
+       question="Can an attacker control the executed string?"),
+    _r("py-pickle", "state-inconsistency", "high", ("Python",),
+       r"\bpickle\.loads?\s*\(",
+       rationale="Unpickling untrusted data executes arbitrary code.",
+       question="Can an attacker supply the pickled data?"),
+    _r("py-yaml-load", "state-inconsistency", "high", ("Python",),
+       r"yaml\.load\s*\(",
+       guard=r"SafeLoader|safe_load",
+       rationale="yaml.load with the default loader can construct arbitrary objects.",
+       question="Can an attacker supply the YAML, and is the loader safe?"),
+    _r("py-subprocess-shell", "state-inconsistency", "high", ("Python",),
+       r"subprocess\.\w+\s*\([^)]*shell\s*=\s*True|os\.system\s*\(|os\.popen\s*\(",
+       rationale="A shell with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("py-requests-verify", "info-disclosure", "high", ("Python",),
+       r"verify\s*=\s*False",
+       rationale="Disabling TLS verification enables a man-in-the-middle.",
+       question="Can an attacker position themselves between the client and the server?"),
+    _r("py-weak-hash", "info-disclosure", "medium", ("Python",),
+       r"hashlib\.(?:md5|sha1)\s*\(",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("py-random-secret", "info-disclosure", "medium", ("Python",),
+       r"random\.(?:random|randint|choice|token|getrandbits)\s*\(",
+       guard=r"secrets\.",
+       rationale="random is not cryptographically secure; a token from it is predictable.",
+       question="Is the random value used for a security decision?"),
+    _r("py-sql-injection", "state-inconsistency", "high", ("Python",),
+       r"execute\s*\(\s*f?['\"].*(?:SELECT|INSERT|UPDATE|DELETE)",
+       guard=r"execute\s*\([^,]+,\s*[\(\[]",
+       rationale="Interpolating input into SQL is injection.",
+       question="Can an attacker control any interpolated value?"),
+    _r("py-debug", "info-disclosure", "medium", ("Python",),
+       r"DEBUG\s*=\s*True|app\.run\([^)]*debug\s*=\s*True",
+       rationale="Debug mode exposes stack traces, settings and sometimes an interactive console.",
+       question="Is debug mode reachable in production?"),
+    _r("py-hardcoded-secret", "info-disclosure", "medium", ("Python",),
+       r"(?:api_key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+    _r("py-ssrf", "access-control", "high", ("Python",),
+       r"requests\.(?:get|post|put)\s*\(\s*(?:request\.|params\.)",
+       rationale="Fetching an attacker-chosen URL is server-side request forgery.",
+       question="Can an attacker choose the URL or its host?"),
+    _r("py-path-traversal", "access-control", "high", ("Python",),
+       r"open\s*\(\s*(?:request\.|params\.)",
+       rationale="A filesystem path from attacker input enables traversal.",
+       question="Can an attacker escape the intended directory?"),
+    _r("py-template-injection", "state-inconsistency", "high", ("Python",),
+       r"render_template_string\s*\(|Template\s*\(.*request",
+       rationale="Rendering an attacker-influenced template is server-side template injection.",
+       question="Can an attacker control the template source?"),
+)
+
+# ---------------------------------------------------------------------------
+# C / C++
+# ---------------------------------------------------------------------------
+
+_CPP: tuple[ScanRule, ...] = (
+    _r("c-strcpy", "state-inconsistency", "high", ("C/C++",),
+       r"\bstrcpy\s*\(",
+       rationale="strcpy has no bound and overflows the destination.",
+       question="Can an attacker control the source length?"),
+    _r("c-strcat", "state-inconsistency", "high", ("C/C++",),
+       r"\bstrcat\s*\(",
+       rationale="strcat has no bound and overflows the destination.",
+       question="Can an attacker control the appended length?"),
+    _r("c-sprintf", "state-inconsistency", "high", ("C/C++",),
+       r"\bsprintf\s*\(",
+       rationale="sprintf has no bound and overflows the destination.",
+       question="Can an attacker control any formatted value's length?"),
+    _r("c-gets", "state-inconsistency", "high", ("C/C++",),
+       r"\bgets\s*\(",
+       rationale="gets reads an unbounded line into a fixed buffer.",
+       question="Can an attacker supply a long line?"),
+    _r("c-system", "state-inconsistency", "high", ("C/C++",),
+       r"\bsystem\s*\(|\bpopen\s*\(",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("c-memcpy", "state-inconsistency", "medium", ("C/C++",),
+       r"\bmemcpy\s*\(",
+       rationale="memcpy with an attacker-chosen length can overflow the destination.",
+       question="Is the length bounded by the destination size?"),
+    _r("c-format-string", "info-disclosure", "medium", ("C/C++",),
+       r"\bprintf\s*\(\s*[A-Za-z_]\w*\s*\)",
+       rationale="Passing a variable as the format string is a format-string vulnerability.",
+       question="Can an attacker control the format string?"),
+    _r("c-rand", "info-disclosure", "medium", ("C/C++",),
+       r"\b(?:rand|srand)\s*\(",
+       rationale="rand is not cryptographically secure; a token from it is predictable.",
+       question="Is the random value used for a security decision?"),
+    _r("c-alloca", "denial-of-service", "medium", ("C/C++",),
+       r"\balloca\s*\(",
+       rationale="alloca with an attacker-chosen size can exhaust the stack.",
+       question="Can an attacker control the allocation size?"),
+    _r("c-mktemp", "info-disclosure", "medium", ("C/C++",),
+       r"\bmktemp\s*\(",
+       rationale="mktemp is racy and can return a path an attacker already controls.",
+       question="Can an attacker win the race to create the file?"),
+    _r("c-scanf", "state-inconsistency", "medium", ("C/C++",),
+       r"\bscanf\s*\(\s*\"%s\"",
+       rationale="scanf %s has no bound and overflows the destination.",
+       question="Can an attacker supply a long token?"),
+)
+
+# ---------------------------------------------------------------------------
+# Java
+# ---------------------------------------------------------------------------
+
+_JAVA: tuple[ScanRule, ...] = (
+    _r("java-runtime-exec", "state-inconsistency", "high", ("Java",),
+       r"Runtime\.getRuntime\(\)\.exec\s*\(|new\s+ProcessBuilder\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("java-deserialization", "state-inconsistency", "high", ("Java",),
+       r"ObjectInputStream|\.readObject\s*\(",
+       rationale="Java deserialization of untrusted data can execute arbitrary code.",
+       question="Can an attacker supply the serialized data?"),
+    _r("java-sql-injection", "state-inconsistency", "high", ("Java",),
+       r"createStatement\s*\(\)|executeQuery\s*\(\s*[^)]*\+",
+       rationale="Concatenating input into SQL is injection.",
+       question="Can an attacker control any concatenated value?"),
+    _r("java-weak-hash", "info-disclosure", "medium", ("Java",),
+       r"MessageDigest\.getInstance\s*\(\s*\"(?:MD5|SHA-1)\"",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("java-random", "info-disclosure", "medium", ("Java",),
+       r"new\s+Random\s*\(|Math\.random\s*\(",
+       rationale="java.util.Random is not cryptographically secure.",
+       question="Is the random value used for a security decision?"),
+    _r("java-xml-decoder", "state-inconsistency", "high", ("Java",),
+       r"XMLDecoder",
+       rationale="XMLDecoder of untrusted XML can execute arbitrary code.",
+       question="Can an attacker supply the XML?"),
+    _r("java-class-for-name", "state-inconsistency", "medium", ("Java",),
+       r"Class\.forName\s*\(",
+       rationale="Loading an attacker-chosen class name can reach unexpected code.",
+       question="Can an attacker control the class name?"),
+    _r("java-ldap", "state-inconsistency", "medium", ("Java",),
+       r"InitialDirContext|\.search\s*\(",
+       rationale="An LDAP query built from input is LDAP injection.",
+       question="Can an attacker control the filter or base DN?"),
+    _r("java-hardcoded-secret", "info-disclosure", "medium", ("Java",),
+       r"(?:apiKey|secret|token|password)\s*=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# PHP
+# ---------------------------------------------------------------------------
+
+_PHP: tuple[ScanRule, ...] = (
+    _r("php-eval", "state-inconsistency", "high", ("PHP",),
+       r"\beval\s*\(",
+       rationale="eval executes attacker-influenced text as code.",
+       question="Can an attacker control the evaluated string?"),
+    _r("php-system", "state-inconsistency", "high", ("PHP",),
+       r"\b(?:system|exec|shell_exec|passthru|popen)\s*\(",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("php-include", "access-control", "high", ("PHP",),
+       r"\b(?:include|require)(?:_once)?\s*\(\s*\$",
+       rationale="Including an attacker-chosen path can execute uploaded or remote code.",
+       question="Can an attacker control the include path?"),
+    _r("php-unserialize", "state-inconsistency", "high", ("PHP",),
+       r"\bunserialize\s*\(",
+       rationale="Unserializing untrusted data can instantiate arbitrary objects.",
+       question="Can an attacker supply the serialized data?"),
+    _r("php-sql-injection", "state-inconsistency", "high", ("PHP",),
+       r"(?:mysql_query|mysqli_query)\s*\([^)]*\$",
+       rationale="Concatenating input into SQL is injection.",
+       question="Can an attacker control the query?"),
+    _r("php-weak-hash", "info-disclosure", "medium", ("PHP",),
+       r"\b(?:md5|sha1)\s*\(",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("php-upload", "access-control", "medium", ("PHP",),
+       r"\bmove_uploaded_file\b",
+       rationale="An upload moved without validating type and name can become executable.",
+       question="Can an attacker control the filename or content type?"),
+    _r("php-assert", "state-inconsistency", "low", ("PHP",),
+       r"\bassert\s*\(",
+       rationale="assert with a string evaluates it as code in older configurations.",
+       question="Can an attacker control the asserted expression?"),
+    _r("php-hardcoded-secret", "info-disclosure", "medium", ("PHP",),
+       r"(?:api_key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Ruby
+# ---------------------------------------------------------------------------
+
+_RUBY: tuple[ScanRule, ...] = (
+    _r("rb-eval", "state-inconsistency", "high", ("Ruby",),
+       r"\beval\s*\(|instance_eval|class_eval",
+       rationale="eval executes attacker-influenced text as code.",
+       question="Can an attacker control the evaluated string?"),
+    _r("rb-system", "state-inconsistency", "high", ("Ruby",),
+       r"\b(?:system|exec|spawn)\s*\(|%x\{",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("rb-yaml-load", "state-inconsistency", "high", ("Ruby",),
+       r"YAML\.load\s*\(",
+       guard=r"safe_load|permitted_classes",
+       rationale="YAML.load can instantiate arbitrary objects.",
+       question="Can an attacker supply the YAML, and is the load safe?"),
+    _r("rb-marshal", "state-inconsistency", "high", ("Ruby",),
+       r"Marshal\.load",
+       rationale="Marshal.load of untrusted data can execute arbitrary code.",
+       question="Can an attacker supply the marshalled data?"),
+    _r("rb-send", "state-inconsistency", "medium", ("Ruby",),
+       r"\.send\s*\(|\bconstantize\b",
+       rationale="Calling a method or class chosen by input reaches unexpected code.",
+       question="Can an attacker control the method or class name?"),
+    _r("rb-sql-injection", "state-inconsistency", "high", ("Ruby",),
+       r"where\s*\(\s*\"|find_by_sql\s*\(",
+       rationale="Concatenating input into SQL is injection.",
+       question="Can an attacker control the query?"),
+    _r("rb-open-url", "access-control", "high", ("Ruby",),
+       r"open\s*\(\s*(?:params|url)",
+       rationale="Opening an attacker-chosen URL can reach internal services or a file.",
+       question="Can an attacker choose the URL or scheme?"),
+    _r("rb-hardcoded-secret", "info-disclosure", "medium", ("Ruby",),
+       r"(?:api_key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# C#
+# ---------------------------------------------------------------------------
+
+_CSHARP: tuple[ScanRule, ...] = (
+    _r("cs-process", "state-inconsistency", "high", ("C#",),
+       r"Process\.Start\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("cs-binary-formatter", "state-inconsistency", "high", ("C#",),
+       r"BinaryFormatter",
+       rationale="BinaryFormatter of untrusted data can execute arbitrary code.",
+       question="Can an attacker supply the serialized data?"),
+    _r("cs-sql-injection", "state-inconsistency", "high", ("C#",),
+       r"new\s+SqlCommand\s*\([^)]*\+|ExecuteReader\s*\(\s*[^)]*\+",
+       rationale="Concatenating input into SQL is injection.",
+       question="Can an attacker control the query?"),
+    _r("cs-weak-hash", "info-disclosure", "medium", ("C#",),
+       r"(?:MD5|SHA1)\.Create\s*\(",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("cs-random", "info-disclosure", "medium", ("C#",),
+       r"new\s+Random\s*\(",
+       rationale="System.Random is not cryptographically secure.",
+       question="Is the random value used for a security decision?"),
+    _r("cs-assembly-load", "state-inconsistency", "medium", ("C#",),
+       r"Assembly\.Load|Type\.GetType\s*\(",
+       rationale="Loading an attacker-chosen type or assembly reaches unexpected code.",
+       question="Can an attacker control the type or assembly name?"),
+    _r("cs-hardcoded-secret", "info-disclosure", "medium", ("C#",),
+       r"(?:ApiKey|Secret|Token|Password)\s*=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Go
+# ---------------------------------------------------------------------------
+
+_GO: tuple[ScanRule, ...] = (
+    _r("go-exec", "state-inconsistency", "high", ("Go",),
+       r"exec\.Command\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the command?"),
+    _r("go-weak-hash", "info-disclosure", "medium", ("Go",),
+       r"crypto/(?:md5|sha1)",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("go-math-rand", "info-disclosure", "medium", ("Go",),
+       r"math/rand",
+       rationale="math/rand is not cryptographically secure.",
+       question="Is the random value used for a security decision?"),
+    _r("go-tls-insecure", "info-disclosure", "high", ("Go",),
+       r"InsecureSkipVerify\s*:\s*true",
+       rationale="Disabling certificate verification enables a man-in-the-middle.",
+       question="Can an attacker position themselves between the client and the server?"),
+    _r("go-sql-sprintf", "state-inconsistency", "high", ("Go",),
+       r"fmt\.Sprintf\s*\(\s*\".*(?:SELECT|INSERT|UPDATE|DELETE)",
+       rationale="Building SQL with Sprintf is injection.",
+       question="Can an attacker control any formatted value?"),
+    _r("go-unsafe", "state-inconsistency", "medium", ("Go",),
+       r"unsafe\.Pointer",
+       rationale="unsafe bypasses the type system and can turn a bug into memory corruption.",
+       question="Can an attacker influence the memory the pointer reaches?"),
+    _r("go-hardcoded-secret", "info-disclosure", "medium", ("Go",),
+       r"(?:apiKey|secret|token|password)\s*:?=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Rust / Substrate
+# ---------------------------------------------------------------------------
+
+_RUST: tuple[ScanRule, ...] = (
+    _r("rs-unsafe", "state-inconsistency", "medium", ("Rust/Substrate",),
+       r"\bunsafe\s*\{",
+       rationale="unsafe bypasses Rust's guarantees and can turn a bug into memory corruption.",
+       question="Can an attacker influence the unsafe block's inputs?"),
+    _r("rs-transmute", "state-inconsistency", "high", ("Rust/Substrate",),
+       r"\btransmute\b",
+       rationale="transmute reinterprets bits and can break invariants.",
+       question="Can an attacker influence the value being transmuted?"),
+    _r("rs-command", "state-inconsistency", "high", ("Rust/Substrate",),
+       r"Command::new\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the command?"),
+    _r("rs-weak-hash", "info-disclosure", "medium", ("Rust/Substrate",),
+       r"\b(?:md5|sha1)\b",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("rs-unwrap", "denial-of-service", "low", ("Rust/Substrate",),
+       r"\.unwrap\s*\(\)|\.expect\s*\(",
+       rationale="unwrap/expect panics on the error path.",
+       question="Can an attacker make it fail on a path other users depend on?"),
+    _r("rs-hardcoded-secret", "info-disclosure", "medium", ("Rust/Substrate",),
+       r"(?:api_key|secret|token|password)\s*[:=]\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# TON FunC / Tact
+# ---------------------------------------------------------------------------
+
+_TON: tuple[ScanRule, ...] = (
+    _r("func-recv-internal", "access-control", "medium", ("TON FunC/Tact",),
+       r"recv_internal",
+       rationale="recv_internal is the attacker-reachable message handler.",
+       question="What can an arbitrary sender do through recv_internal?"),
+    _r("func-send", "silent-transfer-failure", "low", ("TON FunC/Tact",),
+       r"send_raw_message",
+       rationale="send_raw_message's mode and flags decide whether a failure is silent.",
+       question="Can the recipient make the send fail silently, and is the mode safe?"),
+    _r("func-load-data", "state-inconsistency", "low", ("TON FunC/Tact",),
+       r"load_data|get_data",
+       rationale="Contract data is the state an attacker wants to steer.",
+       question="Can an unprivileged sender reach this data write?"),
+    _r("tact-receive", "access-control", "medium", ("TON FunC/Tact",),
+       r"\breceive\s*\(",
+       rationale="A Tact receiver is the attacker-reachable message handler.",
+       question="What can an arbitrary sender do through this receiver?"),
+    _r("tact-send", "silent-transfer-failure", "low", ("TON FunC/Tact",),
+       r"\bsend\s*\(",
+       rationale="A send's mode and flags decide whether a failure is silent.",
+       question="Can the recipient make the send fail silently?"),
+    _r("tact-owner", "access-control", "medium", ("TON FunC/Tact",),
+       r"\bself\.owner\b",
+       rationale="An owner check must be explicit before a privileged action.",
+       question="Is self.owner checked against the sender before the privileged action?"),
+)
+
+# ---------------------------------------------------------------------------
+# Generic (every file)
+# ---------------------------------------------------------------------------
+
+_GENERIC: tuple[ScanRule, ...] = (
+    _r("secret-aws-access-key", "info-disclosure", "high", (GENERIC,),
+       r"AKIA[0-9A-Z]{16}",
+       rationale="An AWS access key id in source is exposed to anyone with the repository.",
+       question="Is the key live, and can it be rotated?"),
+    _r("secret-private-key", "info-disclosure", "high", (GENERIC,),
+       r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+       rationale="A private key in source is compromised.",
+       question="Is the key live, and can it be rotated?"),
+    _r("secret-github-token", "info-disclosure", "high", (GENERIC,),
+       r"gh[pousr]_[A-Za-z0-9]{36}",
+       rationale="A GitHub token in source is exposed to anyone with the repository.",
+       question="Is the token live, and can it be revoked?"),
+    _r("secret-slack-token", "info-disclosure", "high", (GENERIC,),
+       r"xox[baprs]-[A-Za-z0-9-]{10,}",
+       rationale="A Slack token in source is exposed to anyone with the repository.",
+       question="Is the token live, and can it be revoked?"),
+    _r("secret-google-api-key", "info-disclosure", "medium", (GENERIC,),
+       r"AIza[0-9A-Za-z_\-]{35}",
+       rationale="A Google API key in source is exposed to anyone with the repository.",
+       question="Is the key live, restricted, and can it be rotated?"),
+    _r("secret-stripe-live-key", "info-disclosure", "high", (GENERIC,),
+       r"sk_live_[0-9a-zA-Z]{24,}",
+       rationale="A Stripe live key in source is exposed to anyone with the repository.",
+       question="Is the key live, and can it be rotated?"),
+    _r("secret-jwt", "info-disclosure", "medium", (GENERIC,),
+       r"eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.",
+       rationale="A JWT in source may still be valid and grants its claims.",
+       question="Is the token live, and what does it authorize?"),
+    _r("secret-in-url", "info-disclosure", "medium", (GENERIC,),
+       r"://[^/\s:@]+:[^/\s:@]+@",
+       rationale="A credential embedded in a URL is exposed in logs and source.",
+       question="Is the credential live, and can it be rotated?"),
+    _r("debug-flag", "info-disclosure", "low", (GENERIC,),
+       r"(?:DEBUG|debug)\s*[:=]\s*(?:true|True|1)",
+       rationale="A debug flag left on can expose internals in production.",
+       question="Is debug mode reachable in production?"),
+)
+
+
+#: The rule packs by canonical language name. ``Generic`` runs on every file.
+RULES: dict[str, tuple[ScanRule, ...]] = {
+    "Solidity": _SOLIDITY,
+    "Vyper": _VYPER,
+    "Move": _MOVE,
+    "Cairo": _CAIRO,
+    "JavaScript/TypeScript": _JS,
+    "Python": _PYTHON,
+    "C/C++": _CPP,
+    "Java": _JAVA,
+    "PHP": _PHP,
+    "Ruby": _RUBY,
+    "C#": _CSHARP,
+    "Go": _GO,
+    "Rust/Substrate": _RUST,
+    "TON FunC/Tact": _TON,
+    GENERIC: _GENERIC,
+}
+
+#: Languages with an in-engine rule pack (the Generic pack is not a language).
+SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(
+    sorted(name for name in RULES if name != GENERIC)
+)
+
+
+def rules_for(language: str) -> tuple[ScanRule, ...]:
+    """The language pack plus the generic pack, or just the generic pack."""
+    if language == GENERIC:
+        return RULES[GENERIC]
+    return RULES.get(language, ()) + RULES[GENERIC]
+
+
+def all_rules() -> tuple[ScanRule, ...]:
+    return tuple(rule for pack in RULES.values() for rule in pack)

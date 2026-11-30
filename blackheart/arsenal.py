@@ -98,10 +98,13 @@ class Target:
     languages: dict[str, int]
     tools: tuple[str, ...]
     engine_hints: tuple[str, ...]
+    #: Detected languages with an in-engine rule pack (`blackheart scan`).
+    scan_packs: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"path": self.path, "languages": dict(self.languages),
-                "tools": list(self.tools), "engine_hints": list(self.engine_hints)}
+                "tools": list(self.tools), "engine_hints": list(self.engine_hints),
+                "scan_packs": list(self.scan_packs)}
 
 
 def inventory(path: str | os.PathLike[str]) -> dict[str, int]:
@@ -132,7 +135,16 @@ def plan(path: str | os.PathLike[str]) -> Target:
         for hint in ENGINE_HINTS.get(language, ()):
             if hint not in hints:
                 hints.append(hint)
-    return Target(str(path), languages, tuple(tools), tuple(hints))
+    try:
+        from .scan import SUPPORTED_LANGUAGES as scan_supported
+    except Exception:  # noqa: BLE001 -- a missing scan pack must not break planning
+        scan_supported = ()
+    scan_packs: list[str] = []
+    for language in languages:
+        canonical = CANON.get(language, language)
+        if canonical in scan_supported and canonical not in scan_packs:
+            scan_packs.append(canonical)
+    return Target(str(path), languages, tuple(tools), tuple(hints), tuple(scan_packs))
 
 
 def run_plan(
@@ -190,6 +202,10 @@ def render_markdown(target: Target, outcomes: Iterable[ExternalOutcome]) -> str:
         lines.append("")
     if target.engine_hints:
         lines.append("Engine hints: " + ", ".join(target.engine_hints))
+        lines.append("")
+    if target.scan_packs:
+        lines.append("In-engine rule packs: " + ", ".join(target.scan_packs))
+        lines.append("Run `blackheart scan <path>` for the breadth pass (leads only).")
         lines.append("")
     lines.append("A lead is not a finding. A clean run is not a proof of safety.")
     return "\n".join(lines) + "\n"

@@ -3007,6 +3007,30 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
     return 0 if all(o.status not in ("BLOCKED", "INCOMPLETE", "NOT_INSTALLED")
                     for o in outcomes) else 1
 
+def cmd_scan(args: argparse.Namespace) -> int:
+    """Scan any source tree with the in-engine rule packs -- leads only.
+
+    The coverage ledger is fail-closed: a production language with no rule pack
+    is BLOCKED (exit 2), never "clean". `--allow-unscanned` records an explicit
+    partial exception. A lead is never a finding.
+    """
+    from .scan import scan_tree
+
+    report = scan_tree(
+        args.target,
+        languages=args.language or None,
+        allow_unscanned=args.allow_unscanned or (),
+    )
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render_markdown(), end="")
+    if report.blocked:
+        return 2
+    if args.fail_on_lead and report.flags:
+        return 1
+    return 0
+
 def cmd_autohunt(args: argparse.Namespace) -> int:
     """Autonomous hunt across in-scope targets; stop only for a human reviewer.
 
@@ -8527,6 +8551,20 @@ def build_parser() -> argparse.ArgumentParser:
                      help="seconds per tool (default 300)")
     ars.add_argument("--json", action="store_true")
     ars.set_defaults(func=cmd_arsenal)
+
+    scn = sub.add_parser(
+        "scan",
+        help="scan any source tree with the in-engine rule packs (leads only)")
+    scn.add_argument("target", help="the source tree to scan")
+    scn.add_argument("--json", action="store_true")
+    scn.add_argument("--fail-on-lead", action="store_true",
+                     help="exit 1 when any lead is found (for CI)")
+    scn.add_argument("--allow-unscanned", action="append", default=[],
+                     metavar="LANG",
+                     help="record an explicit partial exception for LANG (repeatable)")
+    scn.add_argument("--language", action="append", default=[], metavar="LANG",
+                     help="scan only this language (repeatable)")
+    scn.set_defaults(func=cmd_scan)
 
     aht = sub.add_parser(
         "autohunt",
