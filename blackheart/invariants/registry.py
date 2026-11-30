@@ -97,6 +97,14 @@ from .defi_targets import (
     SilentFailBridge,
     SlippageAmm,
 )
+from .executor_targets import (
+    DecimalsZero,
+    ExecutorZero,
+    GuardedDecimalsZero,
+    GuardedExecutorZero,
+    GuardedRepayZeroOnBehalf,
+    RepayZeroOnBehalf,
+)
 from .fee_targets import FeeOnTransferVault, GuardedFeeOnTransferVault
 from .deep_targets import (
     AllowanceReuseToken,
@@ -582,6 +590,16 @@ TARGET_SPECS: list[TargetSpec] = [
                ApproveSelfContract),
     TargetSpec("erc20-approve-self-contract-guarded", "silent-transfer",
                GuardedApproveSelfContract, guarded=True),
+    TargetSpec("lending-repay-zero-onbehalf", "portfolio-margin",
+               RepayZeroOnBehalf),
+    TargetSpec("lending-repay-zero-onbehalf-guarded", "portfolio-margin",
+               GuardedRepayZeroOnBehalf, guarded=True),
+    TargetSpec("governance-executor-zero", "governance", ExecutorZero),
+    TargetSpec("governance-executor-zero-guarded", "governance",
+               GuardedExecutorZero, guarded=True),
+    TargetSpec("oracle-decimals-zero", "oracle", DecimalsZero),
+    TargetSpec("oracle-decimals-zero-guarded", "oracle",
+               GuardedDecimalsZero, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -863,6 +881,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a proposal with a zero quorum passes with no votes"),
     ("erc20-approve-self-contract", "erc20-approve-self-contract-guarded",
      "an approve to address(this) grants the contract an allowance over itself"),
+    ("lending-repay-zero-onbehalf", "lending-repay-zero-onbehalf-guarded",
+     "a repay with onBehalfOf == address(0) burns the credit"),
+    ("governance-executor-zero", "governance-executor-zero-guarded",
+     "a proposal with executor == address(0) still executes"),
+    ("oracle-decimals-zero", "oracle-decimals-zero-guarded",
+     "a feed with decimals == 0 prices a borrow"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

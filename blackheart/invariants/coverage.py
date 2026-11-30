@@ -83,7 +83,7 @@ KIND_NOTE: dict[str, str] = {
               "no freshness check; a fallback to spot when the TWAP is unavailable; "
               "a zero price accepted; an answer from an incomplete round; an "
               "uninitialised round (roundId == 0); a feed with no heartbeat; a round "
-              "that regresses",
+              "that regresses; a feed with no decimals",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
@@ -115,7 +115,7 @@ KIND_NOTE: dict[str, str] = {
                         "the same collateral counted twice; a self-liquidation of a "
                         "healthy position; a repay that debits the onBehalfOf account; a zero "
                         "borrow that pays out; a zero-amount repay that clears debt; a zero-debt "
-                        "liquidation that seizes collateral",
+                        "liquidation that seizes collateral; a repay that credits address(0)",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -130,7 +130,7 @@ KIND_NOTE: dict[str, str] = {
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay; a proposal with an unset ETA "
                   "that executes; a proposal with a zero voting period; a proposal with a zero "
-                  "quorum",
+                  "quorum; a proposal with an unset executor",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
