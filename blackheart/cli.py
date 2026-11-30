@@ -3021,6 +3021,22 @@ def cmd_scan(args: argparse.Namespace) -> int:
         languages=args.language or None,
         allow_unscanned=args.allow_unscanned or (),
     )
+    if args.sarif:
+        from .scan.sarif import to_sarif
+
+        payload = json.dumps(to_sarif(report), indent=2)
+        if args.sarif == "-":
+            print(payload)
+        else:
+            from pathlib import Path
+
+            Path(args.sarif).write_text(payload + "\n", encoding="utf-8")
+            print(f"wrote {args.sarif} ({len(report.flags)} lead(s))")
+        if report.blocked:
+            return 2
+        if args.fail_on_lead and report.flags:
+            return 1
+        return 0
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -8564,6 +8580,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="record an explicit partial exception for LANG (repeatable)")
     scn.add_argument("--language", action="append", default=[], metavar="LANG",
                      help="scan only this language (repeatable)")
+    scn.add_argument("--sarif", metavar="PATH",
+                     help="write SARIF 2.1.0 (use '-' for stdout)")
     scn.set_defaults(func=cmd_scan)
 
     aht = sub.add_parser(

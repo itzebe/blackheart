@@ -17,6 +17,7 @@ import pytest
 from blackheart.objectives import _OBJECTIVE_CATALOG
 from blackheart.scan import (
     ALLOWED,
+    DISPOSITIONS,
     RULES,
     SCANNED,
     SUPPORTED_LANGUAGES,
@@ -24,6 +25,8 @@ from blackheart.scan import (
     all_rules,
     scan_text,
     scan_tree,
+    to_sarif,
+    triage_flag,
 )
 
 
@@ -80,6 +83,24 @@ TWINS = [
      "rs-unsafe", "rs-unsafe"),
     ("TON FunC/Tact", "a.tact", "receive(msg: String) {}\n", "fun f() {}\n",
      "tact-receive", "tact-receive"),
+    ("Kotlin", "a.kt", "Runtime.getRuntime().exec(cmd);\n", "println(x)\n",
+     "kt-runtime-exec", "kt-runtime-exec"),
+    ("Swift", "a.swift", "let p = Process()\n", "let x = 1\n",
+     "sw-process", "sw-process"),
+    ("Scala", "a.scala", "Runtime.getRuntime().exec(cmd);\n", "println(x)\n",
+     "sc-runtime-exec", "sc-runtime-exec"),
+    ("Dart", "a.dart", "Process.run(cmd);\n", "print(x);\n",
+     "dart-process", "dart-process"),
+    ("Elixir", "a.ex", "Code.eval_string(x)\n", "IO.puts(x)\n",
+     "ex-eval", "ex-eval"),
+    ("Perl", "a.pl", "system($cmd);\n", "print $x;\n",
+     "pl-system", "pl-system"),
+    ("Lua", "a.lua", "os.execute(cmd)\n", "print(x)\n",
+     "lua-execute", "lua-execute"),
+    ("Zig", "a.zig", "std.ChildProcess\n", "const x = 1;\n",
+     "zig-child-process", "zig-child-process"),
+    ("Objective-C", "a.m", "system(cmd);\n", 'NSLog(@"x");\n',
+     "objc-system", "objc-system"),
 ]
 
 
@@ -116,19 +137,19 @@ def test_supported_languages_have_a_pack():
 
 def test_coverage_blocks_an_unsupported_production_language(tmp_path: Path):
     (tmp_path / "a.py").write_text("print(1)\n")
-    (tmp_path / "b.kt").write_text("fun f() {}\n")
+    (tmp_path / "b.hs").write_text("main = pure ()\n")
     report = scan_tree(tmp_path)
     assert report.verdict == "BLOCKED"
-    kotlin = next(c for c in report.coverage if c.language == "Kotlin")
-    assert kotlin.status == UNSUPPORTED and kotlin.blocked
+    haskell = next(c for c in report.coverage if c.language == "Haskell")
+    assert haskell.status == UNSUPPORTED and haskell.blocked
 
 
 def test_allow_unscanned_is_partial_not_clean(tmp_path: Path):
-    (tmp_path / "b.kt").write_text("fun f() {}\n")
-    report = scan_tree(tmp_path, allow_unscanned=["Kotlin"])
+    (tmp_path / "b.hs").write_text("main = pure ()\n")
+    report = scan_tree(tmp_path, allow_unscanned=["Haskell"])
     assert report.verdict == "PARTIAL"
-    kotlin = next(c for c in report.coverage if c.language == "Kotlin")
-    assert kotlin.status == ALLOWED and not kotlin.blocked
+    haskell = next(c for c in report.coverage if c.language == "Haskell")
+    assert haskell.status == ALLOWED and not haskell.blocked
 
 
 def test_supported_language_is_scanned(tmp_path: Path):
@@ -187,7 +208,7 @@ def test_cli_json_and_fail_on_lead(tmp_path: Path):
 
 
 def test_cli_blocks_unsupported_language(tmp_path: Path):
-    (tmp_path / "b.kt").write_text("fun f() {}\n")
+    (tmp_path / "b.hs").write_text("main = pure ()\n")
     result = subprocess.run(
         [sys.executable, "-m", "blackheart", "scan", str(tmp_path)],
         capture_output=True, text=True,
@@ -205,3 +226,64 @@ def test_arsenal_plan_names_the_scan_packs(tmp_path: Path):
     assert "Python" in target.scan_packs
     assert "Move" in target.scan_packs
     assert "blackheart scan" in render_markdown(target, [])
+
+
+# -- static triage --------------------------------------------------------- #
+
+def test_triage_reachable_unguarded():
+    text = "def handle(request):\n    cmd = request.args['cmd']\n    os.system(cmd)\n"
+    flag = next(f for f in scan_text(text, "a.py", "Python") if f.rule == "py-subprocess-shell")
+    assert triage_flag(flag, text, "Python").disposition == "REACHABLE_UNGUARDED"
+
+
+def test_triage_guarded():
+    text = (
+        "def handle(request):\n"
+        "    require(request.user.is_admin)\n"
+        "    os.system(request.args['cmd'])\n"
+    )
+    flag = next(f for f in scan_text(text, "b.py", "Python") if f.rule == "py-subprocess-shell")
+    assert triage_flag(flag, text, "Python").disposition == "GUARDED"
+
+
+def test_triage_not_entry():
+    text = "contract C { function helper(uint x) internal { require(tx.origin == owner); } }\n"
+    flag = next(f for f in scan_text(text, "c.sol", "Solidity") if f.rule == "sol-tx-origin")
+    assert triage_flag(flag, text, "Solidity").disposition == "NOT_ENTRY"
+
+
+def test_triage_is_carried_on_the_report(tmp_path: Path):
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    report = scan_tree(tmp_path)
+    assert report.triage
+    assert report.triage[0].disposition in DISPOSITIONS
+    assert report.to_dict()["triage"][0]["disposition"] == report.triage[0].disposition
+
+
+# -- SARIF ----------------------------------------------------------------- #
+
+def test_sarif_marks_leads(tmp_path: Path):
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    sarif = to_sarif(scan_tree(tmp_path))
+    assert sarif["version"] == "2.1.0"
+    result = sarif["runs"][0]["results"][0]
+    assert result["properties"]["lead"] is True
+    assert result["properties"]["triage"] in DISPOSITIONS
+
+
+def test_cli_sarif_stdout(tmp_path: Path):
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "scan", str(tmp_path), "--sarif", "-"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["version"] == "2.1.0"
+    assert data["runs"][0]["results"][0]["properties"]["lead"] is True

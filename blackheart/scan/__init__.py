@@ -32,6 +32,8 @@ from .model import (
     ScanRule,
 )
 from .packs import RULES, SUPPORTED_LANGUAGES, all_rules, rules_for
+from .sarif import to_sarif
+from .triage import DISPOSITIONS, Triage, triage_flag
 
 __all__ = [
     "ALLOWED",
@@ -39,16 +41,20 @@ __all__ = [
     "SCANNED",
     "UNSUPPORTED",
     "CandidateFlag",
+    "DISPOSITIONS",
     "EXTENSIONS",
     "LanguageCoverage",
     "RULES",
     "SUPPORTED_LANGUAGES",
     "ScanReport",
     "ScanRule",
+    "Triage",
     "all_rules",
     "detect_languages",
     "iter_files",
     "rules_for",
     "scan_text",
     "scan_tree",
+    "to_sarif",
+    "triage_flag",
 ]

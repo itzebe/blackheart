@@ -147,15 +147,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "yes",
         "A dependency-free rule pack per language over any source tree: Solidity, "
         "Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#, "
-        "Go, Rust/Substrate and TON FunC/Tact, plus a generic secrets/debug pack over "
-        "every text file. Each rule carries a guard so the safe form stays clean, and "
-        "the coverage ledger is fail-closed: a production language with no pack is "
-        "BLOCKED, never clean.",
-        "`python3 -m blackheart scan <path>`; tests/test_scan.py",
+        "Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl, "
+        "Lua, Zig and Objective-C, plus a generic secrets/debug pack over every text "
+        "file. Each rule carries a guard so the safe form stays clean. Every lead is "
+        "statically triaged (entry reachability + guard dominance + taint) into "
+        "REACHABLE_UNGUARDED / GUARDED / NOT_ENTRY / NOT_TAINTED / UNKNOWN, exported "
+        "with `--sarif`, and the coverage ledger is fail-closed: a production language "
+        "with no pack is BLOCKED, never clean.",
+        "`python3 -m blackheart scan <path> [--sarif PATH]`; tests/test_scan.py",
         "A rule is a regex over source text, not a type-aware dataflow analysis, and a "
-        "flag is a lead, never a finding. Languages detected without a pack (Kotlin, "
-        "Swift, Scala, Dart, Elixir, Perl, Lua, Zig, Objective-C) block the scan until "
-        "an operator records an explicit partial exception.",
+        "flag is a lead, never a finding. The triage is static: GUARDED is not a proof "
+        "of safety and UNKNOWN is not clean. Execution-level reproduction of a "
+        "non-Solidity lead remains the deep engines' job (see the open diagnosis).",
     ),
     Capability(
         "value-accounting",
@@ -1059,20 +1062,31 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "JavaScript/TypeScript, Java, PHP, Ruby and C# were detected by `compat detect` "
         "but had no in-engine rule set, so a bug there was invisible.",
         "partial",
-        "`blackheart scan` adds a dependency-free rule pack for 14 languages and a "
+        "`blackheart scan` adds a dependency-free rule pack for 23 languages and a "
         "generic secrets/debug pack over every text file, with a fail-closed coverage "
-        "ledger. The deep engines remain the four above; the rest are breadth, not a "
-        "certified model.",
+        "ledger and a static triage of every lead. The deep engines remain the four "
+        "above; the rest are breadth, not a certified model.",
     ),
     Diagnosis(
-        "A rule lead is not a certified finding outside Solidity",
+        "A rule lead was not triaged in-engine outside Solidity",
         "The synthesiser, certifier, dataflow and symbolic engines model Solidity "
         "(and, in part, Rust/Go/Vyper). A `scan` lead in Java, PHP, Ruby, C#, Move or "
-        "Cairo has no executable model behind it, so it cannot be certified in-engine.",
+        "Cairo had no in-engine analysis behind it.",
+        "partial",
+        "`blackheart scan` now triages every lead statically: entry reachability, "
+        "guard dominance and taint produce REACHABLE_UNGUARDED / GUARDED / NOT_ENTRY / "
+        "NOT_TAINTED / UNKNOWN, and `--sarif` carries the disposition. The triage "
+        "narrows a lead but is not an execution.",
+    ),
+    Diagnosis(
+        "Execution-level reproduction outside the four deep languages",
+        "The static triage classifies a lead but does not execute it. Reproducing a "
+        "Java, PHP, Ruby, C#, Move or Cairo lead as a runnable PoC still needs a "
+        "language runtime and harness the engine does not drive.",
         "open",
-        "Extend the model/synthesis/verification contract to those languages so a lead "
-        "can be reproduced and certified, not only surfaced; until then a lead is a "
-        "lead and a human owns the reproduction.",
+        "Add a per-language reproduction adapter behind the compatibility gate so a "
+        "triaged lead can be executed, not only classified; until then a triaged lead "
+        "is still a lead and a human owns the reproduction.",
     ),
 )
 
