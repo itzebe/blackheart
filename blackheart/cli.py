@@ -3055,17 +3055,20 @@ def cmd_fork_repro(args: argparse.Namespace) -> int:
     only ``REPRODUCED`` when the witness holds on the target and the patched
     control rejects it. A reproduction is not a priced finding.
     """
-    from .repro import CASES, case as repro_case, measure
+    from .repro import CASES, case as repro_case, load_specs, measure
     from .toolchain.enforce import self_test_record
 
-    if args.list:
-        for item in CASES:
-            print(f"{item.case_id}\t{item.title}")
-        return 0
     try:
-        selected = [repro_case(case_id) for case_id in args.case] if args.case else list(CASES)
-    except KeyError as exc:
-        print(exc.args[0] if exc.args else str(exc), file=sys.stderr)
+        if args.list:
+            for item in list(CASES) + load_specs(args.spec):
+                print(f"{item.case_id}\t{item.title}")
+            return 0
+        selected = load_specs(args.spec)
+        selected += [repro_case(case_id) for case_id in args.case]
+        if not selected:
+            selected = list(CASES)
+    except (KeyError, OSError, ValueError) as exc:
+        print(exc.args[0] if getattr(exc, "args", None) else str(exc), file=sys.stderr)
         return 2
     if args.limit:
         selected = selected[: args.limit]
@@ -8642,6 +8645,8 @@ def build_parser() -> argparse.ArgumentParser:
     frp.add_argument("--case", action="append", default=[], metavar="ID",
                      help="run only this corpus case (repeatable)")
     frp.add_argument("--list", action="store_true", help="list the corpus cases")
+    frp.add_argument("--spec", action="append", default=[], metavar="PATH",
+                     help="run an external JSON spec (repeatable); the spec is data")
     frp.add_argument("--rpc", help="fork RPC; defaults to $BLACKHEART_ETH_RPC, then discovery")
     frp.add_argument("--block", type=int, help="pin the fork block")
     frp.add_argument("--limit", type=int, help="run at most N cases")

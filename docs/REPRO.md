@@ -39,15 +39,20 @@ ReproCase(
 )
 ```
 
-* `Call` names a `role` (`target` or `harness`), a signature, Solidity-literal
-  args, an optional `caller` (emits `vm.prank`) and an optional `value`.
+* `Call` names a `role` (`target` or `harness`), a typed signature
+  (`permit(address,address,uint256)`), Solidity-literal args, an optional
+  `caller` (emits `vm.prank`) and an optional `value`.
+* The argument count must match the signature, and each argument is **cast to
+  its declared type** in the generated call (`uint256(100)`,
+  `bytes32(keccak256("sig-1"))`). That is what makes an overloaded function
+  resolve exactly, rather than by accident.
 * `control_attack` overrides the attack sequence for the control when the fix
   changes the ABI (the corpus permit case adds a `bytes32` nonce).
 * `control_revert_at` is the attack call that must revert on the patched
   contract; the control assertions then prove the state did not move.
 * `zero_deployed_balances` (default on) zeroes a freshly deployed contract's
-  balance, because on a fork its CREATE address can already hold ETH. Never
-  enable it for an attached live address.
+  balance, because on a fork its CREATE address can already hold ETH. It is
+  skipped automatically for an attached address.
 
 Every Solidity fragment is validated as a single expression: a spec that tries
 to smuggle a statement (`;`, braces, comment markers) is rejected, because the
@@ -67,6 +72,47 @@ The runner writes the source under `src/`, the test under `test/`, and invokes
 `forge test --fork-url <rpc> [--fork-block-number N]` behind the language-aware
 compatibility gate.
 
+## Attach mode
+
+A case can target an existing deployment instead of deploying:
+
+```python
+ReproCase(..., vulnerable_address="0x...", control_address="0x...")
+```
+
+The generated test casts the address to the source contract type
+(`VulnerableRegistry target = VulnerableRegistry(0x...)`), so no `new` and no
+balance zeroing happen. Before the run, each attached address is resolved
+**read-only** with `blackheart.deployed.verify_contract`: the code size, code
+hash, and EIP-1967 implementation are recorded on the outcome as evidence. An
+address with no code is `UNAVAILABLE`, never a misleading `NOT_REPRODUCED`.
+
+The attach path is proven live on a local `anvil` node in
+`tests/test_repro.py::test_attach_mode_live_on_anvil`: it deploys the two
+contracts, attaches by address, resolves them, and reproduces.
+
+## From an engine witness
+
+`blackheart.repro.from_witness.spec_from_steps` derives the attack calls from
+the engine's typed `AttackStep` witness and the `ContractSurface`:
+
+```python
+case = spec_from_steps(
+    surface, steps,
+    case_id="derived", source="src/Vault.sol", control="SafeVault",
+    vulnerable_assertions=(Assertion("eq", "target.totalAssets()", "0", "drained"),),
+)
+```
+
+A step that names an unknown function, a non-external function, another
+contract, or an actor with no rendered address is refused, never guessed.
+
+## External specs
+
+`--spec PATH` runs a JSON spec (`ReproCase.to_dict()` / `from_dict`), so a
+finding pipeline or an operator can bring a real target without editing the
+package. The spec is data.
+
 ## Statuses
 
 | status | meaning |
@@ -75,7 +121,7 @@ compatibility gate.
 | `NOT_REPRODUCED` | the vulnerable test ran and failed — the witness did not hold |
 | `CONTROL_ALSO_VULNERABLE` | the control accepted the exploit, so the witness is not specific to the target |
 | `BLOCKED` | the compatibility gate refused, or forge is not installed; nothing ran |
-| `UNAVAILABLE` | no RPC; a fork reproduction needs one |
+| `UNAVAILABLE` | no RPC, or an attached address has no verified code |
 | `INCOMPLETE` | the project could not be written, compiled or interpreted |
 
 ## Measurement
@@ -85,6 +131,7 @@ blackheart fork-repro --list
 blackheart fork-repro                       # all cases, resolves an RPC
 blackheart fork-repro --rpc https://... --block 21000000
 blackheart fork-repro --case reentrancy --json
+blackheart fork-repro --spec my-case.json
 ```
 
 The command prints cases, `% reproduced`, median time-to-PoC and per-case
@@ -100,12 +147,16 @@ median time-to-PoC: 0.64s
 
 ## Honesty
 
-* The corpus is a faithful **synthetic model** of three classes, not the
-  original protocol source; a reproduction here proves the mechanism and the
-  control, not a live bug.
-* The spec is authored. Deriving it from an arbitrary finding is the next step;
-  until then a human writes the witness data.
-* Solidity resolves a call by name, so an overloaded function needs
-  unambiguous argument types.
+* The built-in corpus is a faithful **synthetic model** of three classes, not
+  third-party source. A real target is supplied with `--spec` plus
+  `vulnerable_address`; that path is supported and tested, but the built-in
+  cases prove the mechanism and the control, not a live bug.
+* The attack can be derived from an engine witness (`spec_from_steps`), but the
+  **patched control** and the **assertions** are still operator-supplied. The
+  engine does not invent a fix or an invariant.
+* An attached address is resolved read-only; the run is an ephemeral fork with
+  no broadcast, so no production state is touched.
 * A `REPRODUCED` result still has to be priced and deduplicated before it is a
   submission.
+* Fork execution is a Solidity/EVM capability. Extending execution to another
+  language is a different engine, not a limitation of this one.
