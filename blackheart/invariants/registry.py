@@ -61,6 +61,14 @@ from .hyperliquid_targets import (
     PortfolioMarginSupply,
     QuestionMarket,
 )
+from .proposer_targets import (
+    ApproveZero,
+    ClaimZeroReceiver,
+    GuardedApproveZero,
+    GuardedClaimZeroReceiver,
+    GuardedProposerZero,
+    ProposerZero,
+)
 from .quorum_targets import (
     ApproveSelfContract,
     GuardedApproveSelfContract,
@@ -638,6 +646,15 @@ TARGET_SPECS: list[TargetSpec] = [
                RedeemZeroReceiver),
     TargetSpec("vault-redeem-zero-receiver-guarded", "erc4626",
                GuardedRedeemZeroReceiver, guarded=True),
+    TargetSpec("governance-proposer-zero", "governance", ProposerZero),
+    TargetSpec("governance-proposer-zero-guarded", "governance",
+               GuardedProposerZero, guarded=True),
+    TargetSpec("erc20-approve-zero", "silent-transfer", ApproveZero),
+    TargetSpec("erc20-approve-zero-guarded", "silent-transfer",
+               GuardedApproveZero, guarded=True),
+    TargetSpec("staking-claim-zero-receiver", "reward", ClaimZeroReceiver),
+    TargetSpec("staking-claim-zero-receiver-guarded", "reward",
+               GuardedClaimZeroReceiver, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -937,6 +954,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a zero-amount stake accrues rewards"),
     ("vault-redeem-zero-receiver", "vault-redeem-zero-receiver-guarded",
      "a redeem to address(0) burns shares"),
+    ("governance-proposer-zero", "governance-proposer-zero-guarded",
+     "a proposal with proposer == address(0) is created by nobody"),
+    ("erc20-approve-zero", "erc20-approve-zero-guarded",
+     "an approve to address(0) burns the allowance"),
+    ("staking-claim-zero-receiver", "staking-claim-zero-receiver-guarded",
+     "a claim to address(0) burns the reward"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

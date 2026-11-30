@@ -127,18 +127,19 @@ KIND_NOTE: dict[str, str] = {
                        "(silent no-op, or fee-on-transfer under-credit); a transfer to "
                        "address(0) burns; a self-transfer that mints; a transfer to address(this) "
                        "that parks tokens; an approve to address(this) that grants a "
-                       "self-allowance; a transferFrom from address(0) that mints",
+                       "self-allowance; a transferFrom from address(0) that mints; an approve to "
+                       "address(0)",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay; a proposal with an unset ETA "
                   "that executes; a proposal with a zero voting period; a proposal with a zero "
-                  "quorum; a proposal with an unset executor",
+                  "quorum; a proposal with an unset executor; a proposal with an unset proposer",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
               "zeroes the accrued amount (double payout); an unstake without a prior "
               "stake; a claim with no stake; a zero-amount unstake that pays out; a zero-amount "
-              "stake that accrues rewards",
+              "stake that accrues rewards; a claim to address(0)",
     "storage-collision": "implementation logic overwriting a reserved proxy slot; two "
                          "facets sharing a storage slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "
