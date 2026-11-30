@@ -72,16 +72,18 @@ CATEGORY_KIND: dict[str, str] = {
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic",
-    "wrapper": "wrapper-share vs rebasing-underlying divergence",
+    "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
+               "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
               "no freshness check; a fallback to spot when the TWAP is unavailable",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
               "function selector",
-    "proxy": "re-callable initializer / upgrade path",
+    "proxy": "re-callable initializer / an unguarded upgrade entry point",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
-                  "inconsistent price; a sibling function re-entered mid-callback",
+                  "inconsistent price; a sibling function re-entered mid-callback; "
+                  "a native-transfer receive() re-enters",
     "cross-contract": "consumer trusts a second contract's report across a trust "
                       "boundary; a reporter registration with no identity check",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
