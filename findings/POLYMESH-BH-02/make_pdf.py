@@ -9,7 +9,7 @@ from pathlib import Path
 
 import markdown
 
-BASE = Path("/workspace/project/blackheart/findings/POLYMESH-BH-02")
+BASE = Path(__file__).resolve().parent
 OUT_HTML = BASE / "SUBMISSION" / "BH-02_SUBMISSION.html"
 OUT_PDF = BASE / "SUBMISSION" / "BH-02_SUBMISSION.pdf"
 FRESH_LOG = BASE / "evidence" / "bh02_fresh_repro.log"
