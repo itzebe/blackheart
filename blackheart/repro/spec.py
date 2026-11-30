@@ -30,8 +30,8 @@ def _signature_types(signature: str) -> tuple[str, ...]:
         return ()
     return tuple(part.strip() for part in inner.split(","))
 
-_ROLES = ("target", "harness")
-_OPS = ("gt", "ge", "eq", "lt", "le")
+
+_OPS = ("gt", "ge", "eq", "lt", "le", "ne")
 
 
 class SpecError(ValueError):
@@ -80,8 +80,7 @@ class Call:
     value: str = ""
 
     def __post_init__(self) -> None:
-        if self.role not in _ROLES:
-            raise SpecError(f"role must be one of {_ROLES}, got {self.role!r}")
+        _ident(self.role, "role")
         signature = str(self.signature or "").strip()
         if not _SIGNATURE.match(signature):
             raise SpecError(f"signature must be `name(types)`, got {self.signature!r}")
@@ -126,16 +125,57 @@ class Assertion:
 
 
 @dataclass(frozen=True)
+class Deploy:
+    """One contract to deploy before the calls run.
+
+    ``contract`` may be ``"{target}"``, which resolves to the vulnerable contract
+    on the vulnerable side and the control contract on the control side.
+    """
+
+    var: str
+    contract: str
+    args: tuple[str, ...] = ()
+    zero_balance: bool = True
+
+    def __post_init__(self) -> None:
+        _ident(self.var, "deploy.var")
+        if self.contract != "{target}":
+            _ident(self.contract, "deploy.contract")
+        for index, arg in enumerate(self.args):
+            _expr(arg, f"deploy.args[{index}]")
+
+
+@dataclass(frozen=True)
+class Import:
+    """A source file to write under ``src/`` and import from the test."""
+
+    dest: str        # path under src/, e.g. "token/AdversarialERC20.sol"
+    source: str      # file to read
+    names: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        dest = str(self.dest or "").replace("\\", "/").strip("/")
+        if not dest or ".." in dest.split("/") or not dest.endswith(".sol"):
+            raise SpecError("import dest must be a .sol path under src/")
+        if not str(self.source or "").strip():
+            raise SpecError("import source is required")
+        for name in self.names:
+            _ident(name, "import name")
+
+
+@dataclass(frozen=True)
 class ReproCase:
     """One reproduction: vulnerable contract, control contract, and the witness."""
 
     case_id: str
     title: str
-    source: str                        # path to a .sol file (repo-relative or absolute)
+    source: str                        # a .sol file, or "" when imports are used
     vulnerable: str
     control: str
     vulnerable_harness: str = ""       # optional helper whose constructor takes the target
     control_harness: str = ""
+    imports: tuple[Import, ...] = ()
+    deploys: tuple[Deploy, ...] = ()
     funds: tuple[Fund, ...] = ()
     setup: tuple[Call, ...] = ()
     attack: tuple[Call, ...] = ()
@@ -157,10 +197,10 @@ class ReproCase:
         for name in (self.vulnerable_harness, self.control_harness):
             if name:
                 _ident(name, "harness")
-        if self.control_harness and not self.vulnerable_harness:
-            raise SpecError("control_harness requires vulnerable_harness")
-        if not str(self.source or "").strip():
-            raise SpecError("source is required")
+        if self.deploys:
+            self._validate_deploys()
+        else:
+            self._validate_legacy()
         if not self.attack:
             raise SpecError("a reproduction needs at least one attack call")
         effective = self.control_attack or self.attack
@@ -176,6 +216,39 @@ class ReproCase:
             _expr(self.control_revert_reason, "control_revert_reason")
             if '"' in self.control_revert_reason:
                 raise SpecError("control_revert_reason must not contain a quote")
+
+    def _validate_legacy(self) -> None:
+        if not str(self.source or "").strip():
+            raise SpecError("source is required")
+        if self.control_harness and not self.vulnerable_harness:
+            raise SpecError("control_harness requires vulnerable_harness")
+        for call in (*self.setup, *self.attack, *self.effective_control_attack):
+            if call.role not in ("target", "harness"):
+                raise SpecError("a legacy case calls 'target' or 'harness'")
+
+    def _validate_deploys(self) -> None:
+        if self.vulnerable_harness or self.control_harness:
+            raise SpecError("a deploy plan does not use harnesses")
+        if self.vulnerable_address or self.control_address:
+            raise SpecError("attach and a deploy plan are mutually exclusive")
+        if not self.imports:
+            raise SpecError("a deploy plan needs at least one import")
+        variables = [deploy.var for deploy in self.deploys]
+        if len(set(variables)) != len(variables):
+            raise SpecError("deploy variables must be unique")
+        imported = {name for item in self.imports for name in item.names}
+        for deploy in self.deploys:
+            if deploy.contract != "{target}" and deploy.contract not in imported:
+                raise SpecError(
+                    f"deploy {deploy.var!r} uses {deploy.contract!r}, "
+                    "which no import declares"
+                )
+        allowed = set(variables)
+        for call in (*self.setup, *self.attack, *self.effective_control_attack):
+            if call.role not in allowed:
+                raise SpecError(
+                    f"call role {call.role!r} is not a deployed variable"
+                )
 
     @property
     def test_id(self) -> str:
@@ -201,6 +274,15 @@ class ReproCase:
             "control_revert_at": self.control_revert_at,
             "vulnerable_address": self.vulnerable_address,
             "control_address": self.control_address,
+            "imports": [
+                {"dest": i.dest, "source": i.source, "names": list(i.names)}
+                for i in self.imports
+            ],
+            "deploys": [
+                {"var": d.var, "contract": d.contract,
+                 "args": list(d.args), "zero_balance": d.zero_balance}
+                for d in self.deploys
+            ],
             "zero_deployed_balances": self.zero_deployed_balances,
             "vulnerable_assertions": [
                 {"op": a.op, "left": a.left, "right": a.right, "message": a.message}
@@ -244,14 +326,27 @@ class ReproCase:
                 for item in items or ()
             )
 
+        imports = tuple(
+            Import(dest=item["dest"], source=item["source"],
+                   names=tuple(item.get("names", ())))
+            for item in payload.get("imports", ())
+        )
+        deploys = tuple(
+            Deploy(var=item["var"], contract=item["contract"],
+                   args=tuple(item.get("args", ())),
+                   zero_balance=bool(item.get("zero_balance", True)))
+            for item in payload.get("deploys", ())
+        )
         return cls(
             case_id=payload["case_id"],
             title=payload.get("title", ""),
-            source=payload["source"],
+            source=payload.get("source", ""),
             vulnerable=payload["vulnerable"],
             control=payload["control"],
             vulnerable_harness=payload.get("vulnerable_harness", ""),
             control_harness=payload.get("control_harness", ""),
+            imports=imports,
+            deploys=deploys,
             funds=tuple(
                 Fund(address=fund["address"], amount=fund["amount"])
                 for fund in payload.get("funds", ())

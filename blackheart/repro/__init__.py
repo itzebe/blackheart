@@ -6,7 +6,12 @@ patched control to reject the same witness before reporting ``REPRODUCED``.
 """
 
 from .corpus import CASES, SOURCE, case
-from .from_witness import calls_from_steps, spec_from_steps
+from .from_witness import (
+    assertion_from_invariant,
+    calls_from_steps,
+    spec_from_certificate,
+    spec_from_steps,
+)
 from .render import render_case
 from .run import (
     STATUSES,
@@ -29,11 +34,13 @@ __all__ = [
     "ReproMeasurement",
     "ReproOutcome",
     "SpecError",
+    "assertion_from_invariant",
     "case",
     "calls_from_steps",
     "load_specs",
     "measure",
     "render_case",
     "run_case",
+    "spec_from_certificate",
     "spec_from_steps",
 ]

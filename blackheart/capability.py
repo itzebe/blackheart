@@ -612,12 +612,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         "A declarative `ReproCase` renders a standalone Foundry test (no hand-written "
         "harness), runs it on a real fork, and runs the patched control; REPRODUCED "
         "requires the witness to hold on the target and the control to reject it. The "
-        "historical corpus reproduces 3/3 with a median time-to-PoC under a second.",
-        "`blackheart fork-repro`; tests/test_repro.py",
-        "The built-in corpus is a faithful synthetic model, not third-party source; a "
-        "real target is supplied with `--spec` plus `vulnerable_address`, and the attack "
-        "is derived from an engine witness by `spec_from_steps`, but the patched control "
-        "and the assertions remain operator-supplied.",
+        "corpus has four cases: three in `harnesses/historical-corpus` and a real paired "
+        "multi-contract harness in `harnesses/adversarial`, all reproducing 4/4 with a "
+        "median time-to-PoC under a second. It is universal: `ForkEvmAdapter` registers "
+        "`evm-chain` + `reproduce` in the environment registry, `pipeline --source "
+        "--fork-repro` runs it as a recorded evidence stage, and `spec_from_certificate` "
+        "derives the assertion from the certificate's invariant.",
+        "`blackheart fork-repro`, `blackheart environment list --rpc`; "
+        "tests/test_repro.py, tests/test_environments.py",
+        "The patched control and its own assertions remain operator-supplied; a "
+        "reproduction proves the witness on a fork, not a payable finding, and it is "
+        "Solidity/EVM only (no broadcast to a live chain).",
     ),
     Capability(
         "calldata-minimization",

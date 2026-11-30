@@ -10,11 +10,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .spec import Assertion, Call, Fund, ReproCase
+from .spec import Assertion, Call, Deploy, Fund, Import, ReproCase
 
 SOURCE = (
     Path(__file__).resolve().parents[2]
     / "harnesses" / "historical-corpus" / "src" / "Historical.sol"
+)
+
+#: A second, independent harness: a real paired vault with a hostile token.
+ADVERSARIAL = (
+    Path(__file__).resolve().parents[2] / "harnesses" / "adversarial" / "src"
 )
 
 CASES: tuple[ReproCase, ...] = (
@@ -95,6 +100,60 @@ CASES: tuple[ReproCase, ...] = (
         ),
         control_revert_at=1,
         control_revert_reason="signature already used",
+    ),
+    ReproCase(
+        case_id="reentrancy-adversarial",
+        title="Reentrancy (second harness): a hostile token re-enters withdraw",
+        source="",
+        vulnerable="VulnerableVault",
+        control="SafeVault",
+        imports=(
+            Import("token/AdversarialERC20.sol",
+                   str(ADVERSARIAL / "token" / "AdversarialERC20.sol"),
+                   ("AdversarialERC20",)),
+            Import("vault/VulnerableVault.sol",
+                   str(ADVERSARIAL / "vault" / "VulnerableVault.sol"),
+                   ("VulnerableVault",)),
+            Import("vault/SafeVault.sol",
+                   str(ADVERSARIAL / "vault" / "SafeVault.sol"),
+                   ("SafeVault",)),
+            Import("attack/ReentrancyAttacker.sol",
+                   str(ADVERSARIAL / "attack" / "ReentrancyAttacker.sol"),
+                   ("ReentrancyAttacker",)),
+        ),
+        deploys=(
+            Deploy("token", "AdversarialERC20", ("0",)),
+            Deploy("vault", "{target}", ("token",)),
+            Deploy("atk", "ReentrancyAttacker"),
+        ),
+        setup=(
+            Call("token", "mint(address,uint256)",
+                 ("address(0xBEEF)", "900 ether")),
+            Call("token", "approve(address,uint256)",
+                 ("address(vault)", "900 ether"), caller="address(0xBEEF)"),
+            Call("vault", "deposit(uint256)", ("900 ether",),
+                 caller="address(0xBEEF)"),
+            Call("token", "mint(address,uint256)",
+                 ("address(0xA11CE)", "100 ether")),
+            Call("token", "transfer(address,uint256)",
+                 ("address(atk)", "100 ether"), caller="address(0xA11CE)"),
+        ),
+        attack=(
+            Call("atk", "attack(address,AdversarialERC20,uint256)",
+                 ("address(vault)", "token", "100 ether")),
+            Call("atk", "drain(address)", ("address(0xA11CE)",)),
+        ),
+        vulnerable_assertions=(
+            Assertion("gt", "token.balanceOf(address(0xA11CE))", "100 ether",
+                      "reentrancy did not profit"),
+            Assertion("lt", "token.balanceOf(address(vault))", "900 ether",
+                      "vault was not drained"),
+        ),
+        control_assertions=(
+            Assertion("eq", "token.balanceOf(address(vault))", "900 ether",
+                      "safe vault keeps the victim's funds"),
+        ),
+        notes="the same attack and hostile token; the guarded twin only reorders effects",
     ),
 )
 

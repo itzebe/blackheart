@@ -172,8 +172,8 @@ def test_measure_aggregates() -> None:
         rpc_url="http://127.0.0.1:1",
         runner=_fake_runner(*passed),
     )
-    assert measurement.total == 3
-    assert measurement.reproduced == 3
+    assert measurement.total == len(CASES)
+    assert measurement.reproduced == len(CASES)
     assert measurement.percent_reproduced == 100.0
     assert measurement.median_seconds >= 0.0
 
@@ -417,3 +417,61 @@ def test_fork_repro_live() -> None:
     assert measurement.reproduced == measurement.total, [
         (outcome.case_id, outcome.status, outcome.reason) for outcome in measurement.outcomes
     ]
+
+
+def test_deploy_plan_renders_multi_contract() -> None:
+    source = render_case(case("reentrancy-adversarial"))
+    assert 'import {AdversarialERC20} from "../src/token/AdversarialERC20.sol";' in source
+    assert 'import {SafeVault} from "../src/vault/SafeVault.sol";' in source
+    assert "AdversarialERC20 token = new AdversarialERC20(0);" in source
+    assert "VulnerableVault vault = new VulnerableVault(token);" in source
+    assert "SafeVault vault = new SafeVault(token);" in source
+    assert "atk.attack(address(vault), token, uint256(100 ether));" in source
+
+
+def test_adversarial_case_round_trips_through_json() -> None:
+    original = case("reentrancy-adversarial")
+    restored = ReproCase.from_dict(json.loads(json.dumps(original.to_dict())))
+    assert restored == original
+
+
+def test_assertion_from_invariant_forms() -> None:
+    from blackheart.repro import assertion_from_invariant
+
+    conservation = assertion_from_invariant("conservation:balanceOf-totalSupply")
+    assert conservation.op == "ne"
+    assert conservation.left == "target.balanceOf(attacker) + target.balanceOf(victim)"
+    assert assertion_from_invariant("solvency:totalAssets-totalLiabilities").op == "lt"
+    bounded = assertion_from_invariant("bounded:supply-100")
+    assert (bounded.op, bounded.right) == ("gt", "100")
+    with pytest.raises(SpecError):
+        assertion_from_invariant("authorization:owner")
+    authorized = assertion_from_invariant("authorization:owner",
+                                          initial_owner="address(0xAD)")
+    assert authorized.op == "ne"
+
+
+def test_spec_from_certificate_derives_assertion() -> None:
+    from blackheart.repro import spec_from_certificate
+
+    certificate = type("Cert", (), {"inv_id": "conservation:balanceOf-totalSupply"})()
+    built = spec_from_certificate(
+        certificate,
+        _surface(),
+        [AttackStep(index=0, actor="attacker", action="deposit", params={"amount": 5})],
+        case_id="derived", source="V.sol", control="SafeVault",
+    )
+    assert built.vulnerable_assertions[0].op == "ne"
+    assert "!=" in render_case(built)
+
+
+def test_pipeline_fork_repro_stage_records_unavailable_without_rpc(tmp_path) -> None:
+    from blackheart.pipeline import PipelineConfig, PipelineResult, _run_fork_repro
+
+    spec = tmp_path / "case.json"
+    spec.write_text(json.dumps(case("access-control").to_dict()), encoding="utf-8")
+    config = PipelineConfig(chain_id=1, address="", source_path=str(tmp_path),
+                            fork_repro_spec=str(spec))
+    result = PipelineResult(address="", chain_id=1)
+    _run_fork_repro(config, result)
+    assert result.fork_repro["status"] == "UNAVAILABLE"

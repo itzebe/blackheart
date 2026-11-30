@@ -246,14 +246,25 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   attach an existing deployment with `vulnerable_address`/`control_address`
   instead of deploying; the address is resolved read-only first (code + EIP-1967
   implementation recorded as evidence), and an address with no code is
-  `UNAVAILABLE`. `--spec` runs an external JSON spec, and
+  `UNAVAILABLE`. A multi-contract target is declared with `imports` (each file
+  kept at the path its own relative imports expect) and a `deploys` plan whose
+  `{target}` entry resolves to the vulnerable or control contract, so the same
+  attack runs against both. `--spec` runs an external JSON spec,
   `repro.from_witness.spec_from_steps` derives the attack calls from an engine
-  `AttackStep` witness. `REPRODUCED` requires the witness to hold on the target
-  *and* the control to reject it; no RPC is `UNAVAILABLE`, a refused gate or
-  absent forge is `BLOCKED`, and a pass is a reproduction, never a priced
-  finding. The historical corpus reproduces 3/3 with a median time-to-PoC under
-  a second on a mainnet fork. Acceptance bar: `tests/test_repro.py` (the live
-  case is `-m slow`); see `docs/REPRO.md`.
+  `AttackStep` witness, and `spec_from_certificate` also derives the assertion
+  from the certificate's invariant (`conservation`, `solvency`, `bounded`; an
+  `authorization` invariant needs the pre-attack owner and is refused without
+  it). `REPRODUCED` requires the witness to hold on the target *and* the control
+  to reject it; no RPC is `UNAVAILABLE`, a refused gate or absent forge is
+  `BLOCKED`, and a pass is a reproduction, never a priced finding. The corpus is
+  four cases -- three in `harnesses/historical-corpus` and one real paired
+  multi-contract harness in `harnesses/adversarial` -- reproducing 4/4 with a
+  median time-to-PoC under a second on a mainnet fork. It is **universal**:
+  `ForkEvmAdapter` registers `evm-chain` + `reproduce` at the real-execution
+  tier in the environment registry, and `pipeline --source ... --fork-repro
+  spec.json` runs the spec as a recorded evidence stage (never a verdict).
+  Acceptance bar: `tests/test_repro.py` (the live case is `-m slow`);
+  see `docs/REPRO.md`.
 - **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
   metadata, a tag-triggered `.github/workflows/release.yml` that builds and
   smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and

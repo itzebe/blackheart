@@ -68,6 +68,16 @@ class ReproOutcome:
         }
 
 
+def _sources(case: ReproCase) -> dict[str, str]:
+    """The files the generated project needs, keyed by their path under ``src/``."""
+    if case.imports:
+        return {
+            item.dest: Path(item.source).read_text(encoding="utf-8")
+            for item in case.imports
+        }
+    return {Path(case.source).name: Path(case.source).read_text(encoding="utf-8")}
+
+
 def _resolve_attachments(
     case: ReproCase, rpc_url: str, block: Optional[int], resolver: Optional[Resolver]
 ) -> tuple[list[DeployedContract], str]:
@@ -108,12 +118,11 @@ def run_case(
     if require_fork and not str(rpc_url or "").strip():
         return ReproOutcome(case.case_id, "UNAVAILABLE", 0.0, False,
                             "no RPC: a fork reproduction needs a reachable endpoint")
-    source_path = Path(case.source)
     try:
-        source_text = source_path.read_text(encoding="utf-8")
+        sources = _sources(case)
     except OSError as exc:
         return ReproOutcome(case.case_id, "INCOMPLETE", 0.0, False,
-                            f"cannot read source {source_path}: {exc}")
+                            f"cannot read source: {exc}")
 
     deployments, blocker = _resolve_attachments(case, rpc_url, block, resolver)
     if blocker:
@@ -121,7 +130,6 @@ def run_case(
                             blocker, deployments=deployments)
 
     solidity = render_case(case)
-    sources = {source_path.name: source_text}
     project = Path(keep_dir) if keep_dir else Path(tempfile.mkdtemp(prefix="blackheart-repro-"))
     started = time.monotonic()
     try:

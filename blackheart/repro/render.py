@@ -12,11 +12,16 @@ sequence to be rejected by the patched contract at ``control_revert_at``.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .spec import Assertion, Call, ReproCase, _signature_types
 
-_OP = {"gt": ">", "ge": ">=", "eq": "==", "lt": "<", "le": "<="}
+_OP = {"gt": ">", "ge": ">=", "eq": "==", "lt": "<", "le": "<=", "ne": "!="}
+
+#: Only value types are cast. A contract-typed parameter (``AdversarialERC20``)
+#: takes the contract variable itself, not a conversion.
+_VALUE_TYPE = re.compile(r"^(address|bool|string|bytes\d*|u?int\d*)$")
 
 _VM = """\
 interface Vm {
@@ -29,8 +34,8 @@ interface Vm {
 
 
 def _typed_arg(arg: str, typ: str) -> str:
-    """Cast an argument to its declared type so an overload resolves exactly."""
-    if typ in ("string", "bytes") or typ.endswith("]"):
+    """Cast a value-type argument so an overload resolves exactly."""
+    if not _VALUE_TYPE.match(typ):
         return arg
     prefix = f"{typ}("
     if arg.startswith(prefix) and arg.endswith(")"):
@@ -71,10 +76,20 @@ def _render_side(
     revert_reason: str,
     assertions: tuple[Assertion, ...],
 ) -> str:
-    if address:
+    if case.deploys:
+        lines: list[str] = []
+        for deploy in case.deploys:
+            resolved = contract if deploy.contract == "{target}" else deploy.contract
+            lines.append(
+                f"        {resolved} {deploy.var} = new {resolved}("
+                f"{', '.join(deploy.args)});"
+            )
+            if case.zero_deployed_balances and deploy.zero_balance:
+                lines.append(f"        vm.deal(address({deploy.var}), 0);")
+    elif address:
         # `payable(...)` is required when the contract has a payable fallback,
         # and is accepted for one that does not, so it is the universal cast.
-        lines: list[str] = [
+        lines = [
             f"        {contract} target = {contract}(payable({address}));"
         ]
     else:
@@ -90,12 +105,12 @@ def _render_side(
     for fund in case.funds:
         lines.append(f"        vm.deal({fund.address}, {fund.amount});")
     for call in case.setup:
-        lines.append(_emit_call("target", call))
+        lines.append(_emit_call(call.role, call))
     for index, call in enumerate(calls):
         if index == revert_at:
             reason = f'bytes("{revert_reason}")' if revert_reason else ""
             lines.append(f"        vm.expectRevert({reason});")
-        lines.append(_emit_call("harness" if call.role == "harness" else "target", call))
+        lines.append(_emit_call(call.role, call))
         if index == revert_at:
             break
     for assertion in assertions:
@@ -105,9 +120,16 @@ def _render_side(
 
 def render_case(case: ReproCase) -> str:
     """Return a complete Foundry test file for ``case``."""
-    needed = [case.vulnerable, case.control, case.vulnerable_harness, case.control_harness]
-    imports = ", ".join(dict.fromkeys(name for name in needed if name))
-    source_name = Path(case.source).name
+    if case.imports:
+        imports = "\n".join(
+            f'import {{{", ".join(item.names)}}} from "../src/{item.dest}";'
+            for item in case.imports
+        )
+    else:
+        needed = [case.vulnerable, case.control,
+                  case.vulnerable_harness, case.control_harness]
+        names = ", ".join(dict.fromkeys(name for name in needed if name))
+        imports = f'import {{{names}}} from "../src/{Path(case.source).name}";'
     vulnerable_body = _render_side(
         case,
         contract=case.vulnerable,
@@ -136,7 +158,7 @@ pragma solidity ^0.8.20;
 // test_{case.test_id}_control must pass on the patched control (the exploit is
 // rejected there). A pass is a reproduction, not a priced finding.
 
-import {{{imports}}} from "../src/{source_name}";
+{imports}
 
 {_VM}
 contract BlackheartReproTest {{
