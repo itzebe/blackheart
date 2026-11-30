@@ -18,8 +18,17 @@ from typing import Any
 
 _IDENT = re.compile(r"^[A-Za-z_]\w*$")
 _SIGNATURE = re.compile(r"^[A-Za-z_]\w*\([A-Za-z0-9_, \[\]]*\)$")
+_TYPE = re.compile(r"^[A-Za-z_]\w*(?:\[\d*\])*$")
 _CASE_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _UNSAFE = re.compile(r"[;{}]|//|/\*|\*/|\n|\r")
+
+
+def _signature_types(signature: str) -> tuple[str, ...]:
+    inner = signature[signature.index("(") + 1:signature.rindex(")")]
+    if not inner.strip():
+        return ()
+    return tuple(part.strip() for part in inner.split(","))
 
 _ROLES = ("target", "harness")
 _OPS = ("gt", "ge", "eq", "lt", "le")
@@ -76,6 +85,15 @@ class Call:
         signature = str(self.signature or "").strip()
         if not _SIGNATURE.match(signature):
             raise SpecError(f"signature must be `name(types)`, got {self.signature!r}")
+        types = _signature_types(signature)
+        for typ in types:
+            if not _TYPE.match(typ):
+                raise SpecError(f"signature type {typ!r} is not a Solidity type")
+        if len(types) != len(self.args):
+            raise SpecError(
+                f"signature {signature!r} declares {len(types)} argument(s) "
+                f"but {len(self.args)} were given"
+            )
         for index, arg in enumerate(self.args):
             _expr(arg, f"args[{index}]")
         if self.caller:
@@ -126,6 +144,8 @@ class ReproCase:
     control_revert_reason: str = ""
     vulnerable_assertions: tuple[Assertion, ...] = ()
     control_assertions: tuple[Assertion, ...] = ()
+    vulnerable_address: str = ""      # attach instead of deploying the vulnerable side
+    control_address: str = ""         # attach instead of deploying the control side
     zero_deployed_balances: bool = True
     notes: str = ""
 
@@ -148,6 +168,10 @@ class ReproCase:
             raise SpecError("control_revert_at is outside the control attack sequence")
         if not self.vulnerable_assertions:
             raise SpecError("a reproduction needs at least one vulnerable assertion")
+        for label, value in (("vulnerable_address", self.vulnerable_address),
+                             ("control_address", self.control_address)):
+            if value and not _ADDRESS.match(value):
+                raise SpecError(f"{label} must be a 20-byte 0x address")
         if self.control_revert_reason:
             _expr(self.control_revert_reason, "control_revert_reason")
             if '"' in self.control_revert_reason:
@@ -175,6 +199,9 @@ class ReproCase:
             "attack": [c.to_dict() for c in self.attack],
             "control_attack": [c.to_dict() for c in self.control_attack],
             "control_revert_at": self.control_revert_at,
+            "vulnerable_address": self.vulnerable_address,
+            "control_address": self.control_address,
+            "zero_deployed_balances": self.zero_deployed_balances,
             "vulnerable_assertions": [
                 {"op": a.op, "left": a.left, "right": a.right, "message": a.message}
                 for a in self.vulnerable_assertions
@@ -185,3 +212,59 @@ class ReproCase:
             ],
             "notes": self.notes,
         }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "ReproCase":
+        """Build a case from JSON (the shape :meth:`to_dict` emits).
+
+        This is how a finding pipeline hands a witness to the renderer without
+        writing Python: the spec is data.
+        """
+
+        def calls(items: Any) -> tuple[Call, ...]:
+            return tuple(
+                Call(
+                    role=item["role"],
+                    signature=item["signature"],
+                    args=tuple(item.get("args", ())),
+                    caller=item.get("caller", ""),
+                    value=item.get("value", ""),
+                )
+                for item in items or ()
+            )
+
+        def assertions(items: Any) -> tuple[Assertion, ...]:
+            return tuple(
+                Assertion(
+                    op=item["op"],
+                    left=item["left"],
+                    right=item["right"],
+                    message=item.get("message", "assertion failed"),
+                )
+                for item in items or ()
+            )
+
+        return cls(
+            case_id=payload["case_id"],
+            title=payload.get("title", ""),
+            source=payload["source"],
+            vulnerable=payload["vulnerable"],
+            control=payload["control"],
+            vulnerable_harness=payload.get("vulnerable_harness", ""),
+            control_harness=payload.get("control_harness", ""),
+            funds=tuple(
+                Fund(address=fund["address"], amount=fund["amount"])
+                for fund in payload.get("funds", ())
+            ),
+            setup=calls(payload.get("setup")),
+            attack=calls(payload.get("attack")),
+            control_attack=calls(payload.get("control_attack")),
+            control_revert_at=int(payload.get("control_revert_at", -1)),
+            control_revert_reason=payload.get("control_revert_reason", ""),
+            vulnerable_assertions=assertions(payload.get("vulnerable_assertions")),
+            control_assertions=assertions(payload.get("control_assertions")),
+            vulnerable_address=payload.get("vulnerable_address", ""),
+            control_address=payload.get("control_address", ""),
+            zero_deployed_balances=bool(payload.get("zero_deployed_balances", True)),
+            notes=payload.get("notes", ""),
+        )

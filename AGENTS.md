@@ -241,12 +241,19 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Fork reproduction** lives in `blackheart/repro/` and is driven by
   `blackheart fork-repro`. A `ReproCase` is declarative data (contracts, setup,
   witness calls, assertions); the renderer emits a Foundry test, and the runner
-  executes it on a real fork plus the patched control. `REPRODUCED` requires the
-  witness to hold on the target *and* the control to reject it; no RPC is
-  `UNAVAILABLE`, a refused gate or absent forge is `BLOCKED`, and a pass is a
-  reproduction, never a priced finding. The historical corpus reproduces 3/3
-  with a median time-to-PoC under a second on a mainnet fork. Acceptance bar:
-  `tests/test_repro.py` (the live case is `-m slow`); see `docs/REPRO.md`.
+  executes it on a real fork plus the patched control. Each argument is cast to
+  its declared signature type, so an overload resolves exactly. A case may
+  attach an existing deployment with `vulnerable_address`/`control_address`
+  instead of deploying; the address is resolved read-only first (code + EIP-1967
+  implementation recorded as evidence), and an address with no code is
+  `UNAVAILABLE`. `--spec` runs an external JSON spec, and
+  `repro.from_witness.spec_from_steps` derives the attack calls from an engine
+  `AttackStep` witness. `REPRODUCED` requires the witness to hold on the target
+  *and* the control to reject it; no RPC is `UNAVAILABLE`, a refused gate or
+  absent forge is `BLOCKED`, and a pass is a reproduction, never a priced
+  finding. The historical corpus reproduces 3/3 with a median time-to-PoC under
+  a second on a mainnet fork. Acceptance bar: `tests/test_repro.py` (the live
+  case is `-m slow`); see `docs/REPRO.md`.
 - **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
   metadata, a tag-triggered `.github/workflows/release.yml` that builds and
   smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and

@@ -10,8 +10,20 @@ from pathlib import Path
 
 import pytest
 
-from blackheart.repro import CASES, case, measure, render_case, run_case
-from blackheart.repro.spec import Call, ReproCase, SpecError
+from blackheart.deployed import DeployedContract
+from blackheart.ingest.solidity import ContractSurface, FunctionSurface
+from blackheart.models import AttackStep
+from blackheart.repro import (
+    CASES,
+    case,
+    calls_from_steps,
+    load_specs,
+    measure,
+    render_case,
+    run_case,
+    spec_from_steps,
+)
+from blackheart.repro.spec import Assertion, Call, ReproCase, SpecError
 from blackheart.toolchain.enforce import self_test_record
 
 
@@ -188,7 +200,204 @@ def test_cli_unknown_case_exits_2() -> None:
     assert "unknown case" in result.stderr
 
 
+# -- typed arguments and external specs ------------------------------------- #
+
+def test_typed_arguments_disambiguate_an_overload() -> None:
+    solidity = render_case(case("permit-replay"))
+    assert "uint256(100)" in solidity
+    assert 'bytes32(keccak256("sig-1"))' in solidity
+
+
+def test_arg_count_must_match_signature() -> None:
+    with pytest.raises(SpecError):
+        Call("target", "f(uint256)", ())
+
+
+def test_from_dict_round_trip() -> None:
+    assert ReproCase.from_dict(CASES[0].to_dict()) == CASES[0]
+
+
+def test_load_specs_from_json(tmp_path: Path) -> None:
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps(CASES[0].to_dict()), encoding="utf-8")
+    assert load_specs([str(path)]) == [CASES[0]]
+
+
+# -- attach mode ------------------------------------------------------------ #
+
+def _attached() -> ReproCase:
+    return replace(
+        CASES[1],
+        vulnerable_address="0x" + "11" * 20,
+        control_address="0x" + "22" * 20,
+    )
+
+
+def test_attach_mode_casts_instead_of_deploying() -> None:
+    solidity = render_case(_attached())
+    assert f"VulnerableRegistry target = VulnerableRegistry(payable(0x{'11' * 20}));" in solidity
+    assert f"SafeRegistry target = SafeRegistry(payable(0x{'22' * 20}));" in solidity
+    assert "new VulnerableRegistry" not in solidity
+    assert "vm.deal(address(target), 0)" not in solidity
+
+
+def _resolver(verified: bool = True):
+    def resolve(address: str, rpc_url: str, block) -> DeployedContract:
+        return DeployedContract(
+            address=address,
+            verified=verified,
+            is_contract=verified,
+            proxy=verified,
+            implementation="0x" + "33" * 20 if verified else "",
+            limitations=[] if verified else ["no code at the address"],
+        )
+
+    return resolve
+
+
+def test_attach_resolution_records_the_implementation() -> None:
+    item = _attached()
+    outcome = run_case(
+        item,
+        compatibility=self_test_record(),
+        rpc_url="http://127.0.0.1:1",
+        runner=_fake_runner(f"test_{item.test_id}_vulnerable", f"test_{item.test_id}_control"),
+        resolver=_resolver(),
+    )
+    assert outcome.status == "REPRODUCED"
+    assert len(outcome.deployments) == 2
+    assert outcome.deployments[0].implementation == "0x" + "33" * 20
+
+
+def test_attach_without_code_is_unavailable() -> None:
+    item = _attached()
+    outcome = run_case(
+        item,
+        compatibility=self_test_record(),
+        rpc_url="http://127.0.0.1:1",
+        runner=_fake_runner(),
+        resolver=_resolver(verified=False),
+    )
+    assert outcome.status == "UNAVAILABLE"
+
+
+def test_cli_bad_spec_exits_2() -> None:
+    result = _cli("--spec", "/nonexistent/case.json")
+    assert result.returncode == 2
+
+
+# -- derive the attack from an engine witness ------------------------------- #
+
+def _surface() -> ContractSurface:
+    fn = FunctionSurface(
+        contract="Vault", name="deposit", signature="deposit(uint256)",
+        visibility="external", mutability="nonpayable", modifiers=(),
+        params=("uint256 amount",), body="", line=3,
+    )
+    return ContractSurface(name="Vault", kind="contract", path="V.sol", line=1,
+                           functions=(fn,))
+
+
+def test_calls_from_steps_uses_the_typed_signature() -> None:
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"amount": 5})]
+    calls = calls_from_steps(_surface(), steps)
+    assert calls[0].signature == "deposit(uint256)"
+    assert calls[0].args == ("5",)
+    assert calls[0].caller == "address(0xA11CE)"
+
+
+def test_calls_from_steps_refuses_an_unknown_function() -> None:
+    with pytest.raises(SpecError):
+        calls_from_steps(_surface(), [AttackStep(index=0, actor="attacker",
+                                                 action="nope")])
+
+
+def test_spec_from_steps_builds_a_case() -> None:
+    item = spec_from_steps(
+        _surface(),
+        [AttackStep(index=0, actor="attacker", action="deposit", params={"amount": 5})],
+        case_id="derived",
+        source="V.sol",
+        control="SafeVault",
+        vulnerable_assertions=(Assertion("eq", "target.totalAssets()", "5", "x"),),
+    )
+    assert item.vulnerable == "Vault"
+    assert item.attack[0].signature == "deposit(uint256)"
+
+
 # -- live (slow): real forge + a real fork ---------------------------------- #
+
+@pytest.mark.slow
+@pytest.mark.live
+def test_attach_mode_live_on_anvil() -> None:
+    import socket
+    import time
+    import urllib.request
+
+    from blackheart.engines.solidity.base import resolve_tool
+
+    forge_paths = resolve_tool("forge")
+    anvil_paths = resolve_tool("anvil")
+    if not forge_paths or not anvil_paths:
+        pytest.skip("forge/anvil not installed")
+    forge = forge_paths.binary
+    anvil = anvil_paths.binary
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    rpc = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([anvil, "--port", str(port), "--silent"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            body = b'{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+            request = urllib.request.Request(
+                rpc, data=body, headers={"content-type": "application/json"}
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=2) as response:
+                    if b'"result"' in response.read():
+                        break
+            except OSError:
+                pass
+            time.sleep(0.5)
+        else:
+            pytest.skip("anvil did not start")
+
+        key = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+
+        def deploy(name: str) -> str:
+            result = subprocess.run(
+                [forge, "create",
+                 f"harnesses/historical-corpus/src/Historical.sol:{name}",
+                 "--rpc-url", rpc, "--private-key", key, "--broadcast"],
+                capture_output=True, text=True,
+            )
+            assert result.returncode == 0, result.stderr
+            for line in result.stdout.splitlines():
+                if line.startswith("Deployed to:"):
+                    return line.split(":", 1)[1].strip()
+            raise AssertionError(result.stdout)
+
+        item = replace(
+            CASES[0],
+            vulnerable_address=deploy("VulnerableBank"),
+            control_address=deploy("SafeBank"),
+        )
+        outcome = run_case(item, compatibility=self_test_record(), rpc_url=rpc)
+        assert outcome.status == "REPRODUCED", outcome.reason
+        assert len(outcome.deployments) == 2
+        assert all(record.verified for record in outcome.deployments)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
 
 @pytest.mark.slow
 @pytest.mark.live

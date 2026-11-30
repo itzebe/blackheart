@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .spec import Assertion, Call, ReproCase
+from .spec import Assertion, Call, ReproCase, _signature_types
 
 _OP = {"gt": ">", "ge": ">=", "eq": "==", "lt": "<", "le": "<="}
 
@@ -28,10 +28,22 @@ interface Vm {
 """
 
 
+def _typed_arg(arg: str, typ: str) -> str:
+    """Cast an argument to its declared type so an overload resolves exactly."""
+    if typ in ("string", "bytes") or typ.endswith("]"):
+        return arg
+    prefix = f"{typ}("
+    if arg.startswith(prefix) and arg.endswith(")"):
+        return arg
+    return f"{typ}({arg})"
+
+
 def _call_expr(handle: str, call: Call) -> str:
     name = call.signature.split("(", 1)[0]
+    types = _signature_types(call.signature)
+    args = ", ".join(_typed_arg(arg, typ) for arg, typ in zip(call.args, types))
     value = f"{{value: {call.value}}}" if call.value else ""
-    return f"{handle}.{name}{value}({', '.join(call.args)})"
+    return f"{handle}.{name}{value}({args})"
 
 
 def _emit_call(handle: str, call: Call) -> str:
@@ -53,16 +65,24 @@ def _render_side(
     *,
     contract: str,
     harness: str,
+    address: str = "",
     calls: tuple[Call, ...],
     revert_at: int,
     revert_reason: str,
     assertions: tuple[Assertion, ...],
 ) -> str:
-    lines: list[str] = [f"        {contract} target = new {contract}();"]
-    if case.zero_deployed_balances:
-        # On a fork the CREATE address can already hold ETH; zero it so a
-        # balance assertion is exact. Never do this to an attached live address.
-        lines.append("        vm.deal(address(target), 0);")
+    if address:
+        # `payable(...)` is required when the contract has a payable fallback,
+        # and is accepted for one that does not, so it is the universal cast.
+        lines: list[str] = [
+            f"        {contract} target = {contract}(payable({address}));"
+        ]
+    else:
+        lines = [f"        {contract} target = new {contract}();"]
+        if case.zero_deployed_balances:
+            # On a fork the CREATE address can already hold ETH; zero it so a
+            # balance assertion is exact. Never do this to an attached address.
+            lines.append("        vm.deal(address(target), 0);")
     if harness:
         lines.append(f"        {harness} harness = new {harness}(target);")
         if case.zero_deployed_balances:
@@ -92,6 +112,7 @@ def render_case(case: ReproCase) -> str:
         case,
         contract=case.vulnerable,
         harness=case.vulnerable_harness,
+        address=case.vulnerable_address,
         calls=case.attack,
         revert_at=-1,
         revert_reason="",
@@ -101,6 +122,7 @@ def render_case(case: ReproCase) -> str:
         case,
         contract=case.control,
         harness=case.control_harness,
+        address=case.control_address,
         calls=case.effective_control_attack,
         revert_at=case.control_revert_at,
         revert_reason=case.control_revert_reason,
