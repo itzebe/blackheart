@@ -660,6 +660,241 @@ _TON: tuple[ScanRule, ...] = (
 )
 
 # ---------------------------------------------------------------------------
+# Kotlin
+# ---------------------------------------------------------------------------
+
+_KOTLIN: tuple[ScanRule, ...] = (
+    _r("kt-runtime-exec", "state-inconsistency", "high", ("Kotlin",),
+       r"Runtime\.getRuntime\(\)\.exec\s*\(|ProcessBuilder\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("kt-deserialization", "state-inconsistency", "high", ("Kotlin",),
+       r"ObjectInputStream|\.readObject\s*\(",
+       rationale="Java deserialization of untrusted data can execute arbitrary code.",
+       question="Can an attacker supply the serialized data?"),
+    _r("kt-weak-hash", "info-disclosure", "medium", ("Kotlin",),
+       r"MessageDigest\.getInstance\s*\(\s*\"(?:MD5|SHA-1)\"",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("kt-random", "info-disclosure", "medium", ("Kotlin",),
+       r"new\s+Random\s*\(|Math\.random\s*\(",
+       rationale="java.util.Random is not cryptographically secure.",
+       question="Is the random value used for a security decision?"),
+    _r("kt-class-for-name", "state-inconsistency", "medium", ("Kotlin",),
+       r"Class\.forName\s*\(",
+       rationale="Loading an attacker-chosen class name can reach unexpected code.",
+       question="Can an attacker control the class name?"),
+    _r("kt-hardcoded-secret", "info-disclosure", "medium", ("Kotlin",),
+       r"(?:apiKey|secret|token|password)\s*=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Swift
+# ---------------------------------------------------------------------------
+
+_SWIFT: tuple[ScanRule, ...] = (
+    _r("sw-process", "state-inconsistency", "high", ("Swift",),
+       r"\bProcess\s*\(|\bNSTask\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("sw-force-unwrap", "denial-of-service", "low", ("Swift",),
+       r"\btry!\s|\bas!\s",
+       rationale="A forced unwrap/cast traps on the error path.",
+       question="Can an attacker make the unwrap fail on a path other users depend on?"),
+    _r("sw-weak-hash", "info-disclosure", "medium", ("Swift",),
+       r"\bInsecure\.MD5\b|\bCC_MD5\b|\bMD5\s*\(",
+       rationale="MD5 is broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("sw-arc4random", "info-disclosure", "medium", ("Swift",),
+       r"\barc4random\s*\(",
+       rationale="arc4random is not suitable for cryptographic secrets.",
+       question="Is the random value used for a security decision?"),
+    _r("sw-http", "info-disclosure", "low", ("Swift",),
+       r"http://",
+       rationale="Plain HTTP exposes the request and its credentials.",
+       question="Can an attacker observe or modify the request?"),
+    _r("sw-hardcoded-secret", "info-disclosure", "medium", ("Swift",),
+       r"(?:apiKey|secret|token|password)\s*=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Scala
+# ---------------------------------------------------------------------------
+
+_SCALA: tuple[ScanRule, ...] = (
+    _r("sc-runtime-exec", "state-inconsistency", "high", ("Scala",),
+       r"Runtime\.getRuntime\(\)\.exec\s*\(|ProcessBuilder\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("sc-deserialization", "state-inconsistency", "high", ("Scala",),
+       r"ObjectInputStream|\.readObject\s*\(",
+       rationale="Java deserialization of untrusted data can execute arbitrary code.",
+       question="Can an attacker supply the serialized data?"),
+    _r("sc-weak-hash", "info-disclosure", "medium", ("Scala",),
+       r"MessageDigest\.getInstance\s*\(\s*\"(?:MD5|SHA-1)\"",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("sc-random", "info-disclosure", "medium", ("Scala",),
+       r"new\s+Random\s*\(|Math\.random\s*\(",
+       rationale="java.util.Random is not cryptographically secure.",
+       question="Is the random value used for a security decision?"),
+    _r("sc-class-for-name", "state-inconsistency", "medium", ("Scala",),
+       r"Class\.forName\s*\(",
+       rationale="Loading an attacker-chosen class name can reach unexpected code.",
+       question="Can an attacker control the class name?"),
+    _r("sc-hardcoded-secret", "info-disclosure", "medium", ("Scala",),
+       r"(?:apiKey|secret|token|password)\s*=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Dart
+# ---------------------------------------------------------------------------
+
+_DART: tuple[ScanRule, ...] = (
+    _r("dart-process", "state-inconsistency", "high", ("Dart",),
+       r"Process\.(?:run|start)\s*\(",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("dart-random", "info-disclosure", "medium", ("Dart",),
+       r"\bRandom\s*\(",
+       rationale="dart:math Random is not cryptographically secure.",
+       question="Is the random value used for a security decision?"),
+    _r("dart-weak-hash", "info-disclosure", "medium", ("Dart",),
+       r"\bmd5\b|\bsha1\b",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("dart-http", "info-disclosure", "low", ("Dart",),
+       r"http://",
+       rationale="Plain HTTP exposes the request and its credentials.",
+       question="Can an attacker observe or modify the request?"),
+    _r("dart-hardcoded-secret", "info-disclosure", "medium", ("Dart",),
+       r"(?:apiKey|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Elixir
+# ---------------------------------------------------------------------------
+
+_ELIXIR: tuple[ScanRule, ...] = (
+    _r("ex-eval", "state-inconsistency", "high", ("Elixir",),
+       r"Code\.eval_string|Code\.eval_file",
+       rationale="Evaluating attacker-influenced text as code is remote code execution.",
+       question="Can an attacker control any part of the evaluated string?"),
+    _r("ex-system", "state-inconsistency", "high", ("Elixir",),
+       r"System\.cmd\s*\(|:os\.cmd",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("ex-atom", "denial-of-service", "medium", ("Elixir",),
+       r"String\.to_atom\s*\(",
+       rationale="Converting attacker input to an atom can exhaust the atom table.",
+       question="Can an attacker send many distinct values?"),
+    _r("ex-hardcoded-secret", "info-disclosure", "medium", ("Elixir",),
+       r"(?:api_key|secret|token|password)\s*[:=]\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Perl
+# ---------------------------------------------------------------------------
+
+_PERL: tuple[ScanRule, ...] = (
+    _r("pl-eval", "state-inconsistency", "high", ("Perl",),
+       r"\beval\s*[\('\"{]",
+       rationale="eval executes attacker-influenced text as code.",
+       question="Can an attacker control the evaluated string?"),
+    _r("pl-system", "state-inconsistency", "high", ("Perl",),
+       r"\bsystem\s*\(|\bqx\b|`[^`]+`",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("pl-open", "access-control", "medium", ("Perl",),
+       r"\bopen\s*\(\s*\$",
+       rationale="Opening an attacker-chosen path can read or write arbitrary files.",
+       question="Can an attacker control the path?"),
+    _r("pl-weak-hash", "info-disclosure", "medium", ("Perl",),
+       r"\b(?:md5|sha1)\b",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("pl-hardcoded-secret", "info-disclosure", "medium", ("Perl",),
+       r"(?:api_key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Lua
+# ---------------------------------------------------------------------------
+
+_LUA: tuple[ScanRule, ...] = (
+    _r("lua-load", "state-inconsistency", "high", ("Lua",),
+       r"\bloadstring\b|\bload\s*\(|\bdofile\s*\(",
+       rationale="Loading attacker-influenced text as code is remote code execution.",
+       question="Can an attacker control the loaded string or file?"),
+    _r("lua-execute", "state-inconsistency", "high", ("Lua",),
+       r"os\.execute\s*\(|io\.popen\s*\(",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("lua-hardcoded-secret", "info-disclosure", "medium", ("Lua",),
+       r"(?:api_key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_\-]{16,}['\"]",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Zig
+# ---------------------------------------------------------------------------
+
+_ZIG: tuple[ScanRule, ...] = (
+    _r("zig-ptr-cast", "state-inconsistency", "medium", ("Zig",),
+       r"@ptrCast\s*\(|@intToPtr\s*\(",
+       rationale="An unchecked pointer cast can turn a bug into memory corruption.",
+       question="Can an attacker influence the value being cast?"),
+    _r("zig-child-process", "state-inconsistency", "high", ("Zig",),
+       r"std\.ChildProcess",
+       rationale="A process with attacker-influenced arguments is command injection.",
+       question="Can an attacker control any argument to the process?"),
+    _r("zig-hardcoded-secret", "info-disclosure", "medium", ("Zig",),
+       r"(?:api_key|secret|token|password)\s*=\s*\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
+# Objective-C
+# ---------------------------------------------------------------------------
+
+_OBJC: tuple[ScanRule, ...] = (
+    _r("objc-msg-send", "state-inconsistency", "medium", ("Objective-C",),
+       r"objc_msgSend\s*\(",
+       rationale="A raw message send bypasses the typed interface and its checks.",
+       question="Can an attacker influence the selector or arguments?"),
+    _r("objc-system", "state-inconsistency", "high", ("Objective-C",),
+       r"\bsystem\s*\(|\bNSTask\b",
+       rationale="A shell command with attacker-influenced text is command injection.",
+       question="Can an attacker control any part of the command?"),
+    _r("objc-strcpy", "state-inconsistency", "high", ("Objective-C",),
+       r"\bstrcpy\s*\(|\bstrcat\s*\(|\bsprintf\s*\(",
+       rationale="An unbounded C string function overflows the destination.",
+       question="Can an attacker control the source length?"),
+    _r("objc-weak-hash", "info-disclosure", "medium", ("Objective-C",),
+       r"\bCC_MD5\b|\bCC_SHA1\b",
+       rationale="MD5/SHA-1 are broken for security use.",
+       question="Is the hash used for a security property?"),
+    _r("objc-hardcoded-secret", "info-disclosure", "medium", ("Objective-C",),
+       r"(?:apiKey|secret|token|password)\s*=\s*@\"[A-Za-z0-9_\-]{16,}\"",
+       rationale="A secret in source is exposed to anyone with the repository.",
+       question="Is the secret live, and can it be rotated?"),
+)
+
+# ---------------------------------------------------------------------------
 # Generic (every file)
 # ---------------------------------------------------------------------------
 
@@ -719,6 +954,15 @@ RULES: dict[str, tuple[ScanRule, ...]] = {
     "Go": _GO,
     "Rust/Substrate": _RUST,
     "TON FunC/Tact": _TON,
+    "Kotlin": _KOTLIN,
+    "Swift": _SWIFT,
+    "Scala": _SCALA,
+    "Dart": _DART,
+    "Elixir": _ELIXIR,
+    "Perl": _PERL,
+    "Lua": _LUA,
+    "Zig": _ZIG,
+    "Objective-C": _OBJC,
     GENERIC: _GENERIC,
 }
 

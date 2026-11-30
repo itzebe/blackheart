@@ -230,12 +230,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,
-  Go, Rust/Substrate, TON FunC/Tact) plus a generic secrets/debug pack over every
-  text file. Every rule has a guard so the guarded twin stays clean, every
-  category is validated against `objectives._OBJECTIVE_CATALOG`, and the coverage
-  ledger is fail-closed: a production language with no pack is `BLOCKED`, never
-  clean. A flag is a lead, never a finding. Acceptance bar: `tests/test_scan.py`;
-  see `docs/SCAN.md`.
+  Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl,
+  Lua, Zig, Objective-C — 23 languages) plus a generic secrets/debug pack over
+  every text file. Every rule has a guard so the guarded twin stays clean, every
+  category is validated against `objectives._OBJECTIVE_CATALOG`, and every lead
+  is statically triaged (entry reachability + guard dominance + taint) and
+  exportable as SARIF 2.1.0 (`--sarif`). The coverage ledger is fail-closed: a
+  production language with no pack is `BLOCKED`, never clean. A flag is a lead,
+  never a finding. Acceptance bar: `tests/test_scan.py`; see `docs/SCAN.md`.
 - **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
   metadata, a tag-triggered `.github/workflows/release.yml` that builds and
   smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and
