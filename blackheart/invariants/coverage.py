@@ -81,7 +81,8 @@ KIND_NOTE: dict[str, str] = {
               "a malleable signature that bypasses a used-bytes check; an expired "
               "signature accepted past its deadline; a signature not bound to the "
               "function selector",
-    "proxy": "re-callable initializer / an unguarded upgrade entry point",
+    "proxy": "re-callable initializer / an unguarded upgrade entry point; an arbitrary "
+             "call to a caller-supplied target",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback; "
                   "a native-transfer receive() re-enters",
@@ -91,11 +92,12 @@ KIND_NOTE: dict[str, str] = {
     "access-control": "ungated privileged state write; a tx.origin gate a phishing "
                       "contract passes; an unchecked ecrecover that accepts the zero address",
     "rounding": "share issuance that rounds in the user's favour",
-    "timing": "an operation accepted after its deadline (expiry race)",
+    "timing": "an operation accepted after its deadline (expiry race); a claim before "
+              "the vesting cliff",
     "info": "object read gated on authentication, not ownership (IDOR)",
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held",
-    "outcome": "prediction-market merge accounting",
+    "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
     "amm": "swap output that ignores the input, decreasing k = rx*ry; a first depositor "
