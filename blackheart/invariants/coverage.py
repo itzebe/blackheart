@@ -91,9 +91,10 @@ KIND_NOTE: dict[str, str] = {
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
     "access-control": "ungated privileged state write; a tx.origin gate a phishing "
                       "contract passes; an unchecked ecrecover that accepts the zero address",
-    "rounding": "share issuance that rounds in the user's favour",
+    "rounding": "share issuance that rounds in the user's favour; a fee that floors "
+                "to zero",
     "timing": "an operation accepted after its deadline (expiry race); a claim before "
-              "the vesting cliff",
+              "the vesting cliff; an allowance reduction the spender front-runs",
     "info": "object read gated on authentication, not ownership (IDOR)",
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held",
@@ -116,7 +117,8 @@ KIND_NOTE: dict[str, str] = {
                 "exponent that is not the assumed decimals",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
-    "settlement": "a deposit or egress settled more than once across two settlement paths",
+    "settlement": "a deposit or egress settled more than once across two settlement "
+                  "paths; a refund replayed with no idempotency check",
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold",
 }
 
