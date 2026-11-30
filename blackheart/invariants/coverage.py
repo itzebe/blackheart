@@ -88,7 +88,8 @@ KIND_NOTE: dict[str, str] = {
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback; "
                   "a native-transfer receive() re-enters; an ERC721 safeTransferFrom "
-                  "callback re-enters",
+                  "callback re-enters; an ERC1155 batch redeem pays per item but "
+                  "debits once",
     "cross-contract": "consumer trusts a second contract's report across a trust "
                       "boundary; a reporter registration with no identity check",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings; "
@@ -111,7 +112,8 @@ KIND_NOTE: dict[str, str] = {
     "silent-transfer": "credit issued for more than the token actually moved "
                        "(silent no-op, or fee-on-transfer under-credit)",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
-                  "passed proposal with no executed flag (re-execution)",
+                  "passed proposal with no executed flag (re-execution); a proposal "
+                  "that executes with no timelock delay",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
@@ -127,6 +129,8 @@ KIND_NOTE: dict[str, str] = {
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
                  "a signature from a non-owner counted toward the quorum",
     "randomness": "a lottery whose outcome is a block value the attacker can bias",
+    "forced-balance": "a vault that uses address(this).balance as total assets, so a "
+                      "selfdestruct send inflates the share price",
 }
 
 # Categories that deliberately have **no** executable model, with the reason. The

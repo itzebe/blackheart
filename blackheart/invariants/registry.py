@@ -106,6 +106,14 @@ from .custody_targets import (
     GuardedNonOwnerSignature,
     NonOwnerSignature,
 )
+from .destroy_targets import (
+    ERC1155BatchReentrancy,
+    GuardedERC1155BatchReentrancy,
+    GuardedNoTimelock,
+    GuardedSelfdestructForcedBalance,
+    NoTimelock,
+    SelfdestructForcedBalance,
+)
 from .entropy_targets import (
     GuardedIncompleteRound,
     GuardedWeakRandomness,
@@ -378,6 +386,15 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("permit-zero-deadline", "permit", ZeroDeadlinePermit),
     TargetSpec("permit-zero-deadline-guarded", "permit",
                GuardedZeroDeadlinePermit, guarded=True),
+    TargetSpec("selfdestruct-forced-balance", "forced-balance", SelfdestructForcedBalance),
+    TargetSpec("selfdestruct-forced-balance-guarded", "forced-balance",
+               GuardedSelfdestructForcedBalance, guarded=True),
+    TargetSpec("erc1155-batch-reentrancy", "reentrancy", ERC1155BatchReentrancy),
+    TargetSpec("erc1155-batch-reentrancy-guarded", "reentrancy",
+               GuardedERC1155BatchReentrancy, guarded=True),
+    TargetSpec("governance-no-timelock", "governance", NoTimelock),
+    TargetSpec("governance-no-timelock-guarded", "governance",
+               GuardedNoTimelock, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -577,6 +594,15 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("permit-zero-deadline", "permit-zero-deadline-guarded",
      "a permit treats deadline == 0 as never expiring, so a signature with no real "
      "deadline authorises"),
+    ("selfdestruct-forced-balance", "selfdestruct-forced-balance-guarded",
+     "a vault uses its raw ETH balance as total assets, so a selfdestruct send inflates "
+     "the share price and the attacker extracts more than its share of the real deposits"),
+    ("erc1155-batch-reentrancy", "erc1155-batch-reentrancy-guarded",
+     "a batch redeem pays the full balance per item but debits the shared balance once, "
+     "so a batch of N items pays N times"),
+    ("governance-no-timelock", "governance-no-timelock-guarded",
+     "a queued proposal executes with no delay because eta is set to now instead of "
+     "now + delay"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
