@@ -76,7 +76,7 @@ KIND_NOTE: dict[str, str] = {
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
                "a zero-share withdrawal that pays out; a deposit to a zero receiver that "
                "burns shares; a zero-asset redeem that burns shares; a deposit that spends "
-               "a third party's assets",
+               "a third party's assets; a withdraw to address(0) that burns shares",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -124,11 +124,13 @@ KIND_NOTE: dict[str, str] = {
     "silent-transfer": "credit issued for more than the token actually moved "
                        "(silent no-op, or fee-on-transfer under-credit); a transfer to "
                        "address(0) burns; a self-transfer that mints; a transfer to address(this) "
-                       "that parks tokens",
+                       "that parks tokens; an approve to address(this) that grants a "
+                       "self-allowance",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay; a proposal with an unset ETA "
-                  "that executes; a proposal with a zero voting period",
+                  "that executes; a proposal with a zero voting period; a proposal with a zero "
+                  "quorum",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
