@@ -19,6 +19,7 @@ from .engine import (
     detect_languages,
     iter_files,
     scan_text,
+    scan_text_with_suppressed,
     scan_tree,
 )
 from .model import (
@@ -30,6 +31,7 @@ from .model import (
     LanguageCoverage,
     ScanReport,
     ScanRule,
+    SuppressedLead,
 )
 from .packs import RULES, SUPPORTED_LANGUAGES, all_rules, rules_for
 from .sarif import to_sarif
@@ -48,12 +50,14 @@ __all__ = [
     "SUPPORTED_LANGUAGES",
     "ScanReport",
     "ScanRule",
+    "SuppressedLead",
     "Triage",
     "all_rules",
     "detect_languages",
     "iter_files",
     "rules_for",
     "scan_text",
+    "scan_text_with_suppressed",
     "scan_tree",
     "to_sarif",
     "triage_flag",
