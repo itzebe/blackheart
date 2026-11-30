@@ -82,6 +82,14 @@ from .deep_targets import (
     OracleStalenessMarket,
     ReadOnlyReentrancyVault,
 )
+from .more_targets import (
+    GuardedSignatureMalleabilityToken,
+    GuardedUnboundedLoopDistributor,
+    GuardedUncheckedUnderflowToken,
+    SignatureMalleabilityToken,
+    UnboundedLoopDistributor,
+    UncheckedUnderflowToken,
+)
 from .mev_targets import GuardedSandwichPool, SandwichPool
 from .multicontract_targets import (
     GuardedStrategyVault,
@@ -117,6 +125,8 @@ class TargetSpec:
 TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("vulnerable", "erc4626", VulnerableVault),
     TargetSpec("safe", "erc4626", SafeVault, guarded=True),
+    TargetSpec("unchecked-underflow", "erc4626", UncheckedUnderflowToken),
+    TargetSpec("unchecked-underflow-guarded", "erc4626", GuardedUncheckedUnderflowToken, guarded=True),
     TargetSpec("wrapper", "wrapper", WrapperTarget),
     TargetSpec("wrapper-guarded", "wrapper", GuardedWrapper, guarded=True),
     TargetSpec("lending-oracle", "oracle", LendingPool),
@@ -127,6 +137,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("permit-guarded", "permit", SafePermitToken, guarded=True),
     TargetSpec("allowance-reuse", "permit", AllowanceReuseToken),
     TargetSpec("allowance-reuse-guarded", "permit", GuardedAllowanceReuseToken, guarded=True),
+    TargetSpec("signature-malleability", "permit", SignatureMalleabilityToken),
+    TargetSpec("signature-malleability-guarded", "permit", GuardedSignatureMalleabilityToken, guarded=True),
     TargetSpec("proxy-initializer", "proxy", ProxyVault),
     TargetSpec("proxy-guarded", "proxy", GuardedProxyVault, guarded=True),
     TargetSpec("callback-reentrancy", "reentrancy", CallbackVault),
@@ -169,6 +181,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("flashloan-governance-guarded", "governance", GuardedGovernor, guarded=True),
     TargetSpec("griefing-dos", "griefing", Liquidator),
     TargetSpec("griefing-guarded", "griefing", GuardedLiquidator, guarded=True),
+    TargetSpec("unbounded-loop-dos", "griefing", UnboundedLoopDistributor),
+    TargetSpec("unbounded-loop-dos-guarded", "griefing", GuardedUnboundedLoopDistributor, guarded=True),
     TargetSpec("reward-manipulation", "reward", RewardPool),
     TargetSpec("reward-guarded", "reward", GuardedRewardPool, guarded=True),
     TargetSpec("storage-collision", "storage-collision", ProxyStorage),
@@ -196,6 +210,9 @@ TARGET_SPECS: list[TargetSpec] = [
 DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("vulnerable", "safe",
      "ERC4626 share inflation: first-depositor donation steals a later deposit"),
+    ("unchecked-underflow", "unchecked-underflow-guarded",
+     "a transfer subtracts from a balance without a check, so a transfer larger than "
+     "the balance wraps to a huge value and breaks conservation (unchecked arithmetic)"),
     ("wrapper", "wrapper-guarded",
      "wrapper-share / aToken accounting divergence under rebase and donation"),
     ("lending-oracle", "lending-oracle-guarded",
@@ -208,6 +225,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("allowance-reuse", "allowance-reuse-guarded",
      "a spend path checks the request against the total allowance instead of the "
      "remaining allowance, so one approval is spent repeatedly"),
+    ("signature-malleability", "signature-malleability-guarded",
+     "a permit deduplicates by raw signature bytes, so a malleated twin (r, n-s) of the "
+     "same nonce spends the authorization a second time (ECDSA malleability)"),
     ("proxy-initializer", "proxy-guarded",
      "re-callable initializer hands the owner role to an attacker"),
     ("callback-reentrancy", "callback-guarded",
@@ -258,6 +278,9 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("griefing-dos", "griefing-guarded",
      "one frozen position blocks the entire liquidation path, so an attacker griefs the "
      "protocol into permanent bad debt"),
+    ("unbounded-loop-dos", "unbounded-loop-dos-guarded",
+     "a payout loops over every member in one transaction, so an attacker joins until "
+     "the loop exceeds the gas budget and distribution reverts for everyone"),
     ("reward-manipulation", "reward-guarded",
      "a stake fails to checkpoint the staker's reward debt, so an attacker stakes after a "
      "distribution and claims rewards they never accrued"),
