@@ -53,6 +53,7 @@ OPERATIONS: tuple[str, ...] = (
     "rollback",       # restore a captured state
     "capture",        # capture evidence (output, logs, artefacts)
     "transact",       # submit a state-changing transaction
+    "reproduce",      # run a declarative reproduction spec
 )
 
 #: What a backend may be *asked* to prove. Deliberately separate from

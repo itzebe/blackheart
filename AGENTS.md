@@ -230,12 +230,41 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,
-  Go, Rust/Substrate, TON FunC/Tact) plus a generic secrets/debug pack over every
-  text file. Every rule has a guard so the guarded twin stays clean, every
-  category is validated against `objectives._OBJECTIVE_CATALOG`, and the coverage
-  ledger is fail-closed: a production language with no pack is `BLOCKED`, never
-  clean. A flag is a lead, never a finding. Acceptance bar: `tests/test_scan.py`;
-  see `docs/SCAN.md`.
+  Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl,
+  Lua, Zig, Objective-C — 23 languages) plus a generic secrets/debug pack over
+  every text file. Every rule has a guard so the guarded twin stays clean, every
+  category is validated against `objectives._OBJECTIVE_CATALOG`, and every lead
+  is statically triaged (entry reachability + guard dominance + taint) and
+  exportable as SARIF 2.1.0 (`--sarif`). The coverage ledger is fail-closed: a
+  production language with no pack is `BLOCKED`, never clean. A flag is a lead,
+  never a finding. Acceptance bar: `tests/test_scan.py`; see `docs/SCAN.md`.
+- **Fork reproduction** lives in `blackheart/repro/` and is driven by
+  `blackheart fork-repro`. A `ReproCase` is declarative data (contracts, setup,
+  witness calls, assertions); the renderer emits a Foundry test, and the runner
+  executes it on a real fork plus the patched control. Each argument is cast to
+  its declared signature type, so an overload resolves exactly. A case may
+  attach an existing deployment with `vulnerable_address`/`control_address`
+  instead of deploying; the address is resolved read-only first (code + EIP-1967
+  implementation recorded as evidence), and an address with no code is
+  `UNAVAILABLE`. A multi-contract target is declared with `imports` (each file
+  kept at the path its own relative imports expect) and a `deploys` plan whose
+  `{target}` entry resolves to the vulnerable or control contract, so the same
+  attack runs against both. `--spec` runs an external JSON spec,
+  `repro.from_witness.spec_from_steps` derives the attack calls from an engine
+  `AttackStep` witness, and `spec_from_certificate` also derives the assertion
+  from the certificate's invariant (`conservation`, `solvency`, `bounded`; an
+  `authorization` invariant needs the pre-attack owner and is refused without
+  it). `REPRODUCED` requires the witness to hold on the target *and* the control
+  to reject it; no RPC is `UNAVAILABLE`, a refused gate or absent forge is
+  `BLOCKED`, and a pass is a reproduction, never a priced finding. The corpus is
+  four cases -- three in `harnesses/historical-corpus` and one real paired
+  multi-contract harness in `harnesses/adversarial` -- reproducing 4/4 with a
+  median time-to-PoC under a second on a mainnet fork. It is **universal**:
+  `ForkEvmAdapter` registers `evm-chain` + `reproduce` at the real-execution
+  tier in the environment registry, and `pipeline --source ... --fork-repro
+  spec.json` runs the spec as a recorded evidence stage (never a verdict).
+  Acceptance bar: `tests/test_repro.py` (the live case is `-m slow`);
+  see `docs/REPRO.md`.
 - **Distribution**: Apache-2.0 (`LICENSE`, `NOTICE`), `pyproject.toml`
   metadata, a tag-triggered `.github/workflows/release.yml` that builds and
   smoke-tests the wheel in a clean venv and attaches `SHA256SUMS`, and

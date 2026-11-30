@@ -37,8 +37,11 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "invariant-modelling",
         "yes",
-        "25 objective categories modelled by 22 vulnerable/guarded executable pairs.",
-        "`python3 -m blackheart coverage`; tests/test_logic_classes.py, tests/test_defi_classes.py",
+        "25 objective categories modelled by 22 vulnerable/guarded executable pairs, plus "
+        "cross-chain settlement (deposit double-payment, egress retry) and threshold-quorum "
+        "models for the surfaces the objective catalogue does not name.",
+        "`python3 -m blackheart coverage`, `blackheart differential`; tests/test_logic_classes.py, "
+        "tests/test_defi_classes.py, tests/test_settlement_classes.py",
         "A model is a representative of a class, never proof the class is absent.",
     ),
     Capability(
@@ -147,15 +150,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "yes",
         "A dependency-free rule pack per language over any source tree: Solidity, "
         "Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#, "
-        "Go, Rust/Substrate and TON FunC/Tact, plus a generic secrets/debug pack over "
-        "every text file. Each rule carries a guard so the safe form stays clean, and "
-        "the coverage ledger is fail-closed: a production language with no pack is "
-        "BLOCKED, never clean.",
-        "`python3 -m blackheart scan <path>`; tests/test_scan.py",
+        "Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl, "
+        "Lua, Zig and Objective-C, plus a generic secrets/debug pack over every text "
+        "file. Each rule carries a guard so the safe form stays clean. Every lead is "
+        "statically triaged (entry reachability + guard dominance + taint) into "
+        "REACHABLE_UNGUARDED / GUARDED / NOT_ENTRY / NOT_TAINTED / UNKNOWN, exported "
+        "with `--sarif`, and the coverage ledger is fail-closed: a production language "
+        "with no pack is BLOCKED, never clean.",
+        "`python3 -m blackheart scan <path> [--sarif PATH]`; tests/test_scan.py",
         "A rule is a regex over source text, not a type-aware dataflow analysis, and a "
-        "flag is a lead, never a finding. Languages detected without a pack (Kotlin, "
-        "Swift, Scala, Dart, Elixir, Perl, Lua, Zig, Objective-C) block the scan until "
-        "an operator records an explicit partial exception.",
+        "flag is a lead, never a finding. The triage is static: GUARDED is not a proof "
+        "of safety and UNKNOWN is not clean. Execution-level reproduction of a "
+        "non-Solidity lead remains the deep engines' job (see the open diagnosis).",
     ),
     Capability(
         "value-accounting",
@@ -599,6 +605,24 @@ CAPABILITIES: tuple[Capability, ...] = (
         "tests/test_poc_runner.py",
         "It needs forge installed and a compatibility record bound to the target. A PASS "
         "means the witness reproduced; it does not price the impact or prove a finding.",
+    ),
+    Capability(
+        "fork-reproduction",
+        "partial",
+        "A declarative `ReproCase` renders a standalone Foundry test (no hand-written "
+        "harness), runs it on a real fork, and runs the patched control; REPRODUCED "
+        "requires the witness to hold on the target and the control to reject it. The "
+        "corpus has four cases: three in `harnesses/historical-corpus` and a real paired "
+        "multi-contract harness in `harnesses/adversarial`, all reproducing 4/4 with a "
+        "median time-to-PoC under a second. It is universal: `ForkEvmAdapter` registers "
+        "`evm-chain` + `reproduce` in the environment registry, `pipeline --source "
+        "--fork-repro` runs it as a recorded evidence stage, and `spec_from_certificate` "
+        "derives the assertion from the certificate's invariant.",
+        "`blackheart fork-repro`, `blackheart environment list --rpc`; "
+        "tests/test_repro.py, tests/test_environments.py",
+        "The patched control and its own assertions remain operator-supplied; a "
+        "reproduction proves the witness on a fork, not a payable finding, and it is "
+        "Solidity/EVM only (no broadcast to a live chain).",
     ),
     Capability(
         "calldata-minimization",
@@ -1071,20 +1095,31 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "JavaScript/TypeScript, Java, PHP, Ruby and C# were detected by `compat detect` "
         "but had no in-engine rule set, so a bug there was invisible.",
         "partial",
-        "`blackheart scan` adds a dependency-free rule pack for 14 languages and a "
+        "`blackheart scan` adds a dependency-free rule pack for 23 languages and a "
         "generic secrets/debug pack over every text file, with a fail-closed coverage "
-        "ledger. The deep engines remain the four above; the rest are breadth, not a "
-        "certified model.",
+        "ledger and a static triage of every lead. The deep engines remain the four "
+        "above; the rest are breadth, not a certified model.",
     ),
     Diagnosis(
-        "A rule lead is not a certified finding outside Solidity",
+        "A rule lead was not triaged in-engine outside Solidity",
         "The synthesiser, certifier, dataflow and symbolic engines model Solidity "
         "(and, in part, Rust/Go/Vyper). A `scan` lead in Java, PHP, Ruby, C#, Move or "
-        "Cairo has no executable model behind it, so it cannot be certified in-engine.",
+        "Cairo had no in-engine analysis behind it.",
+        "partial",
+        "`blackheart scan` now triages every lead statically: entry reachability, "
+        "guard dominance and taint produce REACHABLE_UNGUARDED / GUARDED / NOT_ENTRY / "
+        "NOT_TAINTED / UNKNOWN, and `--sarif` carries the disposition. The triage "
+        "narrows a lead but is not an execution.",
+    ),
+    Diagnosis(
+        "Execution-level reproduction outside the four deep languages",
+        "The static triage classifies a lead but does not execute it. Reproducing a "
+        "Java, PHP, Ruby, C#, Move or Cairo lead as a runnable PoC still needs a "
+        "language runtime and harness the engine does not drive.",
         "open",
-        "Extend the model/synthesis/verification contract to those languages so a lead "
-        "can be reproduced and certified, not only surfaced; until then a lead is a "
-        "lead and a human owns the reproduction.",
+        "Add a per-language reproduction adapter behind the compatibility gate so a "
+        "triaged lead can be executed, not only classified; until then a triaged lead "
+        "is still a lead and a human owns the reproduction.",
     ),
 )
 

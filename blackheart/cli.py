@@ -472,6 +472,7 @@ def cmd_environment(args: argparse.Namespace) -> int:
     from .environments import (
         DevnetAdapter,
         EnvironmentRegistry,
+        ForkEvmAdapter,
         HttpServiceAdapter,
         LocalSourceAdapter,
         SequenceModelAdapter,
@@ -487,6 +488,9 @@ def cmd_environment(args: argparse.Namespace) -> int:
         from .invariants.registry import make_target
 
         reg.register(SequenceModelAdapter(make_target(args.model)))
+    rpc = getattr(args, "rpc", "") or os.environ.get("BLACKHEART_ETH_RPC", "")
+    if rpc:
+        reg.register(ForkEvmAdapter(rpc_url=rpc, block=getattr(args, "block", None)))
     reg.probe_all()
 
     if args.env_sub == "route":
@@ -3040,6 +3044,22 @@ def cmd_scan(args: argparse.Namespace) -> int:
         languages=args.language or None,
         allow_unscanned=args.allow_unscanned or (),
     )
+    if args.sarif:
+        from .scan.sarif import to_sarif
+
+        payload = json.dumps(to_sarif(report), indent=2)
+        if args.sarif == "-":
+            print(payload)
+        else:
+            from pathlib import Path
+
+            Path(args.sarif).write_text(payload + "\n", encoding="utf-8")
+            print(f"wrote {args.sarif} ({len(report.flags)} lead(s))")
+        if report.blocked:
+            return 2
+        if args.fail_on_lead and report.flags:
+            return 1
+        return 0
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -3049,6 +3069,61 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if args.fail_on_lead and report.flags:
         return 1
     return 0
+
+
+def cmd_fork_repro(args: argparse.Namespace) -> int:
+    """Run declarative reproduction specs on a fork, with a patched control.
+
+    Each case is data: the Foundry test is generated, not hand-written. A case is
+    only ``REPRODUCED`` when the witness holds on the target and the patched
+    control rejects it. A reproduction is not a priced finding.
+    """
+    from .repro import CASES, case as repro_case, load_specs, measure
+    from .toolchain.enforce import self_test_record
+
+    try:
+        if args.list:
+            for item in list(CASES) + load_specs(args.spec):
+                print(f"{item.case_id}\t{item.title}")
+            return 0
+        selected = load_specs(args.spec)
+        selected += [repro_case(case_id) for case_id in args.case]
+        if not selected:
+            selected = list(CASES)
+    except (KeyError, OSError, ValueError) as exc:
+        print(exc.args[0] if getattr(exc, "args", None) else str(exc), file=sys.stderr)
+        return 2
+    if args.limit:
+        selected = selected[: args.limit]
+    rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC", "")
+    if not rpc:
+        from .rpc import resolve_rpc
+
+        resolution = resolve_rpc("mainnet")
+        rpc = resolution.url or ""
+        if not rpc:
+            print(
+                f"UNAVAILABLE: no RPC resolved ({resolution.error or 'no endpoint answered'})",
+                file=sys.stderr,
+            )
+            return 2
+    measurement = measure(
+        selected,
+        compatibility=self_test_record(),
+        repository="blackheart",
+        rpc_url=rpc,
+        block=args.block,
+    )
+    if args.json:
+        print(json.dumps(measurement.to_dict(), indent=2))
+    else:
+        print(measurement.render_markdown(), end="")
+    if measurement.reproduced == measurement.total:
+        return 0
+    if measurement.reproduced == 0:
+        return 2
+    return 1
+
 
 def cmd_autohunt(args: argparse.Namespace) -> int:
     """Autonomous hunt across in-scope targets; stop only for a human reviewer.
@@ -3845,7 +3920,6 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
         CATALOG,
         build_plan,
         compose_chains,
-        match_contract,
         match_contracts,
         validate_catalog,
     )
@@ -7357,6 +7431,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         manipulation=getattr(args, "manipulation", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
+        fork_repro_spec=getattr(args, "fork_repro", "") or "",
+        fork_repro_rpc=getattr(args, "fork_repro_rpc", "") or "",
+        fork_repro_block=getattr(args, "fork_repro_block", None),
         allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
         require_belief=getattr(args, "require_belief", False),
     )
@@ -8595,7 +8672,23 @@ def build_parser() -> argparse.ArgumentParser:
                      help="record an explicit partial exception for LANG (repeatable)")
     scn.add_argument("--language", action="append", default=[], metavar="LANG",
                      help="scan only this language (repeatable)")
+    scn.add_argument("--sarif", metavar="PATH",
+                     help="write SARIF 2.1.0 (use '-' for stdout)")
     scn.set_defaults(func=cmd_scan)
+
+    frp = sub.add_parser(
+        "fork-repro",
+        help="run declarative reproduction specs on a fork and their patched control")
+    frp.add_argument("--case", action="append", default=[], metavar="ID",
+                     help="run only this corpus case (repeatable)")
+    frp.add_argument("--list", action="store_true", help="list the corpus cases")
+    frp.add_argument("--spec", action="append", default=[], metavar="PATH",
+                     help="run an external JSON spec (repeatable); the spec is data")
+    frp.add_argument("--rpc", help="fork RPC; defaults to $BLACKHEART_ETH_RPC, then discovery")
+    frp.add_argument("--block", type=int, help="pin the fork block")
+    frp.add_argument("--limit", type=int, help="run at most N cases")
+    frp.add_argument("--json", action="store_true")
+    frp.set_defaults(func=cmd_fork_repro)
 
     aht = sub.add_parser(
         "autohunt",
@@ -10083,6 +10176,10 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="restrict the HTTP backend to this host (repeatable)")
         env_parser.add_argument("--model", default="",
                                 help="register a sequence-model backend for this target")
+        env_parser.add_argument("--rpc", default="",
+                                help="register the fork-evm backend at this RPC")
+        env_parser.add_argument("--block", type=int,
+                                help="pin the fork-evm block")
 
     prog = sub.add_parser(
         "program",
@@ -10453,6 +10550,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--authorized", action="store_true",
                     help="active testing was authorized by the scope gate")
     pl.add_argument("--scope-reference", default="")
+    pl.add_argument("--fork-repro", default="",
+                    help="with --source, run a declarative reproduction spec on a "
+                         "fork as evidence (recorded, never a verdict)")
+    pl.add_argument("--fork-repro-rpc", default="",
+                    help="RPC for --fork-repro (default: $BLACKHEART_ETH_RPC)")
+    pl.add_argument("--fork-repro-block", type=int, default=None)
     pl.add_argument("--compatibility", metavar="RECORD",
                     help="language-aware compatibility record (JSON) bound to this target")
     pl.add_argument("--json", action="store_true")

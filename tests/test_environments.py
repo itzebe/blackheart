@@ -597,3 +597,20 @@ def test_local_backend_still_runs_a_permitted_test_command(tmp_path):
     ))
     assert obs.ok is True, obs.error
     assert "1 passed" in obs.raw or "passed" in obs.raw
+
+
+def test_fork_evm_backend_routes_reproduce() -> None:
+    import pytest
+
+    from blackheart.engines.solidity.base import resolve_tool
+
+    if resolve_tool("forge") is None:
+        pytest.skip("forge is not installed")
+    from blackheart.environments import EnvironmentRegistry, ForkEvmAdapter
+
+    reg = EnvironmentRegistry()
+    reg.register(ForkEvmAdapter(rpc_url="http://127.0.0.1:1"))
+    reg.probe_all()
+    decision = reg.route("evm-chain", "reproduce")
+    assert decision.routed
+    assert decision.chosen == "fork-evm"

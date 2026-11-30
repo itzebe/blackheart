@@ -34,6 +34,8 @@ from .model import (
     SuppressedLead,
 )
 from .packs import RULES, SUPPORTED_LANGUAGES, all_rules, rules_for
+from .sarif import to_sarif
+from .triage import DISPOSITIONS, Triage, triage_flag
 
 __all__ = [
     "ALLOWED",
@@ -41,6 +43,7 @@ __all__ = [
     "SCANNED",
     "UNSUPPORTED",
     "CandidateFlag",
+    "DISPOSITIONS",
     "EXTENSIONS",
     "LanguageCoverage",
     "RULES",
@@ -48,6 +51,7 @@ __all__ = [
     "ScanReport",
     "ScanRule",
     "SuppressedLead",
+    "Triage",
     "all_rules",
     "detect_languages",
     "iter_files",
@@ -55,4 +59,6 @@ __all__ = [
     "scan_text",
     "scan_text_with_suppressed",
     "scan_tree",
+    "to_sarif",
+    "triage_flag",
 ]

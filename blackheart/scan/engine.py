@@ -28,7 +28,8 @@ from .model import (
     ScanReport,
     SuppressedLead,
 )
-from .packs import SUPPORTED_LANGUAGES, rules_for
+from .packs import RULES, SUPPORTED_LANGUAGES
+from .triage import triage_flag
 
 #: Extension -> canonical language name. A file with no entry is ignored.
 EXTENSIONS: dict[str, str] = {
@@ -111,6 +112,20 @@ def _walk(root: Path) -> Iterator[tuple[Path, list[str]]]:
         yield Path(dirpath), filenames
 
 
+#: Extension -> a language with no in-engine pack. Detected so the ledger can
+#: BLOCK instead of staying silent; never scanned.
+DETECT_ONLY_EXTENSIONS: dict[str, str] = {
+    ".hs": "Haskell", ".lhs": "Haskell",
+    ".ml": "OCaml", ".mli": "OCaml",
+    ".fs": "F#", ".fsi": "F#", ".fsx": "F#",
+    ".vb": "Visual Basic",
+    ".cr": "Crystal",
+    ".nim": "Nim",
+    ".jl": "Julia",
+    ".r": "R",
+}
+
+
 def detect_languages(root: str | os.PathLike[str]) -> dict[str, int]:
     """Count source files by canonical language, pruning noise directories."""
     root = Path(root).expanduser()
@@ -119,7 +134,8 @@ def detect_languages(root: str | os.PathLike[str]) -> dict[str, int]:
         return counts
     for dirpath, filenames in _walk(root):
         for name in filenames:
-            language = EXTENSIONS.get(Path(name).suffix.lower())
+            suffix = Path(name).suffix.lower()
+            language = EXTENSIONS.get(suffix) or DETECT_ONLY_EXTENSIONS.get(suffix)
             if language:
                 counts[language] = counts.get(language, 0) + 1
     return dict(sorted(counts.items()))
@@ -182,14 +198,58 @@ def _context(text: str, line_start: int, line_end: int, guard_lines: int) -> str
     return text[ctx_start:ctx_end]
 
 
-def _scan_text(
-    text: str, path: str | os.PathLike[str], language: str
+#: Full-line comment markers, per language. Only a line whose first
+#: non-whitespace characters are the marker is stripped, which keeps a `*ptr`
+#: dereference safe.
+_COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
+    "Solidity": ("//", "/*"),
+    "Vyper": ("#",),
+    "Move": ("//", "/*"),
+    "Cairo": ("//", "/*"),
+    "JavaScript/TypeScript": ("//", "/*"),
+    "Python": ("#",),
+    "C/C++": ("//", "/*"),
+    "Java": ("//", "/*"),
+    "PHP": ("//", "#", "/*"),
+    "Ruby": ("#", "=begin", "=end"),
+    "C#": ("//", "/*"),
+    "Go": ("//", "/*"),
+    "Rust/Substrate": ("//", "/*"),
+    "TON FunC/Tact": ("//",),
+    "Kotlin": ("//", "/*"),
+    "Swift": ("//", "/*"),
+    "Scala": ("//", "/*"),
+    "Dart": ("//", "/*"),
+    "Elixir": ("#",),
+    "Perl": ("#",),
+    "Lua": ("--",),
+    "Zig": ("//",),
+    "Objective-C": ("//", "/*"),
+}
+
+
+def _strip_full_line_comments(text: str, language: str) -> str:
+    """Blank full-line comments while preserving the line count."""
+    prefixes = _COMMENT_PREFIXES.get(language)
+    if not prefixes:
+        return text
+    lines = []
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith(prefixes):
+            lines.append("\n" if line.endswith("\n") else "")
+        else:
+            lines.append(line)
+    return "".join(lines)
+
+
+def _scan_with_rules(
+    text: str, path: str | os.PathLike[str], rules: tuple
 ) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
-    """Apply the language pack to one file: leads plus the leads a guard dropped."""
+    """Apply one rule set to one file: the leads, plus the leads a guard dropped."""
     flags: list[CandidateFlag] = []
     suppressed: list[SuppressedLead] = []
     name = Path(path).stem
-    for rule in rules_for(language):
+    for rule in rules:
         for match in re.finditer(rule.pattern, text, re.M):
             line_no, line_start, line_end = _line_bounds(text, match.start(), match.end())
             evidence = " ".join(text[line_start:line_end].split())[:240]
@@ -224,16 +284,28 @@ def _scan_text(
     return flags, suppressed
 
 
-def scan_text(text: str, path: str | os.PathLike[str], language: str) -> list[CandidateFlag]:
-    """Apply the language pack + generic pack to one file's text."""
-    return _scan_text(text, path, language)[0]
-
-
 def scan_text_with_suppressed(
     text: str, path: str | os.PathLike[str], language: str
 ) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
-    """Like :func:`scan_text`, but also return the leads a guard suppressed."""
-    return _scan_text(text, path, language)
+    """Like :func:`scan_text`, but also return the leads a guard suppressed.
+
+    Full-line comments are stripped for the language pack so a documented
+    ``// tx.origin`` example is not a lead. The generic pack still sees the raw
+    text, because a key in a comment is still a leak.
+    """
+    if language == GENERIC:
+        return _scan_with_rules(text, path, RULES[GENERIC])
+    stripped = _strip_full_line_comments(text, language)
+    lang_flags, lang_suppressed = _scan_with_rules(
+        stripped, path, RULES.get(language, ())
+    )
+    gen_flags, gen_suppressed = _scan_with_rules(text, path, RULES[GENERIC])
+    return lang_flags + gen_flags, lang_suppressed + gen_suppressed
+
+
+def scan_text(text: str, path: str | os.PathLike[str], language: str) -> list[CandidateFlag]:
+    """Apply the language pack + generic pack to one file's text."""
+    return scan_text_with_suppressed(text, path, language)[0]
 
 
 def scan_tree(
@@ -253,6 +325,7 @@ def scan_tree(
     suppressed: list[SuppressedLead] = []
     scanned: list[str] = []
     scanned_files: set[str] = set()
+    text_by_path: dict[str, str] = {}
 
     for language, count in detected.items():
         if wanted is not None and language not in wanted:
@@ -270,7 +343,9 @@ def scan_tree(
             continue
         for path in iter_files(root_path, language):
             scanned_files.add(str(path))
-            found, dropped = _scan_text(_read(path), path, language)
+            text = _read(path)
+            text_by_path[str(path)] = text
+            found, dropped = scan_text_with_suppressed(text, path, language)
             flags.extend(found)
             suppressed.extend(dropped)
         coverage.append(LanguageCoverage(language, count, SCANNED, language))
@@ -283,7 +358,9 @@ def scan_tree(
         for path in iter_text_files(root_path):
             if str(path) in scanned_files:
                 continue
-            found, dropped = _scan_text(_read(path), path, GENERIC)
+            text = _read(path)
+            text_by_path[str(path)] = text
+            found, dropped = scan_text_with_suppressed(text, path, GENERIC)
             flags.extend(found)
             suppressed.extend(dropped)
 
@@ -308,10 +385,19 @@ def scan_tree(
         unique_suppressed.append(lead)
     unique_suppressed.sort(key=lambda s: (s.path, s.line, s.rule))
 
+    triage = tuple(
+        triage_flag(
+            flag,
+            text_by_path.get(flag.path, ""),
+            EXTENSIONS.get(Path(flag.path).suffix.lower(), ""),
+        )
+        for flag in unique
+    )
     return ScanReport(
         root=str(root_path),
         coverage=tuple(coverage),
         flags=tuple(unique),
         scanned_languages=tuple(sorted(scanned)),
         suppressed=tuple(unique_suppressed),
+        triage=triage,
     )

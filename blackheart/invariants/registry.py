@@ -86,6 +86,14 @@ from .mcp_targets import (
     GuardedAudienceVerifier,
     GuardedCorsResource,
 )
+from .settlement_targets import (
+    CrossChainDeposit,
+    EgressRetry,
+    GuardedCrossChainDeposit,
+    GuardedEgressRetry,
+    GuardedThresholdSigning,
+    ThresholdSigning,
+)
 
 
 @dataclass(frozen=True)
@@ -156,6 +164,14 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("mcp-cors-guarded", "mcp-cors", GuardedCorsResource, guarded=True),
     TargetSpec("mcp-audience", "mcp-audience", AudienceConfusedVerifier),
     TargetSpec("mcp-audience-guarded", "mcp-audience", GuardedAudienceVerifier,
+               guarded=True),
+    TargetSpec("cross-chain-deposit", "settlement", CrossChainDeposit),
+    TargetSpec("cross-chain-deposit-guarded", "settlement",
+               GuardedCrossChainDeposit, guarded=True),
+    TargetSpec("egress-retry", "settlement", EgressRetry),
+    TargetSpec("egress-retry-guarded", "settlement", GuardedEgressRetry, guarded=True),
+    TargetSpec("threshold-signing", "threshold", ThresholdSigning),
+    TargetSpec("threshold-signing-guarded", "threshold", GuardedThresholdSigning,
                guarded=True),
 ]
 
@@ -231,6 +247,15 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("mcp-audience", "mcp-audience-guarded",
      "an MCP token verifier checks signature and expiry but not audience or tenant, so a "
      "token minted for one resource or site is accepted by another (cross-tenant read)"),
+    ("cross-chain-deposit", "cross-chain-deposit-guarded",
+     "a deposit is credited on the happy path and refunded again through a second "
+     "recognition path, so one deposit is paid twice (settlement double-payment)"),
+    ("egress-retry", "egress-retry-guarded",
+     "an egress id is paid again when its broadcast is retried, so one withdrawal is "
+     "paid twice (egress retry double-settlement)"),
+    ("threshold-signing", "threshold-signing-guarded",
+     "a vault executes on a caller-claimed quorum instead of distinct key shares, so a "
+     "single share (or one repeated share) authorises a transaction (threshold bypass)"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from ..ingest.flags import CandidateFlag
 from ..objectives import _OBJECTIVE_CATALOG
+from .triage import Triage
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 
@@ -122,6 +123,7 @@ class ScanReport:
     flags: tuple[CandidateFlag, ...] = ()
     scanned_languages: tuple[str, ...] = ()
     suppressed: tuple[SuppressedLead, ...] = ()
+    triage: tuple[Triage, ...] = ()
 
     @property
     def blocked(self) -> bool:
@@ -146,6 +148,7 @@ class ScanReport:
             "scanned_languages": list(self.scanned_languages),
             "coverage": [c.to_dict() for c in self.coverage],
             "flags": [f.as_dict() for f in self.flags],
+            "triage": [t.to_dict() for t in self.triage],
             "flag_count": len(self.flags),
             "suppressed": [s.as_dict() for s in self.suppressed],
             "suppressed_count": len(self.suppressed),
@@ -173,15 +176,17 @@ class ScanReport:
             )
             lines.append("")
         if self.flags:
+            triage_by = {(t.rule, t.path, t.line): t for t in self.triage}
             lines += [
-                "| rule | category | severity | location | evidence |",
-                "|---|---|---|---|---|",
+                "| rule | category | severity | triage | location | evidence |",
+                "|---|---|---|---|---|---|",
             ]
             for f in self.flags:
                 evidence = (f.evidence or "").replace("|", "\\|")[:120]
+                t = triage_by.get((f.rule, f.path, f.line))
                 lines.append(
                     f"| {f.rule} | {f.category} | {f.severity_hint} | "
-                    f"{f.path}:{f.line} | {evidence} |"
+                    f"{t.disposition if t else 'UNKNOWN'} | {f.path}:{f.line} | {evidence} |"
                 )
         else:
             lines.append("No leads. This is not a proof of safety.")

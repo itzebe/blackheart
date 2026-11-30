@@ -95,6 +95,8 @@ KIND_NOTE: dict[str, str] = {
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
+    "settlement": "a deposit or egress settled more than once across two settlement paths",
+    "threshold": "a vault action authorised by fewer distinct key shares than the threshold",
 }
 
 # Categories that deliberately have **no** executable model, with the reason. The
