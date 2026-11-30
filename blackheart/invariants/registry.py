@@ -53,6 +53,14 @@ from .hyperliquid_targets import (
     PortfolioMarginSupply,
     QuestionMarket,
 )
+from .receiver_targets import (
+    BorrowZero,
+    DepositZeroReceiver,
+    GuardedBorrowZero,
+    GuardedDepositZeroReceiver,
+    GuardedSelfTransfer,
+    SelfTransfer,
+)
 from .reference_targets import SafeVault, VulnerableVault
 from .wrapper_targets import GuardedWrapper, WrapperTarget
 from .defi_targets import (
@@ -492,6 +500,15 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedZeroSharesWithdraw, guarded=True),
     TargetSpec("governance-eta-zero", "governance", EtaZero),
     TargetSpec("governance-eta-zero-guarded", "governance", GuardedEtaZero, guarded=True),
+    TargetSpec("vault-deposit-zero-receiver", "erc4626", DepositZeroReceiver),
+    TargetSpec("vault-deposit-zero-receiver-guarded", "erc4626",
+               GuardedDepositZeroReceiver, guarded=True),
+    TargetSpec("erc20-self-transfer", "silent-transfer", SelfTransfer),
+    TargetSpec("erc20-self-transfer-guarded", "silent-transfer",
+               GuardedSelfTransfer, guarded=True),
+    TargetSpec("lending-borrow-zero", "portfolio-margin", BorrowZero),
+    TargetSpec("lending-borrow-zero-guarded", "portfolio-margin",
+               GuardedBorrowZero, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -743,6 +760,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a withdrawal of shares == 0 still pays out"),
     ("governance-eta-zero", "governance-eta-zero-guarded",
      "a proposal with an unset eta executes immediately"),
+    ("vault-deposit-zero-receiver", "vault-deposit-zero-receiver-guarded",
+     "a deposit to address(0) mints shares that can never be redeemed"),
+    ("erc20-self-transfer", "erc20-self-transfer-guarded",
+     "a transferFrom with from == to mints a balance"),
+    ("lending-borrow-zero", "lending-borrow-zero-guarded",
+     "a borrow of amount == 0 still pays out"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

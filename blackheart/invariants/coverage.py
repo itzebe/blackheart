@@ -74,7 +74,8 @@ KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
-               "a zero-share withdrawal that pays out",
+               "a zero-share withdrawal that pays out; a deposit to a zero receiver that "
+               "burns shares",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -110,7 +111,8 @@ KIND_NOTE: dict[str, str] = {
     "portfolio-margin": "cross-margin solvency / liquidation LTV; a liquidation that "
                         "seizes a bonus on the debt without capping at the collateral held; "
                         "the same collateral counted twice; a self-liquidation of a "
-                        "healthy position; a repay that debits the onBehalfOf account",
+                        "healthy position; a repay that debits the onBehalfOf account; a zero "
+                        "borrow that pays out",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -118,7 +120,7 @@ KIND_NOTE: dict[str, str] = {
            "who donates to inflate the share price",
     "silent-transfer": "credit issued for more than the token actually moved "
                        "(silent no-op, or fee-on-transfer under-credit); a transfer to "
-                       "address(0) burns",
+                       "address(0) burns; a self-transfer that mints",
     "governance": "flash-loaned voting power against a live (un-snapshotted) balance; a "
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay; a proposal with an unset ETA "
