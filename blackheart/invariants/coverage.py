@@ -74,14 +74,16 @@ KIND_NOTE: dict[str, str] = {
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic",
     "wrapper": "wrapper-share vs rebasing-underlying divergence",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
-              "no freshness check",
+              "no freshness check; a fallback to spot when the TWAP is unavailable",
     "permit": "single-use signed authorization; an allowance that is never decremented; "
               "a malleable signature that bypasses a used-bytes check; an expired "
-              "signature accepted past its deadline",
+              "signature accepted past its deadline; a signature not bound to the "
+              "function selector",
     "proxy": "re-callable initializer / upgrade path",
     "reentrancy": "callback-before-effects; a view read mid-callback returns an "
                   "inconsistent price; a sibling function re-entered mid-callback",
-    "cross-contract": "consumer trusts a second contract's report across a trust boundary",
+    "cross-contract": "consumer trusts a second contract's report across a trust "
+                      "boundary; a reporter registration with no identity check",
     "cross-protocol": "consumer prices off a second contract's self-reported holdings",
     "access-control": "ungated privileged state write; a tx.origin gate a phishing "
                       "contract passes",
