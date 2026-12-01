@@ -716,3 +716,48 @@ def test_cli_opens_on_duplicate_contract_names(tmp_path, capsys):
     assert comp["status"] == OPEN
     assert "duplicate" in comp["evidence"]
     assert "Token" in comp["evidence"]
+
+
+def test_cli_composes_a_file_with_its_imports(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "B.sol").write_text(
+        "contract B { uint256 public y; "
+        "function ping(uint256 v) external { y = v; } }",
+        encoding="utf-8")
+    (tmp_path / "src" / "A.sol").write_text(
+        'import "./B.sol";\n'
+        "contract A { B public b; "
+        "function callB(uint256 v) external { b.ping(v); } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path / "src" / "A.sol"),
+          "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == CLOSED
+    assert "1 cross-contract edge" in comp["evidence"]
+    model = next(d for d in payload["dimensions"] if d["key"] == "model")
+    assert model["status"] == CLOSED
+
+
+def test_cli_file_entry_excludes_unrelated_duplicates(tmp_path, capsys):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "Token.sol").write_text(
+        "contract Token { uint256 public x; "
+        "function set(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    (tmp_path / "b" / "Token.sol").write_text(
+        "contract Token { uint256 public z; "
+        "function put(uint256 v) external { z = v; } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path / "a" / "Token.sol"),
+          "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    # The entry's closure is just a/Token.sol, so b/Token.sol is excluded and
+    # there is nothing to compose -- not a duplicate-name refusal.
+    assert comp["status"] == NOT_ATTEMPTED
