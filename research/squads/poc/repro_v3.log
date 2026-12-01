@@ -1,0 +1,52 @@
+##### sqd_v3.py
+solana-core: 2.2.20
+create: None
+fund authority-1: None bal 5000000000
+create_transaction(1, auth=1): None
+add_instruction: None
+activate: None
+approve(A): None
+V1 control: execute 0.1 SOL -> recipient             err=None  -> AS EXPECTED   (must succeed)
+     recipient + 100000000
+V2 re-execute same transaction                       err={'InstructionError': [0, {'Custom': 6001}]}  -> AS EXPECTED   (status must be ExecuteReady)
+V3 approve by non-member                             err={'InstructionError': [0, {'Custom': 6000}]}  -> AS EXPECTED   (KeyNotInMultisig)
+approve(B) -> ExecuteReady: None
+V4 change_threshold signed by a MEMBER (not ms PDA)  err={'InstructionError': [0, {'Custom': 2002}]}  -> AS EXPECTED   (MsAuth needs the ms PDA as signer)
+V5 add_member signed by a MEMBER                     err={'InstructionError': [0, {'Custom': 2002}]}  -> AS EXPECTED   (MsAuthRealloc needs the ms PDA)
+V6 add_instruction to an ACTIVE transaction          err={'InstructionError': [0, {'Custom': 6001}]}  -> AS EXPECTED   (status must be Draft)
+V7 substitute recipient at execute time              err={'InstructionError': [0, {'Custom': 6003}]}  -> AS EXPECTED   (account keys must match the stored instruction)
+V8 substitute the MsInstruction account              err={'InstructionError': [0, {'Custom': 6003}]}  -> AS EXPECTED   (instruction PDA must match)
+create_transaction(3, auth=0): None
+add_instruction(auth=0, program=squads-mpl): None
+V9 authority-0 executes execute_transaction          err={'InstructionError': [0, {'Custom': 6004}]}  -> AS EXPECTED   (blacklisted discriminator must fire)
+V10 authority-0 instruction to a foreign program     err={'InstructionError': [0, {'Custom': 6004}]}  -> AS EXPECTED   (program_id must equal squads-mpl)
+activate(tx6): None
+add_instruction(auth=0, change_threshold): None
+V11 config change via the ms PDA (legitimate)        err=None  -> AS EXPECTED   (must succeed)
+V12 approve a pre-change Active transaction        err={'InstructionError': [0, {'Custom': 6008}]}  -> AS EXPECTED   (must be 6008 DeprecatedTransaction)
+V13 config change #2: None
+V13 READY tx executed after config change        err=None  recipient +100000000   (NP5: documented, executes)
+
+summary: 13 / 13 as expected
+##### sqd_v3_replay.py
+create: None
+fund: None 5000000000
+create_transaction: None
+activate: None
+approve: None
+
+E1 execute_instruction #1: None  r1 + 100000000
+E2 execute_transaction after partial execution: {'InstructionError': [0, {'Custom': 6012}]}  r1 + 0  -> AS EXPECTED (6012 PartialExecution, no double pay)
+E3 re-execute instruction #1: {'InstructionError': [0, {'Custom': 2006}]}  r1 + 0  -> AS EXPECTED (replay blocked)
+E4 execute_instruction #2 (legit): None  r2 + 100000000
+##### sqd_v3_append.py
+create(2-of-2): None
+fund: None 5000000000
+create_transaction: None
+add_instruction #1 (Draft): ok
+activate: None
+A approves (1 of 2): None
+
+V20 append instruction #2 AFTER A approved: {'InstructionError': [0, {'Custom': 6001}]}  -> AS EXPECTED (6001 InvalidTransactionState, status is Active not Draft)
+B approves (2 of 2): None
+V21 control execute (only the approved ix): None  r1 + 100000000  r2 + 0

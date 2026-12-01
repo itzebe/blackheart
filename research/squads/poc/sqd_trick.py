@@ -19,6 +19,7 @@ PART B — spending limit abuse (the only single-signature value path).
 import base64
 import hashlib
 import json
+import os
 import struct
 import sys
 import time
@@ -33,7 +34,7 @@ from solders.transaction import Transaction
 
 RPC = "http://127.0.0.1:8899"
 PID = Pubkey.from_string("GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD")
-REPO = "/tmp/squads-v4"
+REPO = os.environ.get("SQUADS_V4", "/workspace/reviews/v4")
 _id = 0
 
 

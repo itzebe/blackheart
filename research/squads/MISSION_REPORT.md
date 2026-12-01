@@ -375,3 +375,26 @@ attacker.
    repeat the substitution / downgrade / protected-account probes there.
 3. Re-test the three declared design invariants only with a *proof of unintended* violation
    (e.g. a spending-limit delegate reaching funds the config authority never granted).
+
+## 9. Reproduction (2026-11-29)
+
+Every harness was re-run from a clean environment against fresh local validators (v4 build of the
+deployed source at the testing id; v3 mainnet bytecode `757fb8ad…`). All results reproduce.
+
+| Harness | Result on rerun |
+|---|---|
+| `sqd_v3.py` | 13 / 13 as expected |
+| `sqd_v3_replay.py` | E1 pay, E2 `6012`, E3 `2006`, E4 pay |
+| `sqd_v3_append.py` | V20 `6001`, V21 control executes the approved ix only |
+| `sqd_v4_replay.py` | B1 pay, B2 `2006`, B3 pay, B4 `2006` |
+| `sqd_spl.py` | `2015` / `2014` / `6026` / `6004`, control pays |
+| `sqd_v4_panik.py` | SQD-P1 `ProgramFailedToComplete`, panic at `spending_limit_use.rs:113:54` |
+| `sqd_alt.py` | A0 ok, A1–A3 `6014` |
+| `sqd_exec.py` | S1 ok, S2/S3/S5 `6014`, S4 `6029`, S6 `6008` |
+| `sqd_config.py` | C1/C2 `6003`, C3 ok, C4 `6005` |
+| `sqd_close.py` | A `6032` (RentReclamationDisabled), B ok — hypothesis refuted |
+| `sqd_trick.py` | A1 `6008`, A2 ok, B1–B5 as expected |
+
+Two environmental fixes were needed to make the rerun work, both committed: the five older
+harnesses now resolve the v4 checkout from `$SQUADS_V4` (default `/workspace/reviews/v4`) instead of
+the ephemeral `/tmp/squads-v4`, and import `os`. Transcripts: `poc/repro_v3.log`, `poc/repro_v4.log`.

@@ -1,0 +1,132 @@
+##### sqd_poc.py
+solana-core: 2.2.20
+  program_config_init: sig=2fR25boa5AaFk6yFiHERvgiPmRBp5SVvyVpTZRW9bW9xZPFXd3qusVS5cNMvMQc9C2CFQ7H7NMwTbgbTkX1BuEeE err=None
+  multisig_create_v2: sig=3usaGyq9AyGHu7swtEprk2nAANxNf8Dqk2TnvvFMUQtRi82AYzSNqAaotg25Lmg2uYYbB73FX5v7mfxZQi7D54Mn err=None
+  transaction_buffer_create: sig=4yveBhKgCPVvYR1dJ2RMRKUCoh96g8fZqG295HELNAd66Neu1DNYiBarLQusiBqYBmKdcQENZpLxJssQY9Vm1Wn3 err=None
+  buffer rent lamports: 3062400
+
+CASE A: close with fee payer != creator (creator read-only)
+  simulate err: {'InstructionError': [0, 'ReadonlyLamportChange']}
+  simulate logs: ['Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD consumed 5827 of 200000 compute units', 'Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: instruction changed the balance of a read-only account']
+  on-chain: sig=5M2qBz9rmcPQt6cqaDKrCPX7Y3sL8eCGgFyS8Wi8AjFoa13X4jspPcyNMtcsCRKr2FE9VqVbCt7c5P6DXAE6dw1d err={'InstructionError': [0, 'ReadonlyLamportChange']}
+  buffer still present: True
+
+CASE B: close with fee payer == creator (creator writable)
+  simulate err: None
+  on-chain: sig=4PjfkNmavPehJBS278Td49oCvKF4UQwsYjKekBcRusBvB6uNDrKQPNwUXdFaDVyGazZVcyDhu8bttiRjYJGBh1ES err=None
+  buffer closed: True
+
+======================================================================
+Case A (creator != fee payer): REJECTED
+Case B (creator == fee payer): CLOSED OK
+======================================================================
+SQD-01 CONFIRMED: the close refund is rejected when the creator is not writable.
+##### sqd_exec.py
+solana-core: 2.2.20
+program_config treasury: 87bia8C4wd2DwyauynFHiMfbwytxcoSkJcyug1uFnsF2
+multisig_create_v2 err: None
+fund vault err: None
+vault balance: 5000000000
+S1 positive            err=None  -> AS EXPECTED  (valid transfer)
+   recipient delta: 100000000 lamports (vault 5000000000 -> 4900000000)
+S2 substitution        err={'InstructionError': [0, {'Custom': 6014}]}  -> AS EXPECTED  (wrong pubkey in slot)
+S3 downgrade           err={'InstructionError': [0, {'Custom': 6014}]}  -> AS EXPECTED  (writable slot passed read-only)
+S4 protected           err={'InstructionError': [0, {'Custom': 6029}]}  -> AS EXPECTED  (proposal passed writable to a CPI)
+S5 foreign signer      err={'InstructionError': [0, {'Custom': 6014}]}  -> AS EXPECTED  (signer the executor does not hold)
+S6 replay              err={'InstructionError': [0, {'Custom': 6008}]}  -> AS EXPECTED  (second execution of S1)
+
+==============================================================================
+S1 positive            OK  None
+S2 substitution        OK  {'InstructionError': [0, {'Custom': 6014}]}
+S3 downgrade           OK  {'InstructionError': [0, {'Custom': 6014}]}
+S4 protected           OK  {'InstructionError': [0, {'Custom': 6029}]}
+S5 foreign signer      OK  {'InstructionError': [0, {'Custom': 6014}]}
+S6 replay              OK  {'InstructionError': [0, {'Custom': 6008}]}
+==============================================================================
+ALL GUARDS HELD
+##### sqd_config.py
+solana-core: 2.2.20
+multisig_create_v2 err: None
+  state: {'threshold': 2, 'members': [('4w5pkrULPbE2xnhBzLv5DjThBBGP3aw1hhKAjxZe1A9', 7), ('J6hFaQ8yfCdZpcT8K1Md9nffijnt7seRXqsoCNDw3kyc', 7)]}
+
+C1 — ChangeThreshold(0)
+  C1 threshold=0: executing ->       ↳ AnchorError thrown in programs/squads_multisig_program/src/state/multisig.rs:175. Error Code: InvalidThreshold. Error Number: 6003. Error Message: Invalid threshold, must be between 1 and number of me
+{'InstructionError': [0, {'Custom': 6003}]}
+  C1 threshold=0: AS EXPECTED
+  state after: {'threshold': 2, 'members': [('4w5pkrULPbE2xnhBzLv5DjThBBGP3aw1hhKAjxZe1A9', 7), ('J6hFaQ8yfCdZpcT8K1Md9nffijnt7seRXqsoCNDw3kyc', 7)]}
+
+C2 — RemoveMember(B) without lowering threshold (would brick voting)
+  C2 remove-only: executing ->       ↳ AnchorError thrown in programs/squads_multisig_program/src/state/multisig.rs:178. Error Code: InvalidThreshold. Error Number: 6003. Error Message: Invalid threshold, must be between 1 and number of me
+{'InstructionError': [0, {'Custom': 6003}]}
+  C2 remove-only: AS EXPECTED
+  state after: {'threshold': 2, 'members': [('4w5pkrULPbE2xnhBzLv5DjThBBGP3aw1hhKAjxZe1A9', 7), ('J6hFaQ8yfCdZpcT8K1Md9nffijnt7seRXqsoCNDw3kyc', 7)]}
+
+C3 — valid change [ChangeThreshold(1), RemoveMember(B)]
+  C3 valid change: executing -> None
+  C3 valid change: AS EXPECTED
+  state after: {'threshold': 1, 'members': [('4w5pkrULPbE2xnhBzLv5DjThBBGP3aw1hhKAjxZe1A9', 7)]}
+
+C4 — removed member B acts afterwards
+      ↳ AnchorError thrown in programs/squads_multisig_program/src/instructions/config_transaction_create.rs:56. Error Code: NotAMember. Error Number: 6005. Error Message: Provided pubkey is not a member of m
+  C4 removed member creates config tx: {'InstructionError': [0, {'Custom': 6005}]}  AS EXPECTED
+##### sqd_close.py
+
+A: rent_collector = None
+  A: execute err None
+  A: CLOSE err={'InstructionError': [0, {'Custom': 6032}]} closed=False reclaimable_lamports=3869760
+
+B: rent_collector = Some(payer)
+  B: execute err None
+  B: CLOSE err=None closed=True reclaimable_lamports=3869760
+
+======================================================================
+A (None)  : CLOSE REJECTED
+B (Some)  : CLOSE OK
+======================================================================
+Hypothesis REFUTED: the close is refused with RentReclamationDisabled
+(error 6032), i.e. an ordered, deliberate guard -- NOT a panic and NOT a bug.
+##### sqd_trick.py
+solana-core: 2.2.20
+
+PART A — can an approved batch be extended?
+  multisig 7fqow8Qi4wHLQiq6KkxQfsJjg3Yov8HUpStGHm9qgToq vault balance 5000000000
+  batch_create err: None
+  proposal_create(draft) err: None
+  add tx1 (draft, 0.1 SOL -> vendor): None
+  proposal_activate err: None
+  approve A err: None
+  approve B err: None
+  add tx2 AFTER approval (1 SOL -> attacker):       ↳ Program log: AnchorError thrown in programs/squads_multisig_program/src/instructions/batch_add_transaction.rs:99. Error Code: InvalidProposalStatus. Error Number: 6008. Error Message: Invalid proposal status.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x1778
+{'InstructionError': [0, {'Custom': 6008}]}
+  A1 append after approval           err={'InstructionError': [0, {'Custom': 6008}]}  AS EXPECTED  (must be InvalidProposalStatus 6008)
+  A2 legitimate batch execution      err=None  AS EXPECTED  (0.1 SOL moves to vendor)
+     vendor +100000000, attacker +0
+
+PART B — spending limit abuse (single-signature value path)
+  controlled multisig BZD4kHo8oEcj9RVA5szCpqQDsXiPJirLSMuWbTe92TQv vault 5000000000
+  add spending limit ELfF32QSAVk8LNvAhxPcgF9DG1oP3hhdemZjeP1HVWPT err=None
+  B1 spend 0.5 SOL inside limit      err=None  AS EXPECTED  (delegate transfers)
+     dest1 +500000000
+      ↳ Program log: AnchorError occurred. Error Code: SpendingLimitExceeded. Error Number: 6026. Error Message: Spending limit exceeded.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x178a
+  B2 spend 0.6 SOL past remaining    err={'InstructionError': [0, {'Custom': 6026}]}  AS EXPECTED  (SpendingLimitExceeded 6026)
+      ↳ Program log: AnchorError thrown in programs/squads_multisig_program/src/instructions/spending_limit_use.rs:99. Error Code: Unauthorized. Error Number: 6004. Error Message: Attempted to perform an unauthorized action.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x1774
+  B3 outsider uses the limit         err={'InstructionError': [0, {'Custom': 6004}]}  AS EXPECTED  (Unauthorized 6004)
+  add spending limit FCi9foNg4LmYJZhxykNU4QmnodeMvDvahMmFSF9GKXB1 err=None
+      ↳ Program log: AnchorError thrown in programs/squads_multisig_program/src/instructions/spending_limit_use.rs:124. Error Code: InvalidDestination. Error Number: 6025. Error Message: Invalid destination.
+      ↳ Program GyhGAqjokLwF9UXdQ2dR5Zwiup242j4mX4J1tSMKyAmD failed: custom program error: 0x1789
+  B4 send to unlisted destination    err={'InstructionError': [0, {'Custom': 6025}]}  AS EXPECTED  (InvalidDestination 6025)
+  B5 send to listed destination      err=None  AS EXPECTED  (allowed by the list)
+
+==============================================================================
+A1 append after approval           OK  {'InstructionError': [0, {'Custom': 6008}]}
+A2 legitimate batch execution      OK  None
+B1 spend 0.5 SOL inside limit      OK  None
+B2 spend 0.6 SOL past remaining    OK  {'InstructionError': [0, {'Custom': 6026}]}
+B3 outsider uses the limit         OK  {'InstructionError': [0, {'Custom': 6004}]}
+B4 send to unlisted destination    OK  {'InstructionError': [0, {'Custom': 6025}]}
+B5 send to listed destination      OK  None
+==============================================================================
+ALL GUARDS HELD
