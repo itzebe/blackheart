@@ -78,7 +78,7 @@ KIND_NOTE: dict[str, str] = {
                "burns shares; a zero-asset redeem that burns shares; a deposit that spends "
                "a third party's assets; a withdraw to address(0) that burns shares; a deposit "
                "to address(this) that parks shares; a redeem to address(0) that burns shares; a "
-               "zero-asset deposit that charges a fee",
+               "zero-asset deposit that charges a fee; a withdraw with no owner",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -118,7 +118,8 @@ KIND_NOTE: dict[str, str] = {
                         "healthy position; a repay that debits the onBehalfOf account; a zero "
                         "borrow that pays out; a zero-amount repay that clears debt; a zero-debt "
                         "liquidation that seizes collateral; a repay that credits address(0); a borrow "
-                        "that credits address(0); a borrow with no collateral",
+                        "that credits address(0); a borrow with no collateral; a liquidation that seizes "
+                        "nothing",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
