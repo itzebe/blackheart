@@ -2886,6 +2886,18 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         args.path, language,
         allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
     )
+    try:
+        from .intake.scan import intake as run_intake
+
+        intake_payload = run_intake(
+            args.path,
+            allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+        ).to_dict()
+    except Exception:  # noqa: BLE001 -- a failed intake is an open gate, never clean
+        intake_payload = {
+            "status": "INCOMPLETE",
+            "gaps": [{"path": str(args.path), "kind": "intake-error"}],
+        }
 
     model_payload = None
     leads_report = None
@@ -3122,7 +3134,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     elif getattr(args, "require_triage", False):
         triage = LeadLedger()
 
-    report = assess(subject=args.path, language=coverage, model=model_payload,
+    report = assess(subject=args.path, language=coverage,
+                    intake=intake_payload, model=model_payload,
                     applicable=applicable, exercised=exercised,
                     branch=branch_payload, guard=guard_payload,
                     composition=composition_payload,

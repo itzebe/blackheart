@@ -136,3 +136,20 @@ def test_cli_intake_exit_codes(tmp_path: Path):
     empty = tmp_path / "empty"
     empty.mkdir()
     assert _run("intake", str(empty), "--json").returncode == 2
+
+
+def test_walk_tree_classifies_a_single_file(tmp_path: Path):
+    path = tmp_path / "a.sol"
+    path.write_text(SOLIDITY, encoding="utf-8")
+    walk = walk_tree(path)
+    assert len(walk.files) == 1
+    assert walk.files[0].kind == "source"
+    assert walk.files[0].language == "solidity"
+
+
+def test_intake_on_a_single_file(tmp_path: Path):
+    path = tmp_path / "a.sol"
+    path.write_text(SOLIDITY, encoding="utf-8")
+    assert intake(path).status == "COMPLETE"
+    path.write_bytes(b"\x00\x01\x02contract Bad{}")
+    assert intake(path).status == "INCOMPLETE"

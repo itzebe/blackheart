@@ -930,3 +930,34 @@ def test_cli_opens_on_an_unmodelled_vyper_construct(tmp_path, capsys):
     model = next(d for d in payload["dimensions"] if d["key"] == "model")
     assert model["status"] == OPEN
     assert "loop" in model["evidence"]
+
+
+def test_cli_closes_intake_on_a_readable_file(tmp_path, capsys):
+    path = tmp_path / "Good.sol"
+    path.write_text(
+        "contract X { uint256 public x; "
+        "function s(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "COMPLETE"
+    intake = next(d for d in payload["dimensions"] if d["key"] == "intake")
+    assert intake["status"] == CLOSED
+    assert "COMPLETE" in intake["evidence"]
+
+
+def test_cli_opens_intake_on_a_binary_source(tmp_path, capsys):
+    (tmp_path / "Good.sol").write_text(
+        "contract X { uint256 public x; "
+        "function s(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    (tmp_path / "Bad.sol").write_bytes(b"\x00\x01\x02contract Bad{}")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "INCOMPLETE"
+    intake = next(d for d in payload["dimensions"] if d["key"] == "intake")
+    assert intake["status"] == OPEN
