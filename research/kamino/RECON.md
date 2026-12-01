@@ -97,3 +97,20 @@ liquidation.
   min fill value.
 
 **No finding.** Next: fixed-term borrow rollover.
+
+## Fixed-term rollover — analysed (sound)
+
+`RolloverAccounts` has `payer: Signer` with **no owner constraint**, so any signer can *trigger* a
+rollover on any obligation. That is safe because the rollover is gated by the owner's own config:
+- `check_rollover_possible` -> `resolve_rollover_mode`:
+  - fixed-term source: requires `is_auto_rollover_enabled()`, else `ObligationBorrowRolloverNotEnabledByOwner`;
+  - open source: requires `is_migration_to_fixed_enabled()`, else the same error.
+  - a default (all-zero) config leaves both flags false => rollover refused.
+- `reserve_constraint().check_satisfying` enforces the owner's `max_borrow_rate_bps`,
+  `min_debt_term_seconds` and maturity on the target; `open_term_allowed` gates open-term targets.
+- only the owner can set that config: `SetBorrowOrder` has `has_one = owner` and
+  `filled_debt_destination.token::authority = owner`.
+- elevation-group obligations are refused; the target must share `borrow_factor_pct`.
+
+So a third party can only trigger a rollover the owner already authorised, within the owner's
+rate/term bounds. **No finding.** Next: liquidation + elevation groups.
