@@ -154,6 +154,14 @@ from .compose_targets import (
     UnguardedRate,
     ZeroPriceRepay,
 )
+from .cooldown_targets import (
+    GuardedOracleFutureTimestamp,
+    GuardedStakeZeroCooldown,
+    GuardedWithdrawZeroPosition,
+    OracleFutureTimestamp,
+    StakeZeroCooldown,
+    WithdrawZeroPosition,
+)
 from .custody_targets import (
     DoubleCollateral,
     ERC721CallbackReentrancy,
@@ -711,6 +719,17 @@ TARGET_SPECS: list[TargetSpec] = [
                StakingWithdrawZeroReceiver),
     TargetSpec("staking-withdraw-zero-receiver-guarded", "reward",
                GuardedStakingWithdrawZeroReceiver, guarded=True),
+    TargetSpec("lending-withdraw-zero", "portfolio-margin",
+               WithdrawZeroPosition),
+    TargetSpec("lending-withdraw-zero-guarded", "portfolio-margin",
+               GuardedWithdrawZeroPosition, guarded=True),
+    TargetSpec("staking-stake-zero-cooldown", "reward", StakeZeroCooldown),
+    TargetSpec("staking-stake-zero-cooldown-guarded", "reward",
+               GuardedStakeZeroCooldown, guarded=True),
+    TargetSpec("oracle-future-timestamp", "oracle",
+               OracleFutureTimestamp),
+    TargetSpec("oracle-future-timestamp-guarded", "oracle",
+               GuardedOracleFutureTimestamp, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -1034,6 +1053,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "an execute with a stale ETA succeeds"),
     ("staking-withdraw-zero-receiver", "staking-withdraw-zero-receiver-guarded",
      "a staking withdraw to address(0) burns the stake"),
+    ("lending-withdraw-zero", "lending-withdraw-zero-guarded",
+     "a zero-amount withdraw closes the position"),
+    ("staking-stake-zero-cooldown", "staking-stake-zero-cooldown-guarded",
+     "a zero-amount stake starts the cooldown"),
+    ("oracle-future-timestamp", "oracle-future-timestamp-guarded",
+     "an answer is dated in the future"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
