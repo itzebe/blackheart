@@ -761,3 +761,21 @@ def test_cli_file_entry_excludes_unrelated_duplicates(tmp_path, capsys):
     # The entry's closure is just a/Token.sol, so b/Token.sol is excluded and
     # there is nothing to compose -- not a duplicate-name refusal.
     assert comp["status"] == NOT_ATTEMPTED
+
+
+def test_cli_opens_on_an_unresolved_import(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "A.sol").write_text(
+        'import "./Missing.sol";\n'
+        "contract A { uint256 public x; "
+        "function set(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path / "src" / "A.sol"),
+          "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    model = next(d for d in payload["dimensions"] if d["key"] == "model")
+    assert model["status"] == OPEN
+    assert "unresolved-import" in model["evidence"]
+    assert "./Missing.sol" in model["evidence"]

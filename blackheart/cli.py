@@ -2800,7 +2800,7 @@ def _ingest_with_imports(entry: str | Path) -> object:
 
     path = Path(entry)
     if not path.is_file():
-        return ingest(entry)
+        return ingest(entry), ()
     root = _project_root_for(path.resolve())
     files: dict[str, str] = {}
     skipped = ("/.git/", "/out/", "/cache/", "/lib/", "/node_modules/")
@@ -2821,7 +2821,7 @@ def _ingest_with_imports(entry: str | Path) -> object:
     include, remaps, _ = discover_compile_inputs(root)
     closure, unresolved = _dependency_closure(files, [entry_rel], remaps, root, include)
     if not closure:
-        return ingest(entry)
+        return ingest(entry), tuple(unresolved)
     from .ingest.solidity import SurfaceReport, scan_source
 
     contracts = []
@@ -2834,8 +2834,9 @@ def _ingest_with_imports(entry: str | Path) -> object:
         except Exception:  # noqa: BLE001 -- unreadable is not complete
             continue
     errors = tuple(f"unresolved import: {spec}" for spec in unresolved)
-    return SurfaceReport(root=str(root), files=tuple(closure),
-                         contracts=tuple(contracts), errors=errors)
+    return (SurfaceReport(root=str(root), files=tuple(closure),
+                          contracts=tuple(contracts), errors=errors),
+            tuple(unresolved))
 
 
 def cmd_completeness(args: argparse.Namespace) -> int:
@@ -2869,7 +2870,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     if language == "solidity":
         from .ingest.synthesize import synthesize
 
-        surface = _ingest_with_imports(args.path)
+        surface, unresolved_imports = _ingest_with_imports(args.path)
         available = True
         gaps: list = []
         signals: list[str] = []
@@ -2901,6 +2902,12 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             if not ledger.get("available", True):
                 available = False
             gaps.extend(ledger.get("gaps") or ())
+        unresolved_gaps = [
+            {"kind": "unresolved-import", "path": str(args.path), "line": 0,
+             "statement": f"import {spec}"}
+            for spec in unresolved_imports
+        ]
+        gaps.extend(unresolved_gaps)
         model_payload = {"available": available, "gaps": gaps}
         applicable = applicable_categories(signals)
         exercised = applicable_categories(exercised_signals)
@@ -3045,7 +3052,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                             cov = rep.model_coverage or {}
                             model_payload = {
                                 "available": bool(cov.get("available", True)),
-                                "gaps": list(cov.get("gaps") or ()),
+                                "gaps": list(cov.get("gaps") or ()) + unresolved_gaps,
                             }
                 except Exception as exc:  # noqa: BLE001 -- a failed compose is a gap
                     composition_payload = {
