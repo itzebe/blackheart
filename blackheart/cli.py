@@ -2852,8 +2852,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         if getattr(args, "search", False) and first_target is not None:
             from .assurance.certify import CertifyConfig, certify
 
-            if getattr(args, "state_dedup", False):
-                first_target.enable_state_exploration()
+            if getattr(args, "no_state_dedup", False):
+                first_target.disable_state_exploration()
             first_target.branch_hits = {}
             search_cert = certify(
                 first_target,
@@ -8688,9 +8688,9 @@ def build_parser() -> argparse.ArgumentParser:
     cmp.add_argument("--deepen", type=int, default=0, metavar="K",
                      help="re-run the certifier at depth+K to classify unexercised "
                           "branches as depth-limited or unreached")
-    cmp.add_argument("--state-dedup", action="store_true",
-                     help="explore the state space (dedup) instead of every "
-                          "sequence; can close the state space for all depths")
+    cmp.add_argument("--no-state-dedup", action="store_true",
+                     help="enumerate every sequence instead of deduplicating "
+                          "states (default: dedup, which can close the state space)")
     cmp.add_argument("--triage", metavar="FILE",
                      help="JSON lead adjudications: {lead_id: PROVEN|DISMISSED}")
     cmp.add_argument("--require-triage", action="store_true",

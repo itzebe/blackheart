@@ -1218,17 +1218,21 @@ class SynthesizedTarget(Target, PureState):
         #: Optional branch-hit ledger: op -> {effect index -> {True, False}}.
         #: ``None`` disables tracking; a caller enables it before a search.
         self.branch_hits: dict[str, dict[int, set[bool]]] | None = None
-        #: Opt-in: the transition reads and writes only the state argument, so
-        #: the certifier may deduplicate states instead of enumerating every
-        #: sequence. Default off; the differential test pins the equivalence.
-        self._explore_states = False
-
-    def enable_state_exploration(self) -> None:
-        """Let the certifier explore the state space (a pure optimisation)."""
+        #: The transition reads and writes only the state argument, so the
+        #: certifier deduplicates states instead of enumerating every sequence.
+        #: The corpus differential pins that no violation is lost or invented.
         self._explore_states = True
 
+    def enable_state_exploration(self) -> None:
+        """Let the certifier explore the state space (the default)."""
+        self._explore_states = True
+
+    def disable_state_exploration(self) -> None:
+        """Enumerate every sequence instead of deduplicating states."""
+        self._explore_states = False
+
     def state_is_isolated(self) -> bool:
-        """True when state exploration was enabled for this target."""
+        """True when state exploration is enabled for this target."""
         return self._explore_states
 
     def reset(self) -> dict:

@@ -466,8 +466,7 @@ def test_cli_state_dedup_closes_the_space(tmp_path, capsys):
                     encoding="utf-8")
     from blackheart.cli import main
 
-    main(["completeness", str(path), "--json", "--search", "--depth", "2",
-          "--state-dedup"])
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
     payload = json.loads(capsys.readouterr().out)
     state = next(d for d in payload["dimensions"] if d["key"] == "state")
     assert state["status"] == CLOSED
@@ -481,7 +480,8 @@ def test_cli_state_is_bounded_without_dedup(tmp_path, capsys):
                     encoding="utf-8")
     from blackheart.cli import main
 
-    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    main(["completeness", str(path), "--json", "--search", "--depth", "2",
+          "--no-state-dedup"])
     payload = json.loads(capsys.readouterr().out)
     state = next(d for d in payload["dimensions"] if d["key"] == "state")
     assert state["status"] == CLOSED
