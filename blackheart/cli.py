@@ -2804,6 +2804,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     model_payload = None
     leads_report = None
     applicable = None
+    exercised = None
     search_cert = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
@@ -2812,6 +2813,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         available = True
         gaps: list = []
         signals: list[str] = []
+        exercised_signals: list[str] = []
         first_target = None
         for contract in surface.contracts:
             signals.append(contract.name)
@@ -2822,6 +2824,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             except Exception:  # noqa: BLE001 -- unreadable is not complete
                 available = False
                 continue
+            exercised_signals.extend(synth.modelled_ops)
             if first_target is None and synth.modelled_ops:
                 first_target = target
             ledger = synth.model_coverage or {}
@@ -2830,6 +2833,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             gaps.extend(ledger.get("gaps") or ())
         model_payload = {"available": available, "gaps": gaps}
         applicable = applicable_categories(signals)
+        exercised = applicable_categories(exercised_signals)
 
         suppressed: tuple = ()
         try:
@@ -2856,8 +2860,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         triage = LeadLedger()
 
     report = assess(subject=args.path, language=coverage, model=model_payload,
-                    applicable=applicable, leads=leads_report, triage=triage,
-                    search=search_cert)
+                    applicable=applicable, exercised=exercised,
+                    leads=leads_report, triage=triage, search=search_cert)
     if getattr(args, "json", False):
         print(json.dumps(report.to_dict(), indent=2))
     else:

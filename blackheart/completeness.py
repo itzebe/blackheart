@@ -45,6 +45,7 @@ _DIMENSION_GATE: dict[str, str] = {
     "intake": "intake",
     "model": "synthesis",
     "class": "class-model",
+    "exercise": "coverage",
     "leads": "scanner",
     "search": "search",
     "symbolic": "symbolic",
@@ -57,6 +58,7 @@ _DIMENSION_CODE: dict[str, str] = {
     "intake": "intake:language-depth",
     "model": "synthesis:unmodelled-statement",
     "class": "class-model:no-pair",
+    "exercise": "coverage:function-level-path",
     "leads": "scanner:guard-suppressed",
     "search": "search:budget",
     "symbolic": "symbolic:unsupported-halt",
@@ -68,6 +70,7 @@ _DIMENSION_TITLE: dict[str, str] = {
     "intake": "every file was read (no binary, oversized or unreadable gap)",
     "model": "every reachable function, statement and call edge is modelled",
     "class": "every objective class applicable to this target has an executable model",
+    "exercise": "every applicable class was exercised by a modelled operation",
     "leads": "every lead is proven or dismissed, and none was suppressed",
     "search": "the bounded-exhaustive search ran to its bound",
     "symbolic": "no symbolic path halted unsupported",
@@ -80,8 +83,8 @@ CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
 
 #: Deterministic order, so a report renders the same way every time.
 DIMENSION_ORDER: tuple[str, ...] = (
-    "language", "intake", "model", "class", "leads", "search", "symbolic",
-    "execution",
+    "language", "intake", "model", "class", "exercise", "leads", "search",
+    "symbolic", "execution",
 )
 
 assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
@@ -258,7 +261,44 @@ def applicable_categories(signals: object) -> tuple[str, ...] | None:
     return tuple(sorted(found)) if found else None
 
 
-def class_dimension(applicable: object, summary: object = None) -> Dimension:
+UNMODELLED = "UNMODELLED"
+MODELLED = "MODELLED"
+EXERCISED = "EXERCISED"
+
+
+def _no_model_classes(summary: object) -> set[str]:
+    return set(_get(summary, "unmodelled_categories", ()) or ()) | set(
+        _get(summary, "prose_only_categories", ()) or ())
+
+
+def class_confidence(applicable: object, summary: object = None,
+                     exercised: object = None) -> dict[str, str]:
+    """Per applicable class: ``UNMODELLED``, ``MODELLED`` or ``EXERCISED``.
+
+    ``MODELLED`` means an executable pair exists but no modelled operation on
+    this target carries the class; ``EXERCISED`` means one does. Passing
+    ``exercised=None`` means "exercise not measured", reported as ``MODELLED``
+    for any class that has a model.
+    """
+    if summary is None:
+        from .invariants.coverage import coverage_summary
+
+        summary = coverage_summary()
+    no_model = _no_model_classes(summary)
+    measured = None if exercised is None else set(exercised)
+    out: dict[str, str] = {}
+    for category in applicable or ():
+        if category in no_model:
+            out[category] = UNMODELLED
+        elif measured is not None and category in measured:
+            out[category] = EXERCISED
+        else:
+            out[category] = MODELLED
+    return out
+
+
+def class_dimension(applicable: object, summary: object = None,
+                    exercised: object = None) -> Dimension:
     """From the target's applicable classes and the global class ledger."""
     if applicable is None:
         return _dimension("class", NOT_ATTEMPTED,
@@ -266,21 +306,47 @@ def class_dimension(applicable: object, summary: object = None) -> Dimension:
     applicable = tuple(applicable)
     if not applicable:
         return _dimension("class", NOT_ATTEMPTED, "empty applicability: unknown")
-    if summary is None:
-        from .invariants.coverage import coverage_summary
-
-        summary = coverage_summary()
-    no_model = set(_get(summary, "unmodelled_categories", ()) or ()) | set(
-        _get(summary, "prose_only_categories", ()) or ())
-    missing = sorted(set(applicable) & no_model)
+    confidence = class_confidence(applicable, summary, exercised)
+    missing = sorted(c for c, v in confidence.items() if v == UNMODELLED)
     if missing:
         return _dimension(
             "class", OPEN,
             f"{len(missing)} applicable class(es) have no executable model: "
             f"{', '.join(missing)}",
         )
+    exercised_n = sum(1 for v in confidence.values() if v == EXERCISED)
+    modelled_n = sum(1 for v in confidence.values() if v == MODELLED)
+    if modelled_n:
+        return _dimension(
+            "class", CLOSED,
+            f"{len(applicable)} applicable class(es): {exercised_n} exercised, "
+            f"{modelled_n} modelled but not exercised",
+        )
     return _dimension("class", CLOSED,
-                      f"{len(applicable)} applicable class(es) all modelled")
+                      f"{len(applicable)} applicable class(es) all modelled and exercised")
+
+
+def exercise_dimension(applicable: object, summary: object = None,
+                       exercised: object = None,
+                       search_attempted: bool = False) -> Dimension:
+    """Whether the search actually exercised each applicable class.
+
+    A model that exists but was never used on this target is a blind spot, not
+    coverage. Only measured when the search ran; otherwise ``NOT_ATTEMPTED``.
+    """
+    if applicable is None or not tuple(applicable) or not search_attempted:
+        return _dimension("exercise", NOT_ATTEMPTED,
+                          "not measured: no applicability signal or no search")
+    confidence = class_confidence(applicable, summary, exercised)
+    modelled = sorted(c for c, v in confidence.items() if v == MODELLED)
+    if modelled:
+        return _dimension(
+            "exercise", OPEN,
+            f"{len(modelled)} applicable class(es) modelled but not exercised: "
+            f"{', '.join(modelled)}",
+        )
+    return _dimension("exercise", CLOSED,
+                      "every applicable class was exercised by a modelled operation")
 
 
 PROVEN = "PROVEN"
@@ -526,6 +592,7 @@ def assess(
     leads: object = None,
     triage: "LeadLedger | None" = None,
     applicable: object = None,
+    exercised: object = None,
     search: object = None,
     symbolic: object = None,
     execution: object = None,
@@ -542,6 +609,7 @@ def assess(
         "intake": intake_dimension,
         "model": model_dimension,
         "class": class_dimension,
+        "exercise": exercise_dimension,
         "leads": leads_dimension,
         "search": search_dimension,
         "symbolic": symbolic_dimension,
@@ -552,6 +620,7 @@ def assess(
         "intake": intake,
         "model": model,
         "class": applicable,
+        "exercise": applicable,
         "leads": leads,
         "search": search,
         "symbolic": symbolic,
@@ -560,8 +629,13 @@ def assess(
     dims: list[Dimension] = []
     for key in DIMENSION_ORDER:
         artifact = artifacts[key]
-        if artifact is None:
+        if key == "exercise":
+            dims.append(exercise_dimension(applicable, exercised=exercised,
+                                           search_attempted=search is not None))
+        elif artifact is None:
             dims.append(_dimension(key, NOT_ATTEMPTED, "not run in this pass"))
+        elif key == "class":
+            dims.append(class_dimension(artifact, exercised=exercised))
         elif key == "leads":
             dims.append(leads_dimension(artifact, ledger=triage))
         else:
