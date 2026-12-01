@@ -1222,6 +1222,61 @@ def cmd_ton(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pallet(args: argparse.Namespace) -> int:
+    """Synthesise a Substrate pallet's balance accounting and certify it.
+
+    Exit 0 = no counterexample up to the bound, 1 = a counterexample was found,
+    2 = no dispatchable could be modelled (which is never a clean result).
+    """
+    from .assurance import CertifyConfig, certify
+    from .ingest.rust import ingest_rust
+    from .ingest.rust_synth import synthesize_pallet
+
+    synthesis = synthesize_pallet(ingest_rust(args.path))
+    payload = synthesis.to_dict()
+
+    if args.pallet_command == "synth":
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Rust pallet synthesis: {args.path}")
+            print(f"  modelled: {', '.join(synthesis.modelled) or '(none)'}")
+            for name, reason in synthesis.unmodelled:
+                print(f"  unmodelled: {name} -- {reason}")
+            for note in synthesis.notes:
+                print(f"  note: {note}")
+        return 0 if synthesis.target is not None else 2
+
+    if synthesis.target is None:
+        payload["verdict"] = "UNMODELLED"
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("UNMODELLED -- no dispatchable could be modelled")
+            for name, reason in synthesis.unmodelled:
+                print(f"  {name}: {reason}")
+        return 2
+
+    cert = certify(synthesis.target, CertifyConfig(
+        max_depth=args.depth, price_findings=False))
+    payload["certificate"] = cert.to_dict()
+    payload["verdict"] = ("BROKEN" if cert.broke
+                          else "NO_VIOLATION" if cert.exhaustive
+                          else "INCOMPLETE")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Rust pallet certification: {synthesis.target.name}")
+        print(f"  modelled: {', '.join(synthesis.modelled)}")
+        print(f"  verdict: {payload['verdict']}")
+        for violation in cert.violations:
+            print(f"  VIOLATION {violation['invariant_id']} "
+                  f"len={violation['length']}")
+        if cert.exhaustive and not cert.broke:
+            print(f"  no counterexample up to depth {cert.max_depth}")
+    return 0 if payload["verdict"] == "NO_VIOLATION" else 1
+
+
 def cmd_cosmos(args: argparse.Namespace) -> int:
     """Cosmos reference model, Go message surface, and bounded certification."""
     import json
@@ -11482,6 +11537,19 @@ def build_parser() -> argparse.ArgumentParser:
     csp_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
     csp_cert.add_argument("--json", action="store_true")
     csp_cert.set_defaults(func=cmd_cosmos)
+
+    pal = sub.add_parser(
+        "pallet", help="synthesise a Substrate pallet's balance accounting and certify it")
+    pal_sub = pal.add_subparsers(dest="pallet_command", required=True)
+    pal_synth = pal_sub.add_parser("synth", help="recover the modelled dispatchables")
+    pal_synth.add_argument("path")
+    pal_synth.add_argument("--json", action="store_true")
+    pal_synth.set_defaults(func=cmd_pallet)
+    pal_cert = pal_sub.add_parser("certify", help="bounded-exhaustive certification")
+    pal_cert.add_argument("path")
+    pal_cert.add_argument("--depth", type=int, default=3)
+    pal_cert.add_argument("--json", action="store_true")
+    pal_cert.set_defaults(func=cmd_pallet)
 
     ton = sub.add_parser("ton", help="TON reference model: jetton accounting + wallet replay")
     ton_sub = ton.add_subparsers(dest="ton_command", required=True)
