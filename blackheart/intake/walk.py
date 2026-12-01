@@ -58,11 +58,41 @@ def _relative(path: Path, root: Path) -> str:
     return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
 
 
+def _classify_file(path: Path, rel: str, max_file_bytes: int) -> FileRecord:
+    hint = detect_language(path.name, "")
+    try:
+        stat = path.lstat()
+    except OSError as exc:
+        return FileRecord(rel, str(path), 0, "unreadable", hint, str(exc))
+    if path.is_symlink():
+        return FileRecord(rel, str(path), stat.st_size, "skipped", hint,
+                          "symlink (not followed)")
+    if not path.is_file():
+        return FileRecord(rel, str(path), stat.st_size, "skipped", hint,
+                          "not a regular file")
+    if stat.st_size > max_file_bytes:
+        return FileRecord(rel, str(path), stat.st_size, "oversized", hint,
+                          f"{stat.st_size} > {max_file_bytes} bytes")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        return FileRecord(rel, str(path), stat.st_size, "unreadable", hint, str(exc))
+    if b"\x00" in raw[:8192]:
+        return FileRecord(rel, str(path), stat.st_size, "binary", hint,
+                          "NUL byte in the first 8 KiB")
+    text = raw.decode("utf-8", errors="replace")
+    return FileRecord(rel, str(path), stat.st_size, "source",
+                      detect_language(path.name, text))
+
+
 def walk_tree(root: str | Path, *, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
               skip_dirs: frozenset[str] = DEFAULT_SKIP_DIRS) -> WalkResult:
     root_path = Path(root).expanduser()
     if not root_path.exists():
         raise FileNotFoundError(str(root_path))
+    if root_path.is_file():
+        return WalkResult(str(root_path),
+                          (_classify_file(root_path, root_path.name, max_file_bytes),), ())
     records: list[FileRecord] = []
     skipped: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
@@ -77,35 +107,8 @@ def walk_tree(root: str | Path, *, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
         dirnames[:] = keep
         for name in sorted(filenames):
             path = Path(dirpath) / name
-            rel = _relative(path, root_path)
-            hint = detect_language(name, "")
-            try:
-                stat = path.lstat()
-            except OSError as exc:
-                records.append(FileRecord(rel, str(path), 0, "unreadable", hint, str(exc)))
+            record = _classify_file(path, _relative(path, root_path), max_file_bytes)
+            if record.kind == "skipped" and record.reason == "not a regular file":
                 continue
-            if path.is_symlink():
-                records.append(FileRecord(rel, str(path), stat.st_size, "skipped", hint,
-                                          "symlink (not followed)"))
-                continue
-            if not path.is_file():
-                continue
-            if stat.st_size > max_file_bytes:
-                records.append(FileRecord(
-                    rel, str(path), stat.st_size, "oversized", hint,
-                    f"{stat.st_size} > {max_file_bytes} bytes"))
-                continue
-            try:
-                raw = path.read_bytes()
-            except OSError as exc:
-                records.append(FileRecord(rel, str(path), stat.st_size, "unreadable",
-                                          hint, str(exc)))
-                continue
-            if b"\x00" in raw[:8192]:
-                records.append(FileRecord(rel, str(path), stat.st_size, "binary", hint,
-                                          "NUL byte in the first 8 KiB"))
-                continue
-            text = raw.decode("utf-8", errors="replace")
-            records.append(FileRecord(rel, str(path), stat.st_size, "source",
-                                      detect_language(name, text)))
+            records.append(record)
     return WalkResult(str(root_path), tuple(records), tuple(sorted(set(skipped))))
