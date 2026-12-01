@@ -2857,16 +2857,40 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                 first_target,
                 CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)),
             )
-            hits = {
-                op: {str(index): sorted(sides) for index, sides in effect_sides.items()}
-                for op, effect_sides in (first_target.branch_hits or {}).items()
-            }
+            def _hits_payload() -> dict:
+                return {
+                    op: {str(index): sorted(sides)
+                         for index, sides in effect_sides.items()}
+                    for op, effect_sides in (first_target.branch_hits or {}).items()
+                }
+
             branch_payload = {
                 "branches": {str(p.get("function", "")): int(p.get("branches", 0))
                              for p in first_paths},
-                "hits": hits,
+                "hits": _hits_payload(),
                 "exercised_ops": first_ops,
+                "bound": search_cert.complete_to_depth,
             }
+
+            deepen = int(getattr(args, "deepen", 0) or 0)
+            from .completeness import branch_dimension
+
+            if deepen > 0 and branch_dimension(branch_payload).status == "OPEN":
+                first_target.branch_hits = {}
+                escalated = certify(
+                    first_target,
+                    CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)
+                                  + deepen),
+                )
+                branch_payload["escalated"] = {
+                    "bound": escalated.complete_to_depth,
+                    "hits": _hits_payload(),
+                }
+                if escalated.violations:
+                    print(
+                        f"NOTE: the deeper run broke {len(escalated.violations)} "
+                        "invariant(s) the base run did not; treat as a lead, not a "
+                        "finding.", file=sys.stderr)
 
     triage = None
     if getattr(args, "triage", None):
@@ -8659,6 +8683,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="also run the bounded-exhaustive certifier")
     cmp.add_argument("--depth", type=int, default=2,
                      help="certifier depth when --search is set (default 2)")
+    cmp.add_argument("--deepen", type=int, default=0, metavar="K",
+                     help="re-run the certifier at depth+K to classify unexercised "
+                          "branches as depth-limited or unreached")
     cmp.add_argument("--triage", metavar="FILE",
                      help="JSON lead adjudications: {lead_id: PROVEN|DISMISSED}")
     cmp.add_argument("--require-triage", action="store_true",

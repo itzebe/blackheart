@@ -367,3 +367,62 @@ def test_cli_branch_opens_when_one_side_is_unreachable(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
     assert branch["status"] == OPEN
+
+
+def test_branch_dimension_reports_depth_limited_vs_unreached():
+    base = {"branches": {"op": 1}, "hits": {"op": {0: [True]}},
+            "exercised_ops": ["op"], "bound": 1}
+    limited = dict(base, escalated={"bound": 2,
+                                    "hits": {"op": {0: [False, True]}}})
+    dim = branch_dimension(limited)
+    assert dim.status == OPEN
+    assert "depth-limited" in dim.evidence
+    assert "2 > 1" in dim.evidence
+
+    unreached = dict(base, escalated={"bound": 2, "hits": {"op": {0: [True]}}})
+    dim2 = branch_dimension(unreached)
+    assert dim2.status == OPEN
+    assert "not reached even at the deeper bound" in dim2.evidence
+
+
+def test_branch_dimension_names_the_bound_without_escalation():
+    base = {"branches": {"op": 1}, "hits": {"op": {0: [True]}},
+            "exercised_ops": ["op"], "bound": 1}
+    dim = branch_dimension(base)
+    assert dim.status == OPEN
+    assert "within bound 1" in dim.evidence
+    assert "--deepen" in dim.evidence
+
+
+def test_cli_deepen_classifies_a_depth_limited_branch(tmp_path, capsys):
+    path = tmp_path / "D.sol"
+    path.write_text(
+        "contract D { uint256 public x; function set(uint256 v) external { x = v; }"
+        " function trigger() external { if (x == 1) { x = 2; } } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1",
+          "--deepen", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
+    assert branch["status"] == OPEN
+    assert "depth-limited" in branch["evidence"]
+
+
+def test_cli_deepen_classifies_an_unreached_branch(tmp_path, capsys):
+    path = tmp_path / "U.sol"
+    path.write_text(
+        "contract U { uint256 public x; function set(uint256 v) external {"
+        " if (v == 1000000) { revert(); } x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2",
+          "--deepen", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
+    assert branch["status"] == OPEN
+    assert "not reached even at the deeper bound" in branch["evidence"]

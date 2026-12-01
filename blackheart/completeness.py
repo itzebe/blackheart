@@ -415,21 +415,48 @@ def branch_dimension(payload: object) -> Dimension:
     if not tracked:
         return _dimension("branch", NOT_ATTEMPTED,
                           "no exercised operation has a conditional branch")
-    incomplete: list[str] = []
+    incomplete: list[tuple[str, int, int]] = []
     for op, count in sorted(tracked.items()):
         sides = hits.get(op, {}) or {}
         both = sum(1 for seen in sides.values() if set(seen) >= {False, True})
         if both < count:
-            incomplete.append(f"{op} ({both}/{count} branches both-sided)")
-    if incomplete:
+            incomplete.append((op, both, count))
+    if not incomplete:
         return _dimension(
-            "branch", OPEN,
-            f"{len(incomplete)} operation(s) with unexercised branches: "
-            + ", ".join(incomplete),
+            "branch", CLOSED,
+            f"every branch of {len(tracked)} exercised operation(s) was both-sided",
         )
+
+    bound = _get(payload, "bound", None)
+    escalated = _get(payload, "escalated", None)
+    if escalated is not None:
+        esc_hits = dict(_get(escalated, "hits", {}) or {})
+        esc_bound = _get(escalated, "bound", None)
+        depth_limited: list[str] = []
+        unreached: list[str] = []
+        for op, _both, count in incomplete:
+            sides = esc_hits.get(op, {}) or {}
+            both = sum(1 for seen in sides.values() if set(seen) >= {False, True})
+            if both >= count:
+                depth_limited.append(f"{op} (reachable at depth {esc_bound} > {bound})")
+            else:
+                unreached.append(f"{op} ({both}/{count} even at depth {esc_bound})")
+        parts: list[str] = []
+        if depth_limited:
+            parts.append("depth-limited beyond the base bound: "
+                         + ", ".join(depth_limited))
+        if unreached:
+            parts.append("not reached even at the deeper bound: "
+                         + ", ".join(unreached))
+        return _dimension("branch", OPEN, "; ".join(parts))
+
+    detail = ", ".join(f"{op} ({both}/{count} both-sided)"
+                       for op, both, count in incomplete)
+    suffix = f" within bound {bound}" if bound is not None else ""
     return _dimension(
-        "branch", CLOSED,
-        f"every branch of {len(tracked)} exercised operation(s) was both-sided",
+        "branch", OPEN,
+        f"{len(incomplete)} operation(s) with unexercised branches{suffix}: {detail}; "
+        "pass --deepen to test whether they are depth-limited",
     )
 
 
