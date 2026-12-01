@@ -2936,8 +2936,22 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                             "run did not; treat as a lead, not a finding.",
                             file=sys.stderr)
 
-            contracts_map = {c.name: c for c in surface.contracts}
-            if len(contracts_map) > 1:
+            contracts_list = list(surface.contracts)
+            by_name: dict[str, list[str]] = {}
+            for c in contracts_list:
+                by_name.setdefault(c.name, []).append(c.path)
+            duplicates = {n: sorted(set(p)) for n, p in by_name.items()
+                          if len(p) > 1}
+            contracts_map = {c.name: c for c in contracts_list}
+            if duplicates:
+                composition_payload = {
+                    "edges": [],
+                    "unresolved": [],
+                    "error": "duplicate contract name(s) across files: "
+                             + ", ".join(f"{n} ({', '.join(paths)})"
+                                         for n, paths in sorted(duplicates.items())),
+                }
+            elif len(contracts_map) > 1:
                 from .ingest.callgraph import infer_calls
 
                 try:
