@@ -666,10 +666,10 @@ def test_require_external_call_is_modelled_and_gates():
 
 def test_state_exploration_matches_full_enumeration():
     full_target, _ = synthesize(_contract(VULNERABLE))
+    full_target.disable_state_exploration()
     full = certify(full_target, CertifyConfig(max_depth=3, price_findings=False))
 
     fast_target, _ = synthesize(_contract(VULNERABLE))
-    fast_target.enable_state_exploration()
     fast = certify(fast_target, CertifyConfig(max_depth=3, price_findings=False))
 
     assert fast.method == "state-dedup"
