@@ -13,12 +13,17 @@ import json
 from blackheart.completeness import (
     CLOSED,
     DIMENSION_ORDER,
+    EXERCISED,
+    MODELLED,
     NOT_ATTEMPTED,
     OPEN,
+    UNMODELLED,
     LeadLedger,
     applicable_categories,
     assess,
+    class_confidence,
     class_dimension,
+    exercise_dimension,
     intake_dimension,
     language_dimension,
     leads_dimension,
@@ -264,3 +269,58 @@ def test_cli_require_triage_opens_on_an_unadjudicated_lead(tmp_path, capsys):
     leads = next(d for d in payload["dimensions"] if d["key"] == "leads")
     assert leads["status"] == OPEN
     assert code == 2
+
+
+def test_class_confidence_distinguishes_modelled_from_exercised():
+    summary = {"unmodelled_categories": []}
+    assert class_confidence(("liquidation-bypass",), summary, ()) == {
+        "liquidation-bypass": MODELLED}
+    assert class_confidence(("liquidation-bypass",), summary,
+                            ("liquidation-bypass",)) == {
+        "liquidation-bypass": EXERCISED}
+    assert class_confidence(
+        ("liquidation-bypass",),
+        {"unmodelled_categories": ["liquidation-bypass"]}, (),
+    ) == {"liquidation-bypass": UNMODELLED}
+
+
+def test_exercise_dimension_opens_only_when_modelled_but_not_exercised():
+    summary = {"unmodelled_categories": []}
+    assert exercise_dimension(("liquidation-bypass",), summary, (),
+                              search_attempted=True).status == OPEN
+    assert exercise_dimension(("liquidation-bypass",), summary,
+                              ("liquidation-bypass",),
+                              search_attempted=True).status == CLOSED
+    assert exercise_dimension(("liquidation-bypass",), summary, (),
+                              search_attempted=False).status == NOT_ATTEMPTED
+
+
+def test_cli_marks_a_state_signal_modelled_but_not_exercised(tmp_path, capsys):
+    path = tmp_path / "O.sol"
+    path.write_text(
+        "contract O { uint256 public oracle; uint256 public x;"
+        " function set(uint256 v) external { x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    exercise = next(d for d in payload["dimensions"] if d["key"] == "exercise")
+    assert exercise["status"] == OPEN
+    assert "oracle-manipulation" in exercise["evidence"]
+
+
+def test_cli_marks_an_exercised_operation(tmp_path, capsys):
+    path = tmp_path / "L.sol"
+    path.write_text(
+        "contract L { uint256 public x;"
+        " function liquidate(uint256 v) external { x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    exercise = next(d for d in payload["dimensions"] if d["key"] == "exercise")
+    assert exercise["status"] == CLOSED
