@@ -1,0 +1,76 @@
+# Kamino — engagement recon
+
+Pivoted from Squads (v4/v3 exhausted, no payable finding). Target: **Kamino Finance** on Immunefi.
+
+## Scope and rewards (official, verified 2026-11-28)
+
+Source: `immunefi.com/bug-bounty/kamino` (+ `/scope`).
+
+Assets in scope:
+- **KLend** — Kamino Lending Program (`KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`)
+- **KVault** — Kamino Lending Vault Program
+- **KFarms** — Kamino Farms Program (`FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr`)
+- **Kamino Liquidity Program**
+- **Scope** — Kamino's Price Oracle Aggregator (+ Adrena / Securitize / onchain interfaces)
+- Websites & Applications — Kamino App
+
+Rewards:
+- Critical SC: **10% of funds directly affected, min $150,000, max $1,500,000**.
+- Critical web/app: $50,000 (specific impacts) else $20,000.
+- High: $10,000–$100,000.
+
+PoC required. Primacy of Impact applies for listed impacts. Paid in USDC on SOL.
+
+## Out of scope (from the programme)
+
+- t22 extension risk the market/vault admin willingly onboards.
+- Vulnerabilities requiring the user to manipulate supply/borrow levels to disturb interest rates.
+- Loss of protocol fees (origination, flash borrow).
+- Impacts on non-default / non-deployed configuration states.
+- Basic economic / governance (51%) attacks; leaked keys; privileged addresses without added privilege.
+- Stablecoin depeg not caused by a code bug; test/config files; phishing/social engineering.
+- **Audit findings and known issues** (`Kamino-Finance/audits`).
+
+## Repos (cloned, shallow)
+
+`/workspace/reviews/kamino/{klend,kvault,kfarms,scope,audits}`.
+Audit corpus: OtterSec, Offside, Sec3, Ackee, Certora formal verification, RX, Osec formal
+verification — heavy coverage on KLend 1.13–1.17. **Newest code is the thinnest.**
+
+## KLend surface
+
+50+ handlers, ~7,719 LOC in `programs/klend/src/handlers/`. Newest / least-audited:
+
+| Area | Handlers |
+|---|---|
+| Withdraw tickets | `enqueue_to_withdraw`, `cancel_withdraw_ticket`, `withdraw_queued_liquidity`, `recover_invalid_ticket_collateral` |
+| Obligation / borrow orders | `set_obligation_order`, `set_borrow_order`, `execute_obligation_order`, `fill_borrow_order` |
+| Fixed-term | `rollover_fixed_term_borrow` |
+| E-mode | `request_elevation_group` |
+| Composed | `repay_and_withdraw_redeem`, `liquidate_obligation_and_redeem_reserve_collateral` |
+
+## Withdraw-ticket flow — analysed (sound so far)
+
+- **enqueue**: transfers the user's cTokens into a per-owner escrow vault
+  (`OWNER_QUEUED_COLLATERAL_VAULT`), records `queued_collateral_amount` on the ticket,
+  `queue.enqueue` (`queued_collateral_amount += amount`, seq++).
+- **cancel**: owner-gated (`ticket.owner == owner.key()`, `is_valid`, not fully cancelled);
+  `queue.dequeue(amount, false)` — head not advanced.
+- **withdraw_queued_liquidity**: permissionless `payer`; bound to
+  `next_withdrawable_ticket_sequence_number` (FIFO). Partial redemption keeps the ticket at the
+  head. `dequeue(burn, ticket_emptied)`.
+- **invalid branch**: marks `ticket.invalid = 1`, `dequeue(ticket.amount, true)`, returns; collateral
+  stays in the owner's vault and is returned as **cTokens** by `recover_invalid_ticket_collateral`
+  (pays only the ticket owner, to an account whose authority is the ticket owner).
+- **Liquidity reservation**: `REGULAR` redemptions use `withdraw_freely_available`, which subtracts
+  `queued_liquidity_amount()`; the queue uses `FOR_WITHDRAW_QUEUED_LIQUIDITY`
+  (`withdraw_including_queued`). So a normal withdrawal cannot consume the liquidity the queue is
+  owed. Verified by reading `redeem_collateral` → `withdraw_freely_available` and
+  `RedeemCollateralOptions::{REGULAR,FOR_WITHDRAW_QUEUED_LIQUIDITY,FOR_LIQUIDATION}`.
+
+Counter invariant: `queued_collateral_amount` equals the sum of open *valid* tickets; an invalidated
+ticket is dequeued once and its cTokens are recoverable separately (recovery does not touch the
+counter). Consistent across enqueue / cancel / withdraw / invalid.
+
+**No finding here yet.** Next: obligation/borrow orders, fixed-term rollover, elevation groups,
+liquidation.
