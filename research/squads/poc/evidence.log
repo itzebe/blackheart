@@ -362,3 +362,19 @@ Verdict: BOTH KILLED. The hash/size binding is enforced, and unprivileged close 
   Draft/Active/Approved proposal that is still live; rent goes to the configured rent_collector.
 Test note (honest): first run failed 2006 because the harness packed the u8 buffer_index as u64;
   fixed, then the path executed end to end.
+
+=== ROUND 14: unwrap audit + mutation fuzzer — NO NEW PANIC (2026-11-29) ===
+A. Static: enumerated all 49 `unwrap()`/`expect()` sites in the v4 program and checked reachability.
+   Killed: u64 index overflow (2^64 ops), valid PDA bumps, Rent::get(), `rent_collector.unwrap()`
+   (guarded by the preceding is_some() constraint, confirmed earlier as 6032), `cutoff()`
+   (invariant), `to_seconds()` (OneTime -> None, so no div-by-zero), `buffer.len() <= final_size`
+   (create calls invariant()), lamport add (supply-bounded). Only SQD-P1 (spending_limit_use.rs:113)
+   remains reachable.
+B. Dynamic: sqd_v4_fuzz.py, 312 simulations over three targets with a valid control on each:
+   - spending_limit_use (SOL): drop each account, substitute each non-signer, truncate args at every
+     length, amount in {0,1,2^64-1,limit,limit+1}
+   - vault_transaction_create (TransactionMessage parser): drop/substitute accounts, truncate args,
+     truncate the message at every length
+   - vault_transaction_execute: drop/substitute each account
+   Result: panics=0. Clean Anchor errors (6004/6014/3012/...) throughout.
+Verdict: NO NEW FINDING. Parser and account handling are robust under these mutations.

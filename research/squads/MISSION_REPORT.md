@@ -446,6 +446,22 @@ and the four `*_accounts_close` handlers (no `Signer` on any of them).
 
 **Killed.**
 
+## 4.13 Unwrap audit and mutation fuzzer (no new finding)
+
+Static: all 49 `unwrap()`/`expect()` sites were checked for reachability. Every one is either
+unreachable (u64 index overflow, valid PDA bumps, `Rent::get()`), guarded by a preceding constraint
+(`rent_collector.unwrap()` behind `is_some()`), or protected by an invariant
+(`cutoff()`, `buffer.len() <= final_buffer_size`, `to_seconds()` returning `None` for `OneTime`).
+Only SQD-P1 remains reachable.
+
+Dynamic: `poc/sqd_v4_fuzz.py` ran **312 simulations** with a valid control on each target —
+`spending_limit_use` (SOL), the `TransactionMessage` parser inside `vault_transaction_create`, and
+`vault_transaction_execute` — dropping each account, substituting each non-signer, truncating args
+at every length, truncating the message at every length, and pushing amount extremes. **0 panics**;
+every mutation produced a clean Anchor error.
+
+**No new finding.**
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the
