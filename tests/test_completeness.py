@@ -881,3 +881,52 @@ def test_cli_opens_on_a_base_outside_the_model(tmp_path, capsys):
     comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
     assert comp["status"] == OPEN
     assert "A is Missing" in comp["evidence"]
+
+
+VYPER_VAULT = """# @version ^0.3.0
+balanceOf: public(HashMap[address, uint256])
+
+@external
+def deposit(amount: uint256):
+    self.balanceOf[msg.sender] += amount
+
+@external
+def withdraw(amount: uint256):
+    self.balanceOf[msg.sender] -= amount
+"""
+
+VYPER_LOOP = """# @version ^0.3.0
+balanceOf: public(HashMap[address, uint256])
+
+@external
+def loop(n: uint256):
+    for i in range(n):
+        self.balanceOf[msg.sender] += 1
+"""
+
+
+def test_cli_completes_a_vyper_module(tmp_path, capsys):
+    path = tmp_path / "Vault.vy"
+    path.write_text(VYPER_VAULT, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "COMPLETE"
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert dims["language"]["status"] == CLOSED
+    assert "vyper scanner" in dims["language"]["evidence"]
+    assert dims["model"]["status"] == CLOSED
+
+
+def test_cli_opens_on_an_unmodelled_vyper_construct(tmp_path, capsys):
+    path = tmp_path / "Loop.vy"
+    path.write_text(VYPER_LOOP, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "INCOMPLETE"
+    model = next(d for d in payload["dimensions"] if d["key"] == "model")
+    assert model["status"] == OPEN
+    assert "loop" in model["evidence"]
