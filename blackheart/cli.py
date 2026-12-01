@@ -2816,18 +2816,18 @@ def _ingest_with_imports(entry: str | Path) -> object:
         except OSError:
             continue
     entry_rel = path.resolve().relative_to(root).as_posix()
-    from .ingest.solc import _dependency_closure, discover_compile_inputs
+    from .ingest.solc import discover_compile_inputs, import_closure_with_dependencies
 
     include, remaps, _ = discover_compile_inputs(root)
-    closure, unresolved = _dependency_closure(
-        files, [entry_rel], remaps, root, include, with_locations=True)
+    closure, unresolved, loaded = import_closure_with_dependencies(
+        files, [entry_rel], remaps, root, include)
     if not closure:
         return ingest(entry), tuple(unresolved)
     from .ingest.solidity import SurfaceReport, scan_source
 
     contracts = []
     for rel in closure:
-        src = files.get(rel)
+        src = loaded.get(rel)
         if src is None:
             continue
         try:
