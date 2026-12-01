@@ -2781,6 +2781,54 @@ def cmd_agents(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_completeness(args: argparse.Namespace) -> int:
+    """Which ways this target can still be missed, and whether a negative holds.
+
+    Runs the real language-coverage and synthesis-model-coverage stack, builds
+    the universal completeness report, and exits 2 while any dimension is open --
+    so a "clean" answer cannot be produced for a target that was not fully seen.
+    """
+    from .completeness import assess
+    from .ingest import assess_coverage, detect_language, evaluate, ingest
+
+    language = getattr(args, "language", "auto")
+    if language == "auto":
+        language = detect_language(args.path)
+    coverage = assess_coverage(
+        args.path, language,
+        allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
+    )
+
+    model_payload = None
+    leads_report = None
+    if language == "solidity":
+        from .ingest.synthesize import synthesize
+
+        surface = ingest(args.path)
+        available = True
+        gaps: list = []
+        for contract in surface.contracts:
+            try:
+                _target, synth = synthesize(contract)
+            except Exception:  # noqa: BLE001 -- unreadable is not complete
+                available = False
+                continue
+            ledger = synth.model_coverage or {}
+            if not ledger.get("available", True):
+                available = False
+            gaps.extend(ledger.get("gaps") or ())
+        model_payload = {"available": available, "gaps": gaps}
+        leads_report = {"leads": evaluate(surface), "suppressed": ()}
+
+    report = assess(subject=args.path, language=coverage,
+                    model=model_payload, leads=leads_report)
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render_markdown())
+    return 2 if report.verdict == "INCOMPLETE" else 0
+
+
 def cmd_capability(args: argparse.Namespace) -> int:
     """Print the honest capability matrix and self-diagnosis."""
     from .capability import as_dict, render_markdown
@@ -8539,6 +8587,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit 1 if the blind-spot taxonomy is inconsistent or incomplete",
     )
     lim.set_defaults(func=cmd_limits)
+
+    cmp = sub.add_parser(
+        "completeness",
+        help="which ways this target can still be missed, and whether a negative is admissible",
+    )
+    cmp.add_argument("path", help="a source file or a directory")
+    cmp.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
+                     default="auto")
+    cmp.add_argument("--allow-unscanned", action="append", default=[],
+                     dest="allow_unscanned", metavar="LANG")
+    cmp.add_argument("--json", action="store_true", help="emit the report as JSON")
+    cmp.set_defaults(func=cmd_completeness)
 
     dfl = sub.add_parser(
         "dataflow",

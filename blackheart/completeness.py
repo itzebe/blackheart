@@ -1,0 +1,418 @@
+"""Universal per-target completeness gate.
+
+Every engine already refuses a bare negative when *its own* model coverage is
+incomplete. But "hard to miss" is not one engine's property: a target can be
+clean to the certifier while a production language was never opened, a guard
+silently suppressed a lead, or a symbolic path halted unsupported. Each of those
+is a way the bug is *invisible*, and today each is checked in a different place
+(or not at all) with its own wording.
+
+This module is the one place that answers, for a real target:
+
+    "Which dimensions are CLOSED, which are OPEN, and which were never attempted?"
+
+and the one place that decides whether a negative verdict is admissible. It adds
+no search engine: every dimension is derived from an artifact an engine already
+produces (``ingest.coverage.LanguageCoverage``, ``ingest.ModelCoverage``, a scan
+report, a search certificate, a symbolic report, an execution record). A
+dimension that was never attempted is reported, never silently dropped.
+
+Design rules, matching the doctrine:
+
+* ``COMPLETE`` means "every dimension this run attempted is closed", never "the
+  target is safe". The word ``safe`` does not appear in a verdict.
+* A negative verdict (``NO_VIOLATION``, ``NO_FINDINGS``, ``CLEAN``, ...) is
+  downgraded to ``INCOMPLETE`` whenever any attempted dimension is open. The
+  downgrade lives here and nowhere else.
+* ``NOT_ATTEMPTED`` dimensions still contribute a blind spot to
+  :meth:`CompletenessReport.blind_spots`, so a scoped run names what it did not
+  look at instead of implying it looked everywhere.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .limits import GATES, NEGATIVE_VERDICTS, Ledger, by_code
+
+CLOSED = "CLOSED"
+OPEN = "OPEN"
+NOT_ATTEMPTED = "NOT_ATTEMPTED"
+
+#: Dimension key -> the blind-spot gate it belongs to.
+_DIMENSION_GATE: dict[str, str] = {
+    "language": "intake",
+    "intake": "intake",
+    "model": "synthesis",
+    "leads": "scanner",
+    "search": "search",
+    "symbolic": "symbolic",
+    "execution": "execution",
+}
+
+#: Dimension key -> the representative blind-spot code it adds when not closed.
+_DIMENSION_CODE: dict[str, str] = {
+    "language": "intake:language-depth",
+    "intake": "intake:language-depth",
+    "model": "synthesis:unmodelled-statement",
+    "leads": "scanner:guard-suppressed",
+    "search": "search:budget",
+    "symbolic": "symbolic:unsupported-halt",
+    "execution": "execution:one-block",
+}
+
+_DIMENSION_TITLE: dict[str, str] = {
+    "language": "every production language in the tree was opened",
+    "intake": "every file was read (no binary, oversized or unreadable gap)",
+    "model": "every reachable function, statement and call edge is modelled",
+    "leads": "no rule lead was silently suppressed by a guard",
+    "search": "the bounded-exhaustive search ran to its bound",
+    "symbolic": "no symbolic path halted unsupported",
+    "execution": "the witness was reproduced on a real execution",
+}
+
+#: The two dimensions every real target needs before a negative can be read.
+#: Language says "we opened the code"; model says "we can see what it does".
+CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
+
+#: Deterministic order, so a report renders the same way every time.
+DIMENSION_ORDER: tuple[str, ...] = (
+    "language", "intake", "model", "leads", "search", "symbolic", "execution",
+)
+
+assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
+    _DIMENSION_TITLE
+)
+assert all(gate in GATES for gate in _DIMENSION_GATE.values())
+
+
+@dataclass(frozen=True)
+class Dimension:
+    """One way a target can be incompletely seen, with its evidence."""
+
+    key: str
+    gate: str
+    title: str
+    status: str
+    evidence: str = ""
+
+    @property
+    def closed(self) -> bool:
+        return self.status == CLOSED
+
+    @property
+    def open(self) -> bool:
+        return self.status == OPEN
+
+    @property
+    def attempted(self) -> bool:
+        return self.status != NOT_ATTEMPTED
+
+    def to_dict(self) -> dict:
+        return {
+            "key": self.key,
+            "gate": self.gate,
+            "title": self.title,
+            "status": self.status,
+            "evidence": self.evidence,
+        }
+
+
+def _dimension(key: str, status: str, evidence: str = "") -> Dimension:
+    return Dimension(key, _DIMENSION_GATE[key], _DIMENSION_TITLE[key], status, evidence)
+
+
+# --------------------------------------------------------------------------- #
+# Duck-typed field access: an artifact may be an object or its ``to_dict``.
+# --------------------------------------------------------------------------- #
+
+def _get(obj: object, name: str, default: object = None) -> object:
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+# --------------------------------------------------------------------------- #
+# Dimension builders -- one per artifact an engine already produces.
+# --------------------------------------------------------------------------- #
+
+def language_dimension(coverage: object) -> Dimension:
+    """From ``ingest.coverage.LanguageCoverage`` (or its ``to_dict``).
+
+    A single opened file reports ``UNKNOWN`` because the tree detector counts
+    directories, not one path; if a scanner ran and nothing is unscanned, the
+    language is closed. ``PARTIAL`` (an unscanned or explicitly allowed language)
+    is always open.
+    """
+    status = str(_get(coverage, "status", "UNKNOWN"))
+    unscanned = tuple(_get(coverage, "unscanned", ()) or ())
+    detected = _get(coverage, "detected", {}) or {}
+    scanned = str(_get(coverage, "scanned_language", "") or "")
+    if status == "FULL":
+        return _dimension("language", CLOSED,
+                          f"all {len(detected)} production language(s) opened")
+    if status == "UNKNOWN" and scanned and not unscanned:
+        return _dimension("language", CLOSED,
+                          f"single path opened by the {scanned} scanner")
+    evidence = f"language coverage status={status}"
+    if unscanned:
+        evidence += f"; not scanned: {', '.join(unscanned)}"
+    return _dimension("language", OPEN, evidence)
+
+
+def intake_dimension(report: object) -> Dimension:
+    """From an intake report: only ``COMPLETE`` closes the dimension."""
+    status = str(_get(report, "status", "") or "").upper()
+    if status == "COMPLETE":
+        return _dimension("intake", CLOSED, "intake status=COMPLETE")
+    gaps = _get(report, "gaps", ()) or ()
+    evidence = f"intake status={status or 'UNKNOWN'}"
+    if gaps:
+        evidence += f"; {len(gaps)} gap(s)"
+    return _dimension("intake", OPEN, evidence)
+
+
+def model_dimension(model_coverage: object) -> Dimension:
+    """From ``ingest.ModelCoverage`` (or its ``to_dict``)."""
+    available = bool(_get(model_coverage, "available", True))
+    gaps = list(_get(model_coverage, "gaps", ()) or ())
+    if available and not gaps:
+        return _dimension("model", CLOSED, "every reachable model item is modelled")
+    if not available:
+        return _dimension("model", OPEN, "model coverage was not recorded")
+    first = gaps[0] if gaps else {}
+    where = f"{first.get('path', '')}:{first.get('line', '')}"
+    what = (first.get("statement") or first.get("callee_op")
+            or first.get("name") or "unknown")
+    return _dimension(
+        "model", OPEN,
+        f"{len(gaps)} reachable gap(s); first at {where} ({first.get('kind')}: {what})",
+    )
+
+
+def leads_dimension(report: object) -> Dimension:
+    """From a scan/ingest report.
+
+    An *unconfirmed lead* is already visible, so it does not close or open this
+    dimension by itself. A lead a guard **suppressed** is silent, so it opens the
+    dimension -- that is the case where a bug can be swallowed unseen.
+    """
+    suppressed = tuple(_get(report, "suppressed", ()) or ())
+    leads = tuple(_get(report, "leads", ()) or _get(report, "flags", ()) or ())
+    if suppressed:
+        return _dimension(
+            "leads", OPEN,
+            f"{len(suppressed)} lead(s) suppressed by a guard; a guard is not proof",
+        )
+    return _dimension(
+        "leads", CLOSED,
+        f"no lead suppressed ({len(leads)} lead(s) remain visible, unconfirmed)",
+    )
+
+
+def search_dimension(certificate: object) -> Dimension:
+    """From a bounded-exhaustive search certificate."""
+    if certificate is None or not _get(certificate, "exhaustive", False):
+        depth = _get(certificate, "complete_to_depth", None) if certificate else None
+        evidence = "search was bounded, not exhaustive"
+        if depth is not None:
+            evidence += f" (complete only to depth {depth})"
+        return _dimension("search", OPEN, evidence)
+    depth = _get(certificate, "complete_to_depth", None)
+    return _dimension("search", CLOSED,
+                      f"exhaustive to depth {depth}" if depth is not None
+                      else "exhaustive")
+
+
+def symbolic_dimension(report: object) -> Dimension:
+    """From a symbolic execution report: any unsupported halt is open."""
+    unsupported = tuple(_get(report, "unsupported", ()) or ())
+    if unsupported:
+        sample = ", ".join(str(u) for u in unsupported[:5])
+        return _dimension("symbolic", OPEN,
+                          f"{len(unsupported)} unsupported halt(s): {sample}")
+    return _dimension("symbolic", CLOSED, "no unsupported halt")
+
+
+def execution_dimension(record: object) -> Dimension:
+    """From an execution record: a model run is not a chain run."""
+    on_chain = bool(_get(record, "executed_on_chain", False))
+    engine = str(_get(record, "engine", "") or "")
+    if on_chain or engine in ("anvil", "foundry", "revm"):
+        return _dimension("execution", CLOSED, f"executed on {engine or 'chain'}")
+    return _dimension("execution", OPEN,
+                      f"executed on {engine or 'a local model'}, not a chain")
+
+
+# --------------------------------------------------------------------------- #
+# The report.
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class CompletenessReport:
+    """Every dimension's status for one target, and the admissibility rule."""
+
+    subject: str = ""
+    dimensions: tuple[Dimension, ...] = ()
+    note: str = ""
+    #: The dimensions that must be attempted and closed before a negative is
+    #: admissible. A source run needs language + model; a model-only run needs
+    #: model alone.
+    core: tuple[str, ...] = CORE_DIMENSIONS
+
+    def _by_key(self, key: str) -> Dimension | None:
+        for dim in self.dimensions:
+            if dim.key == key:
+                return dim
+        return None
+
+    @property
+    def open_dimensions(self) -> tuple[Dimension, ...]:
+        return tuple(d for d in self.dimensions if d.open)
+
+    @property
+    def closed_dimensions(self) -> tuple[Dimension, ...]:
+        return tuple(d for d in self.dimensions if d.closed)
+
+    @property
+    def not_attempted(self) -> tuple[Dimension, ...]:
+        return tuple(d for d in self.dimensions if not d.attempted)
+
+    @property
+    def verdict(self) -> str:
+        if self.open_dimensions:
+            return "INCOMPLETE"
+        if all(self._by_key(k) is not None and self._by_key(k).closed
+               for k in self.core):
+            return "COMPLETE"
+        if self.closed_dimensions:
+            return "PARTIAL"
+        return "UNASSESSED"
+
+    @property
+    def reason(self) -> str:
+        if self.verdict != "INCOMPLETE":
+            return ""
+        return "; ".join(f"{d.key}: {d.evidence}" for d in self.open_dimensions)
+
+    def admissible(self, status: str) -> bool:
+        """A negative verdict needs no open dimension *and* a closed core.
+
+        The core is language + model: a run that never opened the code, or never
+        built a model of it, cannot admit "nothing found" however clean the
+        dimensions it did attempt.
+        """
+        if status.upper() not in NEGATIVE_VERDICTS:
+            return True
+        if self.open_dimensions:
+            return False
+        return all(self._by_key(k) is not None and self._by_key(k).closed
+                   for k in self.core)
+
+    def downgrade(self, status: str) -> str:
+        """The single rule: a negative with an open dimension becomes INCOMPLETE."""
+        return status if self.admissible(status) else "INCOMPLETE"
+
+    def blind_spots(self) -> Ledger:
+        """The blind spots this target carries, including dimensions not run."""
+        ledger = Ledger(subject=self.subject)
+        for dim in self.dimensions:
+            if dim.closed:
+                continue
+            ledger.add(by_code(_DIMENSION_CODE[dim.key]))
+        return ledger
+
+    def to_dict(self) -> dict:
+        return {
+            "subject": self.subject,
+            "verdict": self.verdict,
+            "reason": self.reason,
+            "open": [d.key for d in self.open_dimensions],
+            "closed": [d.key for d in self.closed_dimensions],
+            "not_attempted": [d.key for d in self.not_attempted],
+            "dimensions": [d.to_dict() for d in self.dimensions],
+            "core": list(self.core),
+            "blind_spots": self.blind_spots().to_dict(),
+            "meaning": (
+                "COMPLETE means every attempted dimension is closed; it is never "
+                "a proof that the target is safe"
+            ),
+            "note": self.note,
+        }
+
+    def render_markdown(self) -> str:
+        title = "# Completeness" + (f" — {self.subject}" if self.subject else "")
+        lines = [title, "", f"**Verdict: {self.verdict}**", ""]
+        if self.reason:
+            lines.append(f"Open: {self.reason}")
+            lines.append("")
+        lines.append("| dimension | gate | status | evidence |")
+        lines.append("|---|---|---|---|")
+        for dim in self.dimensions:
+            lines.append(
+                f"| {dim.key} | {dim.gate} | {dim.status} | {dim.evidence} |")
+        if self.not_attempted:
+            lines.append("")
+            lines.append(
+                "Not attempted (a blind spot, never an implicit pass): "
+                + ", ".join(d.key for d in self.not_attempted)
+            )
+        lines.append("")
+        lines.append(
+            "COMPLETE means every attempted dimension is closed. It is **not** a "
+            "proof that the target is safe."
+        )
+        return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# The aggregator.
+# --------------------------------------------------------------------------- #
+
+def assess(
+    subject: str = "",
+    *,
+    language: object = None,
+    intake: object = None,
+    model: object = None,
+    leads: object = None,
+    search: object = None,
+    symbolic: object = None,
+    execution: object = None,
+    note: str = "",
+    core: tuple[str, ...] = CORE_DIMENSIONS,
+) -> CompletenessReport:
+    """Build the report from whichever artifacts the caller has.
+
+    An artifact supplied as ``None`` is a dimension that was **not attempted**;
+    it is recorded, not dropped, and it contributes a blind spot.
+    """
+    builders = {
+        "language": language_dimension,
+        "intake": intake_dimension,
+        "model": model_dimension,
+        "leads": leads_dimension,
+        "search": search_dimension,
+        "symbolic": symbolic_dimension,
+        "execution": execution_dimension,
+    }
+    artifacts = {
+        "language": language,
+        "intake": intake,
+        "model": model,
+        "leads": leads,
+        "search": search,
+        "symbolic": symbolic,
+        "execution": execution,
+    }
+    dims: list[Dimension] = []
+    for key in DIMENSION_ORDER:
+        artifact = artifacts[key]
+        if artifact is None:
+            dims.append(_dimension(key, NOT_ATTEMPTED, "not run in this pass"))
+        else:
+            dims.append(builders[key](artifact))
+    return CompletenessReport(subject=subject, dimensions=tuple(dims),
+                              note=note, core=tuple(core))

@@ -254,7 +254,7 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
 COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Start here": (
         "version", "info", "init", "demo", "guide", "doctor", "capability",
-        "limits", "mindset", "doctrine",
+        "limits", "completeness", "mindset", "doctrine",
     ),
     "Research": (
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
