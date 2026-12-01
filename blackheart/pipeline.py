@@ -247,22 +247,22 @@ class PipelineResult:
         return (self.status == "VERIFIED"
                 and self.finding_status == FindingVerdict.CONFIRMED.value)
 
-    @property
-    def completeness(self) -> dict:
-        """The universal completeness report for this run.
-
-        Language coverage, model coverage and the search certificate are the
-        dimensions this pipeline already produced; the report names every open
-        one and every dimension it did not attempt.
-        """
+    def _completeness_report(self, search: object = None):
+        """The universal completeness report for this run."""
         from .completeness import assess
 
+        has_language = bool(self.coverage)
         return assess(
             subject=f"pipeline:{self.address}",
+            core=("language", "model") if has_language else ("model",),
             language=self.coverage or None,
             model=self.model_coverage or None,
-            search=self.certificate or None,
-        ).to_dict()
+            search=search if search is not None else (self.certificate or None),
+        )
+
+    @property
+    def completeness(self) -> dict:
+        return self._completeness_report().to_dict()
 
     def verdict_line(self) -> str:
         if self.status == "VERIFIED":
@@ -1280,18 +1280,24 @@ def _run_protocol_source_pipeline(
                               "is not a clean target"]
             _stage(result, "certify", "INCOMPLETE", result.reasons[0])
             return result
-        if not model_coverage.get("complete", True):
+        report = result._completeness_report()
+        if not report.admissible("NO_VIOLATION"):
             gaps = model_coverage.get("gaps") or []
-            first = gaps[0] if gaps else {}
-            where = f"{first.get('path', '')}:{first.get('line', '')}"
-            what = (first.get("statement") or first.get("callee_op")
-                    or first.get("name") or "unknown")
+            if gaps:
+                first = gaps[0]
+                where = f"{first.get('path', '')}:{first.get('line', '')}"
+                what = (first.get("statement") or first.get("callee_op")
+                        or first.get("name") or "unknown")
+                reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
+                          f"are outside the model; first at {where} "
+                          f"({first.get('kind', 'gap')}: {what}). A clean search "
+                          f"is not a clean target")
+            else:
+                reason = ("completeness gate open: "
+                          + (report.reason or "a core dimension is not closed"))
             result.status = "INCOMPLETE"
-            result.reasons = [f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                              f"are outside the model; first at {where} "
-                              f"({first.get('kind', 'gap')}: {what}). A clean search "
-                              f"is not a clean target"]
-            _stage(result, "certify", "INCOMPLETE", result.reasons[0], model_coverage)
+            result.reasons = [reason]
+            _stage(result, "certify", "INCOMPLETE", reason, report.to_dict())
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
@@ -1720,18 +1726,24 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                               "is not a clean target"]
             _stage(result, "certify", "INCOMPLETE", result.reasons[0])
             return result
-        if not model_coverage.get("complete", True):
+        report = result._completeness_report()
+        if not report.admissible("NO_VIOLATION"):
             gaps = model_coverage.get("gaps") or []
-            first = gaps[0] if gaps else {}
-            where = f"{first.get('path', '')}:{first.get('line', '')}"
-            what = (first.get("statement") or first.get("callee_op")
-                    or first.get("name") or "unknown")
+            if gaps:
+                first = gaps[0]
+                where = f"{first.get('path', '')}:{first.get('line', '')}"
+                what = (first.get("statement") or first.get("callee_op")
+                        or first.get("name") or "unknown")
+                reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
+                          f"are outside the model; first at {where} "
+                          f"({first.get('kind', 'gap')}: {what}). A clean search "
+                          f"is not a clean target")
+            else:
+                reason = ("completeness gate open: "
+                          + (report.reason or "a core dimension is not closed"))
             result.status = "INCOMPLETE"
-            result.reasons = [f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                              f"are outside the model; first at {where} "
-                              f"({first.get('kind', 'gap')}: {what}). A clean search "
-                              f"is not a clean target"]
-            _stage(result, "certify", "INCOMPLETE", result.reasons[0], model_coverage)
+            result.reasons = [reason]
+            _stage(result, "certify", "INCOMPLETE", reason, report.to_dict())
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "

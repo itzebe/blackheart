@@ -12,8 +12,13 @@ import json
 
 from blackheart.completeness import (
     CLOSED,
+    DIMENSION_ORDER,
+    NOT_ATTEMPTED,
     OPEN,
+    LeadLedger,
+    applicable_categories,
     assess,
+    class_dimension,
     intake_dimension,
     language_dimension,
     leads_dimension,
@@ -100,7 +105,7 @@ def test_intake_only_complete_closes():
 def test_nothing_attempted_is_unassessed():
     report = assess("t")
     assert report.verdict == "UNASSESSED"
-    assert len(report.not_attempted) == 7
+    assert len(report.not_attempted) == len(DIMENSION_ORDER)
 
 
 def test_downgrade_never_touches_a_finding_status():
@@ -194,3 +199,68 @@ def test_hunt_exhaustive_negative_stays_honest_not_incomplete():
                         certificate={"exhaustive": True, "complete_to_depth": 4})
     line = result.verdict_line()
     assert line.startswith("NOT FOUND to depth 4"), line
+
+
+def test_applicability_maps_a_signal_and_is_unknown_otherwise():
+    assert "liquidation-bypass" in applicable_categories(["liquidate"])
+    assert "oracle-manipulation" in applicable_categories(["latestRoundData"])
+    assert applicable_categories(["nothing_here"]) is None
+
+
+def test_class_dimension_opens_only_for_an_applicable_unmodelled_class():
+    assert class_dimension(
+        ("liquidation-bypass",),
+        {"unmodelled_categories": ["liquidation-bypass"]},
+    ).status == OPEN
+    assert class_dimension(
+        ("liquidation-bypass",), {"unmodelled_categories": []}
+    ).status == CLOSED
+    assert class_dimension(None).status == NOT_ATTEMPTED
+
+
+def test_lead_ledger_closes_only_when_every_lead_is_adjudicated():
+    report = {"flags": [{"rule": "r", "path": "p", "line": 1},
+                        {"rule": "r", "path": "p", "line": 2}],
+              "suppressed": ()}
+    ledger = LeadLedger().decide("r:p:1", "proven")
+    assert leads_dimension(report, ledger=ledger).status == OPEN
+    ledger.decide("r:p:2", "dismissed")
+    assert leads_dimension(report, ledger=ledger).status == CLOSED
+
+
+def test_lead_ledger_rejects_an_invalid_decision():
+    import pytest
+
+    with pytest.raises(ValueError):
+        LeadLedger().decide("r:p:1", "maybe")
+
+
+def test_cli_search_dimension_actually_runs(tmp_path, capsys):
+    path = tmp_path / "Safe.sol"
+    path.write_text(
+        "contract Safe { uint256 public x; function set(uint256 v) external {"
+        " require(v < 10); x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    search = next(d for d in payload["dimensions"] if d["key"] == "search")
+    assert search["status"] in (CLOSED, OPEN)
+
+
+def test_cli_require_triage_opens_on_an_unadjudicated_lead(tmp_path, capsys):
+    path = tmp_path / "D.sol"
+    path.write_text(
+        'contract D { function f(address a) external {'
+        ' (bool ok,) = a.delegatecall(""); require(ok); } }',
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    code = main(["completeness", str(path), "--json", "--require-triage"])
+    payload = json.loads(capsys.readouterr().out)
+    leads = next(d for d in payload["dimensions"] if d["key"] == "leads")
+    assert leads["status"] == OPEN
+    assert code == 2
