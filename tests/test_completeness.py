@@ -1,0 +1,196 @@
+"""Tests for the universal completeness gate.
+
+The gate must be *non-vacuous*: a clean core admits a negative, and every single
+way a target can be incompletely seen downgrades that negative. These tests pin
+each dimension, the downgrade rule, the blind-spot join, and the two top-level
+results that expose the report.
+"""
+
+from __future__ import annotations
+
+import json
+
+from blackheart.completeness import (
+    CLOSED,
+    OPEN,
+    assess,
+    intake_dimension,
+    language_dimension,
+    leads_dimension,
+    search_dimension,
+    symbolic_dimension,
+)
+from blackheart.hunt.orchestrator import HuntResult
+from blackheart.pipeline import PipelineResult
+
+
+def _full_language(**over) -> dict:
+    payload = {
+        "status": "FULL",
+        "detected": {"solidity": 3},
+        "unscanned": (),
+        "scanned_language": "solidity",
+    }
+    payload.update(over)
+    return payload
+
+
+def test_complete_core_admits_a_negative():
+    report = assess("t", language=_full_language(),
+                    model={"available": True, "gaps": []})
+    assert report.verdict == "COMPLETE"
+    assert report.admissible("NO_VIOLATION")
+    assert report.downgrade("NO_VIOLATION") == "NO_VIOLATION"
+
+
+def test_unscanned_language_is_open_and_downgrades():
+    report = assess("t", language=_full_language(status="PARTIAL", unscanned=("rust",)),
+                    model={"available": True, "gaps": []})
+    assert report.verdict == "INCOMPLETE"
+    assert "language" in [d.key for d in report.open_dimensions]
+    assert report.downgrade("NO_VIOLATION") == "INCOMPLETE"
+
+
+def test_model_gap_is_open_and_downgrades():
+    report = assess(
+        "t", language=_full_language(),
+        model={"available": True,
+               "gaps": [{"kind": "statement", "path": "A.sol", "line": 3,
+                         "statement": "assembly"}]},
+    )
+    assert report.verdict == "INCOMPLETE"
+    assert "model" in [d.key for d in report.open_dimensions]
+    assert "assembly" in report.reason
+
+
+def test_unattempted_model_makes_a_negative_inadmissible():
+    report = assess("t", language=_full_language())
+    assert report.verdict == "PARTIAL"
+    assert not report.admissible("NO_VIOLATION")
+    assert report.downgrade("NO_VIOLATION") == "INCOMPLETE"
+    assert "model" in [d.key for d in report.not_attempted]
+
+
+def test_single_opened_file_is_closed_language():
+    dim = language_dimension({"status": "UNKNOWN", "scanned_language": "solidity",
+                              "detected": {}, "unscanned": ()})
+    assert dim.status == CLOSED
+
+
+def test_suppressed_lead_is_open_but_visible_leads_are_not():
+    assert leads_dimension({"leads": [], "suppressed": ["reentrancy"]}).status == OPEN
+    assert leads_dimension({"leads": [1, 2], "suppressed": []}).status == CLOSED
+
+
+def test_search_bounded_is_open_exhaustive_is_closed():
+    assert search_dimension({"exhaustive": False, "complete_to_depth": 4}).status == OPEN
+    assert search_dimension({"exhaustive": True, "complete_to_depth": 4}).status == CLOSED
+
+
+def test_symbolic_unsupported_is_open():
+    assert symbolic_dimension({"unsupported": ["JUMP"]}).status == OPEN
+    assert symbolic_dimension({"unsupported": []}).status == CLOSED
+
+
+def test_intake_only_complete_closes():
+    assert intake_dimension({"status": "COMPLETE"}).status == CLOSED
+    assert intake_dimension({"status": "PARTIAL"}).status == OPEN
+
+
+def test_nothing_attempted_is_unassessed():
+    report = assess("t")
+    assert report.verdict == "UNASSESSED"
+    assert len(report.not_attempted) == 7
+
+
+def test_downgrade_never_touches_a_finding_status():
+    report = assess("t")  # unassessed
+    assert report.downgrade("VERIFIED") == "VERIFIED"
+
+
+def test_blind_spots_name_every_unclosed_dimension():
+    report = assess("t", language=_full_language(),
+                    model={"available": True, "gaps": []})
+    gates = report.blind_spots().gates
+    for gate in ("scanner", "search", "symbolic", "execution"):
+        assert gate in gates
+
+
+def test_pipeline_result_exposes_a_complete_report():
+    result = PipelineResult(
+        address="0xabc", chain_id=1,
+        coverage=_full_language(),
+        model_coverage={"available": True, "gaps": []},
+        certificate={"exhaustive": True, "complete_to_depth": 4},
+    )
+    assert result.completeness["verdict"] == "COMPLETE"
+    assert result.to_dict()["completeness"]["verdict"] == "COMPLETE"
+
+
+def test_pipeline_result_downgrades_on_a_model_gap():
+    result = PipelineResult(
+        address="0xabc", chain_id=1,
+        coverage=_full_language(),
+        model_coverage={"available": True,
+                        "gaps": [{"kind": "statement", "path": "A.sol", "line": 1}]},
+        certificate={"exhaustive": True},
+    )
+    assert result.completeness["verdict"] == "INCOMPLETE"
+    assert "model" in result.completeness["open"]
+
+
+def test_hunt_result_exposes_the_report():
+    result = HuntResult(target="t", model_coverage={"available": True, "gaps": []},
+                        certificate={"exhaustive": True, "complete_to_depth": 4})
+    # a hunt's core is the model dimension, so a closed model + exhaustive
+    # search is complete even without language coverage
+    assert result.completeness["verdict"] == "COMPLETE"
+    assert "completeness" in result.to_dict()
+
+
+def test_cli_clean_contract_is_complete(tmp_path):
+    path = tmp_path / "Clean.sol"
+    path.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract Clean {\n"
+        "    mapping(address => uint256) public bal;\n"
+        "    uint256 public total;\n"
+        "    function deposit(uint256 a) external { bal[msg.sender] += a; total += a; }\n"
+        "}\n"
+    )
+    from blackheart.cli import main
+
+    assert main(["completeness", str(path), "--json"]) == 0
+
+
+def test_cli_unmodelled_contract_exits_two(tmp_path, capsys):
+    path = tmp_path / "Gappy.sol"
+    path.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract Gappy {\n"
+        "    uint256 public x;\n"
+        "    function f() external { assembly { mstore(0, 1) } }\n"
+        "}\n"
+    )
+    from blackheart.cli import main
+
+    code = main(["completeness", str(path), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["verdict"] == "INCOMPLETE"
+    assert "model" in payload["open"]
+
+
+def test_hunt_downgrades_a_bounded_negative():
+    result = HuntResult(target="t", model_coverage={"available": True, "gaps": []},
+                        certificate={"exhaustive": False, "complete_to_depth": 2})
+    line = result.verdict_line()
+    assert line.startswith("INCOMPLETE"), line
+    assert "search" in line
+
+
+def test_hunt_exhaustive_negative_stays_honest_not_incomplete():
+    result = HuntResult(target="t", model_coverage={"available": True, "gaps": []},
+                        certificate={"exhaustive": True, "complete_to_depth": 4})
+    line = result.verdict_line()
+    assert line.startswith("NOT FOUND to depth 4"), line

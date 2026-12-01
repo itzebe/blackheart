@@ -247,6 +247,23 @@ class PipelineResult:
         return (self.status == "VERIFIED"
                 and self.finding_status == FindingVerdict.CONFIRMED.value)
 
+    @property
+    def completeness(self) -> dict:
+        """The universal completeness report for this run.
+
+        Language coverage, model coverage and the search certificate are the
+        dimensions this pipeline already produced; the report names every open
+        one and every dimension it did not attempt.
+        """
+        from .completeness import assess
+
+        return assess(
+            subject=f"pipeline:{self.address}",
+            language=self.coverage or None,
+            model=self.model_coverage or None,
+            search=self.certificate or None,
+        ).to_dict()
+
     def verdict_line(self) -> str:
         if self.status == "VERIFIED":
             acct = self.economic
@@ -327,6 +344,7 @@ class PipelineResult:
             "coverage": dict(self.coverage),
             "model_coverage": dict(self.model_coverage),
             "blind_spots": self.blind_spots().to_dict(),
+            "completeness": self.completeness,
             "verdict": self.verdict_line(),
         }
 

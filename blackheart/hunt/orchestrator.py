@@ -151,6 +151,25 @@ class HuntResult:
     def coverage_complete(self) -> bool:
         return bool(self.model_coverage.get("complete", True))
 
+    def _completeness(self):
+        """The universal completeness report for this hunt.
+
+        A hunt targets a model, not a source tree, so its core is the model
+        dimension; language applicability is not part of a hunt.
+        """
+        from ..completeness import assess
+
+        return assess(
+            subject=f"hunt:{self.target}",
+            core=("model",),
+            model=self.model_coverage or None,
+            search=self.certificate or None,
+        )
+
+    @property
+    def completeness(self) -> dict:
+        return self._completeness().to_dict()
+
     @property
     def verified(self) -> list[dict]:
         """Candidates an independent verifier reproduced, reachable and controlled."""
@@ -216,6 +235,11 @@ class HuntResult:
                     f"declared invariant is live. Bounded: does NOT cover longer "
                     f"sequences, undeclared operations/parameters, or undeclared "
                     f"properties." + self._weak_note())
+        report = self._completeness()
+        if report.downgrade("NOT_FOUND") == "INCOMPLETE":
+            return ("INCOMPLETE — " + report.reason + ". NOT FOUND within budget by "
+                    "any strategy is 'not found within budget', NOT a proof of "
+                    "absence." + self._weak_note())
         return ("NOT FOUND within budget by any strategy. This is 'not found within "
                 "budget', NOT a proof of absence." + self._weak_note())
 
@@ -275,6 +299,7 @@ class HuntResult:
             "unevaluable": list(self.unevaluable),
             "model_coverage": dict(self.model_coverage),
             "blind_spots": self.blind_spots().to_dict(),
+            "completeness": self.completeness,
             "verdict": self.verdict_line(),
         }
 
