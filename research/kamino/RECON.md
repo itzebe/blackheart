@@ -134,3 +134,36 @@ rate/term bounds. **No finding.** Next: liquidation + elevation groups.
   production build ignores it.
 
 **No finding.** Next: elevation-group lifecycle (`request_elevation_group` + debt trackers).
+
+## KVault — analysed (sound)
+
+- AUM = `token_available + invested_total - pending_fees`, all **accounted** fields (not raw token
+  balances), so a donation to the vault's token/cToken accounts does not move the share price — the
+  classic inflation attack is closed.
+- Rounding is conservative on every path: `get_shares_to_mint` divides by `ceil(aum)` and floors;
+  withdraw floors and `calculate_shares_to_burn` ceils; `compute_amount_to_deposit_from_shares_to_mint`
+  ceils.
+- `redeem_in_kind`: cTokens = floor(liquidity->collateral(fair share - penalty)), capped at owned;
+  value ceiled and shares-to-burn ceiled.
+- `charge_fees` is consistent: `compute_aum` already subtracts pending fees and `update_prev_aum(new_aum
+  - new_fees)` equals the next net AUM, so `earned_interest` is genuine growth (no fee double-charge).
+
+## Scope — spot-checked (careful)
+
+- `Price::cmp` handles exponent/mantissa overflow soundly (exp diff > 19 => smaller; multiplication
+  overflow => smaller).
+- TWAP = EMA with per-period sample-count and first/last-subperiod validation; stale feeds age out of
+  the tracker, and downstream KLend rejects stale slots.
+
+## KFarms — analysed (sound)
+
+- Reward debt `rewards_tally`: every stake change is preceded by `refresh_global_rewards` +
+  `user_refresh_all_rewards`; a stake increase adds `added_shares * rps`, so new shares never earn
+  retroactively.
+- Emission capped at `min(time_based, rewards_available)`; a zero-stake farm skips emission (no
+  division by zero).
+- Delegated mode is isolated: `stake` requires `!is_delegated()`; `set_stake_delegated` is
+  authority-gated and asserts the 1:1 invariant.
+
+**No finding.** Hardest remaining angles: KLend e-mode debt trackers, the KLend<->KVault cToken
+valuation, and a differential fuzz harness over the vault/farm arithmetic.
