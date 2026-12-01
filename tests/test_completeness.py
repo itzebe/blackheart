@@ -629,6 +629,18 @@ def test_composition_dimension_reports_edges_and_errors():
                                      "error": "duplicate names"})
     assert blocked.status == OPEN
     assert "duplicate names" in blocked.evidence
+    inherited = composition_dimension({
+        "edges": [], "unresolved": [],
+        "inheritance": [{"contract": "A", "base": "Base"}],
+        "coverage": {"gaps": []},
+        "certificate": {"exhaustive": True, "complete_to_depth": 2}})
+    assert inherited.status == CLOSED
+    assert "A is Base" in inherited.evidence
+    missing_base = composition_dimension({
+        "edges": [], "unresolved": [],
+        "unresolved_bases": [{"contract": "A", "base": "Missing"}]})
+    assert missing_base.status == OPEN
+    assert "A is Missing" in missing_base.evidence
     closed = composition_dimension({
         "edges": [{"caller": "A"}], "unresolved": [],
         "coverage": {"gaps": []},
@@ -832,3 +844,40 @@ def test_import_closure_loads_only_the_imported_dependency(tmp_path):
         files, ["A.sol"], [], tmp_path / "src", ())
     assert "../lib/Dep.sol" in loaded
     assert not any(key.endswith("Unused.sol") for key in loaded)
+
+
+def test_cli_names_an_inheritance_edge(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "Base.sol").write_text(
+        "contract Base { uint256 public x; "
+        "function setX(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    (tmp_path / "src" / "A.sol").write_text(
+        'import "../lib/Base.sol";\n'
+        "contract A is Base { "
+        "function setY(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path / "src" / "A.sol"),
+          "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == CLOSED
+    assert "A is Base" in comp["evidence"]
+
+
+def test_cli_opens_on_a_base_outside_the_model(tmp_path, capsys):
+    (tmp_path / "U.sol").write_text(
+        "contract A is Missing { uint256 public x; "
+        "function setX(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path / "U.sol"),
+          "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == OPEN
+    assert "A is Missing" in comp["evidence"]

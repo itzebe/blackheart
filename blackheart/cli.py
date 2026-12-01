@@ -3017,22 +3017,30 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             duplicates = {n: sorted(set(p)) for n, p in by_name.items()
                           if len(p) > 1}
             contracts_map = {c.name: c for c in contracts_list}
+            inheritance = [
+                {"contract": c.name, "base": base}
+                for c in contracts_list for base in dict.fromkeys(c.bases)
+            ]
+            unresolved_bases = [i for i in inheritance
+                                if i["base"] not in contracts_map]
             if duplicates:
                 composition_payload = {
                     "edges": [],
                     "unresolved": [],
+                    "inheritance": inheritance,
+                    "unresolved_bases": unresolved_bases,
                     "error": "duplicate contract name(s) across files: "
                              + ", ".join(f"{n} ({', '.join(paths)})"
                                          for n, paths in sorted(duplicates.items())),
                 }
-            elif len(contracts_map) > 1:
+            elif len(contracts_map) > 1 or unresolved_bases:
                 from .ingest.callgraph import infer_calls
 
                 try:
                     graph = infer_calls(contracts_map)
                     edges = [e.to_dict() for e in graph.edges]
                     unresolved = list(graph.unresolved)
-                    if edges or unresolved:
+                    if edges or unresolved or inheritance:
                         if len(contracts_map) > 8:
                             composition_payload = {
                                 "edges": edges,
@@ -3053,6 +3061,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                             composition_payload = {
                                 "edges": edges,
                                 "unresolved": unresolved,
+                                "inheritance": inheritance,
+                                "unresolved_bases": unresolved_bases,
                                 "coverage": rep.model_coverage,
                                 "certificate": pcert.to_dict(),
                             }
