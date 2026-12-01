@@ -625,6 +625,10 @@ def test_composition_dimension_reports_edges_and_errors():
                                  "unresolved": [], "error": "boom"})
     assert err.status == OPEN
     assert "boom" in err.evidence
+    blocked = composition_dimension({"edges": [], "unresolved": [],
+                                     "error": "duplicate names"})
+    assert blocked.status == OPEN
+    assert "duplicate names" in blocked.evidence
     closed = composition_dimension({
         "edges": [{"caller": "A"}], "unresolved": [],
         "coverage": {"gaps": []},
@@ -673,3 +677,42 @@ def test_cli_composition_opens_on_an_unresolved_edge(tmp_path, capsys):
     comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
     assert comp["status"] == OPEN
     assert "unresolved" in comp["evidence"]
+
+
+def test_cli_composes_across_files(tmp_path, capsys):
+    (tmp_path / "B.sol").write_text(
+        "contract B { uint256 public y; "
+        "function ping(uint256 v) external { y = v; } }",
+        encoding="utf-8")
+    (tmp_path / "A.sol").write_text(
+        "contract A { B public b; "
+        "function callB(uint256 v) external { b.ping(v); } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == CLOSED
+    assert "1 cross-contract edge" in comp["evidence"]
+
+
+def test_cli_opens_on_duplicate_contract_names(tmp_path, capsys):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "Token.sol").write_text(
+        "contract Token { uint256 public x; "
+        "function set(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    (tmp_path / "b" / "Token.sol").write_text(
+        "contract Token { uint256 public z; "
+        "function put(uint256 v) external { z = v; } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == OPEN
+    assert "duplicate" in comp["evidence"]
+    assert "Token" in comp["evidence"]
