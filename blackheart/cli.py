@@ -2840,6 +2840,33 @@ def _ingest_with_imports(entry: str | Path) -> object:
             tuple(unresolved))
 
 
+def _ingest_vyper(entry: str | Path) -> tuple[object, tuple, tuple]:
+    """Ingest a Vyper module (or a tree of them) as contract surfaces."""
+    from .ingest.solidity import SurfaceReport
+    from .ingest.vyper import evaluate_vyper, scan_vyper
+    from .ingest.vyper_synth import vyper_to_surface
+
+    path = Path(entry)
+    paths = sorted(path.rglob("*.vy")) if path.is_dir() else [path]
+    contracts = []
+    leads = []
+    errors: list[str] = []
+    files: list[str] = []
+    for candidate in paths:
+        try:
+            source = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            errors.append(f"{candidate}: {exc}")
+            continue
+        files.append(str(candidate))
+        contracts.append(vyper_to_surface(source, name=candidate.stem,
+                                          path=str(candidate)))
+        leads.extend(evaluate_vyper(scan_vyper(source, str(candidate))))
+    return (SurfaceReport(root=str(path), files=tuple(files),
+                          contracts=tuple(contracts), errors=tuple(errors)),
+            (), tuple(leads))
+
+
 def cmd_completeness(args: argparse.Namespace) -> int:
     """Which ways this target can still be missed, and whether a negative holds.
 
@@ -2868,10 +2895,14 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     guard_payload = None
     search_payload = None
     composition_payload = None
-    if language == "solidity":
+    if language in ("solidity", "vyper"):
         from .ingest.synthesize import synthesize
 
-        surface, unresolved_imports = _ingest_with_imports(args.path)
+        vyper_leads: tuple | None = None
+        if language == "vyper":
+            surface, unresolved_imports, vyper_leads = _ingest_vyper(args.path)
+        else:
+            surface, unresolved_imports = _ingest_with_imports(args.path)
         available = True
         gaps: list = []
         signals: list[str] = []
@@ -2922,14 +2953,17 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         applicable = applicable_categories(signals)
         exercised = applicable_categories(exercised_signals)
 
-        suppressed: tuple = ()
-        try:
-            from .scan.engine import scan_tree
+        if vyper_leads is not None:
+            leads_report = {"leads": vyper_leads, "suppressed": ()}
+        else:
+            suppressed: tuple = ()
+            try:
+                from .scan.engine import scan_tree
 
-            suppressed = tuple(scan_tree(args.path).suppressed)
-        except Exception:  # noqa: BLE001 -- a scan miss is not a clean scan
-            suppressed = ()
-        leads_report = {"leads": evaluate(surface), "suppressed": suppressed}
+                suppressed = tuple(scan_tree(args.path).suppressed)
+            except Exception:  # noqa: BLE001 -- a scan miss is not a clean scan
+                suppressed = ()
+            leads_report = {"leads": evaluate(surface), "suppressed": suppressed}
 
         if getattr(args, "search", False) and searchable:
             from .assurance.certify import CertifyConfig, certify
