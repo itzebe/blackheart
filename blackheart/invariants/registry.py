@@ -327,6 +327,14 @@ from .mcp_targets import (
     GuardedAudienceVerifier,
     GuardedCorsResource,
 )
+from .seize_targets import (
+    GuardedLiquidateZeroSeize,
+    GuardedOracleAnswerNegative,
+    GuardedWithdrawZeroOwner,
+    LiquidateZeroSeize,
+    OracleAnswerNegative,
+    WithdrawZeroOwner,
+)
 from .settlement_targets import (
     CrossChainDeposit,
     EgressRetry,
@@ -674,6 +682,16 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("governance-vote-zero-weight", "governance", VoteZeroWeight),
     TargetSpec("governance-vote-zero-weight-guarded", "governance",
                GuardedVoteZeroWeight, guarded=True),
+    TargetSpec("lending-liquidate-zero-seize", "portfolio-margin",
+               LiquidateZeroSeize),
+    TargetSpec("lending-liquidate-zero-seize-guarded", "portfolio-margin",
+               GuardedLiquidateZeroSeize, guarded=True),
+    TargetSpec("oracle-answer-negative", "oracle", OracleAnswerNegative),
+    TargetSpec("oracle-answer-negative-guarded", "oracle",
+               GuardedOracleAnswerNegative, guarded=True),
+    TargetSpec("vault-withdraw-zero-owner", "erc4626", WithdrawZeroOwner),
+    TargetSpec("vault-withdraw-zero-owner-guarded", "erc4626",
+               GuardedWithdrawZeroOwner, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -985,6 +1003,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a borrow with no collateral issues debt"),
     ("governance-vote-zero-weight", "governance-vote-zero-weight-guarded",
      "a zero-weight vote counts"),
+    ("lending-liquidate-zero-seize", "lending-liquidate-zero-seize-guarded",
+     "a liquidation reduces debt without seizing collateral"),
+    ("oracle-answer-negative", "oracle-answer-negative-guarded",
+     "a complete round stores a negative answer"),
+    ("vault-withdraw-zero-owner", "vault-withdraw-zero-owner-guarded",
+     "a withdraw burns shares for address(0)"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
