@@ -1218,6 +1218,8 @@ class SynthesizedTarget(Target, PureState):
         #: Optional branch-hit ledger: op -> {effect index -> {True, False}}.
         #: ``None`` disables tracking; a caller enables it before a search.
         self.branch_hits: dict[str, dict[int, set[bool]]] | None = None
+        #: Optional guard-hit ledger: op -> {guard index -> {True, False}}.
+        self.guard_hits: dict[str, dict[int, set[bool]]] | None = None
         #: The transition reads and writes only the state argument, so the
         #: certifier deduplicates states instead of enumerating every sequence.
         #: The corpus differential pins that no violation is lost or invented.
@@ -1302,9 +1304,11 @@ class SynthesizedTarget(Target, PureState):
         ctx = {"functions": self._op_models, "on_view": on_view,
                "locals": {}}
         try:
-            for guard in model.guards:
+            for guard_index, guard in enumerate(model.guards):
                 try:
-                    if not _eval(guard, state, actor, params, ctx):
+                    passed = bool(_eval(guard, state, actor, params, ctx))
+                    self._record_guard(model.name, guard_index, passed)
+                    if not passed:
                         return False
                 except (ValueError, TypeError, KeyError):
                     return False
@@ -1423,6 +1427,12 @@ class SynthesizedTarget(Target, PureState):
         if self.branch_hits is None:
             return
         self.branch_hits.setdefault(op, {}).setdefault(index, set()).add(passed)
+
+    def _record_guard(self, op: str, index: int, passed: bool) -> None:
+        """Record one guard's outcome, when tracking is enabled."""
+        if self.guard_hits is None:
+            return
+        self.guard_hits.setdefault(op, {}).setdefault(index, set()).add(passed)
 
     def step(self, state: dict, op_name: str, actor: str,
              params: dict[str, Any]) -> bool:
