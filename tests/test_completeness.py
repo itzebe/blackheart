@@ -28,6 +28,7 @@ from blackheart.completeness import (
     intake_dimension,
     language_dimension,
     leads_dimension,
+    composition_dimension,
     guard_dimension,
     search_dimension,
     state_dimension,
@@ -608,3 +609,67 @@ def test_cli_searches_the_second_contract(tmp_path, capsys):
     guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
     assert guard["status"] == OPEN
     assert "B" in guard["evidence"]
+
+
+def test_composition_dimension_reports_edges_and_errors():
+    assert composition_dimension(None).status == NOT_ATTEMPTED
+    assert composition_dimension({"edges": [], "unresolved": []}).status == NOT_ATTEMPTED
+    open_ = composition_dimension({
+        "edges": [{"caller": "A"}],
+        "unresolved": [{"caller": "A", "caller_op": "f", "receiver": "X",
+                        "callee_op": "g", "reason": "unknown"}],
+    })
+    assert open_.status == OPEN
+    assert "unresolved" in open_.evidence
+    err = composition_dimension({"edges": [{"caller": "A"}],
+                                 "unresolved": [], "error": "boom"})
+    assert err.status == OPEN
+    assert "boom" in err.evidence
+    closed = composition_dimension({
+        "edges": [{"caller": "A"}], "unresolved": [],
+        "coverage": {"gaps": []},
+        "certificate": {"exhaustive": True, "complete_to_depth": 2}})
+    assert closed.status == CLOSED
+    assert "depth 2" in closed.evidence
+    trunc = composition_dimension({
+        "edges": [{"caller": "A"}], "unresolved": [],
+        "coverage": {"gaps": []},
+        "certificate": {"exhaustive": False,
+                        "truncated_reason": "max sequences"}})
+    assert trunc.status == OPEN
+    assert "max sequences" in trunc.evidence
+
+
+def test_cli_composes_a_cross_contract_edge(tmp_path, capsys):
+    path = tmp_path / "C.sol"
+    path.write_text(
+        "contract B { uint256 public y; "
+        "function ping(uint256 v) external { y = v; } }\n"
+        "contract A { B public b; "
+        "function callB(uint256 v) external { b.ping(v); } }\n",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == CLOSED
+    assert "1 cross-contract edge" in comp["evidence"]
+    model = next(d for d in payload["dimensions"] if d["key"] == "model")
+    assert model["status"] == CLOSED
+
+
+def test_cli_composition_opens_on_an_unresolved_edge(tmp_path, capsys):
+    path = tmp_path / "U.sol"
+    path.write_text(
+        "interface IThing { function ping() external; }\n"
+        "contract A { uint256 public x; "
+        "function f(address t) external { IThing(t).ping(); x = 1; } }\n",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == OPEN
+    assert "unresolved" in comp["evidence"]
