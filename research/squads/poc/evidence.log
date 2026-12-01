@@ -249,3 +249,29 @@ Severity (honest): Low / Informational. The panic aborts the caller's own transa
   (External PR #206 rates it "High"; that rating is not defensible.)
 Related: spending_limit_use.rs:150/155/160 use checked_*().unwrap() in the period reset; the divisor
   is a closed enum (Day/Week/Month), so no zero-division; overflow needs an unrealistic last_reset.
+
+=== ROUND 9: H-PERM permission-model bypass — KILLED (2026-11-29) ===
+Why it was the top hypothesis: the per-member permission bits are the only place a low-privilege
+member could gain approval/execution power, i.e. a threshold bypass -> theft with one signature.
+Code path:
+  instructions/proposal_vote.rs::validate        -> Multisig::member_has_permission(member, Vote)
+  instructions/vault_transaction_execute.rs::validate -> member_has_permission(member, Execute)
+  instructions/vault_transaction_create.rs::validate  -> member_has_permission(creator, Initiate)
+  state/multisig.rs::Permissions::has            -> `self.mask & (permission as u8) != 0`
+  state/multisig.rs::invariant                   -> `members.iter().all(|m| m.permissions.mask < 8)`
+Input: multisig_create_v2(config_authority=cfg, threshold=2, members A mask=1 B mask=2 C mask=6),
+  vault funded 5 SOL; message keys [vault(w,signer), vendor(w,non-signer), SYS_ID], instruction
+  SYS_ID transfer(vault -> vendor 0.1 SOL).
+Run (sqd_v4_perms.py, v4 build of deployed source):
+  A (Initiate only) vault_transaction_create : None            (Initiate allows create)
+  A (Initiate only) proposal_create          : None
+  P1 A (no Vote) approves                    : Custom 6004 Unauthorized
+  P2 B (Vote) approves                       : None
+  P3 C (Vote|Execute) approves               : None  -> Approved (2/2)
+  P4 A (no Execute) executes                 : Custom 6004 Unauthorized
+  P5 C (Execute) executes                    : None  vendor +100000000
+  P6 B (no Initiate) vault_transaction_create: Custom 6004 Unauthorized
+Verdict: KILLED. Every bit is enforced at the exact instruction that needs it; no bypass.
+Test note (honest): the first run failed with 6006 InvalidTransactionMessage because the test
+  declared `vendor` as an ALT-loaded account without supplying a lookup table; the index was out
+  of range. That was a harness bug, not a program defect; fixed by putting vendor in account_keys.

@@ -376,6 +376,20 @@ attacker.
 3. Re-test the three declared design invariants only with a *proof of unintended* violation
    (e.g. a spending-limit delegate reaching funds the config authority never granted).
 
+## 4.8 H-PERM — per-member permission bypass (killed)
+
+The strongest remaining theft hypothesis was the permission model: if `Vote` or `Execute` were not
+enforced per member, an Initiate-only member could approve (threshold bypass) or execute. Code path:
+`proposal_vote.rs::validate` -> `member_has_permission(member, Vote)`,
+`vault_transaction_execute.rs::validate` -> `member_has_permission(member, Execute)`,
+`vault_transaction_create.rs::validate` -> `Initiate`, with
+`state/multisig.rs::Permissions::has` = `mask & (permission as u8) != 0` and `invariant()` capping the
+mask at `< 8`.
+
+Executed with A(mask=1), B(mask=2), C(mask=6), threshold 2: A creates the transaction and proposal,
+A is refused at vote (`6004`) and at execute (`6004`), B is refused at create (`6004`), B+C reach
+threshold and C executes the payment. **Killed** — each bit is enforced exactly where it is needed.
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the
