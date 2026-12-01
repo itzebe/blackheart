@@ -651,9 +651,18 @@ def composition_dimension(payload: object) -> Dimension:
     if error:
         return _dimension("composition", OPEN,
                           f"composition not possible: {error}")
+    unresolved_bases = list(_get(payload, "unresolved_bases", ()) or ())
+    if unresolved_bases:
+        named = ", ".join(
+            f"{b.get('contract', '?')} is {b.get('base', '?')}"
+            for b in unresolved_bases[:4])
+        return _dimension(
+            "composition", OPEN,
+            f"{len(unresolved_bases)} base(s) outside the model: {named}")
     edges = list(_get(payload, "edges", ()) or ())
     unresolved = list(_get(payload, "unresolved", ()) or ())
-    if not edges and not unresolved:
+    inheritance = list(_get(payload, "inheritance", ()) or ())
+    if not edges and not unresolved and not inheritance:
         return _dimension("composition", NOT_ATTEMPTED, "no cross-contract edge")
     if unresolved:
         names = ", ".join(
@@ -680,10 +689,14 @@ def composition_dimension(payload: object) -> Dimension:
         return _dimension("composition", OPEN,
                           f"protocol search truncated: {reason}")
     depth = _get(cert, "complete_to_depth", 0)
-    return _dimension(
-        "composition", CLOSED,
-        f"{len(edges)} cross-contract edge(s) composed and the protocol "
-        f"searched to depth {depth}")
+    parts = [f"{len(edges)} cross-contract edge(s) composed"]
+    if inheritance:
+        named = ", ".join(
+            f"{i.get('contract', '?')} is {i.get('base', '?')}"
+            for i in inheritance[:3])
+        parts.append(f"{len(inheritance)} inheritance edge(s): {named}")
+    parts.append(f"the protocol searched to depth {depth}")
+    return _dimension("composition", CLOSED, "; ".join(parts))
 
 
 def search_dimension(certificate: object) -> Dimension:
