@@ -138,6 +138,14 @@ from .more_targets import (
     UnboundedLoopDistributor,
     UncheckedUnderflowToken,
 )
+from .collateral_targets import (
+    BorrowZeroCollateral,
+    DepositZeroAssetsFee,
+    GuardedBorrowZeroCollateral,
+    GuardedDepositZeroAssetsFee,
+    GuardedVoteZeroWeight,
+    VoteZeroWeight,
+)
 from .compose_targets import (
     DelegateStorageOverwrite,
     GuardedDelegateStorageOverwrite,
@@ -655,6 +663,17 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("staking-claim-zero-receiver", "reward", ClaimZeroReceiver),
     TargetSpec("staking-claim-zero-receiver-guarded", "reward",
                GuardedClaimZeroReceiver, guarded=True),
+    TargetSpec("vault-deposit-zero-assets-fee", "erc4626",
+               DepositZeroAssetsFee),
+    TargetSpec("vault-deposit-zero-assets-fee-guarded", "erc4626",
+               GuardedDepositZeroAssetsFee, guarded=True),
+    TargetSpec("lending-borrow-zero-collateral", "portfolio-margin",
+               BorrowZeroCollateral),
+    TargetSpec("lending-borrow-zero-collateral-guarded", "portfolio-margin",
+               GuardedBorrowZeroCollateral, guarded=True),
+    TargetSpec("governance-vote-zero-weight", "governance", VoteZeroWeight),
+    TargetSpec("governance-vote-zero-weight-guarded", "governance",
+               GuardedVoteZeroWeight, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -960,6 +979,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "an approve to address(0) burns the allowance"),
     ("staking-claim-zero-receiver", "staking-claim-zero-receiver-guarded",
      "a claim to address(0) burns the reward"),
+    ("vault-deposit-zero-assets-fee", "vault-deposit-zero-assets-fee-guarded",
+     "a zero-asset deposit charges a fee"),
+    ("lending-borrow-zero-collateral", "lending-borrow-zero-collateral-guarded",
+     "a borrow with no collateral issues debt"),
+    ("governance-vote-zero-weight", "governance-vote-zero-weight-guarded",
+     "a zero-weight vote counts"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

@@ -77,7 +77,8 @@ KIND_NOTE: dict[str, str] = {
                "a zero-share withdrawal that pays out; a deposit to a zero receiver that "
                "burns shares; a zero-asset redeem that burns shares; a deposit that spends "
                "a third party's assets; a withdraw to address(0) that burns shares; a deposit "
-               "to address(this) that parks shares; a redeem to address(0) that burns shares",
+               "to address(this) that parks shares; a redeem to address(0) that burns shares; a "
+               "zero-asset deposit that charges a fee",
     "wrapper": "wrapper-share vs rebasing-underlying divergence; shares minted at a "
                "stale cached rate",
     "oracle": "borrow priced by a manipulable spot oracle, or by a stale feed with "
@@ -117,7 +118,7 @@ KIND_NOTE: dict[str, str] = {
                         "healthy position; a repay that debits the onBehalfOf account; a zero "
                         "borrow that pays out; a zero-amount repay that clears debt; a zero-debt "
                         "liquidation that seizes collateral; a repay that credits address(0); a borrow "
-                        "that credits address(0)",
+                        "that credits address(0); a borrow with no collateral",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -133,7 +134,8 @@ KIND_NOTE: dict[str, str] = {
                   "passed proposal with no executed flag (re-execution); a proposal "
                   "that executes with no timelock delay; a proposal with an unset ETA "
                   "that executes; a proposal with a zero voting period; a proposal with a zero "
-                  "quorum; a proposal with an unset executor; a proposal with an unset proposer",
+                  "quorum; a proposal with an unset executor; a proposal with an unset proposer; "
+                  "a vote with no weight",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
