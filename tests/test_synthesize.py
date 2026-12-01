@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.ingest.solidity import scan_source
@@ -663,3 +662,16 @@ def test_require_external_call_is_modelled_and_gates():
     state = target.reset()
     assert not target.apply_ordered(state, model, "attacker", params)
     assert state["x"] == 0
+
+
+def test_state_exploration_matches_full_enumeration():
+    full_target, _ = synthesize(_contract(VULNERABLE))
+    full = certify(full_target, CertifyConfig(max_depth=3, price_findings=False))
+
+    fast_target, _ = synthesize(_contract(VULNERABLE))
+    fast_target.enable_state_exploration()
+    fast = certify(fast_target, CertifyConfig(max_depth=3, price_findings=False))
+
+    assert fast.method == "state-dedup"
+    assert {v["invariant_id"] for v in fast.violations} == {
+        v["invariant_id"] for v in full.violations}
