@@ -292,3 +292,26 @@ Run (sqd_v4_freeze.py, v4 build of deployed source):
                                                 unchanged (whole instruction reverted)
 Verdict: KILLED. The invariant is enforced at create and again at config execution, so the
   underflowing state is unreachable and a config transaction cannot brick the multisig.
+
+=== ROUND 11: H-TIMELOCK retroactive removal — PROVEN (2026-11-29) ===
+Code path: vault_transaction_execute.rs::validate and config_transaction_execute.rs::validate both
+  require!(Clock::get()?.unix_timestamp - timestamp >= i64::from(multisig.time_lock))
+  where `timestamp` is the moment THAT proposal reached Approved, and `multisig.time_lock` is read
+  from current state. So a config action executed after a proposal is approved retroactively changes
+  that proposal's remaining delay.
+Input (sqd_v4_timelock.py): autonomous 3-member multisig, threshold 2, time_lock=5; config tx
+  [SetTimeLock(0)] approved at t0; vault tx (vault -> attacker 1 SOL) approved at t0+5.3.
+Run:
+  t=5.3 execute vault BEFORE config matures -> Custom 6021 TimeLockNotReleased  (timelock works)
+  t=5.8 execute config (matured)            -> None, time_lock = 0
+  t=6.1 execute vault AFTER time_lock zeroed-> None, attacker +1000000000  (0.8s after approval)
+Verdict: PROVEN deviation. A proposal approved moments before can execute immediately once a
+  matured SetTimeLock(0) lands; the pending proposal never serves its delay.
+Impact: the timelock is the honest minority's only defence — it is the window in which they can
+  reach the cancellation threshold. A coalition holding only the execution threshold can pass a
+  "routine" SetTimeLock(0) once (it must itself survive one timelock), after which every later
+  proposal executes with no delay and the honest members never get a window to cancel.
+Severity (honest): Medium, and NOT the $300k theft tier — the attacker still needs threshold
+  approval for both the config change and the drain. It is a real weakening of a documented
+  safety control, not an unprivileged path. Note the tension with SECURITY.md "Governance finality
+  ... configuration changes are prospective, not retroactive": here the change is retroactive.

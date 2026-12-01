@@ -401,6 +401,26 @@ Executed: F1 `6003`, F2 `6018`, F3 `6028`, F4 `6030`, and a **config transaction
 `ChangeThreshold(4)` on a 3-voter multisig is refused with `6003` with the multisig state unchanged.
 **Killed** — the underflowing state is unreachable, and a config transaction cannot brick a multisig.
 
+## 4.10 H-TIMELOCK — retroactive removal of a pending timelock (PROVEN)
+
+`vault_transaction_execute::validate` and `config_transaction_execute::validate` both test
+`Clock::get()?.unix_timestamp - timestamp >= i64::from(multisig.time_lock)`, where `timestamp` is the
+moment **that** proposal reached `Approved` and `multisig.time_lock` is read from current state. A
+config transaction executed after a proposal is approved therefore changes that proposal's remaining
+delay.
+
+Executed (3 members, threshold 2, `time_lock=5`): the `SetTimeLock(0)` config proposal is approved at
+t0; the vault proposal is approved at t0+5.3; the vault execute is refused with `6021` at t0+5.3
+(timelock working); the config executes at t0+5.8 and zeroes the lock; the vault executes at t0+6.1
+— 0.8 s after approval — and pays the attacker.
+
+**Proven.** The timelock is the honest minority's only window to reach the cancellation threshold; a
+coalition holding the execution threshold can pass a `SetTimeLock(0)` once (it must itself survive
+one timelock), after which later proposals execute with no delay. Honest severity: **Medium** — it
+still requires threshold approval, so it is not the $300k unprivileged-theft tier, but it is a real
+weakening of a documented control and sits in tension with the "configuration changes are
+prospective, not retroactive" property in `SECURITY.md`.
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the
