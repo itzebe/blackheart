@@ -237,6 +237,15 @@ MECHANISM_BLIND_SPOTS: tuple[BlindSpot, ...] = (
         "guard ledger.",
     ),
     BlindSpot(
+        "coverage:cross-contract-edge",
+        "coverage",
+        "A per-contract search cannot see a cross-contract call edge.",
+        "A bug that needs contract A to call contract B is invisible even when "
+        "each contract is individually closed; the edge is not part of either "
+        "model.",
+        "Compose the protocol (build_protocol) and certify it; read the callgraph.",
+    ),
+    BlindSpot(
         "coverage:declared-complete-target",
         "coverage",
         "A hand-authored target has no source statement ledger.",

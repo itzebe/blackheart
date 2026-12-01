@@ -2808,6 +2808,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     branch_payload = None
     guard_payload = None
     search_payload = None
+    composition_payload = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
 
@@ -2935,6 +2936,53 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                             "run did not; treat as a lead, not a finding.",
                             file=sys.stderr)
 
+            contracts_map = {c.name: c for c in surface.contracts}
+            if len(contracts_map) > 1:
+                from .ingest.callgraph import infer_calls
+
+                try:
+                    graph = infer_calls(contracts_map)
+                    edges = [e.to_dict() for e in graph.edges]
+                    unresolved = list(graph.unresolved)
+                    if edges or unresolved:
+                        if len(contracts_map) > 8:
+                            composition_payload = {
+                                "edges": edges,
+                                "unresolved": unresolved,
+                                "error": f"{len(contracts_map)} contracts exceed "
+                                         "the composition cap (8)",
+                            }
+                        else:
+                            from .ingest.protocol import build_protocol
+
+                            protocol, rep = build_protocol(
+                                contracts_map, infer_links=True)
+                            pcert = certify(
+                                protocol,
+                                CertifyConfig(max_depth=depth,
+                                              max_sequences=50_000),
+                            )
+                            composition_payload = {
+                                "edges": edges,
+                                "unresolved": unresolved,
+                                "coverage": rep.model_coverage,
+                                "certificate": pcert.to_dict(),
+                            }
+                            # The composed protocol is the better model: it
+                            # resolves the external edges the per-contract
+                            # synthesis leaves as gaps.
+                            cov = rep.model_coverage or {}
+                            model_payload = {
+                                "available": bool(cov.get("available", True)),
+                                "gaps": list(cov.get("gaps") or ()),
+                            }
+                except Exception as exc:  # noqa: BLE001 -- a failed compose is a gap
+                    composition_payload = {
+                        "edges": [],
+                        "unresolved": [],
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+
     triage = None
     if getattr(args, "triage", None):
         payload = json.loads(Path(args.triage).read_text(encoding="utf-8"))
@@ -2945,6 +2993,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     report = assess(subject=args.path, language=coverage, model=model_payload,
                     applicable=applicable, exercised=exercised,
                     branch=branch_payload, guard=guard_payload,
+                    composition=composition_payload,
                     leads=leads_report, triage=triage,
                     search=search_payload)
     if getattr(args, "json", False):
