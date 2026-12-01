@@ -779,3 +779,15 @@ def test_cli_opens_on_an_unresolved_import(tmp_path, capsys):
     assert model["status"] == OPEN
     assert "unresolved-import" in model["evidence"]
     assert "./Missing.sol" in model["evidence"]
+    assert "A.sol:1" in model["evidence"]
+
+
+def test_dependency_closure_carries_the_import_line():
+    from blackheart.ingest.solc import _dependency_closure
+
+    files = {"src/A.sol": '// header\nimport "./Missing.sol";\ncontract A {}'}
+    closure, unresolved = _dependency_closure(
+        files, ["src/A.sol"], [], None, (), with_locations=True)
+    assert closure == ["src/A.sol"]
+    assert unresolved == [{"spec": "./Missing.sol", "path": "src/A.sol",
+                           "line": 2}]
