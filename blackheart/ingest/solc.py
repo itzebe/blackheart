@@ -374,6 +374,91 @@ def _dependency_closure(
     return sorted(seen), unresolved
 
 
+def _resolve_spec_path(
+    spec: str,
+    current: Optional[str],
+    remappings: Iterable[str],
+    project_root: Optional[Path],
+    include_paths: Iterable[str],
+) -> Optional[Path]:
+    candidates: list[Path] = []
+    if spec.startswith("."):
+        if project_root is not None and current:
+            base = (project_root / current).parent
+        elif current:
+            base = Path(current).parent
+        else:
+            base = project_root or Path.cwd()
+        candidates.append(base / spec)
+    else:
+        for remap in remappings:
+            if "=" not in remap:
+                continue
+            prefix, target = remap.split("=", 1)
+            if spec.startswith(prefix):
+                candidates.append(Path(target.rstrip("/\\")) / spec[len(prefix):])
+                break
+        if project_root is not None:
+            candidates.append(project_root / spec)
+    for include in include_paths:
+        candidates.append(Path(include) / spec)
+    for candidate in candidates:
+        try:
+            resolved = candidate.expanduser().resolve()
+        except OSError:
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def import_closure_with_dependencies(
+    files: dict[str, str],
+    entry_files: Iterable[str],
+    remappings: Iterable[str],
+    project_root: Optional[Path],
+    include_paths: Iterable[str] = (),
+    *,
+    max_files: int = 500,
+) -> tuple[list[str], list, dict[str, str]]:
+    """Close the import graph, reading dependency files on demand.
+
+    ``files`` holds the project's own source. An import that resolves into a
+    dependency tree is read one file at a time -- only what the entry imports,
+    never the whole tree -- and the closure is re-run until it stops growing.
+    A file budget leaves the rest unresolved rather than reading unbounded.
+    """
+    root = Path(project_root).expanduser().resolve() if project_root else None
+    loaded = dict(files)
+    closure, unresolved = _dependency_closure(
+        loaded, entry_files, remappings, root, include_paths, with_locations=True)
+    while len(loaded) < max_files:
+        progressed = False
+        for rel in list(closure):
+            source = loaded.get(rel, "")
+            for match in _IMPORT_RE.finditer(source):
+                spec = match.group(1)
+                path = _resolve_spec_path(spec, rel, remappings, root, include_paths)
+                if path is None:
+                    continue
+                if root is not None:
+                    key = Path(os.path.relpath(path, root)).as_posix()
+                else:
+                    key = str(path)
+                if key in loaded:
+                    continue
+                try:
+                    loaded[key] = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                progressed = True
+        closure, unresolved = _dependency_closure(
+            loaded, entry_files, remappings, root, include_paths, with_locations=True)
+        if not progressed:
+            break
+    return closure, unresolved, loaded
+
+
 def _external_import_exists(
     spec: str,
     remappings: Iterable[tuple[str, str]],

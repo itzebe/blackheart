@@ -791,3 +791,44 @@ def test_dependency_closure_carries_the_import_line():
     assert closure == ["src/A.sol"]
     assert unresolved == [{"spec": "./Missing.sol", "path": "src/A.sol",
                            "line": 2}]
+
+
+def test_cli_composes_a_dependency_import(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "Dep.sol").write_text(
+        "contract Dep { uint256 public y; "
+        "function ping(uint256 v) external { y = v; } }",
+        encoding="utf-8")
+    (tmp_path / "src" / "A.sol").write_text(
+        'import "../lib/Dep.sol";\n'
+        "contract A { Dep public d; "
+        "function callDep(uint256 v) external { d.ping(v); } }",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(tmp_path / "src" / "A.sol"),
+          "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    comp = next(d for d in payload["dimensions"] if d["key"] == "composition")
+    assert comp["status"] == CLOSED
+    assert "1 cross-contract edge" in comp["evidence"]
+    model = next(d for d in payload["dimensions"] if d["key"] == "model")
+    assert model["status"] == CLOSED
+
+
+def test_import_closure_loads_only_the_imported_dependency(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "Dep.sol").write_text("contract Dep {}", encoding="utf-8")
+    (tmp_path / "lib" / "Unused.sol").write_text("contract Unused {}",
+                                                  encoding="utf-8")
+    (tmp_path / "src" / "A.sol").write_text(
+        'import "../lib/Dep.sol";\ncontract A {}', encoding="utf-8")
+    from blackheart.ingest.solc import import_closure_with_dependencies
+
+    files = {"A.sol": (tmp_path / "src" / "A.sol").read_text(encoding="utf-8")}
+    _, _, loaded = import_closure_with_dependencies(
+        files, ["A.sol"], [], tmp_path / "src", ())
+    assert "../lib/Dep.sol" in loaded
+    assert not any(key.endswith("Unused.sol") for key in loaded)
