@@ -1078,3 +1078,58 @@ def test_cli_reports_go_leads_but_no_model(tmp_path, capsys):
     assert "go scanner" in dims["language"]["evidence"]
     assert dims["model"]["status"] == NOT_ATTEMPTED
     assert dims["leads"]["status"] == CLOSED
+
+
+EXEC_CONTRACT = """contract X {
+    uint256 public x;
+    function s(uint256 v) external { x = v; }
+}
+"""
+
+
+def test_cli_execution_closes_on_an_anvil_record(tmp_path, capsys):
+    path = tmp_path / "X.sol"
+    path.write_text(EXEC_CONTRACT, encoding="utf-8")
+    record = tmp_path / "anvil.json"
+    record.write_text('{"executed_on_chain": true, "engine": "anvil"}',
+                      encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1",
+          "--exec-record", str(record)])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert dims["execution"]["status"] == CLOSED
+    assert "anvil" in dims["execution"]["evidence"]
+    assert payload["verdict"] == "COMPLETE"
+
+
+def test_cli_execution_opens_on_a_local_model_record(tmp_path, capsys):
+    path = tmp_path / "X.sol"
+    path.write_text(EXEC_CONTRACT, encoding="utf-8")
+    record = tmp_path / "evm.json"
+    record.write_text('{"executed_on_chain": false, "engine": "evmworld"}',
+                      encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1",
+          "--exec-record", str(record)])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert payload["verdict"] == "INCOMPLETE"
+    assert dims["execution"]["status"] == OPEN
+    assert "not a chain" in dims["execution"]["evidence"]
+
+
+def test_cli_execution_opens_on_an_unreadable_record(tmp_path, capsys):
+    path = tmp_path / "X.sol"
+    path.write_text(EXEC_CONTRACT, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1",
+          "--exec-record", str(tmp_path / "none.json")])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert payload["verdict"] == "INCOMPLETE"
+    assert dims["execution"]["status"] == OPEN
+    assert "unreadable-record" in dims["execution"]["evidence"]

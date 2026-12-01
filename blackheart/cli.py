@@ -2886,6 +2886,19 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         args.path, language,
         allow_unscanned=tuple(getattr(args, "allow_unscanned", []) or ()),
     )
+    execution_payload = None
+    if getattr(args, "exec_record", None):
+        from pathlib import Path
+
+        try:
+            execution_payload = json.loads(
+                Path(args.exec_record).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            execution_payload = {
+                "executed_on_chain": False,
+                "engine": f"unreadable-record ({type(exc).__name__})",
+            }
+
     try:
         from .intake.scan import intake as run_intake
 
@@ -3186,6 +3199,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     branch=branch_payload, guard=guard_payload,
                     composition=composition_payload,
                     symbolic=symbolic_payload,
+                    execution=execution_payload,
                     leads=leads_report, triage=triage,
                     search=search_payload)
     if getattr(args, "json", False):
@@ -9092,6 +9106,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="JSON lead adjudications: {lead_id: PROVEN|DISMISSED}")
     cmp.add_argument("--require-triage", action="store_true",
                      help="a lead with no adjudication keeps the gate open")
+    cmp.add_argument("--exec-record", metavar="FILE", dest="exec_record",
+                     help="a JSON execution record (evm-exec / poc run) to feed "
+                          "the execution dimension; a local-model run stays open")
     cmp.add_argument("--symbolic", action="store_true",
                      help="also run the source-level symbolic executor")
     cmp.add_argument("--symbolic-paths", type=int, default=2000,
