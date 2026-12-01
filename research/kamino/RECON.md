@@ -212,3 +212,19 @@ e-mode — a capital-cost griefing/DoS, not theft, and arguably "basic economic"
 **No finding.** Assessment: the in-scope programmes are heavily audited and defensively written, and the
 high-value static surfaces are exhausted. A payable finding here now needs execution (fuzzing the
 arithmetic, live-state analysis), not more reading.
+
+## Risk-marker sweep (TODO/FIXME/unsafe/unimplemented)
+
+- `scope/oracles/jupiter_lp.rs`: `get_price_no_recompute` builds `DatedPrice` with
+  `last_updated_slot = clock.slot` / `unix_timestamp = clock.unix_timestamp`, but the price comes from
+  the pool's **stored** `aum_usd`, so a stale AUM is reported as fresh (`// TODO: find a way to get the
+  last update time`). This is a documented limitation, not a proven payable bug: turning it into theft
+  needs JLP as KLend collateral priced by this oracle plus a price move that outpaces the AUM update,
+  none of which I can verify against the live configuration here.
+- `scope/utils/scope_chain.rs`: the chain product and scale-down use `checked_mul`/`checked_pow` ->
+  `MathOverflow` on large-decimal chains (clean error, no silent mispricing).
+- `kvault/utils/cpi_mem.rs`: the `unsafe` block is a direct `sol_invoke_signed_rust` on a
+  `StableInstruction` (intentional, standard pattern), not unsound.
+- `kfarms/farm_operations.rs`: `unimplemented!()` is in admin-gated `update_farm_config` (unknown option).
+
+**No payable finding.**
