@@ -432,6 +432,20 @@ Executed with 3 members at threshold 2: a second approval by the same member is 
 AlreadyApproved`; switching to reject removes the approval (execution at 1-of-2 fails with `6008`);
 two distinct approvals reach `Approved` and the payment executes. **Killed.**
 
+## 4.12 H-BUFFER / H-CLOSE — buffer binding and unprivileged close (killed)
+
+The instruction list surfaced two paths earlier rounds had missed: `vault_transaction_create_from_buffer`
+and the four `*_accounts_close` handlers (no `Signer` on any of them).
+
+- **Buffer binding.** `create_from_buffer` validates `hash(buffer) == final_buffer_hash` and
+  `buffer.len() == final_buffer_size`, then stores `buffer.buffer`. A buffer with a wrong hash is
+  refused with `6041 FinalBufferHashMismatch`; a correct one creates the transaction and executes.
+- **Unprivileged close.** An outsider *can* close an `Executed` transaction (rent goes to the
+  configured `rent_collector`, not the caller), but an `Active` proposal is refused with `6008`.
+  `Approved` vault/batch proposals are explicitly non-closable, so a live proposal cannot be frozen.
+
+**Killed.**
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the

@@ -336,3 +336,29 @@ Verdict: KILLED. No double vote, vote switching is consistent, and execution req
 Test note (honest): the first run returned 101 (InstructionDidNotDeserialize) on every vote because
   the harness used a `proposal_vote` discriminator; v4 splits these into `proposal_approve` /
   `proposal_reject`. Harness bug, fixed.
+
+=== ROUND 13: H-BUFFER + H-CLOSE (previously untested paths) — KILLED (2026-11-29) ===
+Lead source: Neodyme SQD03 audit (VaultTransactionCreateFromBuffer, TransactionBuffer) + instruction
+list in lib.rs revealed vault_transaction_create_from_buffer and the four *_accounts_close handlers,
+none of which earlier rounds had exercised.
+H1 (buffer binding): does create_from_buffer store a message that does not match the committed hash?
+  Code: vault_transaction_create_from_buffer.rs::validate -> transaction_buffer.validate_hash()
+        (hash(buffer) == final_buffer_hash) and validate_size(); then stores buffer.buffer.
+H2 (unprivileged freeze): can anyone close a transaction whose proposal is still live?
+  Code: transaction_accounts_close.rs has NO Signer; each handler gates on proposal status
+        (Approved -> false for vault/batch; Draft/Active only when stale).
+Run (sqd_v4_buffer.py):
+  B1 buffer_create (correct hash)        None
+  B2 buffer_extend                       None
+  B3 create_from_buffer -> tx 1          None
+  B4 proposal_create(1)                  None
+  B5 approve x2 + execute                None   vendor +100000000
+  C1 OUTSIDER closes EXECUTED tx 1       None   rent -> rent_collector +5143440 (not the caller)
+  B6 buffer_create with WRONG hash       None
+  B7 create_from_buffer (wrong hash)     Custom 6041 FinalBufferHashMismatch
+  B8 normal vault_transaction_create(2)  None
+  C2 OUTSIDER closes ACTIVE tx 2         Custom 6008 InvalidProposalStatus
+Verdict: BOTH KILLED. The hash/size binding is enforced, and unprivileged close cannot touch a
+  Draft/Active/Approved proposal that is still live; rent goes to the configured rent_collector.
+Test note (honest): first run failed 2006 because the harness packed the u8 buffer_index as u64;
+  fixed, then the path executed end to end.
