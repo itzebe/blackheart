@@ -29,6 +29,7 @@ from blackheart.completeness import (
     language_dimension,
     leads_dimension,
     search_dimension,
+    state_dimension,
     symbolic_dimension,
 )
 from blackheart.hunt.orchestrator import HuntResult
@@ -426,3 +427,62 @@ def test_cli_deepen_classifies_an_unreached_branch(tmp_path, capsys):
     branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
     assert branch["status"] == OPEN
     assert "not reached even at the deeper bound" in branch["evidence"]
+
+
+def test_state_dimension_distinguishes_closed_from_bounded():
+    assert state_dimension(None).status == NOT_ATTEMPTED
+    closed = state_dimension({"complete_for_all_depths": True,
+                              "method": "state-dedup", "states_reached": 4})
+    assert closed.status == CLOSED
+    assert "state space closed" in closed.evidence
+    bounded = state_dimension({"exhaustive": True,
+                               "complete_for_all_depths": False,
+                               "complete_to_depth": 2})
+    assert bounded.status == CLOSED
+    assert "depth-bounded" in bounded.evidence
+    assert "deeper sequence" in bounded.evidence
+    truncated = state_dimension({"exhaustive": False,
+                                 "truncated_reason": "budget"})
+    assert truncated.status == OPEN
+    assert "budget" in truncated.evidence
+
+
+def test_search_dimension_names_the_state_space():
+    closed = search_dimension({"exhaustive": True,
+                               "complete_for_all_depths": True,
+                               "method": "state-dedup",
+                               "complete_to_depth": 2})
+    assert "state space closed" in closed.evidence
+    bounded = search_dimension({"exhaustive": True,
+                                "complete_for_all_depths": False,
+                                "complete_to_depth": 2})
+    assert "state space not closed" in bounded.evidence
+
+
+def test_cli_state_dedup_closes_the_space(tmp_path, capsys):
+    path = tmp_path / "F.sol"
+    path.write_text("contract F { uint256 public x; "
+                    "function set(uint256 v) external { x = v; } }",
+                    encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2",
+          "--state-dedup"])
+    payload = json.loads(capsys.readouterr().out)
+    state = next(d for d in payload["dimensions"] if d["key"] == "state")
+    assert state["status"] == CLOSED
+    assert "state space closed" in state["evidence"]
+
+
+def test_cli_state_is_bounded_without_dedup(tmp_path, capsys):
+    path = tmp_path / "F2.sol"
+    path.write_text("contract F2 { uint256 public x; "
+                    "function set(uint256 v) external { x = v; } }",
+                    encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    state = next(d for d in payload["dimensions"] if d["key"] == "state")
+    assert state["status"] == CLOSED
+    assert "depth-bounded" in state["evidence"]

@@ -49,6 +49,7 @@ _DIMENSION_GATE: dict[str, str] = {
     "branch": "coverage",
     "leads": "scanner",
     "search": "search",
+    "state": "search",
     "symbolic": "symbolic",
     "execution": "execution",
 }
@@ -63,6 +64,7 @@ _DIMENSION_CODE: dict[str, str] = {
     "branch": "coverage:function-level-path",
     "leads": "scanner:guard-suppressed",
     "search": "search:budget",
+    "state": "search:budget",
     "symbolic": "symbolic:unsupported-halt",
     "execution": "execution:one-block",
 }
@@ -76,6 +78,7 @@ _DIMENSION_TITLE: dict[str, str] = {
     "branch": "every branch of an exercised operation was reached on both sides",
     "leads": "every lead is proven or dismissed, and none was suppressed",
     "search": "the bounded-exhaustive search ran to its bound",
+    "state": "the search closed the reachable state space, not merely the depth",
     "symbolic": "no symbolic path halted unsupported",
     "execution": "the witness was reproduced on a real execution",
 }
@@ -87,7 +90,7 @@ CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
 #: Deterministic order, so a report renders the same way every time.
 DIMENSION_ORDER: tuple[str, ...] = (
     "language", "intake", "model", "class", "exercise", "branch", "leads",
-    "search", "symbolic", "execution",
+    "search", "state", "symbolic", "execution",
 )
 
 assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
@@ -498,9 +501,43 @@ def search_dimension(certificate: object) -> Dimension:
             evidence += f" (complete only to depth {depth})"
         return _dimension("search", OPEN, evidence)
     depth = _get(certificate, "complete_to_depth", None)
+    if bool(_get(certificate, "complete_for_all_depths", False)):
+        method = _get(certificate, "method", "sequences")
+        return _dimension(
+            "search", CLOSED,
+            f"state space closed ({method}); exhaustive for every sequence length")
     return _dimension("search", CLOSED,
-                      f"exhaustive to depth {depth}" if depth is not None
-                      else "exhaustive")
+                      f"exhaustive to depth {depth} only (state space not closed)"
+                      if depth is not None else "exhaustive")
+
+
+def state_dimension(certificate: object) -> Dimension:
+    """Whether the search closed the reachable state space, not just the depth.
+
+    ``complete_for_all_depths`` means the frontier emptied, so every reachable
+    state was explored and a longer sequence cannot reveal a new one. A merely
+    ``exhaustive`` run is exact only to its depth: raising it could change the
+    answer, and the gate says so.
+    """
+    if certificate is None:
+        return _dimension("state", NOT_ATTEMPTED, "no search")
+    method = _get(certificate, "method", "sequences")
+    if bool(_get(certificate, "complete_for_all_depths", False)):
+        states = _get(certificate, "states_reached", 0)
+        return _dimension(
+            "state", CLOSED,
+            f"reachable state space closed ({method}); complete for every sequence "
+            f"length ({states} states)",
+        )
+    if bool(_get(certificate, "exhaustive", False)):
+        depth = _get(certificate, "complete_to_depth", 0)
+        return _dimension(
+            "state", CLOSED,
+            f"depth-bounded: exhaustive to depth {depth}, state space not closed, "
+            "so a deeper sequence may reach a new state",
+        )
+    reason = _get(certificate, "truncated_reason", "") or "not exhaustive"
+    return _dimension("state", OPEN, f"truncated: {reason}")
 
 
 def symbolic_dimension(report: object) -> Dimension:
@@ -679,6 +716,7 @@ def assess(
         "branch": branch_dimension,
         "leads": leads_dimension,
         "search": search_dimension,
+        "state": state_dimension,
         "symbolic": symbolic_dimension,
         "execution": execution_dimension,
     }
@@ -691,6 +729,7 @@ def assess(
         "branch": branch,
         "leads": leads,
         "search": search,
+        "state": search,
         "symbolic": symbolic,
         "execution": execution,
     }
