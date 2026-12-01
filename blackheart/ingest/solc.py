@@ -297,7 +297,8 @@ def _dependency_closure(
     remappings: Iterable[str],
     project_root: Optional[Path],
     include_paths: Iterable[str] = (),
-) -> tuple[list[str], list[str]]:
+    with_locations: bool = False,
+) -> tuple[list[str], list]:
     """Return the entry files' internal import closure and unresolved imports."""
     entries = [_clean_key(path) for path in entry_files]
     normalised: list[str] = []
@@ -352,13 +353,23 @@ def _dependency_closure(
         if current in seen:
             continue
         seen.add(current)
-        for spec in _IMPORT_RE.findall(files.get(current, "")):
+        source = files.get(current, "")
+        for match in _IMPORT_RE.finditer(source):
+            spec = match.group(1)
             found = resolve(spec, current)
             if found is not None:
                 if found not in seen:
                     queue.append(found)
             elif not _external_import_exists(spec, remap_pairs, include_paths):
-                if spec not in unresolved:
+                if with_locations:
+                    if not any(u["spec"] == spec and u["path"] == current
+                               for u in unresolved):
+                        unresolved.append({
+                            "spec": spec,
+                            "path": current,
+                            "line": source.count("\n", 0, match.start()) + 1,
+                        })
+                elif spec not in unresolved:
                     unresolved.append(spec)
     return sorted(seen), unresolved
 
