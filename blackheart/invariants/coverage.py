@@ -119,7 +119,7 @@ KIND_NOTE: dict[str, str] = {
                         "borrow that pays out; a zero-amount repay that clears debt; a zero-debt "
                         "liquidation that seizes collateral; a repay that credits address(0); a borrow "
                         "that credits address(0); a borrow with no collateral; a liquidation that seizes "
-                        "nothing; a supply of zero assets",
+                        "nothing; a supply of zero assets; a withdraw of zero that closes the position",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
