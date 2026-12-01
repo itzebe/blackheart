@@ -2781,6 +2781,63 @@ def cmd_agents(args: argparse.Namespace) -> int:
     return 0
 
 
+def _project_root_for(path: Path) -> Path:
+    for parent in [path.parent, *path.parents]:
+        if (parent / "foundry.toml").is_file() or (parent / ".git").exists():
+            return parent
+    return path.parent
+
+
+def _ingest_with_imports(entry: str | Path) -> object:
+    """Ingest a single file together with its internal import closure.
+
+    A directory is the target as a whole; a file is an entry point, so its
+    imports are part of the same protocol. Unrelated same-named contracts
+    outside the closure are excluded, which is what lets a multi-file protocol
+    compose without a name collision.
+    """
+    from .ingest import ingest
+
+    path = Path(entry)
+    if not path.is_file():
+        return ingest(entry)
+    root = _project_root_for(path.resolve())
+    files: dict[str, str] = {}
+    skipped = ("/.git/", "/out/", "/cache/", "/lib/", "/node_modules/")
+    for candidate in root.rglob("*.sol"):
+        if len(files) >= 2000:
+            break
+        posix = candidate.as_posix()
+        if any(part in posix for part in skipped):
+            continue
+        try:
+            files[candidate.relative_to(root).as_posix()] = candidate.read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    entry_rel = path.resolve().relative_to(root).as_posix()
+    from .ingest.solc import _dependency_closure, discover_compile_inputs
+
+    include, remaps, _ = discover_compile_inputs(root)
+    closure, unresolved = _dependency_closure(files, [entry_rel], remaps, root, include)
+    if not closure:
+        return ingest(entry)
+    from .ingest.solidity import SurfaceReport, scan_source
+
+    contracts = []
+    for rel in closure:
+        src = files.get(rel)
+        if src is None:
+            continue
+        try:
+            contracts.extend(scan_source(src, rel))
+        except Exception:  # noqa: BLE001 -- unreadable is not complete
+            continue
+    errors = tuple(f"unresolved import: {spec}" for spec in unresolved)
+    return SurfaceReport(root=str(root), files=tuple(closure),
+                         contracts=tuple(contracts), errors=errors)
+
+
 def cmd_completeness(args: argparse.Namespace) -> int:
     """Which ways this target can still be missed, and whether a negative holds.
 
@@ -2791,7 +2848,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     was not fully seen.
     """
     from .completeness import LeadLedger, applicable_categories, assess
-    from .ingest import assess_coverage, detect_language, evaluate, ingest
+    from .ingest import assess_coverage, detect_language, evaluate
 
     language = getattr(args, "language", "auto")
     if language == "auto":
@@ -2812,7 +2869,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     if language == "solidity":
         from .ingest.synthesize import synthesize
 
-        surface = ingest(args.path)
+        surface = _ingest_with_imports(args.path)
         available = True
         gaps: list = []
         signals: list[str] = []
