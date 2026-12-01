@@ -2806,6 +2806,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     applicable = None
     exercised = None
     branch_payload = None
+    guard_payload = None
     search_cert = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
@@ -2855,6 +2856,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             if getattr(args, "no_state_dedup", False):
                 first_target.disable_state_exploration()
             first_target.branch_hits = {}
+            first_target.guard_hits = {}
             search_cert = certify(
                 first_target,
                 CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)),
@@ -2872,6 +2874,14 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                 "hits": _hits_payload(),
                 "exercised_ops": first_ops,
                 "bound": search_cert.complete_to_depth,
+            }
+            guard_payload = {
+                "guards": {str(p.get("function", "")): int(p.get("guards", 0))
+                           for p in first_paths},
+                "hits": {op: {str(index): sorted(sides)
+                              for index, sides in guard_sides.items()}
+                         for op, guard_sides in (first_target.guard_hits or {}).items()},
+                "exercised_ops": first_ops,
             }
 
             deepen = int(getattr(args, "deepen", 0) or 0)
@@ -2903,7 +2913,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
 
     report = assess(subject=args.path, language=coverage, model=model_payload,
                     applicable=applicable, exercised=exercised,
-                    branch=branch_payload, leads=leads_report, triage=triage,
+                    branch=branch_payload, guard=guard_payload,
+                    leads=leads_report, triage=triage,
                     search=search_cert)
     if getattr(args, "json", False):
         print(json.dumps(report.to_dict(), indent=2))

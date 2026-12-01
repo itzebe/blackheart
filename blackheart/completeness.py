@@ -47,6 +47,7 @@ _DIMENSION_GATE: dict[str, str] = {
     "class": "class-model",
     "exercise": "coverage",
     "branch": "coverage",
+    "guard": "coverage",
     "leads": "scanner",
     "search": "search",
     "state": "search",
@@ -62,6 +63,7 @@ _DIMENSION_CODE: dict[str, str] = {
     "class": "class-model:no-pair",
     "exercise": "coverage:function-level-path",
     "branch": "coverage:function-level-path",
+    "guard": "coverage:guard-unexercised",
     "leads": "scanner:guard-suppressed",
     "search": "search:budget",
     "state": "search:budget",
@@ -76,6 +78,7 @@ _DIMENSION_TITLE: dict[str, str] = {
     "class": "every objective class applicable to this target has an executable model",
     "exercise": "every applicable class was exercised by a modelled operation",
     "branch": "every branch of an exercised operation was reached on both sides",
+    "guard": "every guard of an exercised operation was seen on both sides",
     "leads": "every lead is proven or dismissed, and none was suppressed",
     "search": "the bounded-exhaustive search ran to its bound",
     "state": "the search closed the reachable state space, not merely the depth",
@@ -89,8 +92,8 @@ CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
 
 #: Deterministic order, so a report renders the same way every time.
 DIMENSION_ORDER: tuple[str, ...] = (
-    "language", "intake", "model", "class", "exercise", "branch", "leads",
-    "search", "state", "symbolic", "execution",
+    "language", "intake", "model", "class", "exercise", "branch", "guard",
+    "leads", "search", "state", "symbolic", "execution",
 )
 
 assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
@@ -492,6 +495,40 @@ def leads_dimension(report: object, ledger: "LeadLedger | None" = None) -> Dimen
     )
 
 
+def guard_dimension(payload: object) -> Dimension:
+    """Whether each guard of an exercised operation was seen on both sides.
+
+    A guard's refusal path is a branch. A guard that never fails has an untested
+    refusal side; an operation that never passes its guard is unreachable. Either
+    is a blind spot, not coverage.
+    """
+    if payload is None:
+        return _dimension("guard", NOT_ATTEMPTED, "no guard ledger")
+    guards = dict(_get(payload, "guards", {}) or {})
+    hits = dict(_get(payload, "hits", {}) or {})
+    exercised = set(_get(payload, "exercised_ops", ()) or ())
+    tracked = {op: int(n) for op, n in guards.items() if op in exercised and int(n) > 0}
+    if not tracked:
+        return _dimension("guard", NOT_ATTEMPTED,
+                          "no exercised operation has a guard")
+    one_sided: list[str] = []
+    for op, count in sorted(tracked.items()):
+        sides = hits.get(op, {}) or {}
+        both = sum(1 for seen in sides.values() if set(seen) >= {False, True})
+        if both < count:
+            one_sided.append(f"{op} ({both}/{count} guards both-sided)")
+    if one_sided:
+        return _dimension(
+            "guard", OPEN,
+            f"{len(one_sided)} operation(s) with a guard exercised on one side "
+            "only: " + ", ".join(one_sided),
+        )
+    return _dimension(
+        "guard", CLOSED,
+        f"every guard of {len(tracked)} exercised operation(s) was both-sided",
+    )
+
+
 def search_dimension(certificate: object) -> Dimension:
     """From a bounded-exhaustive search certificate."""
     if certificate is None or not _get(certificate, "exhaustive", False):
@@ -696,6 +733,7 @@ def assess(
     applicable: object = None,
     exercised: object = None,
     branch: object = None,
+    guard: object = None,
     search: object = None,
     symbolic: object = None,
     execution: object = None,
@@ -714,6 +752,7 @@ def assess(
         "class": class_dimension,
         "exercise": exercise_dimension,
         "branch": branch_dimension,
+        "guard": guard_dimension,
         "leads": leads_dimension,
         "search": search_dimension,
         "state": state_dimension,
@@ -727,6 +766,7 @@ def assess(
         "class": applicable,
         "exercise": applicable,
         "branch": branch,
+        "guard": guard,
         "leads": leads,
         "search": search,
         "state": search,

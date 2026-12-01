@@ -228,6 +228,15 @@ MECHANISM_BLIND_SPOTS: tuple[BlindSpot, ...] = (
         "Raise the certifier depth; read the coverage ledger's path rows.",
     ),
     BlindSpot(
+        "coverage:guard-unexercised",
+        "coverage",
+        "A guard's refusal path is a branch; the search may never exercise it.",
+        "A guard that never fails has an untested refusal side, and an operation "
+        "that never passes its guard is unreachable -- either is a blind spot.",
+        "Raise the certifier depth or widen the parameter/actor domain; read the "
+        "guard ledger.",
+    ),
+    BlindSpot(
         "coverage:declared-complete-target",
         "coverage",
         "A hand-authored target has no source statement ledger.",
