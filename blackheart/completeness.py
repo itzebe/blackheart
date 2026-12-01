@@ -48,6 +48,7 @@ _DIMENSION_GATE: dict[str, str] = {
     "exercise": "coverage",
     "branch": "coverage",
     "guard": "coverage",
+    "composition": "coverage",
     "leads": "scanner",
     "search": "search",
     "state": "search",
@@ -64,6 +65,7 @@ _DIMENSION_CODE: dict[str, str] = {
     "exercise": "coverage:function-level-path",
     "branch": "coverage:function-level-path",
     "guard": "coverage:guard-unexercised",
+    "composition": "coverage:cross-contract-edge",
     "leads": "scanner:guard-suppressed",
     "search": "search:budget",
     "state": "search:budget",
@@ -79,6 +81,7 @@ _DIMENSION_TITLE: dict[str, str] = {
     "exercise": "every applicable class was exercised by a modelled operation",
     "branch": "every branch of an exercised operation was reached on both sides",
     "guard": "every guard of an exercised operation was seen on both sides",
+    "composition": "every cross-contract call edge is composed and searched",
     "leads": "every lead is proven or dismissed, and none was suppressed",
     "search": "the bounded-exhaustive search ran to its bound",
     "state": "the search closed the reachable state space, not merely the depth",
@@ -93,7 +96,7 @@ CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
 #: Deterministic order, so a report renders the same way every time.
 DIMENSION_ORDER: tuple[str, ...] = (
     "language", "intake", "model", "class", "exercise", "branch", "guard",
-    "leads", "search", "state", "symbolic", "execution",
+    "composition", "leads", "search", "state", "symbolic", "execution",
 )
 
 assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
@@ -634,6 +637,54 @@ def _guard_single(payload: object) -> Dimension:
     )
 
 
+def composition_dimension(payload: object) -> Dimension:
+    """Whether every cross-contract call edge was composed and searched.
+
+    A per-contract search cannot see the edge: a bug that needs A to call B is
+    invisible even when each contract is individually closed. The composition is
+    the protocol target built from the call graph, and its certificate is the
+    evidence.
+    """
+    if payload is None:
+        return _dimension("composition", NOT_ATTEMPTED, "no cross-contract edge")
+    edges = list(_get(payload, "edges", ()) or ())
+    unresolved = list(_get(payload, "unresolved", ()) or ())
+    if not edges and not unresolved:
+        return _dimension("composition", NOT_ATTEMPTED, "no cross-contract edge")
+    error = _get(payload, "error", "")
+    if error:
+        return _dimension("composition", OPEN, f"composition failed: {error}")
+    if unresolved:
+        names = ", ".join(
+            f"{u.get('caller', '?')}.{u.get('caller_op', '?')} -> "
+            f"{u.get('receiver', '?')}.{u.get('callee_op', '?')}"
+            for u in unresolved[:4])
+        return _dimension(
+            "composition", OPEN,
+            f"{len(unresolved)} cross-contract edge(s) unresolved: {names}")
+    coverage = dict(_get(payload, "coverage", {}) or {})
+    gaps = list(coverage.get("gaps") or ())
+    if gaps:
+        first = gaps[0] if isinstance(gaps[0], dict) else {}
+        return _dimension(
+            "composition", OPEN,
+            f"protocol model has {len(gaps)} gap(s); first: "
+            f"{first.get('kind', 'gap')} at "
+            f"{first.get('path', '')}:{first.get('line', '')}")
+    cert = _get(payload, "certificate", None)
+    if cert is None:
+        return _dimension("composition", OPEN, "no protocol certificate")
+    if not bool(_get(cert, "exhaustive", False)):
+        reason = _get(cert, "truncated_reason", "") or "not exhaustive"
+        return _dimension("composition", OPEN,
+                          f"protocol search truncated: {reason}")
+    depth = _get(cert, "complete_to_depth", 0)
+    return _dimension(
+        "composition", CLOSED,
+        f"{len(edges)} cross-contract edge(s) composed and the protocol "
+        f"searched to depth {depth}")
+
+
 def search_dimension(certificate: object) -> Dimension:
     """From a bounded-exhaustive search certificate, for one or more contracts."""
     cert, wrapper = _unwrap_cert(certificate)
@@ -867,6 +918,7 @@ def assess(
     exercised: object = None,
     branch: object = None,
     guard: object = None,
+    composition: object = None,
     search: object = None,
     symbolic: object = None,
     execution: object = None,
@@ -886,6 +938,7 @@ def assess(
         "exercise": exercise_dimension,
         "branch": branch_dimension,
         "guard": guard_dimension,
+        "composition": composition_dimension,
         "leads": leads_dimension,
         "search": search_dimension,
         "state": state_dimension,
@@ -900,6 +953,7 @@ def assess(
         "exercise": applicable,
         "branch": branch,
         "guard": guard,
+        "composition": composition,
         "leads": leads,
         "search": search,
         "state": search,
