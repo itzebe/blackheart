@@ -2907,6 +2907,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     guard_payload = None
     search_payload = None
     composition_payload = None
+    symbolic_payload = None
     if language in ("solidity", "vyper"):
         from .ingest.synthesize import synthesize
 
@@ -3127,6 +3128,42 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                         "error": f"{type(exc).__name__}: {exc}",
                     }
 
+        if getattr(args, "symbolic", False) and searchable:
+            symbolic_unsupported: list[str] = []
+            for name, target, _paths, _ops in searchable:
+                try:
+                    from .symbolic.executor import (
+                        from_op_models, reachable_operations,
+                    )
+
+                    sym_ops, unsupported = from_op_models(target.op_models())
+                    symbolic_unsupported.extend(f"{name}: {u}" for u in unsupported)
+                    if not sym_ops:
+                        continue
+                    domains: dict[str, tuple[int, int]] = {}
+                    values: dict[str, tuple] = {}
+                    for spec in target.ops():
+                        for pname, vals in spec.param_domain.items():
+                            if vals and all(isinstance(v, int) for v in vals):
+                                lo, hi = min(vals), max(vals)
+                                if pname in domains:
+                                    lo = min(lo, domains[pname][0])
+                                    hi = max(hi, domains[pname][1])
+                                domains[pname] = (lo, hi)
+                            else:
+                                values[pname] = tuple(vals)
+                    reach = reachable_operations(
+                        sym_ops, domains=domains, values=values,
+                        max_depth=int(getattr(args, "depth", 2) or 2),
+                        max_paths=int(getattr(args, "symbolic_paths", 2000) or 2000),
+                    )
+                    symbolic_unsupported.extend(
+                        f"{name}: {u}" for u in reach.unsupported)
+                except Exception as exc:  # noqa: BLE001 -- a symbolic failure is a gap
+                    symbolic_unsupported.append(
+                        f"{name}: {type(exc).__name__}: {exc}")
+            symbolic_payload = {"unsupported": symbolic_unsupported}
+
     triage = None
     if getattr(args, "triage", None):
         payload = json.loads(Path(args.triage).read_text(encoding="utf-8"))
@@ -3139,6 +3176,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     applicable=applicable, exercised=exercised,
                     branch=branch_payload, guard=guard_payload,
                     composition=composition_payload,
+                    symbolic=symbolic_payload,
                     leads=leads_report, triage=triage,
                     search=search_payload)
     if getattr(args, "json", False):
@@ -9045,6 +9083,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="JSON lead adjudications: {lead_id: PROVEN|DISMISSED}")
     cmp.add_argument("--require-triage", action="store_true",
                      help="a lead with no adjudication keeps the gate open")
+    cmp.add_argument("--symbolic", action="store_true",
+                     help="also run the source-level symbolic executor")
+    cmp.add_argument("--symbolic-paths", type=int, default=2000,
+                     dest="symbolic_paths",
+                     help="symbolic path budget when --symbolic is set (default 2000)")
     cmp.set_defaults(func=cmd_completeness)
 
     dfl = sub.add_parser(
