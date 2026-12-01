@@ -167,3 +167,31 @@ rate/term bounds. **No finding.** Next: liquidation + elevation groups.
 
 **No finding.** Hardest remaining angles: KLend e-mode debt trackers, the KLend<->KVault cToken
 valuation, and a differential fuzz harness over the vault/farm arithmetic.
+
+## KLend e-mode debt trackers — analysed (sound)
+
+Model: `deposit.borrowed_amount_against_this_collateral_in_elevation_group` = the obligation's total
+e-mode debt `B` (all collateral backs all debt, so every tracker equals `B`); the per-reserve counter
+`reserve.borrowed_amounts_against_this_reserve_in_elevation_groups[g]` = sum over obligations of `B` for
+deposits in that reserve, capped by `borrow_limit_against_this_collateral_in_elevation_group[g]`.
+
+- `on_borrow`/`on_repay` move every deposit's tracker and its reserve counter by the same amount, so
+  `tracker == B` and `counter == sum(B)` hold.
+- `on_new_deposit` sets the new deposit's tracker to the current `total_borrowed`.
+- `on_full_withdraw` subtracts the withdrawn deposit's tracker from its reserve counter.
+- Liquidation decrements `repay_amount` in `on_repay`, then on a full collateral withdrawal subtracts
+  `tracker_after_repay` in `on_full_withdraw` -> the net decrement equals the withdrawn collateral's
+  original tracker (no double-count).
+- `refresh_obligation_deposits` re-derives the tracker from the true e-mode debt on every refresh
+  (`counter = counter - tracker + debt_amount; tracker = debt_amount`), and the borrow/withdraw/repay
+  handlers require a bundled `refresh_obligation` in the same transaction (`check_refresh_ixs!`), so the
+  tracker is fresh at every cap check. `debt_amount` is `ceil`ed, so it never under-counts.
+- An e-mode obligation is confined to one debt reserve (`num_borrow_reserves <= 1`,
+  `require_keys_eq!(borrow_reserve, debt_reserve)`), so `debt_amount` is the true total.
+- Switching e-modes resets the old group's counters, then re-derives the new group's, atomically.
+
+Residual (not a theft bug): the per-reserve e-mode cap is a **shared** resource, so an attacker who
+deposits the scarce collateral and borrows to the cap can saturate it and block other borrowers in that
+e-mode — a capital-cost griefing/DoS, not theft, and arguably "basic economic".
+
+**No finding.**
