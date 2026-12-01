@@ -119,7 +119,7 @@ KIND_NOTE: dict[str, str] = {
                         "borrow that pays out; a zero-amount repay that clears debt; a zero-debt "
                         "liquidation that seizes collateral; a repay that credits address(0); a borrow "
                         "that credits address(0); a borrow with no collateral; a liquidation that seizes "
-                        "nothing",
+                        "nothing; a supply of zero assets",
     "outcome": "prediction-market merge accounting; a payout to the losing side",
     "cross-chain": "replay / wrong-domain execution of a bridge message; a signature "
                    "with no chainId replayed on another chain",
@@ -136,13 +136,13 @@ KIND_NOTE: dict[str, str] = {
                   "that executes with no timelock delay; a proposal with an unset ETA "
                   "that executes; a proposal with a zero voting period; a proposal with a zero "
                   "quorum; a proposal with an unset executor; a proposal with an unset proposer; "
-                  "a vote with no weight",
+                  "a vote with no weight; an execute with a stale ETA",
     "griefing": "one actor's state blocks a shared critical path; an unbounded loop "
                 "that runs out of gas",
     "reward": "reward claimed without a stake-time debt checkpoint; a claim that never "
               "zeroes the accrued amount (double payout); an unstake without a prior "
               "stake; a claim with no stake; a zero-amount unstake that pays out; a zero-amount "
-              "stake that accrues rewards; a claim to address(0)",
+              "stake that accrues rewards; a claim to address(0); a withdraw to address(0)",
     "storage-collision": "implementation logic overwriting a reserved proxy slot; two "
                          "facets sharing a storage slot",
     "decimals": "amounts scaled by a hard-coded (wrong) decimals value; an oracle "

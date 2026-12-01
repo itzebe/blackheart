@@ -282,6 +282,14 @@ from .zero_targets import (
     ZeroBid,
     ZeroDeposit,
 )
+from .supply_targets import (
+    ExecuteStaleEta,
+    GuardedExecuteStaleEta,
+    GuardedStakingWithdrawZeroReceiver,
+    GuardedSupplyZero,
+    StakingWithdrawZeroReceiver,
+    SupplyZero,
+)
 from .tolerance_targets import (
     GuardedMaxDepositBypass,
     GuardedProxySelfdestruct,
@@ -692,6 +700,17 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("vault-withdraw-zero-owner", "erc4626", WithdrawZeroOwner),
     TargetSpec("vault-withdraw-zero-owner-guarded", "erc4626",
                GuardedWithdrawZeroOwner, guarded=True),
+    TargetSpec("lending-supply-zero", "portfolio-margin", SupplyZero),
+    TargetSpec("lending-supply-zero-guarded", "portfolio-margin",
+               GuardedSupplyZero, guarded=True),
+    TargetSpec("governance-execute-stale-eta", "governance",
+               ExecuteStaleEta),
+    TargetSpec("governance-execute-stale-eta-guarded", "governance",
+               GuardedExecuteStaleEta, guarded=True),
+    TargetSpec("staking-withdraw-zero-receiver", "reward",
+               StakingWithdrawZeroReceiver),
+    TargetSpec("staking-withdraw-zero-receiver-guarded", "reward",
+               GuardedStakingWithdrawZeroReceiver, guarded=True),
 ]
 
 # (vulnerable, guarded, hypothesis) -- what each pair is meant to demonstrate.
@@ -1009,6 +1028,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
      "a complete round stores a negative answer"),
     ("vault-withdraw-zero-owner", "vault-withdraw-zero-owner-guarded",
      "a withdraw burns shares for address(0)"),
+    ("lending-supply-zero", "lending-supply-zero-guarded",
+     "a supply of zero assets mints shares"),
+    ("governance-execute-stale-eta", "governance-execute-stale-eta-guarded",
+     "an execute with a stale ETA succeeds"),
+    ("staking-withdraw-zero-receiver", "staking-withdraw-zero-receiver-guarded",
+     "a staking withdraw to address(0) burns the stake"),
 ]
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
