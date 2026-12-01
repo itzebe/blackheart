@@ -1003,3 +1003,78 @@ def test_cli_symbolic_opens_on_an_unsupported_construct(tmp_path, capsys):
     assert dims["model"]["status"] == CLOSED
     assert dims["symbolic"]["status"] == OPEN
     assert "setX" in dims["symbolic"]["evidence"]
+
+
+RUST_ANCHOR = """use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
+        instructions::withdraw(ctx, amount)
+    }
+}
+
+pub mod instructions {
+    use super::*;
+    pub fn cpi_unsafe(ctx: Context<Guard>) -> Result<()> {
+        let ix = 0;
+        invoke(&ix, &[])?;
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Guard<'info> {
+    pub authority: Signer<'info>,
+}
+"""
+
+GO_KEEPER = """package keeper
+
+import "time"
+
+type MsgSet struct{ Value uint64 }
+
+func (k Keeper) Handle(msg *MsgSet) error {
+k.store[msg.Value] = time.Now().Unix()
+return nil
+}
+"""
+
+
+def test_cli_reports_rust_leads_but_no_model(tmp_path, capsys):
+    path = tmp_path / "demo.rs"
+    path.write_text(RUST_ANCHOR, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert payload["verdict"] == "PARTIAL"
+    assert "rust scanner" in dims["language"]["evidence"]
+    assert dims["model"]["status"] == NOT_ATTEMPTED
+    assert dims["leads"]["status"] == CLOSED
+    assert "0 lead(s)" not in dims["leads"]["evidence"]
+
+
+def test_cli_reports_go_leads_but_no_model(tmp_path, capsys):
+    path = tmp_path / "keeper.go"
+    path.write_text(GO_KEEPER, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert payload["verdict"] == "PARTIAL"
+    assert "go scanner" in dims["language"]["evidence"]
+    assert dims["model"]["status"] == NOT_ATTEMPTED
+    assert dims["leads"]["status"] == CLOSED
