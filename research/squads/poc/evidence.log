@@ -315,3 +315,24 @@ Severity (honest): Medium, and NOT the $300k theft tier — the attacker still n
   approval for both the config change and the drain. It is a real weakening of a documented
   safety control, not an unprivileged path. Note the tension with SECURITY.md "Governance finality
   ... configuration changes are prospective, not retroactive": here the change is retroactive.
+
+=== ROUND 12: H-VOTE vote-integrity (double vote / stale approval) — KILLED (2026-11-29) ===
+Why: reaching `Approved` without a real threshold is the crown-jewel bypass; the risk is a member
+counting twice or a switched-to-reject member still counting as an approver.
+Code path: state/proposal.rs::approve removes a prior rejection, then binary_search dedup, then
+  `approved.len() >= threshold`; ::reject removes a prior approval, then dedup, then
+  `rejected.len() >= cutoff`; has_voted_* use binary_search over the sorted vecs.
+Run (sqd_v4_votes.py, 3 members threshold 2):
+  V1 A approves                    None
+  V2 A approves AGAIN              Custom 6010 AlreadyApproved
+  V3 A switches to reject          None            (approval removed)
+  V4 B approves                    None            (1 of 2; A's vote is gone)
+  V5 execute at 1 of 2             Custom 6008 InvalidProposalStatus
+  V6 C approves                    None            (2 of 2 -> Approved)
+  V7 A rejects again               Custom 6008 InvalidProposalStatus
+  V8 execute                       None            vendor +100000000
+Verdict: KILLED. No double vote, vote switching is consistent, and execution requires a real
+  threshold.
+Test note (honest): the first run returned 101 (InstructionDidNotDeserialize) on every vote because
+  the harness used a `proposal_vote` discriminator; v4 splits these into `proposal_approve` /
+  `proposal_reject`. Harness bug, fixed.

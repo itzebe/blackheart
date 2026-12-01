@@ -421,6 +421,17 @@ still requires threshold approval, so it is not the $300k unprivileged-theft tie
 weakening of a documented control and sits in tension with the "configuration changes are
 prospective, not retroactive" property in `SECURITY.md`.
 
+## 4.11 H-VOTE — vote integrity / double approval (killed)
+
+Reaching `Approved` without a real threshold is the crown-jewel bypass, so the vote accounting was
+tested directly: `state/proposal.rs::approve` removes a prior rejection then dedups by
+`binary_search`; `::reject` removes a prior approval then dedups; both compare against
+`threshold` / `cutoff`.
+
+Executed with 3 members at threshold 2: a second approval by the same member is refused with `6010
+AlreadyApproved`; switching to reject removes the approval (execution at 1-of-2 fails with `6008`);
+two distinct approvals reach `Approved` and the payment executes. **Killed.**
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the
