@@ -544,3 +544,49 @@ def test_cli_no_guard_is_not_attempted(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
     assert guard["status"] == NOT_ATTEMPTED
+
+
+def test_search_dimension_opens_when_a_contract_was_skipped():
+    wrapped = {"certificate": {"exhaustive": True, "complete_to_depth": 2,
+                               "complete_for_all_depths": True},
+               "contracts_total": 2, "contracts_searched": 1}
+    dim = search_dimension(wrapped)
+    assert dim.status == OPEN
+    assert "1 of 2" in dim.evidence
+    single = search_dimension({"exhaustive": True, "complete_to_depth": 2})
+    assert single.status == CLOSED
+
+
+def test_branch_and_guard_dimensions_open_when_a_contract_was_skipped():
+    branch = branch_dimension({"branches": {"set": 1},
+                               "hits": {"set": {0: [False, True]}},
+                               "exercised_ops": ["set"],
+                               "contracts_total": 2, "contracts_searched": 1})
+    assert branch.status == OPEN
+    assert "1 of 2" in branch.evidence
+    guard = guard_dimension({"guards": {"set": 1},
+                             "hits": {"set": {0: [False, True]}},
+                             "exercised_ops": ["set"],
+                             "contracts_total": 2, "contracts_searched": 1})
+    assert guard.status == OPEN
+    assert "1 of 2" in guard.evidence
+
+
+def test_cli_reports_a_skipped_contract(tmp_path, capsys):
+    path = tmp_path / "P.sol"
+    path.write_text(
+        "contract A { uint256 public x; "
+        "function setA(uint256 v) external { x = v; } }\n"
+        "contract B { uint256 public y; function setB(uint256 v) external "
+        "{ require(v != 0); y = v; } }\n",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    search = next(d for d in payload["dimensions"] if d["key"] == "search")
+    assert search["status"] == OPEN
+    assert "1 of 2" in search["evidence"]
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == OPEN
+    assert "0 of 1" in guard["evidence"]

@@ -2807,6 +2807,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     exercised = None
     branch_payload = None
     guard_payload = None
+    search_payload = None
     search_cert = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
@@ -2819,6 +2820,9 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         first_target = None
         first_paths: list = []
         first_ops: list[str] = []
+        searchable_contracts = 0
+        contracts_with_branches = 0
+        contracts_with_guards = 0
         for contract in surface.contracts:
             signals.append(contract.name)
             signals.extend(contract.state_vars)
@@ -2829,6 +2833,13 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                 available = False
                 continue
             exercised_signals.extend(synth.modelled_ops)
+            if synth.modelled_ops:
+                searchable_contracts += 1
+                _paths = synth.model_coverage.get("paths") or ()
+                if any(int(p.get("branches", 0)) > 0 for p in _paths):
+                    contracts_with_branches += 1
+                if any(int(p.get("guards", 0)) > 0 for p in _paths):
+                    contracts_with_guards += 1
             if first_target is None and synth.modelled_ops:
                 first_target = target
                 first_paths = list(synth.model_coverage.get("paths") or ())
@@ -2861,6 +2872,11 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                 first_target,
                 CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)),
             )
+            search_payload = {
+                "certificate": search_cert,
+                "contracts_total": searchable_contracts,
+                "contracts_searched": 1,
+            }
             def _hits_payload() -> dict:
                 return {
                     op: {str(index): sorted(sides)
@@ -2904,6 +2920,15 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                         "invariant(s) the base run did not; treat as a lead, not a "
                         "finding.", file=sys.stderr)
 
+            first_has_branches = any(int(p.get("branches", 0)) > 0
+                                     for p in first_paths)
+            first_has_guards = any(int(p.get("guards", 0)) > 0
+                                   for p in first_paths)
+            branch_payload["contracts_total"] = contracts_with_branches
+            branch_payload["contracts_searched"] = 1 if first_has_branches else 0
+            guard_payload["contracts_total"] = contracts_with_guards
+            guard_payload["contracts_searched"] = 1 if first_has_guards else 0
+
     triage = None
     if getattr(args, "triage", None):
         payload = json.loads(Path(args.triage).read_text(encoding="utf-8"))
@@ -2915,7 +2940,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     applicable=applicable, exercised=exercised,
                     branch=branch_payload, guard=guard_payload,
                     leads=leads_report, triage=triage,
-                    search=search_cert)
+                    search=search_payload)
     if getattr(args, "json", False):
         print(json.dumps(report.to_dict(), indent=2))
     else:

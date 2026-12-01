@@ -404,7 +404,36 @@ class LeadLedger:
         return cls(decisions={str(k): str(v).upper() for k, v in dict(data).items()})
 
 
+def _unwrap_cert(payload: object) -> tuple[object, object | None]:
+    if isinstance(payload, dict) and "certificate" in payload:
+        return payload.get("certificate"), payload
+    return payload, None
+
+
+def _contract_coverage(payload: object) -> tuple[int, int]:
+    if payload is None:
+        return 0, 0
+    return (int(_get(payload, "contracts_total", 0) or 0),
+            int(_get(payload, "contracts_searched", 0) or 0))
+
+
 def branch_dimension(payload: object) -> Dimension:
+    """Whether each branch of an exercised operation was reached on both sides.
+
+    The single-contract verdict is kept; a payload that names more contracts with
+    branches than were searched is OPEN, because the rest were never searched.
+    """
+    dim = _branch_single(payload)
+    total, searched = _contract_coverage(payload)
+    if total > searched:
+        note = f"searched {searched} of {total} contract(s) with branches"
+        if dim.status == OPEN:
+            return _dimension("branch", OPEN, f"{dim.evidence}; {note}")
+        return _dimension("branch", OPEN, note)
+    return dim
+
+
+def _branch_single(payload: object) -> Dimension:
     """Whether each branch of an exercised operation was reached on both sides.
 
     ``payload`` carries ``branches`` (op -> conditional-effect count), ``hits``
@@ -498,6 +527,22 @@ def leads_dimension(report: object, ledger: "LeadLedger | None" = None) -> Dimen
 def guard_dimension(payload: object) -> Dimension:
     """Whether each guard of an exercised operation was seen on both sides.
 
+    The single-contract verdict is kept; a payload that names more contracts with
+    guards than were searched is OPEN, because the rest were never searched.
+    """
+    dim = _guard_single(payload)
+    total, searched = _contract_coverage(payload)
+    if total > searched:
+        note = f"searched {searched} of {total} contract(s) with guards"
+        if dim.status == OPEN:
+            return _dimension("guard", OPEN, f"{dim.evidence}; {note}")
+        return _dimension("guard", OPEN, note)
+    return dim
+
+
+def _guard_single(payload: object) -> Dimension:
+    """Whether each guard of an exercised operation was seen on both sides.
+
     A guard's refusal path is a branch. A guard that never fails has an untested
     refusal side; an operation that never passes its guard is unreachable. Either
     is a blind spot, not coverage.
@@ -530,6 +575,20 @@ def guard_dimension(payload: object) -> Dimension:
 
 
 def search_dimension(certificate: object) -> Dimension:
+    """From a bounded-exhaustive search certificate, for one or more contracts."""
+    cert, wrapper = _unwrap_cert(certificate)
+    dim = _search_single(cert)
+    if wrapper is not None:
+        total, searched = _contract_coverage(wrapper)
+        if total > searched:
+            note = f"searched {searched} of {total} modelled contract(s)"
+            if dim.status == OPEN:
+                return _dimension("search", OPEN, f"{dim.evidence}; {note}")
+            return _dimension("search", OPEN, note)
+    return dim
+
+
+def _search_single(certificate: object) -> Dimension:
     """From a bounded-exhaustive search certificate."""
     if certificate is None or not _get(certificate, "exhaustive", False):
         depth = _get(certificate, "complete_to_depth", None) if certificate else None
@@ -549,6 +608,20 @@ def search_dimension(certificate: object) -> Dimension:
 
 
 def state_dimension(certificate: object) -> Dimension:
+    """Whether the search closed the state space, for one or more contracts."""
+    cert, wrapper = _unwrap_cert(certificate)
+    dim = _state_single(cert)
+    if wrapper is not None:
+        total, searched = _contract_coverage(wrapper)
+        if total > searched:
+            note = f"searched {searched} of {total} modelled contract(s)"
+            if dim.status == OPEN:
+                return _dimension("state", OPEN, f"{dim.evidence}; {note}")
+            return _dimension("state", OPEN, note)
+    return dim
+
+
+def _state_single(certificate: object) -> Dimension:
     """Whether the search closed the reachable state space, not just the depth.
 
     ``complete_for_all_depths`` means the frontier emptied, so every reachable
