@@ -28,6 +28,7 @@ from blackheart.completeness import (
     intake_dimension,
     language_dimension,
     leads_dimension,
+    guard_dimension,
     search_dimension,
     state_dimension,
     symbolic_dimension,
@@ -486,3 +487,60 @@ def test_cli_state_is_bounded_without_dedup(tmp_path, capsys):
     state = next(d for d in payload["dimensions"] if d["key"] == "state")
     assert state["status"] == CLOSED
     assert "depth-bounded" in state["evidence"]
+
+
+def test_guard_dimension_distinguishes_both_sides_from_one():
+    assert guard_dimension(None).status == NOT_ATTEMPTED
+    assert guard_dimension({"guards": {}, "hits": {},
+                            "exercised_ops": []}).status == NOT_ATTEMPTED
+    closed = guard_dimension({"guards": {"set": 1},
+                              "hits": {"set": {0: [False, True]}},
+                              "exercised_ops": ["set"]})
+    assert closed.status == CLOSED
+    one = guard_dimension({"guards": {"set": 1},
+                           "hits": {"set": {0: [False]}},
+                           "exercised_ops": ["set"]})
+    assert one.status == OPEN
+    assert "one side" in one.evidence
+
+
+def test_cli_guard_both_sides_is_closed(tmp_path, capsys):
+    path = tmp_path / "G.sol"
+    path.write_text("contract G { uint256 public x; "
+                    "function set(uint256 v) external { require(v != 0); x = v; } }",
+                    encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == CLOSED
+    assert "both-sided" in guard["evidence"]
+
+
+def test_cli_guard_never_passes_is_open(tmp_path, capsys):
+    path = tmp_path / "G2.sol"
+    path.write_text("contract G2 { uint256 public x; "
+                    "function set(uint256 v) external "
+                    "{ require(v == 1000000); x = v; } }",
+                    encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == OPEN
+    assert "one side" in guard["evidence"]
+
+
+def test_cli_no_guard_is_not_attempted(tmp_path, capsys):
+    path = tmp_path / "C.sol"
+    path.write_text("contract C { uint256 public x; "
+                    "function set(uint256 v) external { x = v; } }",
+                    encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == NOT_ATTEMPTED

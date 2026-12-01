@@ -138,6 +138,7 @@ class PathCoverage:
     status: str
     reason: str = ""
     branches: int = 0
+    guards: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -148,6 +149,7 @@ class PathCoverage:
             "status": self.status,
             "reason": self.reason,
             "branches": self.branches,
+            "guards": self.guards,
         }
 
 
@@ -422,6 +424,7 @@ def _coverage_for_contract(
             reason=("function-level path coverage only; branch enumeration is "
                     "bounded by the certifier depth" if status == MODELLED else reason),
             branches=branches,
+            guards=len(model.guards) if model is not None else 0,
         ))
 
     if not contract.functions:
