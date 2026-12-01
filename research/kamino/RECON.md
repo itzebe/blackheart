@@ -114,3 +114,23 @@ rollover on any obligation. That is safe because the rollover is gated by the ow
 
 So a third party can only trigger a rollover the owner already authorised, within the owner's
 rate/term bounds. **No finding.** Next: liquidation + elevation groups.
+
+## Liquidation — analysed (sound)
+
+- Liquidatable gate: `check_liquidate_obligation` requires `user_ltv >= max_allowed_ltv`, where
+  `loan_to_value()` and `unhealthy_loan_to_value()` are ratios of the obligation's cached
+  `borrow_factor_adjusted_debt_value_sf` / `unhealthy_borrow_value_sf` over `deposited_value_sf`,
+  recomputed in `refresh_obligation` with the elevation group. So the **e-mode** threshold is used,
+  not the plain one. Price-triggered liquidation can be disabled by the market.
+- Close factor `max_liquidatable_borrowed_amount`: full only when insolvent
+  (`LTV > insolvency_risk_unhealthy_ltv`), on `ReserveDebtMaturityReached`, or the term-reached
+  throttle; otherwise `liquidation_max_debt_close_factor_pct`.
+- Bonus `calculate_liquidation_bonus`: `min(min_bonus, max_bonus)` (reserve config, capped by
+  `emode_max_liquidation_bonus_bps`) then `min(that, 1 - user_no_bf_ltv)` — cannot push to bad debt.
+- Amounts: when collateral cannot cover `debt*(1+bonus)`, the liquidator repays proportionally and
+  takes all collateral; otherwise a proportional withdraw. `withdraw_collateral_amount` is capped at
+  `total_redeemable_collateral_amount`.
+- The `max_allowed_ltv_override_percent` is owner-only *and* `cfg!(feature = "staging")`, so the
+  production build ignores it.
+
+**No finding.** Next: elevation-group lifecycle (`request_elevation_group` + debt trackers).
