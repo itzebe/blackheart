@@ -74,3 +74,26 @@ counter). Consistent across enqueue / cancel / withdraw / invalid.
 
 **No finding here yet.** Next: obligation/borrow orders, fixed-term rollover, elevation groups,
 liquidation.
+
+## Obligation / borrow orders — analysed (sound)
+
+### Obligation orders (set / execute)
+- `set_order_on_obligation`: `validate_order`, `is_supported_by(obligation)`, index bounds,
+  creation-enabled gate, and `require_gte!(previous.opportunity_parameter(), min_expected)`.
+- Execute: `evaluate()` returns `None` when the condition is not met and
+  `.ok_or_else(|| ObligationOrderConditionNotMet)` — **condition enforced**, so a keeper cannot act
+  outside the owner's trigger.
+- Bonus: `calculate_order_execution_bonus_rate` interpolates within [min,max] and caps at
+  `(1 - no_bf_ltv - penalty) / (1 + penalty)` so the deleverage cannot push the position to bad debt.
+- Executor is capped at `withdraw_collateral_amount <= bonus_priced_withdraw_collateral_amount`
+  (`repay_value * (1+penalty) * (1+bonus)`); `min_received` can only reduce the amount taken.
+- Consumption: full fill deactivates; a partial fill must leave
+  `>= min_obligation_order_execution_value`, so no dust-loop bonus farming.
+
+### Borrow orders (set / fill)
+- `fill_borrow_order` -> `reserve_constraint().check_satisfying()` -> `DebtReserveConstraint`
+  requires the reserve's **worst-case curve rate** (`max_borrow_rate_bps()` = max over curve points)
+  `<= order.max_borrow_rate_bps`, plus debt-term and maturity constraints; fillable-until timestamp;
+  min fill value.
+
+**No finding.** Next: fixed-term borrow rollover.
