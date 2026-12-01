@@ -2819,7 +2819,8 @@ def _ingest_with_imports(entry: str | Path) -> object:
     from .ingest.solc import _dependency_closure, discover_compile_inputs
 
     include, remaps, _ = discover_compile_inputs(root)
-    closure, unresolved = _dependency_closure(files, [entry_rel], remaps, root, include)
+    closure, unresolved = _dependency_closure(
+        files, [entry_rel], remaps, root, include, with_locations=True)
     if not closure:
         return ingest(entry), tuple(unresolved)
     from .ingest.solidity import SurfaceReport, scan_source
@@ -2902,11 +2903,20 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             if not ledger.get("available", True):
                 available = False
             gaps.extend(ledger.get("gaps") or ())
-        unresolved_gaps = [
-            {"kind": "unresolved-import", "path": str(args.path), "line": 0,
-             "statement": f"import {spec}"}
-            for spec in unresolved_imports
-        ]
+        unresolved_gaps = []
+        for item in unresolved_imports:
+            if isinstance(item, dict):
+                spec = item.get("spec", "")
+                path = item.get("path") or str(args.path)
+                line = item.get("line", 0)
+            else:
+                spec, path, line = str(item), str(args.path), 0
+            unresolved_gaps.append({
+                "kind": "unresolved-import",
+                "path": path,
+                "line": line,
+                "statement": f"import {spec}",
+            })
         gaps.extend(unresolved_gaps)
         model_payload = {"available": available, "gaps": gaps}
         applicable = applicable_categories(signals)
