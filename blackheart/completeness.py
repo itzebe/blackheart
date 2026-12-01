@@ -404,9 +404,37 @@ class LeadLedger:
         return cls(decisions={str(k): str(v).upper() for k, v in dict(data).items()})
 
 
+def _combine_certs(certs: list) -> dict:
+    """Combine per-contract certificates into one honest summary.
+
+    ``exhaustive`` only if every contract is; the depth is the shallowest bound
+    any contract reached; ``complete_for_all_depths`` only if every contract
+    closed. Counts are summed.
+    """
+    def g(c: object, key: str, default: object = None) -> object:
+        return c.get(key, default) if isinstance(c, dict) else default
+
+    return {
+        "exhaustive": all(bool(g(c, "exhaustive", False)) for c in certs),
+        "complete_to_depth": min(int(g(c, "complete_to_depth", 0) or 0) for c in certs),
+        "complete_for_all_depths": all(
+            bool(g(c, "complete_for_all_depths", False)) for c in certs),
+        "method": ("state-dedup" if all(g(c, "method") == "state-dedup" for c in certs)
+                   else "sequences"),
+        "sequences_tested": sum(int(g(c, "sequences_tested", 0) or 0) for c in certs),
+        "states_reached": sum(int(g(c, "states_reached", 0) or 0) for c in certs),
+        "truncated_reason": next(
+            (g(c, "truncated_reason") for c in certs
+             if not g(c, "exhaustive", False)), ""),
+    }
+
+
 def _unwrap_cert(payload: object) -> tuple[object, object | None]:
-    if isinstance(payload, dict) and "certificate" in payload:
-        return payload.get("certificate"), payload
+    if isinstance(payload, dict):
+        if isinstance(payload.get("contracts"), list):
+            return _combine_certs(payload["contracts"]), payload
+        if "certificate" in payload:
+            return payload.get("certificate"), payload
     return payload, None
 
 
@@ -423,6 +451,22 @@ def branch_dimension(payload: object) -> Dimension:
     The single-contract verdict is kept; a payload that names more contracts with
     branches than were searched is OPEN, because the rest were never searched.
     """
+    contracts = _get(payload, "contracts", None) if payload is not None else None
+    if isinstance(contracts, list):
+        results = [(c.get("contract", "?"), _branch_single(c)) for c in contracts]
+        open_results = [(n, d) for n, d in results if d.status == OPEN]
+        if open_results:
+            detail = "; ".join(f"{n}: {d.evidence}" for n, d in open_results)
+            return _dimension(
+                "branch", OPEN,
+                f"{len(open_results)} of {len(results)} contract(s) not closed: "
+                f"{detail}")
+        if all(d.status == NOT_ATTEMPTED for _, d in results):
+            return _dimension("branch", NOT_ATTEMPTED,
+                              "no contract has an exercised conditional branch")
+        return _dimension(
+            "branch", CLOSED,
+            f"every branch of {len(results)} contract(s) was both-sided")
     dim = _branch_single(payload)
     total, searched = _contract_coverage(payload)
     if total > searched:
@@ -530,6 +574,22 @@ def guard_dimension(payload: object) -> Dimension:
     The single-contract verdict is kept; a payload that names more contracts with
     guards than were searched is OPEN, because the rest were never searched.
     """
+    contracts = _get(payload, "contracts", None) if payload is not None else None
+    if isinstance(contracts, list):
+        results = [(c.get("contract", "?"), _guard_single(c)) for c in contracts]
+        open_results = [(n, d) for n, d in results if d.status == OPEN]
+        if open_results:
+            detail = "; ".join(f"{n}: {d.evidence}" for n, d in open_results)
+            return _dimension(
+                "guard", OPEN,
+                f"{len(open_results)} of {len(results)} contract(s) not closed: "
+                f"{detail}")
+        if all(d.status == NOT_ATTEMPTED for _, d in results):
+            return _dimension("guard", NOT_ATTEMPTED,
+                              "no contract has an exercised guard")
+        return _dimension(
+            "guard", CLOSED,
+            f"every guard of {len(results)} contract(s) was both-sided")
     dim = _guard_single(payload)
     total, searched = _contract_coverage(payload)
     if total > searched:
