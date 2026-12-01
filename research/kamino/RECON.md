@@ -195,3 +195,20 @@ deposits the scarce collateral and borrows to the cap can saturate it and block 
 e-mode — a capital-cost griefing/DoS, not theft, and arguably "basic economic".
 
 **No finding.**
+
+## Cross-program cToken valuation — consistent
+
+- KLend `calculate_ctoken_exchange_rate`: `exchange_rate_sf = fraction_collateral_to_liquidity(10^COLLATERAL_MINT_DECIMALS)`
+  in U68F60, plus `mint_decimals`.
+- Scope `klend_ctoken_exchange_rate`: divides by 2^60 then `exp += mint_decimals` -> whole underlying
+  per whole cToken; `Price::try_from(Decimal)` keeps max u64 precision.
+- KVault `klend_computations`: uses the same `CollateralExchangeRate` directly, floor/ceil per direction.
+- No disagreement between the three.
+
+## KVault fee handlers — admin-gated
+
+- `give_up_pending_fees` / `withdraw_pending_fees` require `vault_admin_authority` (`has_one`).
+
+**No finding.** Assessment: the in-scope programmes are heavily audited and defensively written, and the
+high-value static surfaces are exhausted. A payable finding here now needs execution (fuzzing the
+arithmetic, live-state analysis), not more reading.
