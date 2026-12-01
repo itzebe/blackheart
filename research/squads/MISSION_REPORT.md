@@ -390,6 +390,17 @@ Executed with A(mask=1), B(mask=2), C(mask=6), threshold 2: A creates the transa
 A is refused at vote (`6004`) and at execute (`6004`), B is refused at create (`6004`), B+C reach
 threshold and C executes the payment. **Killed** — each bit is enforced exactly where it is needed.
 
+## 4.9 H-FREEZE — freeze-class states (killed)
+
+`Multisig::cutoff()` is `num_voters().checked_sub(threshold).unwrap()`, so any state with
+`threshold > num_voters` would panic on every vote — a permanent freeze. `invariant()` is called on
+create and again after every config action, and enforces `threshold <= num_voters`, `num_voters > 0`,
+`num_executors > 0`, `num_proposers > 0`, `mask < 8`, `time_lock <= MAX_TIME_LOCK` (90 days).
+
+Executed: F1 `6003`, F2 `6018`, F3 `6028`, F4 `6030`, and a **config transaction** with
+`ChangeThreshold(4)` on a 3-voter multisig is refused with `6003` with the multisig state unchanged.
+**Killed** — the underflowing state is unreachable, and a config transaction cannot brick a multisig.
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the

@@ -275,3 +275,20 @@ Verdict: KILLED. Every bit is enforced at the exact instruction that needs it; n
 Test note (honest): the first run failed with 6006 InvalidTransactionMessage because the test
   declared `vendor` as an ALT-loaded account without supplying a lookup table; the index was out
   of range. That was a harness bug, not a program defect; fixed by putting vendor in account_keys.
+
+=== ROUND 10: H-FREEZE freeze-class hypotheses — KILLED (2026-11-29) ===
+Why next: a multisig that cannot approve anything is the $200k "freeze" tier, and `cutoff()` does
+`num_voters().checked_sub(threshold).unwrap()`, so any state with threshold > num_voters panics on
+every vote.
+Code path: state/multisig.rs::invariant (on create and after every config action) enforces
+  threshold <= num_voters, num_voters > 0, num_executors > 0, num_proposers > 0, mask < 8,
+  time_lock <= MAX_TIME_LOCK (7776000 = 90 days).
+Run (sqd_v4_freeze.py, v4 build of deployed source):
+  F1 threshold 2 > num_voters 1                 Custom 6003 InvalidThreshold
+  F2 no member holds Execute                    Custom 6018 NoExecutors
+  F3 permission mask 8 (unknown bit)            Custom 6028 UnknownPermission
+  F4 time_lock MAX_TIME_LOCK+1                  Custom 6030 TimeLockExceedsMaxAllowed
+  F5 config tx ChangeThreshold(4) on 3 voters   Custom 6003; state after: threshold 2, members
+                                                unchanged (whole instruction reverted)
+Verdict: KILLED. The invariant is enforced at create and again at config execution, so the
+  underflowing state is unreachable and a config transaction cannot brick the multisig.
