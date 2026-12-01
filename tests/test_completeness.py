@@ -961,3 +961,45 @@ def test_cli_opens_intake_on_a_binary_source(tmp_path, capsys):
     assert payload["verdict"] == "INCOMPLETE"
     intake = next(d for d in payload["dimensions"] if d["key"] == "intake")
     assert intake["status"] == OPEN
+
+
+SYMBOLIC_MAPPING = """contract M {
+    mapping(address => uint256) public bal;
+    function dep(uint256 v) external { bal[msg.sender] += v; }
+}
+"""
+
+SYMBOLIC_STRUCT_ARRAY = """contract A {
+    struct P { uint256 x; }
+    P[] public ps;
+    function setX(uint256 i, uint256 v) external { ps[i].x = v; }
+}
+"""
+
+
+def test_cli_symbolic_closes_on_a_modelled_mapping(tmp_path, capsys):
+    path = tmp_path / "M.sol"
+    path.write_text(SYMBOLIC_MAPPING, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2",
+          "--symbolic"])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert dims["symbolic"]["status"] == CLOSED
+    assert payload["verdict"] == "COMPLETE"
+
+
+def test_cli_symbolic_opens_on_an_unsupported_construct(tmp_path, capsys):
+    path = tmp_path / "A.sol"
+    path.write_text(SYMBOLIC_STRUCT_ARRAY, encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2",
+          "--symbolic"])
+    payload = json.loads(capsys.readouterr().out)
+    dims = {d["key"]: d for d in payload["dimensions"]}
+    assert payload["verdict"] == "INCOMPLETE"
+    assert dims["model"]["status"] == CLOSED
+    assert dims["symbolic"]["status"] == OPEN
+    assert "setX" in dims["symbolic"]["evidence"]
