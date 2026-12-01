@@ -21,12 +21,12 @@ import pytest
 from blackheart.assurance import (
     STRATEGIES,
     CertifyConfig,
-    CoverageCertificate,
     PortfolioConfig,
     build_alphabet,
     certify,
     run_portfolio,
 )
+from blackheart.discovery.corpus import corpus as historical_corpus
 from blackheart.invariants.registry import make_target
 from blackheart.statespace.hard import make_hard
 
@@ -519,3 +519,33 @@ def test_portfolio_includes_oracles_and_reports_weak_oracles():
     assert res.weak_oracles == []
     assert "oracles" in res.to_dict()["stages"][0]["strategy"] or \
         any(s.strategy == "oracles" for s in res.stages)
+
+
+_CORPUS_CASES = [c for c in historical_corpus() if c.vulnerable and c.patched]
+
+
+@pytest.mark.parametrize("case", _CORPUS_CASES, ids=lambda c: c.case_id)
+def test_state_dedup_matches_full_enumeration_across_the_corpus(case):
+    # The widened differential: on every modelled corpus pair, vulnerable and
+    # patched, the state-dedup fast path must reach exactly the same
+    # counterexamples as the full sequence enumeration. This is the acceptance
+    # bar for making dedup the default for a synthesized target.
+    cfg = CertifyConfig(max_depth=3, price_findings=False, max_sequences=50_000)
+    for factory in (case.vulnerable, case.patched):
+        full = certify(_IsolatedWrapper(factory(), False), cfg)
+        fast = certify(_IsolatedWrapper(factory(), True), cfg)
+        assert fast.method == "state-dedup"
+        assert full.method == "sequences"
+        full_ids = {v["invariant_id"] for v in full.violations}
+        fast_ids = {v["invariant_id"] for v in fast.violations}
+        assert fast_ids == full_ids  # no violation lost, none invented
+        full_min: dict[str, int] = {}
+        for v in full.violations:
+            full_min[v["invariant_id"]] = min(
+                full_min.get(v["invariant_id"], v["length"]), v["length"])
+        fast_min: dict[str, int] = {}
+        for v in fast.violations:
+            fast_min[v["invariant_id"]] = min(
+                fast_min.get(v["invariant_id"], v["length"]), v["length"])
+        for inv, length in fast_min.items():
+            assert length <= full_min[inv]  # shortest-path optimal, never worse
