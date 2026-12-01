@@ -780,6 +780,17 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   A relative run workspace used to lose the report and report `FAILED` — fixed in
   `EngineAdapter.__init__`, acceptance bar `tests/test_engine_workspace.py`.
   See `docs/ARSENAL.md`.
+- **SVM probing** lives in `blackheart/svm/` and is driven by
+  `blackheart svm {study,probe,alt}`. Reading an account proves nothing about behaviour, so this
+  builds Solana instructions by hand (legacy wire format, ALT resolution by exact fit, CPI context
+  vectors), simulates them read-only through `simulateTransaction`, and reports `PASS` / `FAIL` /
+  `BLOCKED` / `INCOMPLETE` with the program's own logs. **The order is the rule:** `study` runs every
+  check it can and records `SURVIVED` / `REFUTED` / `UNTESTABLE`; one refutation kills the hypothesis
+  and no probe runs, one untested claim blocks the probe, and the study is bound to the source
+  digest so a stale one is refused. `probe` will not start without a surviving study record. There is
+  no `sendTransaction` in the package and the RPC client refuses it by name. A `PASS` is an
+  observation, never a finding. Acceptance bar: `tests/test_svm.py`; see `docs/SVM.md`.
+
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 

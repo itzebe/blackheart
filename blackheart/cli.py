@@ -3910,6 +3910,81 @@ def cmd_ast_synth(args: argparse.Namespace) -> int:
     return 0 if report.modelled_ops else 2
 
 
+
+def cmd_svm(args: argparse.Namespace) -> int:
+    """Study a Solana target, then probe it -- but only if the study survived."""
+    import json as _json
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from .svm import (
+        AltTable, StudyError, StudyReport, SvmRpc, SvmRpcError, probe,
+        require_studied, study,
+    )
+
+    action = getattr(args, "svm_action", None)
+    rpc_url = getattr(args, "rpc", None)
+
+    if action == "alt":
+        if not rpc_url:
+            print("svm alt: an RPC endpoint is required (--rpc)", file=_sys.stderr)
+            return 2
+        try:
+            table = AltTable.from_bytes(
+                args.address, SvmRpc(rpc_url).account_bytes(args.address))
+        except (SvmRpcError, ValueError) as exc:
+            print(f"svm alt: {exc}", file=_sys.stderr)
+            return 2
+        if args.json:
+            print(_json.dumps({"address": table.address,
+                               "addresses": list(table.addresses)}, indent=2))
+        else:
+            for index, address in enumerate(table.addresses):
+                print(f"[{index}] {address}")
+        return 0
+
+    if action == "study":
+        report = study(
+            args.hypothesis, path=args.path, rpc_url=rpc_url, program=args.program,
+            market=args.market, alt=args.alt, cpi_offset=args.cpi_offset,
+            emissions_offset=args.emissions_offset,
+        )
+        if args.out:
+            report.save(args.out)
+        if args.json:
+            print(report.dumps())
+        else:
+            print(f"hypothesis: {report.hypothesis}")
+            print(f"status:     {report.status}")
+            for claim in report.claims:
+                print(f"  {claim.outcome:11} {claim.statement}")
+                print(f"              {claim.evidence}")
+        return {"SURVIVED": 0, "REFUTED": 1}.get(report.status, 2)
+
+    if action == "probe":
+        try:
+            report = StudyReport.load(args.study) if args.study else None
+            require_studied(report, path=args.path)
+        except (StudyError, OSError, ValueError) as exc:
+            print(f"svm probe refused: {exc}", file=_sys.stderr)
+            return 2
+        try:
+            spec = _json.loads(_Path(args.spec).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"svm probe: cannot read spec: {exc}", file=_sys.stderr)
+            return 2
+        result = probe(spec, rpc_url)
+        if args.json:
+            print(_json.dumps(result.to_dict(), indent=2))
+        else:
+            print(f"{result.verdict}: {result.detail}")
+            for line in result.logs[:12]:
+                print(f"  {line}")
+        return {"PASS": 0, "FAIL": 1}.get(result.verdict, 2)
+
+    print("svm: choose study, probe or alt", file=_sys.stderr)
+    return 2
+
 def cmd_belief(args: argparse.Namespace) -> int:
     """Falsify the target's claims; refuse to proceed on an untested belief."""
     from pathlib import Path
@@ -8508,6 +8583,45 @@ def build_parser() -> argparse.ArgumentParser:
     bl.add_argument("--check", metavar="LEDGER",
                     help="refuse unless LEDGER falsified this exact target")
     bl.set_defaults(func=cmd_belief)
+
+    sv = sub.add_parser(
+        "svm",
+        help="study a Solana target, then probe it read-only",
+    )
+    svsub = sv.add_subparsers(dest="svm_action", required=True)
+
+    svs = svsub.add_parser(
+        "study",
+        help="study the target and try to disprove the hypothesis before probing",
+    )
+    svs.add_argument("--hypothesis", required=True)
+    svs.add_argument("--path", help="source tree to bind the study to")
+    svs.add_argument("--program", help="on-chain program id to study")
+    svs.add_argument("--market", help="account holding stored CPI contexts")
+    svs.add_argument("--alt", help="address lookup table the contexts index")
+    svs.add_argument("--cpi-offset", type=int, help="byte offset of the CPI context list")
+    svs.add_argument("--emissions-offset", type=int, help="byte offset of the emission vector")
+    svs.add_argument("--rpc")
+    svs.add_argument("--json", action="store_true")
+    svs.add_argument("--out", help="write the study record to this file")
+    svs.set_defaults(func=cmd_svm)
+
+    svp = svsub.add_parser(
+        "probe",
+        help="simulate a probe; refused unless a study survived",
+    )
+    svp.add_argument("--spec", required=True, help="JSON probe spec")
+    svp.add_argument("--study", help="study record the probe must be justified by")
+    svp.add_argument("--path", help="source tree the study was bound to")
+    svp.add_argument("--rpc")
+    svp.add_argument("--json", action="store_true")
+    svp.set_defaults(func=cmd_svm)
+
+    sva = svsub.add_parser("alt", help="decode an address lookup table")
+    sva.add_argument("--address", required=True)
+    sva.add_argument("--rpc")
+    sva.add_argument("--json", action="store_true")
+    sva.set_defaults(func=cmd_svm)
 
     it = sub.add_parser(
         "intake",
