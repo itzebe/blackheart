@@ -2808,7 +2808,6 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     branch_payload = None
     guard_payload = None
     search_payload = None
-    search_cert = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
 
@@ -2817,9 +2816,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         gaps: list = []
         signals: list[str] = []
         exercised_signals: list[str] = []
-        first_target = None
-        first_paths: list = []
-        first_ops: list[str] = []
+        searchable: list[tuple[str, object, list, list[str]]] = []
         searchable_contracts = 0
         contracts_with_branches = 0
         contracts_with_guards = 0
@@ -2835,15 +2832,13 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             exercised_signals.extend(synth.modelled_ops)
             if synth.modelled_ops:
                 searchable_contracts += 1
-                _paths = synth.model_coverage.get("paths") or ()
+                _paths = list(synth.model_coverage.get("paths") or ())
+                searchable.append((contract.name, target, _paths,
+                                   list(synth.modelled_ops)))
                 if any(int(p.get("branches", 0)) > 0 for p in _paths):
                     contracts_with_branches += 1
                 if any(int(p.get("guards", 0)) > 0 for p in _paths):
                     contracts_with_guards += 1
-            if first_target is None and synth.modelled_ops:
-                first_target = target
-                first_paths = list(synth.model_coverage.get("paths") or ())
-                first_ops = list(synth.modelled_ops)
             ledger = synth.model_coverage or {}
             if not ledger.get("available", True):
                 available = False
@@ -2861,73 +2856,84 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             suppressed = ()
         leads_report = {"leads": evaluate(surface), "suppressed": suppressed}
 
-        if getattr(args, "search", False) and first_target is not None:
+        if getattr(args, "search", False) and searchable:
             from .assurance.certify import CertifyConfig, certify
 
-            if getattr(args, "no_state_dedup", False):
-                first_target.disable_state_exploration()
-            first_target.branch_hits = {}
-            first_target.guard_hits = {}
-            search_cert = certify(
-                first_target,
-                CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)),
-            )
-            search_payload = {
-                "certificate": search_cert,
-                "contracts_total": searchable_contracts,
-                "contracts_searched": 1,
-            }
-            def _hits_payload() -> dict:
-                return {
-                    op: {str(index): sorted(sides)
-                         for index, sides in effect_sides.items()}
-                    for op, effect_sides in (first_target.branch_hits or {}).items()
-                }
+            depth = int(getattr(args, "depth", 2) or 2)
+            no_dedup = getattr(args, "no_state_dedup", False)
 
+            def _sides(hits: object) -> dict:
+                return {op: {str(index): sorted(sides)
+                             for index, sides in effect_sides.items()}
+                        for op, effect_sides in (hits or {}).items()}
+
+            certs: list[dict] = []
+            branch_contracts: list[dict] = []
+            guard_contracts: list[dict] = []
+            for name, target, paths, ops in searchable:
+                if no_dedup:
+                    target.disable_state_exploration()
+                target.branch_hits = {}
+                target.guard_hits = {}
+                cert = certify(target, CertifyConfig(max_depth=depth))
+                certs.append(cert.to_dict())
+                branch_contracts.append({
+                    "contract": name,
+                    "branches": {f"{name}.{p.get('function', '')}":
+                                 int(p.get("branches", 0)) for p in paths},
+                    "hits": {f"{name}.{op}": sides
+                             for op, sides in _sides(target.branch_hits).items()},
+                    "exercised_ops": [f"{name}.{op}" for op in ops],
+                    "bound": cert.complete_to_depth,
+                })
+                guard_contracts.append({
+                    "contract": name,
+                    "guards": {f"{name}.{p.get('function', '')}":
+                               int(p.get("guards", 0)) for p in paths},
+                    "hits": {f"{name}.{op}": sides
+                             for op, sides in _sides(target.guard_hits).items()},
+                    "exercised_ops": [f"{name}.{op}" for op in ops],
+                })
+
+            search_payload = {
+                "contracts": certs,
+                "contracts_total": len(searchable),
+                "contracts_searched": len(searchable),
+            }
             branch_payload = {
-                "branches": {str(p.get("function", "")): int(p.get("branches", 0))
-                             for p in first_paths},
-                "hits": _hits_payload(),
-                "exercised_ops": first_ops,
-                "bound": search_cert.complete_to_depth,
+                "contracts": branch_contracts,
+                "contracts_total": contracts_with_branches,
+                "contracts_searched": contracts_with_branches,
             }
             guard_payload = {
-                "guards": {str(p.get("function", "")): int(p.get("guards", 0))
-                           for p in first_paths},
-                "hits": {op: {str(index): sorted(sides)
-                              for index, sides in guard_sides.items()}
-                         for op, guard_sides in (first_target.guard_hits or {}).items()},
-                "exercised_ops": first_ops,
+                "contracts": guard_contracts,
+                "contracts_total": contracts_with_guards,
+                "contracts_searched": contracts_with_guards,
             }
 
             deepen = int(getattr(args, "deepen", 0) or 0)
             from .completeness import branch_dimension
 
-            if deepen > 0 and branch_dimension(branch_payload).status == "OPEN":
-                first_target.branch_hits = {}
-                escalated = certify(
-                    first_target,
-                    CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)
-                                  + deepen),
-                )
-                branch_payload["escalated"] = {
-                    "bound": escalated.complete_to_depth,
-                    "hits": _hits_payload(),
-                }
-                if escalated.violations:
-                    print(
-                        f"NOTE: the deeper run broke {len(escalated.violations)} "
-                        "invariant(s) the base run did not; treat as a lead, not a "
-                        "finding.", file=sys.stderr)
-
-            first_has_branches = any(int(p.get("branches", 0)) > 0
-                                     for p in first_paths)
-            first_has_guards = any(int(p.get("guards", 0)) > 0
-                                   for p in first_paths)
-            branch_payload["contracts_total"] = contracts_with_branches
-            branch_payload["contracts_searched"] = 1 if first_has_branches else 0
-            guard_payload["contracts_total"] = contracts_with_guards
-            guard_payload["contracts_searched"] = 1 if first_has_guards else 0
+            if deepen > 0:
+                for (name, target, _paths, _ops), bp in zip(searchable,
+                                                           branch_contracts):
+                    if branch_dimension(bp).status != "OPEN":
+                        continue
+                    target.branch_hits = {}
+                    escalated = certify(
+                        target, CertifyConfig(max_depth=depth + deepen))
+                    bp["escalated"] = {
+                        "bound": escalated.complete_to_depth,
+                        "hits": {f"{name}.{op}": sides
+                                 for op, sides in _sides(
+                                     target.branch_hits).items()},
+                    }
+                    if escalated.violations:
+                        print(
+                            f"NOTE: the deeper run on {name} broke "
+                            f"{len(escalated.violations)} invariant(s) the base "
+                            "run did not; treat as a lead, not a finding.",
+                            file=sys.stderr)
 
     triage = None
     if getattr(args, "triage", None):

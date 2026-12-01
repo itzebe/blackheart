@@ -572,7 +572,7 @@ def test_branch_and_guard_dimensions_open_when_a_contract_was_skipped():
     assert "1 of 2" in guard.evidence
 
 
-def test_cli_reports_a_skipped_contract(tmp_path, capsys):
+def test_cli_searches_every_contract(tmp_path, capsys):
     path = tmp_path / "P.sol"
     path.write_text(
         "contract A { uint256 public x; "
@@ -585,8 +585,26 @@ def test_cli_reports_a_skipped_contract(tmp_path, capsys):
     main(["completeness", str(path), "--json", "--search", "--depth", "1"])
     payload = json.loads(capsys.readouterr().out)
     search = next(d for d in payload["dimensions"] if d["key"] == "search")
-    assert search["status"] == OPEN
-    assert "1 of 2" in search["evidence"]
+    assert search["status"] == CLOSED
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == CLOSED
+    assert "2 contract(s)" in guard["evidence"]
+
+
+def test_cli_searches_the_second_contract(tmp_path, capsys):
+    # A has no guard; B's guard never passes. The union must name B, which proves
+    # the second contract was searched rather than skipped.
+    path = tmp_path / "P2.sol"
+    path.write_text(
+        "contract A { uint256 public x; "
+        "function setA(uint256 v) external { x = v; } }\n"
+        "contract B { uint256 public y; function setB(uint256 v) external "
+        "{ require(v == 1000000); y = v; } }\n",
+        encoding="utf-8")
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "1"])
+    payload = json.loads(capsys.readouterr().out)
     guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
     assert guard["status"] == OPEN
-    assert "0 of 1" in guard["evidence"]
+    assert "B" in guard["evidence"]
