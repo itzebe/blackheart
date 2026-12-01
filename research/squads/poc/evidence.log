@@ -378,3 +378,26 @@ B. Dynamic: sqd_v4_fuzz.py, 312 simulations over three targets with a valid cont
    - vault_transaction_execute: drop/substitute each account
    Result: panics=0. Clean Anchor errors (6004/6014/3012/...) throughout.
 Verdict: NO NEW FINDING. Parser and account handling are robust under these mutations.
+
+=== ROUND 15: v3 MsAuthRealloc / authority-index audit — NO PAYABLE (2026-11-29) ===
+A. Authority gate: MsAuth / MsAuthRealloc bind the multisig account with seeds AND `signer`, so
+   add_member / change_threshold / add_authority / remove_member are reachable only through a
+   threshold-approved transaction that CPIs in with the multisig PDA signing. No unprivileged path.
+B. authority_index: u32 end to end; create_transaction derives the bump with
+   [b"squad", ms.key(), authority_index.to_le_bytes(), b"authority"] and execute_transaction signs
+   with the identical seed set (verified side by side) — no mismatch.
+C. Recursion: authority-0 execute_transaction blacklists execute_transaction/execute_instruction by
+   discriminator; hex verified by sha256 (execute_transaction e7ad315beb184413, execute_instruction
+   301228284b4a936e, both match). For authority >= 1 recursion is possible but depth-limited by the
+   4-level CPI cap and self-defeating.
+D. Ordering: ExecuteInstruction binds instruction.instruction_index == transaction.executed_index+1.
+E. Deprecation: transaction.transaction_index > multisig.ms_change_index enforced on vote/execute.
+F. PROVEN LOW: execute_transaction indexes ctx.remaining_accounts[index] without a bounds check
+   (lib.rs:410). Run (sqd_v3_oob.py, deployed v3 bytecode at SMPLecH...):
+     OOB account_list=[200] -> ProgramFailedToComplete
+       "panicked at 'index out of bounds: the len is 4 but the index is 200', lib.rs:410:17"
+     CONTROL account_list=[0,1,2,3] -> success (system transfer executed)
+   Reachable only by the executing member; the revert leaves the transaction ExecuteReady, so it is
+   a self-inflicted DoS, not a freeze. Not payable.
+G. DESIGN GAP (threshold-gated): create_transaction does not bound authority_index <= ms.authority_index.
+EOF

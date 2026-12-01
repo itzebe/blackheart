@@ -462,6 +462,29 @@ every mutation produced a clean Anchor error.
 
 **No new finding.**
 
+## 4.14 v3 authority code — MsAuthRealloc / authority_index (no payable finding)
+
+- **Authority gate.** `MsAuth` / `MsAuthRealloc` bind the multisig account with seeds **and** `signer`,
+  so `add_member`, `change_threshold`, `add_authority`, `remove_member` are reachable only through a
+  threshold-approved transaction that CPIs in with the multisig PDA signing. No unprivileged path.
+- **authority_index.** `u32` end to end; `create_transaction` and `execute_transaction` derive the vault
+  with the identical seed set — no mismatch.
+- **Recursion.** The authority-0 branch blacklists `execute_transaction` / `execute_instruction` by
+  discriminator; both hex values were verified against `sha256("global:…")`. For authority ≥ 1
+  recursion is possible but depth-limited by the 4-level CPI cap and self-defeating.
+- **Ordering / deprecation.** `ExecuteInstruction` binds `instruction_index == executed_index + 1`;
+  `ExecuteTransaction` requires `executed_index < 1`; `transaction_index > ms_change_index` is enforced.
+
+**Proven Low (self-inflicted).** `execute_transaction` indexes `ctx.remaining_accounts[index]` without a
+bounds check (`lib.rs:410`). `account_list = [200]` panics with `index out of bounds: the len is 4 but
+the index is 200`; the control `[0,1,2,3]` executes the same transfer successfully. Reachable only by
+the executing member, and the revert leaves the transaction `ExecuteReady` — a self-inflicted DoS.
+
+**Design gap (threshold-gated).** `create_transaction` does not bound `authority_index <=
+ms.authority_index`, so a transaction can be approved for a vault that does not exist yet.
+
+**No payable finding.**
+
 ## 9. Reproduction (2026-11-29)
 
 Every harness was re-run from a clean environment against fresh local validators (v4 build of the
