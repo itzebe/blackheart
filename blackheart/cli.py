@@ -3163,6 +3163,15 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     symbolic_unsupported.append(
                         f"{name}: {type(exc).__name__}: {exc}")
             symbolic_payload = {"unsupported": symbolic_unsupported}
+    elif language in ("rust", "go"):
+        from .ingest import evaluate_go, evaluate_rust, ingest_go, ingest_rust
+
+        if language == "rust":
+            leads_report = {"leads": evaluate_rust(ingest_rust(args.path)),
+                            "suppressed": ()}
+        else:
+            leads_report = {"leads": evaluate_go(ingest_go(args.path)),
+                            "suppressed": ()}
 
     triage = None
     if getattr(args, "triage", None):
