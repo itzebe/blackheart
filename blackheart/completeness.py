@@ -31,7 +31,7 @@ Design rules, matching the doctrine:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .limits import GATES, NEGATIVE_VERDICTS, Ledger, by_code
 
@@ -44,6 +44,7 @@ _DIMENSION_GATE: dict[str, str] = {
     "language": "intake",
     "intake": "intake",
     "model": "synthesis",
+    "class": "class-model",
     "leads": "scanner",
     "search": "search",
     "symbolic": "symbolic",
@@ -55,6 +56,7 @@ _DIMENSION_CODE: dict[str, str] = {
     "language": "intake:language-depth",
     "intake": "intake:language-depth",
     "model": "synthesis:unmodelled-statement",
+    "class": "class-model:no-pair",
     "leads": "scanner:guard-suppressed",
     "search": "search:budget",
     "symbolic": "symbolic:unsupported-halt",
@@ -65,7 +67,8 @@ _DIMENSION_TITLE: dict[str, str] = {
     "language": "every production language in the tree was opened",
     "intake": "every file was read (no binary, oversized or unreadable gap)",
     "model": "every reachable function, statement and call edge is modelled",
-    "leads": "no rule lead was silently suppressed by a guard",
+    "class": "every objective class applicable to this target has an executable model",
+    "leads": "every lead is proven or dismissed, and none was suppressed",
     "search": "the bounded-exhaustive search ran to its bound",
     "symbolic": "no symbolic path halted unsupported",
     "execution": "the witness was reproduced on a real execution",
@@ -77,7 +80,8 @@ CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
 
 #: Deterministic order, so a report renders the same way every time.
 DIMENSION_ORDER: tuple[str, ...] = (
-    "language", "intake", "model", "leads", "search", "symbolic", "execution",
+    "language", "intake", "model", "class", "leads", "search", "symbolic",
+    "execution",
 )
 
 assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
@@ -192,7 +196,140 @@ def model_dimension(model_coverage: object) -> Dimension:
     )
 
 
-def leads_dimension(report: object) -> Dimension:
+#: Signal -> objective class. A signal is a name (function, state variable or
+#: contract); a hit says the class is *worth checking for this target*, never
+#: that it applies. Every target category must exist in the objective catalog.
+SIGNAL_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("liquidat", ("liquidation-bypass",)),
+    ("oracle", ("oracle-manipulation",)),
+    ("price", ("oracle-manipulation",)),
+    ("latestrounddata", ("oracle-manipulation",)),
+    ("flash", ("oracle-manipulation",)),
+    ("vote", ("governance-manipulation",)),
+    ("proposal", ("governance-manipulation",)),
+    ("govern", ("governance-manipulation",)),
+    ("stake", ("reward-manipulation",)),
+    ("reward", ("reward-manipulation",)),
+    ("claim", ("reward-manipulation",)),
+    ("mint", ("accounting-manipulation",)),
+    ("burn", ("accounting-manipulation",)),
+    ("deposit", ("accounting-manipulation",)),
+    ("withdraw", ("accounting-manipulation",)),
+    ("redeem", ("accounting-manipulation",)),
+    ("swap", ("slippage-manipulation",)),
+    ("slippage", ("slippage-manipulation",)),
+    ("permit", ("signature-bypass",)),
+    ("signature", ("signature-bypass",)),
+    ("nonce", ("replay-forgery",)),
+    ("replay", ("replay-forgery",)),
+    ("upgrade", ("storage-collision",)),
+    ("delegate", ("storage-collision",)),
+    ("bridge", ("cross-chain-replay",)),
+    ("crosschain", ("cross-chain-replay",)),
+    ("fee", ("rounding-precision",)),
+    ("round", ("rounding-precision",)),
+    ("transfer", ("silent-transfer-failure",)),
+    ("allowance", ("silent-transfer-failure",)),
+    ("pause", ("denial-of-service",)),
+    ("loop", ("denial-of-service",)),
+)
+
+from .objectives import _OBJECTIVE_CATALOG  # noqa: E402  (validated immediately)
+
+assert all(
+    category in _OBJECTIVE_CATALOG
+    for _, categories in SIGNAL_CATEGORIES
+    for category in categories
+), "a signal maps to an objective category that does not exist"
+
+
+def applicable_categories(signals: object) -> tuple[str, ...] | None:
+    """Map names (functions, state variables) to candidate objective classes.
+
+    Returns ``None`` when no signal is recognised: applicability is *unknown*,
+    never "inapplicable".
+    """
+    found: set[str] = set()
+    for signal in signals or ():
+        low = str(signal).casefold()
+        for needle, categories in SIGNAL_CATEGORIES:
+            if needle in low:
+                found.update(categories)
+    return tuple(sorted(found)) if found else None
+
+
+def class_dimension(applicable: object, summary: object = None) -> Dimension:
+    """From the target's applicable classes and the global class ledger."""
+    if applicable is None:
+        return _dimension("class", NOT_ATTEMPTED,
+                          "no applicability signal: unknown, never inapplicable")
+    applicable = tuple(applicable)
+    if not applicable:
+        return _dimension("class", NOT_ATTEMPTED, "empty applicability: unknown")
+    if summary is None:
+        from .invariants.coverage import coverage_summary
+
+        summary = coverage_summary()
+    no_model = set(_get(summary, "unmodelled_categories", ()) or ()) | set(
+        _get(summary, "prose_only_categories", ()) or ())
+    missing = sorted(set(applicable) & no_model)
+    if missing:
+        return _dimension(
+            "class", OPEN,
+            f"{len(missing)} applicable class(es) have no executable model: "
+            f"{', '.join(missing)}",
+        )
+    return _dimension("class", CLOSED,
+                      f"{len(applicable)} applicable class(es) all modelled")
+
+
+PROVEN = "PROVEN"
+DISMISSED = "DISMISSED"
+_DECISIONS = (PROVEN, DISMISSED)
+
+
+def lead_id(flag: object) -> str:
+    """A stable lead identity: rule + location."""
+    return f"{_get(flag, 'rule', '')}:{_get(flag, 'path', '')}:{_get(flag, 'line', '')}"
+
+
+@dataclass
+class LeadLedger:
+    """The explicit adjudication of every lead: proven or dismissed.
+
+    A static triage narrows a lead; it is not a decision. This ledger is the
+    decision, and a lead with no decision keeps the ``leads`` dimension open.
+    """
+
+    decisions: dict[str, str] = field(default_factory=dict)
+
+    def decide(self, lead: str, decision: str) -> "LeadLedger":
+        value = decision.upper()
+        if value not in _DECISIONS:
+            raise ValueError(f"decision must be one of {_DECISIONS}, got {decision!r}")
+        self.decisions[lead] = value
+        return self
+
+    def untriaged(self, lead_ids: object) -> tuple[str, ...]:
+        return tuple(i for i in lead_ids
+                     if self.decisions.get(i) not in _DECISIONS)
+
+    def to_dict(self) -> dict:
+        return {
+            "decisions": dict(self.decisions),
+            "proven": sum(1 for v in self.decisions.values() if v == PROVEN),
+            "dismissed": sum(1 for v in self.decisions.values() if v == DISMISSED),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: object) -> "LeadLedger":
+        data = payload or {}
+        if isinstance(data, dict) and "decisions" in data:
+            data = data["decisions"]
+        return cls(decisions={str(k): str(v).upper() for k, v in dict(data).items()})
+
+
+def leads_dimension(report: object, ledger: "LeadLedger | None" = None) -> Dimension:
     """From a scan/ingest report.
 
     An *unconfirmed lead* is already visible, so it does not close or open this
@@ -206,6 +343,15 @@ def leads_dimension(report: object) -> Dimension:
             "leads", OPEN,
             f"{len(suppressed)} lead(s) suppressed by a guard; a guard is not proof",
         )
+    if ledger is not None:
+        untriaged = ledger.untriaged([lead_id(f) for f in leads])
+        if untriaged:
+            return _dimension(
+                "leads", OPEN,
+                f"{len(untriaged)} of {len(leads)} lead(s) are not proven or dismissed",
+            )
+        return _dimension("leads", CLOSED,
+                          f"all {len(leads)} lead(s) proven or dismissed")
     return _dimension(
         "leads", CLOSED,
         f"no lead suppressed ({len(leads)} lead(s) remain visible, unconfirmed)",
@@ -378,6 +524,8 @@ def assess(
     intake: object = None,
     model: object = None,
     leads: object = None,
+    triage: "LeadLedger | None" = None,
+    applicable: object = None,
     search: object = None,
     symbolic: object = None,
     execution: object = None,
@@ -393,6 +541,7 @@ def assess(
         "language": language_dimension,
         "intake": intake_dimension,
         "model": model_dimension,
+        "class": class_dimension,
         "leads": leads_dimension,
         "search": search_dimension,
         "symbolic": symbolic_dimension,
@@ -402,6 +551,7 @@ def assess(
         "language": language,
         "intake": intake,
         "model": model,
+        "class": applicable,
         "leads": leads,
         "search": search,
         "symbolic": symbolic,
@@ -412,6 +562,8 @@ def assess(
         artifact = artifacts[key]
         if artifact is None:
             dims.append(_dimension(key, NOT_ATTEMPTED, "not run in this pass"))
+        elif key == "leads":
+            dims.append(leads_dimension(artifact, ledger=triage))
         else:
             dims.append(builders[key](artifact))
     return CompletenessReport(subject=subject, dimensions=tuple(dims),

@@ -2784,11 +2784,13 @@ def cmd_agents(args: argparse.Namespace) -> int:
 def cmd_completeness(args: argparse.Namespace) -> int:
     """Which ways this target can still be missed, and whether a negative holds.
 
-    Runs the real language-coverage and synthesis-model-coverage stack, builds
-    the universal completeness report, and exits 2 while any dimension is open --
-    so a "clean" answer cannot be produced for a target that was not fully seen.
+    Runs the real stack a run would use: language coverage, synthesis model
+    coverage, the scan leads and (with ``--search``) the bounded-exhaustive
+    certifier. Builds the universal completeness report and exits 2 while any
+    dimension is open, so a "clean" answer cannot be produced for a target that
+    was not fully seen.
     """
-    from .completeness import assess
+    from .completeness import LeadLedger, applicable_categories, assess
     from .ingest import assess_coverage, detect_language, evaluate, ingest
 
     language = getattr(args, "language", "auto")
@@ -2801,27 +2803,61 @@ def cmd_completeness(args: argparse.Namespace) -> int:
 
     model_payload = None
     leads_report = None
+    applicable = None
+    search_cert = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
 
         surface = ingest(args.path)
         available = True
         gaps: list = []
+        signals: list[str] = []
+        first_target = None
         for contract in surface.contracts:
+            signals.append(contract.name)
+            signals.extend(contract.state_vars)
+            signals.extend(func.name for func in contract.functions)
             try:
-                _target, synth = synthesize(contract)
+                target, synth = synthesize(contract)
             except Exception:  # noqa: BLE001 -- unreadable is not complete
                 available = False
                 continue
+            if first_target is None and synth.modelled_ops:
+                first_target = target
             ledger = synth.model_coverage or {}
             if not ledger.get("available", True):
                 available = False
             gaps.extend(ledger.get("gaps") or ())
         model_payload = {"available": available, "gaps": gaps}
-        leads_report = {"leads": evaluate(surface), "suppressed": ()}
+        applicable = applicable_categories(signals)
 
-    report = assess(subject=args.path, language=coverage,
-                    model=model_payload, leads=leads_report)
+        suppressed: tuple = ()
+        try:
+            from .scan.engine import scan_tree
+
+            suppressed = tuple(scan_tree(args.path).suppressed)
+        except Exception:  # noqa: BLE001 -- a scan miss is not a clean scan
+            suppressed = ()
+        leads_report = {"leads": evaluate(surface), "suppressed": suppressed}
+
+        if getattr(args, "search", False) and first_target is not None:
+            from .assurance.certify import CertifyConfig, certify
+
+            search_cert = certify(
+                first_target,
+                CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)),
+            )
+
+    triage = None
+    if getattr(args, "triage", None):
+        payload = json.loads(Path(args.triage).read_text(encoding="utf-8"))
+        triage = LeadLedger.from_dict(payload)
+    elif getattr(args, "require_triage", False):
+        triage = LeadLedger()
+
+    report = assess(subject=args.path, language=coverage, model=model_payload,
+                    applicable=applicable, leads=leads_report, triage=triage,
+                    search=search_cert)
     if getattr(args, "json", False):
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -8598,6 +8634,14 @@ def build_parser() -> argparse.ArgumentParser:
     cmp.add_argument("--allow-unscanned", action="append", default=[],
                      dest="allow_unscanned", metavar="LANG")
     cmp.add_argument("--json", action="store_true", help="emit the report as JSON")
+    cmp.add_argument("--search", action="store_true",
+                     help="also run the bounded-exhaustive certifier")
+    cmp.add_argument("--depth", type=int, default=2,
+                     help="certifier depth when --search is set (default 2)")
+    cmp.add_argument("--triage", metavar="FILE",
+                     help="JSON lead adjudications: {lead_id: PROVEN|DISMISSED}")
+    cmp.add_argument("--require-triage", action="store_true",
+                     help="a lead with no adjudication keeps the gate open")
     cmp.set_defaults(func=cmd_completeness)
 
     dfl = sub.add_parser(
