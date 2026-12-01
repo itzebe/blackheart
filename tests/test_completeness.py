@@ -21,6 +21,7 @@ from blackheart.completeness import (
     LeadLedger,
     applicable_categories,
     assess,
+    branch_dimension,
     class_confidence,
     class_dimension,
     exercise_dimension,
@@ -324,3 +325,45 @@ def test_cli_marks_an_exercised_operation(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     exercise = next(d for d in payload["dimensions"] if d["key"] == "exercise")
     assert exercise["status"] == CLOSED
+
+
+def test_branch_dimension_both_sided_vs_one_sided():
+    both = {"branches": {"set": 1}, "hits": {"set": {0: [False, True]}},
+            "exercised_ops": ["set"]}
+    assert branch_dimension(both).status == CLOSED
+    one = {"branches": {"set": 1}, "hits": {"set": {0: [True]}},
+           "exercised_ops": ["set"]}
+    assert branch_dimension(one).status == OPEN
+    assert branch_dimension(None).status == NOT_ATTEMPTED
+    assert branch_dimension({"branches": {}, "hits": {},
+                             "exercised_ops": []}).status == NOT_ATTEMPTED
+
+
+def test_cli_branch_is_both_sided_when_reachable(tmp_path, capsys):
+    path = tmp_path / "B.sol"
+    path.write_text(
+        "contract B { uint256 public x; function set(uint256 v) external {"
+        " if (v == 0) { revert(); } x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
+    assert branch["status"] == CLOSED
+
+
+def test_cli_branch_opens_when_one_side_is_unreachable(tmp_path, capsys):
+    path = tmp_path / "U.sol"
+    path.write_text(
+        "contract U { uint256 public x; function set(uint256 v) external {"
+        " if (v == 1000000) { revert(); } x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
+    assert branch["status"] == OPEN

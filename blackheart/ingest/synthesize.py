@@ -1215,6 +1215,9 @@ class SynthesizedTarget(Target, PureState):
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
         #: never "complete".
         self.model_coverage: dict = {}
+        #: Optional branch-hit ledger: op -> {effect index -> {True, False}}.
+        #: ``None`` disables tracking; a caller enables it before a search.
+        self.branch_hits: dict[str, dict[int, set[bool]]] | None = None
 
     def reset(self) -> dict:
         state: dict[str, Any] = {m: {} for m in self._mappings}
@@ -1291,7 +1294,7 @@ class SynthesizedTarget(Target, PureState):
                     return False
             candidate = copy.deepcopy(state)
             items = model.ordered or (tuple(model.effects) + tuple(model.calls))
-            for item in items:
+            for index, item in enumerate(items):
                 if isinstance(item, _Call):
                     if item.receiver == "":
                         if not self._apply_internal(candidate, item, actor, params,
@@ -1333,9 +1336,12 @@ class SynthesizedTarget(Target, PureState):
                         return False
                     continue
                 try:
-                    if item.condition is not None and not _eval(
-                            item.condition, candidate, actor, params, ctx):
-                        continue
+                    if item.condition is not None:
+                        passed = bool(_eval(item.condition, candidate, actor,
+                                            params, ctx))
+                        self._record_branch(model.name, index, passed)
+                        if not passed:
+                            continue
                     if item.kind == "halt":
                         break
                     if item.kind == "revert":
@@ -1395,6 +1401,12 @@ class SynthesizedTarget(Target, PureState):
         return _eval_function_values(
             model, state, actor, dict(zip(model.params, args)), ctx)
 
+
+    def _record_branch(self, op: str, index: int, passed: bool) -> None:
+        """Record one conditional effect's outcome, when tracking is enabled."""
+        if self.branch_hits is None:
+            return
+        self.branch_hits.setdefault(op, {}).setdefault(index, set()).add(passed)
 
     def step(self, state: dict, op_name: str, actor: str,
              params: dict[str, Any]) -> bool:
