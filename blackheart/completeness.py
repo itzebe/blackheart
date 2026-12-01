@@ -647,13 +647,14 @@ def composition_dimension(payload: object) -> Dimension:
     """
     if payload is None:
         return _dimension("composition", NOT_ATTEMPTED, "no cross-contract edge")
+    error = _get(payload, "error", "")
+    if error:
+        return _dimension("composition", OPEN,
+                          f"composition not possible: {error}")
     edges = list(_get(payload, "edges", ()) or ())
     unresolved = list(_get(payload, "unresolved", ()) or ())
     if not edges and not unresolved:
         return _dimension("composition", NOT_ATTEMPTED, "no cross-contract edge")
-    error = _get(payload, "error", "")
-    if error:
-        return _dimension("composition", OPEN, f"composition failed: {error}")
     if unresolved:
         names = ", ".join(
             f"{u.get('caller', '?')}.{u.get('caller_op', '?')} -> "
