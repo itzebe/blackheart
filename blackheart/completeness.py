@@ -46,6 +46,7 @@ _DIMENSION_GATE: dict[str, str] = {
     "model": "synthesis",
     "class": "class-model",
     "exercise": "coverage",
+    "branch": "coverage",
     "leads": "scanner",
     "search": "search",
     "symbolic": "symbolic",
@@ -59,6 +60,7 @@ _DIMENSION_CODE: dict[str, str] = {
     "model": "synthesis:unmodelled-statement",
     "class": "class-model:no-pair",
     "exercise": "coverage:function-level-path",
+    "branch": "coverage:function-level-path",
     "leads": "scanner:guard-suppressed",
     "search": "search:budget",
     "symbolic": "symbolic:unsupported-halt",
@@ -71,6 +73,7 @@ _DIMENSION_TITLE: dict[str, str] = {
     "model": "every reachable function, statement and call edge is modelled",
     "class": "every objective class applicable to this target has an executable model",
     "exercise": "every applicable class was exercised by a modelled operation",
+    "branch": "every branch of an exercised operation was reached on both sides",
     "leads": "every lead is proven or dismissed, and none was suppressed",
     "search": "the bounded-exhaustive search ran to its bound",
     "symbolic": "no symbolic path halted unsupported",
@@ -83,8 +86,8 @@ CORE_DIMENSIONS: tuple[str, ...] = ("language", "model")
 
 #: Deterministic order, so a report renders the same way every time.
 DIMENSION_ORDER: tuple[str, ...] = (
-    "language", "intake", "model", "class", "exercise", "leads", "search",
-    "symbolic", "execution",
+    "language", "intake", "model", "class", "exercise", "branch", "leads",
+    "search", "symbolic", "execution",
 )
 
 assert set(_DIMENSION_GATE) == set(DIMENSION_ORDER) == set(_DIMENSION_CODE) == set(
@@ -395,6 +398,41 @@ class LeadLedger:
         return cls(decisions={str(k): str(v).upper() for k, v in dict(data).items()})
 
 
+def branch_dimension(payload: object) -> Dimension:
+    """Whether each branch of an exercised operation was reached on both sides.
+
+    ``payload`` carries ``branches`` (op -> conditional-effect count), ``hits``
+    (op -> {effect index -> sides seen}) and ``exercised_ops``. A branch seen on
+    one side only is not exercised: the search never established what happens on
+    the other side.
+    """
+    if payload is None:
+        return _dimension("branch", NOT_ATTEMPTED, "no branch ledger")
+    branches = dict(_get(payload, "branches", {}) or {})
+    hits = dict(_get(payload, "hits", {}) or {})
+    exercised = set(_get(payload, "exercised_ops", ()) or ())
+    tracked = {op: n for op, n in branches.items() if op in exercised and n > 0}
+    if not tracked:
+        return _dimension("branch", NOT_ATTEMPTED,
+                          "no exercised operation has a conditional branch")
+    incomplete: list[str] = []
+    for op, count in sorted(tracked.items()):
+        sides = hits.get(op, {}) or {}
+        both = sum(1 for seen in sides.values() if set(seen) >= {False, True})
+        if both < count:
+            incomplete.append(f"{op} ({both}/{count} branches both-sided)")
+    if incomplete:
+        return _dimension(
+            "branch", OPEN,
+            f"{len(incomplete)} operation(s) with unexercised branches: "
+            + ", ".join(incomplete),
+        )
+    return _dimension(
+        "branch", CLOSED,
+        f"every branch of {len(tracked)} exercised operation(s) was both-sided",
+    )
+
+
 def leads_dimension(report: object, ledger: "LeadLedger | None" = None) -> Dimension:
     """From a scan/ingest report.
 
@@ -593,6 +631,7 @@ def assess(
     triage: "LeadLedger | None" = None,
     applicable: object = None,
     exercised: object = None,
+    branch: object = None,
     search: object = None,
     symbolic: object = None,
     execution: object = None,
@@ -610,6 +649,7 @@ def assess(
         "model": model_dimension,
         "class": class_dimension,
         "exercise": exercise_dimension,
+        "branch": branch_dimension,
         "leads": leads_dimension,
         "search": search_dimension,
         "symbolic": symbolic_dimension,
@@ -621,6 +661,7 @@ def assess(
         "model": model,
         "class": applicable,
         "exercise": applicable,
+        "branch": branch,
         "leads": leads,
         "search": search,
         "symbolic": symbolic,

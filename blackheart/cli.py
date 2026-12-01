@@ -2805,6 +2805,7 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     leads_report = None
     applicable = None
     exercised = None
+    branch_payload = None
     search_cert = None
     if language == "solidity":
         from .ingest.synthesize import synthesize
@@ -2815,6 +2816,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         signals: list[str] = []
         exercised_signals: list[str] = []
         first_target = None
+        first_paths: list = []
+        first_ops: list[str] = []
         for contract in surface.contracts:
             signals.append(contract.name)
             signals.extend(contract.state_vars)
@@ -2827,6 +2830,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
             exercised_signals.extend(synth.modelled_ops)
             if first_target is None and synth.modelled_ops:
                 first_target = target
+                first_paths = list(synth.model_coverage.get("paths") or ())
+                first_ops = list(synth.modelled_ops)
             ledger = synth.model_coverage or {}
             if not ledger.get("available", True):
                 available = False
@@ -2847,10 +2852,21 @@ def cmd_completeness(args: argparse.Namespace) -> int:
         if getattr(args, "search", False) and first_target is not None:
             from .assurance.certify import CertifyConfig, certify
 
+            first_target.branch_hits = {}
             search_cert = certify(
                 first_target,
                 CertifyConfig(max_depth=int(getattr(args, "depth", 2) or 2)),
             )
+            hits = {
+                op: {str(index): sorted(sides) for index, sides in effect_sides.items()}
+                for op, effect_sides in (first_target.branch_hits or {}).items()
+            }
+            branch_payload = {
+                "branches": {str(p.get("function", "")): int(p.get("branches", 0))
+                             for p in first_paths},
+                "hits": hits,
+                "exercised_ops": first_ops,
+            }
 
     triage = None
     if getattr(args, "triage", None):
@@ -2861,7 +2877,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
 
     report = assess(subject=args.path, language=coverage, model=model_payload,
                     applicable=applicable, exercised=exercised,
-                    leads=leads_report, triage=triage, search=search_cert)
+                    branch=branch_payload, leads=leads_report, triage=triage,
+                    search=search_cert)
     if getattr(args, "json", False):
         print(json.dumps(report.to_dict(), indent=2))
     else:
