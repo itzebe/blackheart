@@ -1058,6 +1058,12 @@ Acceptance bar: `tests/test_research_wiring.py`.
   `tests/test_tool_compatibility.py` fails if the three drift.
 - Every meaningful investigation ends with a `blackheart findings` record; a
   confirmed vulnerability must carry evidence and an independent verification.
+- No mission starts before the program's own documents have been read:
+  `blackheart preflight --program <p> --doc <url|file> ...` builds the known-issue
+  corpus, and `blackheart known-issues screen` drops the hypotheses it documents.
+  A restated known issue is `VALID_NOT_PAYABLE` at the gate whatever its
+  reproduction status; an empty corpus is `UNVERIFIED`, never "novel". See
+  `docs/KNOWN_ISSUES.md`.
 - Every submission decision goes through `blackheart bounty gate`. Do not add a
   numeric acceptance threshold anywhere — not to a report, a register, a script or
   a prompt. Eligibility comes from the program's official policy, and a candidate

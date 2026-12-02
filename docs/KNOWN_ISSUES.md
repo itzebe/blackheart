@@ -1,0 +1,125 @@
+# Known issues: exclude what the program already answered, before work starts
+
+A program publishes the things it will not pay for in two places: its scope list,
+and a prose list of **known issues** — "we know about the missing rate limit on
+`/login`", "self-XSS is out of scope", "reported in 2024, fixed". Working on one of
+those wastes a week and produces a report a triager closes in a minute.
+
+This is the step that stops that. It runs **before** a mission starts, and again at
+the gate, so a restatement of a documented issue can never be offered as a
+submission.
+
+```
+blackheart preflight --program Acme --doc https://acme.test/security --doc scope.md
+blackheart known-issues --program Acme list
+blackheart known-issues --program Acme check --text "self-XSS in the profile bio"
+blackheart known-issues --program Acme screen --file hypotheses.txt
+```
+
+## Why it is a separate step
+
+The bounty gate already refuses a candidate that carries `known_or_fixed`. What was
+missing was the *input*: the program's own documents were never read, so the field
+was set only by an ad-hoc web search, late, after the work was done. The preflight
+reads the documents first and turns them into a corpus that both the hunt and the
+gate consult.
+
+Three consequences follow, and they are the point of the feature:
+
+1. **Nothing is worked on before the documents are read.** `preflight` exits `2`
+   when it could not read them, and the hunt does not start.
+2. **A documented issue is excluded even if it is real and reproducible.** A real
+   bug the program already knows about is not a finding. The gate says so before any
+   reproduction effort is spent (`VALID_NOT_PAYABLE`, "already known").
+3. **"Novel" is never assumed.** An empty corpus answers `UNVERIFIED`, not `NOVEL`.
+   Not reading the program's documents is not evidence that the bug is new.
+
+## What it reads
+
+Any mix of URLs and local files, in any format the program publishes:
+
+| Input | Handled as |
+|---|---|
+| `https://…` policy page | fetched, HTML reduced to text (stdlib parser, no dependency) |
+| markdown scope file | read as text, `#` headings are sections |
+| plain-text policy | read as text, `Heading:` lines are sections |
+| audit report / disclosure page | read as text, its "known issues" section is taken |
+
+Only lines under a heading that announces known/already-reported/excluded material
+are extracted. A bullet under **In scope** is an asset, never an issue. The heading
+cues include `known issues`, `already known`, `previously reported`, `do not report`,
+`not accepted`, `acknowledged`, `won't fix`, `out of scope`, `excluded`,
+`audit findings`, `disclosed reports`.
+
+Each issue keeps the program's own wording, its source URL, the SHA-256 of the
+document it came from, and a content-addressed id (`K-…`), so the same issue read
+from two documents collapses into one record and a reviewer can always check the
+match.
+
+## Verdicts
+
+`known-issues check` and `screen` answer one of four things:
+
+| Verdict | Meaning | Exit |
+|---|---|---|
+| `KNOWN` | the candidate restates a documented issue — do not work on it | 1 |
+| `POSSIBLY_KNOWN` | close enough to require a human read first | 1 |
+| `NOVEL` | no documented issue matches | 0 |
+| `UNVERIFIED` | no corpus: the program's documents were not read | 2 |
+
+Matching is deterministic and token-based, never a model call:
+
+- an exact contiguous run of the issue's terms is a match (`score 1.00`);
+- otherwise the score is how much of the documented issue the candidate restates —
+  the longest common run, or the shared-term count when the wording is reordered;
+- **narrow classes are excluded wholesale**: when both sides name `self-XSS`,
+  `clickjacking`, `open-redirect`, `CORS`, `email-spoofing`, `TLS`, `gas`,
+  `subdomain-takeover`, `dependency` or `admin-key`, a different page does not make
+  it a new bug (`score ≥ 0.80`);
+- **broad classes alone need review**: a missing rate limit on a *different*
+  endpoint, or a different XSS sink, is `POSSIBLY_KNOWN`, because it may genuinely
+  be a separate finding;
+- status words ("fixed in v2.3", "reported 2024", "by design") are stripped before
+  matching, so provenance prose cannot decide a duplicate.
+
+## States
+
+`preflight` reports exactly one:
+
+| State | Meaning | Exit |
+|---|---|---|
+| `READY` | documents read, known issues extracted and written to the corpus | 0 |
+| `READY_NO_KNOWN_ISSUES` | documents read, no known-issue section recognised — check by hand | 0 |
+| `BLOCKED_NO_DOCUMENTS` | no document supplied; nothing can be excluded | 2 |
+| `BLOCKED_UNREACHABLE` | every document failed to read; recorded with its error | 2 |
+
+The corpus is written to `.blackheart/known-issues/<program>.json` (override with
+`--root`). It survives the session; re-running `preflight` adds a document to the
+existing corpus rather than replacing it.
+
+## Where it is enforced
+
+| Point | Call |
+|---|---|
+| before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines |
+| at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` |
+| in code | `apply_known_issues(record, corpus)` from `blackheart.bounty.known_gate` |
+
+`apply_known_issues` sets `known_or_fixed=True` **only** for a `KNOWN` verdict and
+never overwrites a `duplicate_check` the operator wrote by hand. A
+`POSSIBLY_KNOWN` verdict is recorded as evidence for a human, not as a verdict.
+
+The gate then returns `VALID_NOT_PAYABLE` with the cited issue, whatever the
+reproduction status — there is no reason to reproduce what the program already
+documents.
+
+## Limitations
+
+- Extraction is heading-driven. A program that buries known issues in prose with no
+  heading will yield `READY_NO_KNOWN_ISSUES`, which is reported as a gap, not as a
+  clean result. Add the missing issues with `--issue "…"`.
+- Matching is lexical. A documented issue paraphrased into completely different
+  words can score `NOVEL`; that is why `POSSIBLY_KNOWN` exists as a review band and
+  why the corpus keeps the source text.
+- No network call is made at match time. The corpus is a snapshot; re-run
+  `preflight` when the program's documents change.

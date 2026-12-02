@@ -67,6 +67,12 @@ authority; the internal research score is prioritisation metadata that the gate
 | **6 Novelty** | Is this already known, audited, fixed or acknowledged? | audit comparison, issue/PR comparison, known-fix comparison, closest prior disclosure and the difference | D |
 | **7 Reportability** | Can a triager act on this without asking us anything? | clear explanation, reproducible PoC, sufficient evidence, exact commands and block numbers | F |
 
+Gate 6 has a first-class input: the program's **own** documented known issues, read
+from its documents before work starts. `blackheart preflight` builds that corpus and
+`blackheart bounty gate --known-issues <program>` screens the candidate against it, so
+a restatement of a published issue is `VALID_NOT_PAYABLE` before any reproduction
+effort. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
 ### Classifications (what the candidate is)
 
 | Class | Meaning |
