@@ -37,7 +37,10 @@ jobs:
           # and a system install would shadow this repository's tests/ package.
           python -m venv "$HOME/.blackheart/venvs/semgrep"
           "$HOME/.blackheart/venvs/semgrep/bin/pip" install --quiet \
-            --disable-pip-version-check semgrep
+            --disable-pip-version-check semgrep bandit njsscan
+          # retire (Node) and cppcheck (C/C++) -- the other runnable scanners.
+          npm install -g retire
+          sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
           # Go scanners into ~/go/bin -- resolve_tool searches it explicitly.
           export GOBIN="$HOME/go/bin"
           for spec in \
