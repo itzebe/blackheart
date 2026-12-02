@@ -24,6 +24,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "stable"
+      - name: Free disk space
+        run: |
+          # Runner ships ~14 GB free; seven Go scanners (Trivy is large) need more.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Install BLACKHEART
         run: python -m pip install -e .
       - name: Install the runnable scanners
