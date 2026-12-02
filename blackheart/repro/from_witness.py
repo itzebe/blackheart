@@ -10,7 +10,7 @@ assertions.
 from __future__ import annotations
 
 import re
-from typing import Iterable
+from typing import Any, Iterable
 
 from ..models import AttackStep
 from .spec import Assertion, Call, ReproCase, SpecError
@@ -37,7 +37,7 @@ def calls_from_steps(surface, steps: Iterable[AttackStep]) -> tuple[Call, ...]:
     A step that names an unknown function, a non-external function, another
     contract, or an actor with no rendered address is refused -- never guessed.
     """
-    by_name = {}
+    by_name: dict[str, Any] = {}
     for fn in surface.functions:
         by_name.setdefault(fn.name, fn)
     calls: list[Call] = []

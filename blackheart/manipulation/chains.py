@@ -9,7 +9,6 @@ it never invents a step the surface does not show.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 from .catalog import BY_ID
 from .match import LEAD, ManipulationReport
