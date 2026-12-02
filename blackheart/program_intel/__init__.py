@@ -15,6 +15,11 @@ policy version-aware so a change can trigger reassessment.
   * :mod:`~blackheart.program_intel.eligibility` -- the bridge that feeds a
     program's class rules into the coverage engine as an eligibility predicate,
     passing "unknown" through as unknown.
+  * :mod:`~blackheart.program_intel.known` -- the program's own known issues as a
+    corpus that can be checked *before* work starts, and
+    :mod:`~blackheart.program_intel.preflight` -- the step that reads the
+    program's documents and builds that corpus. A mission does not start until
+    the preflight is ``READY``.
 
 This complements, and does not replace, :mod:`blackheart.bounty` (the existing
 payability evaluator that works on a single finding). The two share the same
@@ -24,7 +29,26 @@ principles: four separate axes, provenance first, no universal severity threshol
 from __future__ import annotations
 
 from .eligibility import PolicyEligibility
+from .known import (
+    KNOWN_THRESHOLD,
+    POSSIBLY_THRESHOLD,
+    KnownIssue,
+    KnownIssueCorpus,
+    KnownMatch,
+    Verdict,
+    extract_known_issues,
+)
 from .normalize import PolicyNormalizer
+from .preflight import (
+    BLOCKED_NO_DOCUMENTS,
+    BLOCKED_UNREACHABLE,
+    READY,
+    READY_NO_KNOWN_ISSUES,
+    PreflightReport,
+    corpus_path_for,
+    load_corpus,
+)
+from .preflight import preflight as run_preflight
 from .policy import (
     AssetClass,
     Band,
@@ -47,4 +71,19 @@ __all__ = [
     "PolicyVersionLog",
     "ScopeEntry",
     "coerce_band",
+    "KnownIssue",
+    "KnownIssueCorpus",
+    "KnownMatch",
+    "Verdict",
+    "extract_known_issues",
+    "KNOWN_THRESHOLD",
+    "POSSIBLY_THRESHOLD",
+    "PreflightReport",
+    "run_preflight",
+    "load_corpus",
+    "corpus_path_for",
+    "READY",
+    "READY_NO_KNOWN_ISSUES",
+    "BLOCKED_NO_DOCUMENTS",
+    "BLOCKED_UNREACHABLE",
 ]

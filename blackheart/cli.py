@@ -6850,6 +6850,21 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         if getattr(args, "deployment_truth", ""):
             record.deployment_truth = json.loads(
                 Path(args.deployment_truth).read_text(encoding="utf-8"))
+        known_payload = None
+        known_ref = getattr(args, "known_issues", "")
+        if known_ref:
+            from .bounty.known_gate import apply_known_issues
+            corpus = _load_known_corpus(
+                known_ref, getattr(args, "known_issues_root", DEFAULT_KNOWN_ROOT))
+            if corpus is None:
+                print(f"bounty: no known-issue corpus for {known_ref!r}; run "
+                      f"`blackheart preflight` first", file=sys.stderr)
+                return 2
+            known_payload = apply_known_issues(record, corpus).to_dict()
+            if known_payload["verdict"] == "UNVERIFIED":
+                print("bounty: the known-issue corpus is empty — the program's "
+                      "documents were not read, so this candidate is NOT screened "
+                      "against known issues", file=sys.stderr)
         dedupe_payload = None
         if getattr(args, "dedupe", False):
             from .bounty.dedupe import dedupe_candidate
@@ -6864,6 +6879,8 @@ def cmd_bounty(args: argparse.Namespace) -> int:
             dedupe_payload = result.to_dict()
         out = gate_candidate(record)
         payload = out.to_dict()
+        if known_payload is not None:
+            payload["known_issues"] = known_payload
         if dedupe_payload is not None:
             payload["dedupe"] = dedupe_payload
         print(json.dumps(payload, indent=2, default=str))
@@ -6879,6 +6896,110 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         return 0 if result["ok"] else 1
 
     print("unknown bounty subcommand", file=sys.stderr)
+    return 2
+
+
+DEFAULT_KNOWN_ROOT = ".blackheart/known-issues"
+
+
+def _load_known_corpus(reference: str, root: str = DEFAULT_KNOWN_ROOT):
+    """Load a corpus from a JSON path or a program name resolved under ``root``."""
+    from .program_intel import load_corpus
+
+    if not reference:
+        return None
+    if reference.endswith(".json") or Path(reference).is_file():
+        return load_corpus(path=reference)
+    return load_corpus(reference, root=root)
+
+
+def cmd_preflight(args: argparse.Namespace) -> int:
+    """Read a program's documents and exclude its known issues before any work."""
+    from .program_intel import run_preflight
+
+    report = run_preflight(
+        args.program,
+        args.doc or [],
+        root=args.root,
+        extra_issues=args.issue or [],
+        kind=args.kind,
+        timeout=args.timeout,
+    )
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.to_markdown(), end="")
+    if not report.ready:
+        print(
+            f"preflight: {report.state} — do not start work until the program's "
+            f"documents have been read",
+            file=sys.stderr,
+        )
+    return 0 if report.ready else 2
+
+
+def cmd_known_issues(args: argparse.Namespace) -> int:
+    """List, check and screen against a program's excluded known issues."""
+    from .program_intel.known import Verdict
+
+    corpus = _load_known_corpus(args.corpus or args.program, args.root)
+    if corpus is None:
+        target = args.corpus or args.program or "(none given)"
+        print(f"known-issues: no corpus for {target!r}; run `blackheart preflight` first",
+              file=sys.stderr)
+        return 2
+
+    if args.sub == "list":
+        if args.json:
+            print(json.dumps({"summary": corpus.summary(),
+                              "issues": [i.to_dict() for i in corpus.issues]}, indent=2))
+        else:
+            summary = corpus.summary()
+            print(f"{summary['program']}: {summary['issues']} known issue(s) from "
+                  f"{summary['documents']} document(s)")
+            for issue in corpus.issues:
+                print(f"  {issue.issue_id}  [{issue.status:12}] {issue.text}")
+        return 0
+
+    if args.sub == "check":
+        text = args.text
+        if not text and args.finding:
+            from .findings import FindingRepository
+
+            record = FindingRepository(args.dir, "findings").get(args.finding)
+            if record is None:
+                print(f"known-issues: no such finding: {args.finding}", file=sys.stderr)
+                return 2
+            text = " ".join(str(getattr(record, field, "") or "") for field in (
+                "title", "component", "target", "category", "root_cause",
+                "vulnerable_implementation", "why_controls_failed"))
+        if not text.strip():
+            print("known-issues: pass --text or --finding", file=sys.stderr)
+            return 2
+        match = corpus.match(text)
+        if args.json:
+            print(json.dumps(match.to_dict(), indent=2))
+        else:
+            print(f"{match.verdict.value}  score={match.score:.2f}  {match.reason}")
+        if match.verdict is Verdict.UNVERIFIED:
+            return 2
+        return 1 if match.verdict in (Verdict.KNOWN, Verdict.POSSIBLY_KNOWN) else 0
+
+    if args.sub == "screen":
+        items = [line.strip() for line in Path(args.file).read_text(
+            encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
+        excluded = corpus.exclusions(items)
+        if args.json:
+            print(json.dumps([{"item": item, **match.to_dict()} for item, match in excluded],
+                             indent=2))
+        else:
+            if not excluded:
+                print(f"none of {len(items)} item(s) match a documented known issue")
+            for item, match in excluded:
+                print(f"EXCLUDE  {match.score:.2f}  {item}\n         -> {match.reason}")
+        return 1 if excluded else 0
+
+    print("unknown known-issues subcommand", file=sys.stderr)
     return 2
 
 
@@ -10683,6 +10804,11 @@ def build_parser() -> argparse.ArgumentParser:
     bg.add_argument("--ttl", type=int, default=86400, help="cache TTL in seconds")
     bg.add_argument("--allow-fallback", action="store_true",
                     help="opt in to keyless fallbacks when You.com fails")
+    bg.add_argument("--known-issues", default="",
+                    help="corpus JSON path or program name; screens the candidate "
+                         "against the program's own documented known issues")
+    bg.add_argument("--known-issues-root", default=DEFAULT_KNOWN_ROOT,
+                    help="directory holding per-program corpora")
     bg.set_defaults(func=cmd_bounty)
 
     bv = bos.add_parser("verify", help="verify the evaluation ledger's hash chain")
@@ -11700,6 +11826,43 @@ def build_parser() -> argparse.ArgumentParser:
     ico.add_argument("--target", action="append")
     ico.add_argument("--json", action="store_true")
     ico.set_defaults(func=cmd_improve)
+
+    pf = sub.add_parser(
+        "preflight",
+        help="read a program's documents and exclude its known issues before any work")
+    pf.add_argument("--program", required=True, help="program name (also the corpus slug)")
+    pf.add_argument("--doc", action="append", default=[],
+                    help="URL or file path of a program document (repeatable)")
+    pf.add_argument("--issue", action="append", default=[],
+                    help="a known issue the operator states directly (repeatable)")
+    pf.add_argument("--kind", default="policy",
+                    help="document kind: policy | known-issues | audit | disclosures")
+    pf.add_argument("--root", default=DEFAULT_KNOWN_ROOT,
+                    help="where per-program corpora are written")
+    pf.add_argument("--timeout", type=float, default=25.0)
+    pf.add_argument("--json", action="store_true")
+    pf.set_defaults(func=cmd_preflight)
+
+    ki = sub.add_parser("known-issues",
+                        help="the excluded-issue corpus: list, check, screen")
+    ki.add_argument("--corpus", default="", help="corpus JSON path")
+    ki.add_argument("--program", default="", help="program name (resolved under --root)")
+    ki.add_argument("--root", default=DEFAULT_KNOWN_ROOT)
+    kisub = ki.add_subparsers(dest="sub", required=True)
+    kil = kisub.add_parser("list", help="list the excluded issues")
+    kil.add_argument("--json", action="store_true")
+    kil.set_defaults(func=cmd_known_issues)
+    kic = kisub.add_parser("check", help="check one candidate against the corpus")
+    kic.add_argument("--text", default="", help="the candidate as free text")
+    kic.add_argument("--finding", default="", help="a finding id in the findings repository")
+    kic.add_argument("--dir", default="research/private/findings")
+    kic.add_argument("--json", action="store_true")
+    kic.set_defaults(func=cmd_known_issues)
+    kisr = kisub.add_parser("screen",
+                            help="screen a list of hypotheses; print the excluded ones")
+    kisr.add_argument("--file", required=True, help="one hypothesis per line")
+    kisr.add_argument("--json", action="store_true")
+    kisr.set_defaults(func=cmd_known_issues)
 
     pp = sub.add_parser("probe", help="probe each selector from an unprivileged EOA and attribute state change")
     pp.add_argument("bytecode", nargs="?", help="runtime bytecode file path or 0x-hex string")

@@ -380,6 +380,24 @@ def gate(record: CandidateRecord) -> GateOutcome:
             )
         return out
 
+    # A documented known issue is excluded before any reproduction effort, for the
+    # same reason: the program has already answered it, so proving it again cannot
+    # make it payable. This is also where the preflight corpus lands (see
+    # :mod:`blackheart.bounty.known_gate`), so a restated known issue never reaches
+    # a submission.
+    if record.known_or_fixed:
+        out.disposition = Disposition.VALID_NOT_PAYABLE
+        out.blockers.append(
+            "already known, fixed or disclosed: "
+            f"{record.duplicate_check or record.remediation_check or 'established'}"
+        )
+        if status != _REPRODUCED:
+            out.reasons.append(
+                f"reproduction status {record.reproduction_status!r} is moot: the "
+                "program documents this issue already"
+            )
+        return out
+
     if status != _REPRODUCED:
         if not record.evidence_refs:
             out.disposition = Disposition.NOT_ASSESSED
@@ -432,14 +450,6 @@ def gate(record: CandidateRecord) -> GateOutcome:
     if excluded:
         out.disposition = Disposition.VALID_NOT_PAYABLE
         out.blockers.append(f"vulnerability class excluded by policy: {excluded!r}")
-        return out
-
-    if record.known_or_fixed:
-        out.disposition = Disposition.VALID_NOT_PAYABLE
-        out.blockers.append(
-            "already known, fixed or disclosed: "
-            f"{record.duplicate_check or record.remediation_check or 'established'}"
-        )
         return out
 
     if record.deployment_verified is not True:
