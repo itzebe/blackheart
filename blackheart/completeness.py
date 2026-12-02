@@ -31,6 +31,8 @@ Design rules, matching the doctrine:
 
 from __future__ import annotations
 
+from typing import Any
+
 from dataclasses import dataclass, field
 
 from .limits import GATES, NEGATIVE_VERDICTS, Ledger, by_code
@@ -145,7 +147,7 @@ def _dimension(key: str, status: str, evidence: str = "") -> Dimension:
 # Duck-typed field access: an artifact may be an object or its ``to_dict``.
 # --------------------------------------------------------------------------- #
 
-def _get(obj: object, name: str, default: object = None) -> object:
+def _get(obj: object, name: str, default: object = None) -> Any:
     if obj is None:
         return default
     if isinstance(obj, dict):
@@ -258,7 +260,7 @@ assert all(
 ), "a signal maps to an objective category that does not exist"
 
 
-def applicable_categories(signals: object) -> tuple[str, ...] | None:
+def applicable_categories(signals: Any) -> tuple[str, ...] | None:
     """Map names (functions, state variables) to candidate objective classes.
 
     Returns ``None`` when no signal is recognised: applicability is *unknown*,
@@ -283,8 +285,8 @@ def _no_model_classes(summary: object) -> set[str]:
         _get(summary, "prose_only_categories", ()) or ())
 
 
-def class_confidence(applicable: object, summary: object = None,
-                     exercised: object = None) -> dict[str, str]:
+def class_confidence(applicable: Any, summary: object = None,
+                     exercised: Any = None) -> dict[str, str]:
     """Per applicable class: ``UNMODELLED``, ``MODELLED`` or ``EXERCISED``.
 
     ``MODELLED`` means an executable pair exists but no modelled operation on
@@ -309,8 +311,8 @@ def class_confidence(applicable: object, summary: object = None,
     return out
 
 
-def class_dimension(applicable: object, summary: object = None,
-                    exercised: object = None) -> Dimension:
+def class_dimension(applicable: Any, summary: object = None,
+                    exercised: Any = None) -> Dimension:
     """From the target's applicable classes and the global class ledger."""
     if applicable is None:
         return _dimension("class", NOT_ATTEMPTED,
@@ -338,8 +340,8 @@ def class_dimension(applicable: object, summary: object = None,
                       f"{len(applicable)} applicable class(es) all modelled and exercised")
 
 
-def exercise_dimension(applicable: object, summary: object = None,
-                       exercised: object = None,
+def exercise_dimension(applicable: Any, summary: object = None,
+                       exercised: Any = None,
                        search_attempted: bool = False) -> Dimension:
     """Whether the search actually exercised each applicable class.
 
@@ -388,7 +390,7 @@ class LeadLedger:
         self.decisions[lead] = value
         return self
 
-    def untriaged(self, lead_ids: object) -> tuple[str, ...]:
+    def untriaged(self, lead_ids: Any) -> tuple[str, ...]:
         return tuple(i for i in lead_ids
                      if self.decisions.get(i) not in _DECISIONS)
 
@@ -400,7 +402,7 @@ class LeadLedger:
         }
 
     @classmethod
-    def from_dict(cls, payload: object) -> "LeadLedger":
+    def from_dict(cls, payload: Any) -> "LeadLedger":
         data = payload or {}
         if isinstance(data, dict) and "decisions" in data:
             data = data["decisions"]
@@ -414,7 +416,7 @@ def _combine_certs(certs: list) -> dict:
     any contract reached; ``complete_for_all_depths`` only if every contract
     closed. Counts are summed.
     """
-    def g(c: object, key: str, default: object = None) -> object:
+    def g(c: object, key: str, default: object = None) -> Any:
         return c.get(key, default) if isinstance(c, dict) else default
 
     return {
@@ -833,7 +835,7 @@ class CompletenessReport:
     def verdict(self) -> str:
         if self.open_dimensions:
             return "INCOMPLETE"
-        if all(self._by_key(k) is not None and self._by_key(k).closed
+        if all((d := self._by_key(k)) is not None and d.closed
                for k in self.core):
             return "COMPLETE"
         if self.closed_dimensions:
@@ -857,7 +859,7 @@ class CompletenessReport:
             return True
         if self.open_dimensions:
             return False
-        return all(self._by_key(k) is not None and self._by_key(k).closed
+        return all((d := self._by_key(k)) is not None and d.closed
                    for k in self.core)
 
     def downgrade(self, status: str) -> str:
@@ -929,7 +931,7 @@ def assess(
     leads: object = None,
     triage: "LeadLedger | None" = None,
     applicable: object = None,
-    exercised: object = None,
+    exercised: Any = None,
     branch: object = None,
     guard: object = None,
     composition: object = None,

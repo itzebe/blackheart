@@ -81,7 +81,7 @@ jobs:
               assert r["license"] and r["docs"] and r["gap"], r["name"]
               if r["runnable"]:
                   assert r["command"], r["name"]
-                  assert r["format"] in ("sarif", "json", "text"), r["name"]
+                  assert r["format"] in ("sarif", "json", "jsonl", "text"), r["name"]
           print(f"external registry coherent: {len(rows)} tools")
           PY
       - name: External doctor reports honestly (a missing tool is not an error)

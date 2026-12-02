@@ -14,7 +14,6 @@ run before it means anything.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 from ..mindset import LEVERS, OUTCOMES
 

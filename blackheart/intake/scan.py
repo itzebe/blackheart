@@ -75,7 +75,8 @@ def _read(record: FileRecord) -> str:
 def _scan_solidity(records: list[FileRecord]) -> tuple[int, list[str]]:
     from ..ingest.solidity import scan_source
 
-    units, errors = 0, []
+    units: int = 0
+    errors: list[str] = []
     for record in records:
         try:
             units += len(scan_source(_read(record), record.absolute))
@@ -87,7 +88,8 @@ def _scan_solidity(records: list[FileRecord]) -> tuple[int, list[str]]:
 def _scan_vyper(records: list[FileRecord]) -> tuple[int, list[str]]:
     from ..ingest.vyper import scan_vyper
 
-    units, errors = 0, []
+    units: int = 0
+    errors: list[str] = []
     for record in records:
         try:
             report = scan_vyper(_read(record), record.absolute)
@@ -140,8 +142,8 @@ def intake(root: str | Path, *, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
             continue
         records = [r for r in production if r.language == language]
         try:
-            units, errors = (scanner(records) if language in ("solidity", "vyper")
-                             else scanner(walk.root))
+            units, errors = (scanner(records) if language in ("solidity", "vyper")  # type: ignore[operator]
+                             else scanner(walk.root))  # type: ignore[operator]
             status = "SCANNED_WITH_ERRORS" if errors else "SCANNED"
         except Exception as exc:  # noqa: BLE001 -- the tree must still complete
             units, errors, status = 0, [f"{type(exc).__name__}: {exc}"], "ERROR"

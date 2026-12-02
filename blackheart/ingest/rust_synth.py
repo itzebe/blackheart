@@ -217,7 +217,7 @@ def _parse_statement(stmt: str, env: dict[str, Any]) -> Optional[tuple]:
     raise ValueError(f"unsupported statement: {stmt}")
 
 
-def _parse_function(func: Any) -> tuple[_Program, tuple[str, ...]]:
+def _parse_function(func: Any) -> tuple[_Program, tuple[tuple[str, str], ...]]:
     raw = (func.signature.split("(", 1)[1].split(")", 1)[0]
            if "(" in func.signature else "")
     decls = [d for d in _split_top(raw, ",") if d.strip()]

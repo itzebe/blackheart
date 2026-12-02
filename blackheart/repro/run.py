@@ -146,10 +146,10 @@ def run_case(
             keep_dir=str(project),
         )
         vulnerable = run_poc_text(
-            solidity, test_name=f"test_{case.test_id}_vulnerable", **common
+            solidity, test_name=f"test_{case.test_id}_vulnerable", **common  # type: ignore[arg-type]
         )
         control = run_poc_text(
-            solidity, test_name=f"test_{case.test_id}_control", **common
+            solidity, test_name=f"test_{case.test_id}_control", **common  # type: ignore[arg-type]
         )
     finally:
         if keep_dir is None:
