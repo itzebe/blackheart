@@ -37,7 +37,12 @@ jobs:
           # and a system install would shadow this repository's tests/ package.
           python -m venv "$HOME/.blackheart/venvs/semgrep"
           "$HOME/.blackheart/venvs/semgrep/bin/pip" install --quiet \
-            --disable-pip-version-check semgrep bandit njsscan
+            --disable-pip-version-check semgrep
+          # Each Python scanner lives in its own ~/.blackheart/venvs/<tool>/bin.
+          python -m venv "$HOME/.blackheart/venvs/bandit"
+          "$HOME/.blackheart/venvs/bandit/bin/pip" install --quiet bandit
+          python -m venv "$HOME/.blackheart/venvs/njsscan"
+          "$HOME/.blackheart/venvs/njsscan/bin/pip" install --quiet njsscan
           # retire (Node) and cppcheck (C/C++) -- the other runnable scanners.
           npm install -g retire
           sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
