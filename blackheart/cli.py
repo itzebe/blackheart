@@ -7585,25 +7585,52 @@ def cmd_cloud_artifacts(args: argparse.Namespace) -> int:
 # Chrome VRP research engagement
 # --------------------------------------------------------------------------- #
 
+def _chrome_policy(args: argparse.Namespace):
+    """Build a fail-closed TargetPolicy from CLI flags, env, and an optional record."""
+    from .chrome.policy import TargetPolicy
+
+    env = TargetPolicy.from_env()
+    cli_hosts = {
+        h.strip().lower()
+        for h in (getattr(args, "allow_host", None) or [])
+        if h.strip()
+    }
+    record = None
+    rec_path = getattr(args, "authorization_record", None)
+    if rec_path:
+        from .scope import load_record
+
+        record = load_record(rec_path)
+    return TargetPolicy(
+        allow_loopback=env.allow_loopback,
+        allowed_hosts=frozenset(env.allowed_hosts | cli_hosts),
+        allow_any=env.allow_any,
+        authorization_record=record,
+    )
+
+
 def cmd_chrome_doctor(args: argparse.Namespace) -> int:
     """Locate a real Chromium build and confirm the harness can drive it."""
     from .chrome import positive_control, smoke_test
     from .chrome.harness import ChromeNotFound
+    from .chrome.policy import TargetNotAllowed
 
     binary = getattr(args, "binary", None)
+    policy = _chrome_policy(args)
     try:
-        smoke = smoke_test(binary)
-    except ChromeNotFound as exc:
+        smoke = smoke_test(binary, policy=policy)
+    except (ChromeNotFound, TargetNotAllowed) as exc:
         print(f"chrome: {exc}", file=sys.stderr)
         print("  set BLACKHEART_CHROME to a Chromium/Chrome binary path", file=sys.stderr)
         return 3
     print(f"  browser        {smoke['browser']}")
+    print(f"  target policy  {policy.describe()}")
     run = smoke["run"]
     ok = run["result"].get("probe") == "sop-read" and not run["result"].get("_parse_error")
     print(f"  launch+probe   {'ok' if ok else 'FAILED'} ({run['duration_ms']} ms)")
     print(f"  SOP observation {run['result'].get('details', {}).get('contentDocument')}")
 
-    control = positive_control(binary)
+    control = positive_control(binary, policy=policy)
     print(f"  positive control {'detected' if control['detected'] else 'MISSED'}"
           f" -- the harness can see a boundary breach")
     if args.json:
@@ -7615,12 +7642,16 @@ def cmd_chrome_run(args: argparse.Namespace) -> int:
     """Run the Chrome VRP hypotheses and record evidence + ledger events."""
     from .chrome import run_engagement
     from .chrome.harness import ChromeNotFound
+    from .chrome.policy import TargetNotAllowed
 
     only = args.only.split(",") if args.only else None
     workdir = getattr(args, "workdir", None) or "research/private/chrome-vrp"
+    policy = _chrome_policy(args)
     try:
-        summary = run_engagement(workdir, binary=getattr(args, "binary", None), only=only)
-    except ChromeNotFound as exc:
+        summary = run_engagement(
+            workdir, binary=getattr(args, "binary", None), only=only, policy=policy
+        )
+    except (ChromeNotFound, TargetNotAllowed) as exc:
         print(f"chrome: {exc}", file=sys.stderr)
         return 3
     print(f"engagement {summary['engagement']} on {summary['browser']}")
@@ -11032,6 +11063,10 @@ def build_parser() -> argparse.ArgumentParser:
                                help="Chromium/Chrome binary (default: autodetect)")
     chrome_common.add_argument("--workdir", default=argparse.SUPPRESS,
                                help="engagement root (default: research/private/chrome-vrp)")
+    chrome_common.add_argument("--allow-host", action="append", default=argparse.SUPPRESS,
+                               help="extra host the harness may navigate to (repeatable)")
+    chrome_common.add_argument("--authorization-record", default=argparse.SUPPRESS,
+                               help="AuthorizationRecord JSON authorizing non-loopback hosts")
 
     ch = sub.add_parser(
         "chrome", parents=[chrome_common],

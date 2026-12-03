@@ -32,6 +32,7 @@ from ..ledger import EngagementLedger
 from ..models import Classification
 from . import probes
 from .harness import Chromium, ChromeNotFound, serve_origins
+from .policy import TargetPolicy
 
 ENGAGEMENT = "chrome-vrp"
 DEFAULT_ROOT = Path("research/private/chrome-vrp")
@@ -208,12 +209,19 @@ def _disposition(violations: list[str]) -> str:
     return Classification.FALSE_POSITIVE.value
 
 
+def _policy_desc(chromium: object) -> dict:
+    """The active target policy, for evidence/audit (empty for a bare fake)."""
+    policy = getattr(chromium, "policy", None)
+    return policy.describe() if policy is not None else {}
+
+
 def run_engagement(
     root: Path | str = DEFAULT_ROOT,
     *,
     binary: Optional[str] = None,
     only: Optional[list[str]] = None,
     chromium: Optional[Chromium] = None,
+    policy: Optional[TargetPolicy] = None,
 ) -> dict:
     """Run the Chrome VRP hypotheses and record everything.
 
@@ -227,7 +235,7 @@ def run_engagement(
     probes_dir = root / "probes"
     probes_dir.mkdir(parents=True, exist_ok=True)
 
-    chromium = chromium or Chromium(binary)
+    chromium = chromium or Chromium(binary, policy=policy)
     selected = [h for h in HYPOTHESES if not only or h.id in only]
 
     results: list[dict] = []
@@ -249,7 +257,8 @@ def run_engagement(
             status = _disposition(outcome["violations"])
             ev = evidence.put_json(
                 {"hypothesis": h.id, "title": h.title, "invariant": h.invariant,
-                 "browser": chromium.version, **outcome},
+                 "browser": chromium.version,
+                 "target_policy": _policy_desc(chromium), **outcome},
                 kind="chrome-vrp-probe",
                 description=f"{h.id}: {h.title}",
             )
@@ -269,6 +278,7 @@ def run_engagement(
         "engagement": ENGAGEMENT,
         "browser": chromium.version,
         "binary": chromium.binary,
+        "target_policy": _policy_desc(chromium),
         "hypotheses_run": len(results),
         "disproven": [r["id"] for r in results if r["status"] == Classification.FALSE_POSITIVE.value],
         "candidates": [r["id"] for r in candidates],
@@ -277,9 +287,11 @@ def run_engagement(
     }
 
 
-def smoke_test(binary: Optional[str] = None) -> dict:
+def smoke_test(
+    binary: Optional[str] = None, *, policy: Optional[TargetPolicy] = None
+) -> dict:
     """A single cheap sanity run: can we launch the browser and read one probe?"""
-    chromium = Chromium(binary)
+    chromium = Chromium(binary, policy=policy)
     with tempfile.TemporaryDirectory(prefix="bh-chrome-smoke-") as tmp:
         with serve_origins(Path(tmp)) as pair:
             (pair.root / "sop.html").write_text(probes.SOP_READ, encoding="utf-8")
@@ -292,7 +304,9 @@ def smoke_test(binary: Optional[str] = None) -> dict:
     return {"browser": chromium.version, "run": run.to_dict()}
 
 
-def positive_control(binary: Optional[str] = None) -> dict:
+def positive_control(
+    binary: Optional[str] = None, *, policy: Optional[TargetPolicy] = None
+) -> dict:
     """Prove the harness *detects* a violation, so a clean run means something.
 
     The SOP probe is loaded with a **same-origin** child. The probe's invariant
@@ -302,7 +316,7 @@ def positive_control(binary: Optional[str] = None) -> dict:
     the negative results from :func:`run_engagement` are worthless -- so it is a
     required part of the engagement, not an optional extra.
     """
-    chromium = Chromium(binary)
+    chromium = Chromium(binary, policy=policy)
     with tempfile.TemporaryDirectory(prefix="bh-chrome-control-") as tmp:
         with serve_origins(Path(tmp)) as pair:
             (pair.root / "sop.html").write_text(probes.SOP_READ, encoding="utf-8")
@@ -327,6 +341,7 @@ __all__ = [
     "ENGAGEMENT",
     "HYPOTHESES",
     "Hypothesis",
+    "TargetPolicy",
     "positive_control",
     "run_engagement",
     "smoke_test",
