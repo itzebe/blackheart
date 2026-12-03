@@ -33,29 +33,37 @@ jobs:
         run: python -m pip install -e .
       - name: Install the runnable scanners
         run: |
-          # semgrep in its own venv -- resolve_tool finds ~/.blackheart/venvs/<tool>/bin
-          # and a system install would shadow this repository's tests/ package.
-          python -m venv "$HOME/.blackheart/venvs/semgrep"
-          "$HOME/.blackheart/venvs/semgrep/bin/pip" install --quiet \
-            --disable-pip-version-check semgrep
-          # Each Python scanner lives in its own ~/.blackheart/venvs/<tool>/bin.
-          python -m venv "$HOME/.blackheart/venvs/bandit"
-          "$HOME/.blackheart/venvs/bandit/bin/pip" install --quiet bandit
-          python -m venv "$HOME/.blackheart/venvs/njsscan"
-          "$HOME/.blackheart/venvs/njsscan/bin/pip" install --quiet njsscan
+          # Every version is pinned. The step below asserts that all twelve runnable scanners
+          # are present, so an unpinned `@latest` turns any upstream release -- or a transient
+          # registry failure -- into a red nightly. Bump a pin deliberately, then re-run this
+          # workflow to prove the new set installs and is still detected.
+          #
+          # cppcheck is the one exception: it comes from the runner image's apt index, and an
+          # exact apt pin fails as soon as GitHub refreshes that image, which is the noise the
+          # pinning is meant to remove. The assertion still catches a missing binary.
+          #
+          # Each Python scanner lives in its own venv -- resolve_tool finds
+          # ~/.blackheart/venvs/<tool>/bin, and a system install would shadow this
+          # repository's tests/ package.
+          for spec in semgrep==1.188.0 bandit==1.9.4 njsscan==1.0.2; do
+            tool="${spec%%==*}"
+            python -m venv "$HOME/.blackheart/venvs/$tool"
+            "$HOME/.blackheart/venvs/$tool/bin/pip" install --quiet \
+              --disable-pip-version-check "$spec"
+          done
           # retire (Node) and cppcheck (C/C++) -- the other runnable scanners.
-          npm install -g retire
+          npm install -g retire@6.1.2
           sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
           # Go scanners into ~/go/bin -- resolve_tool searches it explicitly.
           export GOBIN="$HOME/go/bin"
           for spec in \
-            github.com/securego/gosec/v2/cmd/gosec@latest \
-            golang.org/x/vuln/cmd/govulncheck@latest \
-            honnef.co/go/tools/cmd/staticcheck@latest \
-            github.com/google/osv-scanner/cmd/osv-scanner@latest \
-            github.com/anchore/grype/cmd/grype@latest \
-            github.com/anchore/syft/cmd/syft@latest \
-            github.com/aquasecurity/trivy/cmd/trivy@latest; do
+            github.com/securego/gosec/v2/cmd/gosec@v2.30.0 \
+            golang.org/x/vuln/cmd/govulncheck@v1.10.0 \
+            honnef.co/go/tools/cmd/staticcheck@v0.8.2 \
+            github.com/google/osv-scanner/cmd/osv-scanner@v1.9.2 \
+            github.com/anchore/grype/cmd/grype@v0.122.1 \
+            github.com/anchore/syft/cmd/syft@v1.57.2 \
+            github.com/aquasecurity/trivy/cmd/trivy@v0.77.0; do
             echo "installing ${spec%@*}"
             go install "$spec"
           done
