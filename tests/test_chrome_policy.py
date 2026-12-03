@@ -42,7 +42,7 @@ def test_loopback_allowed_by_default(url):
     "url",
     [
         "https://evil.example.com/",
-        "http://internal.whitebit.com/api/v4/public/time",
+        "http://api.example.com/api/v4/public/time",
         "https://10.0.0.5/x",  # private but not loopback
     ],
 )
@@ -70,8 +70,8 @@ def test_about_blank_is_allowed():
 
 
 def test_allowlist_permits_host():
-    policy = TargetPolicy(allowed_hosts=frozenset({"internal.whitebit.com"}))
-    assert policy.check("https://internal.whitebit.com/api/v4/public/time").allowed
+    policy = TargetPolicy(allowed_hosts=frozenset({"api.example.com"}))
+    assert policy.check("https://api.example.com/api/v4/public/time").allowed
     with pytest.raises(TargetNotAllowed):
         policy.check("https://other.example.com/")
 
@@ -119,7 +119,7 @@ def _record(**overrides):
     fields = dict(
         program="whitebit",
         platform="hackenproof",
-        target_url="https://internal.whitebit.com",
+        target_url="https://api.example.com",
         scope_url="https://whitebit.com/bug-bounty",
         program_active=True,
         safe_harbor=True,
@@ -128,7 +128,7 @@ def _record(**overrides):
         payout_feasible=True,
         verified=True,
         evidence=["ev-1"],
-        asset_classes={"internal.whitebit.com": AssetStatus.AUTHORIZED.value},
+        asset_classes={"api.example.com": AssetStatus.AUTHORIZED.value},
     )
     fields.update(overrides)
     return AuthorizationRecord(**fields)
@@ -136,7 +136,7 @@ def _record(**overrides):
 
 def test_authorized_record_permits_host():
     policy = TargetPolicy(authorization_record=_record())
-    assert policy.check("https://internal.whitebit.com/api/v4/public/time").allowed
+    assert policy.check("https://api.example.com/api/v4/public/time").allowed
     with pytest.raises(TargetNotAllowed):
         policy.check("https://other.example.com/")
 
@@ -146,17 +146,17 @@ def test_out_of_scope_record_does_not_permit():
 
     policy = TargetPolicy(
         authorization_record=_record(
-            asset_classes={"internal.whitebit.com": AssetStatus.OUT_OF_SCOPE.value}
+            asset_classes={"api.example.com": AssetStatus.OUT_OF_SCOPE.value}
         )
     )
     with pytest.raises(TargetNotAllowed):
-        policy.check("https://internal.whitebit.com/x")
+        policy.check("https://api.example.com/x")
 
 
 def test_unverified_record_does_not_permit():
     policy = TargetPolicy(authorization_record=_record(verified=False))
     with pytest.raises(TargetNotAllowed):
-        policy.check("https://internal.whitebit.com/x")
+        policy.check("https://api.example.com/x")
 
 
 # --------------------------------------------------------------------------- #
