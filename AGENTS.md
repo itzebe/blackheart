@@ -845,7 +845,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `UNMODELLED`, never clean; every unexposed function is listed in `skipped`.
   An eleventh, **template-free** path, `generic:token-conservation`, attacks any
   deployable `totalSupply()/balanceOf()` surface with an unprivileged caller and
-  asserts the supply never changes — it catches an unauthorized `mint`, a
+  asserts the supply never changes (and the owner getter, when present, never
+  changes) — it catches an unauthorized `mint` or `transferOwnership`, a
   Critical-class loss, on a surface no hand-written template covers
   (`tests/fixtures/token`). A generated harness is a derived execution of the same component, so the
   record binds to the component name, not the scratch path. The stage preserves

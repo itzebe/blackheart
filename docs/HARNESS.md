@@ -189,11 +189,13 @@ fallback with no real pair in the corpus. The matrix is pinned by
 
 `generic:token-conservation` is the first **template-free** path: any deployable
 contract with explicit `totalSupply()`/`balanceOf()` is attacked by an
-unprivileged `TokenCaller` across every state-changing function, and the property
-asserts the supply never changes. It catches an unauthorized `mint` — a
-Critical-class loss — on a surface no hand-written template covers;
-`tests/fixtures/token` is the vulnerable/guarded pair. A mint restricted to a
-role the caller does not hold is not a finding.
+unprivileged `TokenCaller` across every state-changing function, and it asserts
+the supply never changes — plus, when an explicit owner/admin getter exists, that
+the owner never changes too. It catches an unauthorized `mint` or
+`transferOwnership` — a Critical-class loss — on a surface no hand-written
+template covers; `tests/fixtures/token` is the corpus (plain, ungated-mint and
+ungated-ownership twins against the same guarded token). A mint or owner change
+restricted to a role the caller does not hold is not a finding.
 
 ## Honest limits
 

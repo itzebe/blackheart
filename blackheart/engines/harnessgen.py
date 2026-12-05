@@ -522,6 +522,14 @@ def _render_token_conservation(files: dict[str, str], contract: str,
         raise HarnessError(
             f"{contract} has no externally callable state-changing function the "
             "generator can wrap")
+    owner = next((name for name in ("owner", "admin", "governance", "authority")
+                  if _function(surface, name) is not None), "")
+    owner_state = "    address public initialOwner;\n" if owner else ""
+    owner_setup = f"        initialOwner = token.{owner}();\n" if owner else ""
+    owner_property = (
+        f"\n    function echidna_owner_unchanged() public view returns (bool) {{\n"
+        f"        return address(token) == address(0) || token.{owner}() == initialOwner;\n"
+        f"    }}\n" if owner else "")
     solidity = f"""// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
@@ -543,26 +551,28 @@ contract {test_name} {{
     {contract} public token;
     TokenCaller public caller;
     uint256 public initialSupply;
-
+{owner_state}
     function setUp() public {{
         token = {deployment};
         caller = new TokenCaller();
         initialSupply = token.totalSupply();
-    }}
+{owner_setup}    }}
 
 {chr(10).join(actions)}
 
     function echidna_total_supply_unchanged() public view returns (bool) {{
         return address(token) == address(0) || token.totalSupply() == initialSupply;
     }}
-}}
+{owner_property}}}
 """
     return HarnessPlan(
         contract=contract, asset="", engine=engine, solidity=solidity,
         sources=dict(_production_files(files)), test_name=test_name,
         template="generic:token-conservation", skipped=tuple(skipped),
-        notes=("The harness is the only caller; a mint restricted to a role the "
-               "unprivileged caller does not hold is not modelled as a finding.",),
+        notes=("The harness is the only caller; a mint or owner change restricted "
+               "to a role the unprivileged caller does not hold is not modelled as "
+               "a finding. The owner getter, when present, is also asserted "
+               "unchanged.",),
     )
 
 
@@ -1644,8 +1654,6 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
         ("erc4626:attacker-profit",
          lambda name: _render_erc4626(production, name,
                                       asset or infer_asset(production, name), engine)),
-        ("authorization:protected-state",
-         lambda name: _render_protected_state(production, name, engine)),
         ("reentrancy:balance-conservation",
          lambda name: _render_reentrancy(production, name, engine)),
         ("permit:replay",
@@ -1656,6 +1664,8 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
          lambda name: _render_governance(production, name, engine)),
         ("generic:token-conservation",
          lambda name: _render_token_conservation(production, name, engine)),
+        ("authorization:protected-state",
+         lambda name: _render_protected_state(production, name, engine)),
         ("authorization:owner-unchanged",
          lambda name: _render_owner(production, name, engine)),
     ]
