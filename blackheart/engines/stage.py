@@ -132,6 +132,7 @@ def run_engine_stage(
     generate_harness: bool = False,
     contract: str = "",
     asset: str = "",
+    harness_template: str = "",
     target_component: str = "",
     repository: str = "",
     commit: str = "",
@@ -171,7 +172,9 @@ def run_engine_stage(
                 continue
             try:
                 files = load_source_tree(source)
-                plan = generate_property_harness(files, contract, asset=asset, engine=name)
+                plan = generate_property_harness(
+                    files, contract, asset=asset, engine=name,
+                    template=harness_template or "auto")
                 project = work / f"autoharness-{name}-{plan.contract}"
                 write_harness(plan, project)
             except (HarnessError, ValueError, OSError) as exc:

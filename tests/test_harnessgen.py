@@ -158,3 +158,19 @@ def test_each_real_pair_writes_a_foundry_project(tmp_path: Path, path: str,
         assert test.is_file()
         assert (tmp_path / contract / "foundry.toml").is_file()
         assert (tmp_path / contract / "src").is_dir()
+
+
+def test_donation_dos_on_the_real_dvdf_vault() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/dvdf"),
+                            "UnstoppableVault")
+    assert plan.template == "denial-of-service:donation-breaks-flashloan"
+    assert "echidna_flash_loan_survives_donation" in plan.solidity
+    assert "new UnstoppableVault(asset, address(this), address(this))" in plan.solidity
+    assert "vault.deposit(1_000e18, address(this))" in plan.solidity
+
+
+def test_standard_erc4626_receiver_is_passed_to_deposit_and_withdraw() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/dvdf"),
+                            "UnstoppableVault", template="erc4626:attacker-profit")
+    assert "vault.deposit(assets, actor)" in plan.solidity
+    assert "vault.withdraw(shares, actor)" in plan.solidity

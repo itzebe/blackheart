@@ -15,7 +15,9 @@ Foundry-layout project with:
     change the owner or a public scalar through a privileged-looking setter),
   * a reentrancy harness (a re-entrant recipient must not profit), and
   * a permit-replay harness (the same permit must not credit twice),
-  * with an owner-unchanged fallback for an owner surface with no setter.
+  * a donation-triggered flash-loan DoS harness (a donation must not make a
+    core flash loan revert), and
+  * an owner-unchanged fallback for an owner surface with no setter.
 
 The output is a *lead generator*, never a verdict. A property that survives is
 "not falsified within the budget", and every function the harness does not
@@ -27,7 +29,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 from ..ingest.solidity import ContractSurface
 from ..ingest.generated_invariant import (
@@ -125,19 +127,35 @@ def _has_balance_getter(surface) -> bool:
     return any(name == "balanceOf" for name, _typ in surface.state_types)
 
 
-def _erc4626_surface(files: dict[str, str], contract: str) -> tuple[str, tuple[str, ...]]:
+def _amount_and_receiver(fn) -> Optional[bool]:
+    """``False`` for ``fn(uint256)``, ``True`` for ``fn(uint256,address)``."""
+    if not fn.params or not _numeric(fn.params[0]):
+        return None
+    if len(fn.params) == 1:
+        return False
+    if len(fn.params) == 2:
+        base, _ = _param_parts(fn.params[1])
+        if base == "address":
+            return True
+    return None
+
+
+def _erc4626_surface(files: dict[str, str], contract: str
+                     ) -> tuple[str, tuple[str, ...], bool, bool]:
     surface = _surface(files, contract)
     missing: list[str] = []
     deposit = _function(surface, "deposit")
     withdraw = _function(surface, "withdraw")
+    deposit_receiver = _amount_and_receiver(deposit) if deposit else None
+    withdraw_receiver = _amount_and_receiver(withdraw) if withdraw else None
     if deposit is None or not deposit.externally_callable or not deposit.state_changing:
-        missing.append("deposit(uint256) is not an external state-changing function")
-    elif len(deposit.params) != 1 or not _numeric(deposit.params[0]):
-        missing.append("deposit does not take one numeric amount")
+        missing.append("deposit(uint256[,address]) is not an external state-changing function")
+    elif deposit_receiver is None:
+        missing.append("deposit does not take a numeric amount (and optional receiver)")
     if withdraw is None or not withdraw.externally_callable or not withdraw.state_changing:
-        missing.append("withdraw(uint256) is not an external state-changing function")
-    elif len(withdraw.params) != 1 or not _numeric(withdraw.params[0]):
-        missing.append("withdraw does not take one numeric amount")
+        missing.append("withdraw(uint256[,address]) is not an external state-changing function")
+    elif withdraw_receiver is None:
+        missing.append("withdraw does not take a numeric amount (and optional receiver)")
     if not _has_balance_getter(surface):
         missing.append("no balanceOf(address) getter")
     if missing:
@@ -160,7 +178,7 @@ def _erc4626_surface(files: dict[str, str], contract: str) -> tuple[str, tuple[s
         and fn.name not in ("deposit", "withdraw")
         and fn.name not in ("constructor", "receive", "fallback")
     )
-    return asset, skipped
+    return asset, skipped, bool(deposit_receiver), bool(withdraw_receiver)
 
 
 def _constructor_params(files: dict[str, str], surface) -> tuple[str, ...]:
@@ -183,28 +201,45 @@ def _deployment(files: dict[str, str], contract: str, asset: str) -> str:
     params = _constructor_params(files, _surface(files, contract))
     if not params:
         return f"new {contract}()"
-    if len(params) == 1 and asset and asset in params[0]:
-        return f"new {contract}(asset)"
-    raise HarnessError(
-        f"{contract}'s constructor parameters cannot be inferred; a generated "
-        "harness deploys a no-argument contract or one that takes the asset"
-    )
+    if not asset:
+        raise HarnessError(
+            f"{contract}'s constructor takes arguments but no asset was inferred")
+    args: list[str] = []
+    seen_asset = False
+    for param in params:
+        base, _ = _param_parts(param)
+        if base == asset or asset in param:
+            args.append("asset")
+            seen_asset = True
+        elif base == "address":
+            args.append("address(this)")
+        else:
+            raise HarnessError(
+                f"{contract}'s constructor parameter {param!r} cannot be inferred; "
+                "a generated harness deploys a no-argument contract, one that takes "
+                "the asset, or the asset plus address arguments")
+    if not seen_asset:
+        raise HarnessError(
+            f"{contract}'s constructor does not take the inferred asset {asset}")
+    return f"new {contract}({', '.join(args)})"
 
 
 def _render_erc4626(files: dict[str, str], contract: str, asset: str,
                     engine: str) -> HarnessPlan:
+    _, _, deposit_receiver, withdraw_receiver = _erc4626_surface(files, contract)
     deployment = _deployment(files, contract, asset)
-    if deployment != f"new {contract}(asset)":
+    if "asset" not in deployment:
         raise HarnessError(
             f"{contract} does not take the asset in its constructor; the generated "
             "harness cannot deploy the target/asset pair")
+    deposit_args = "assets" + (", actor" if deposit_receiver else "")
+    withdraw_args = "shares" + (", actor" if withdraw_receiver else "")
     test_name = f"{contract}{engine.title()}Harness"
     contract_import = _import_path(files, contract)
     token_import = _import_path(files, asset)
-    needs_asset = deployment == f"new {contract}(asset)"
-    asset_decl = f"    {asset} public asset;\n" if needs_asset else ""
-    asset_setup = f"        asset = new {asset}();\n" if needs_asset else ""
-    asset_import = f'import {{{asset}}} from "{token_import}";\n' if needs_asset else ""
+    asset_decl = f"    {asset} public asset;\n"
+    asset_setup = f"        asset = new {asset}();\n"
+    asset_import = f'import {{{asset}}} from "{token_import}";\n' 
     solidity = f"""// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
@@ -243,7 +278,7 @@ contract {test_name} {{
         assets = 1 + (assets % 1000e18);
         address actor = asAttacker ? ATTACKER : VICTIM;
         vm.prank(actor);
-        uint256 shares = vault.deposit(assets);
+        uint256 shares = vault.deposit({deposit_args});
         if (shares == 0) zeroShareDeposit = true;
         if (asAttacker) attackerIn += assets;
     }}
@@ -261,7 +296,7 @@ contract {test_name} {{
         if (bal == 0) return;
         shares = 1 + (shares % bal);
         vm.prank(actor);
-        uint256 out = vault.withdraw(shares);
+        uint256 out = vault.withdraw({withdraw_args});
         if (asAttacker) attackerOut += out;
     }}
 
@@ -274,7 +309,7 @@ contract {test_name} {{
     }}
 }}
 """
-    _, skipped = _erc4626_surface(files, contract)
+    _, skipped, _, _ = _erc4626_surface(files, contract)
     return HarnessPlan(
         contract=contract, asset=asset, engine=engine, solidity=solidity,
         sources=dict(_production_files(files)), test_name=test_name,
@@ -706,6 +741,131 @@ contract {test_name} is HarnessBase {{
     )
 
 
+def _donation_dos_surface(files: dict[str, str], contract: str):
+    surface = _surface(files, contract)
+    flash = _function(surface, "flashLoan")
+    deposit = _function(surface, "deposit")
+    if flash is None or not flash.externally_callable:
+        raise HarnessError(f"{contract} has no external flashLoan()")
+    if len(flash.params) != 4:
+        raise HarnessError(
+            f"{contract}.flashLoan has {len(flash.params)} parameters; the "
+            "generator supports flashLoan(address,address,uint256,bytes)")
+    first, _ = _param_parts(flash.params[0])
+    second, _ = _param_parts(flash.params[1])
+    fourth, _ = _param_parts(flash.params[3])
+    if (first != "address" or second != "address"
+            or not _numeric(flash.params[2])
+            or fourth not in ("bytes", "bytes32")):
+        raise HarnessError(
+            f"{contract}.flashLoan does not have "
+            "(address,address,uint256,bytes) parameters")
+    if (deposit is None or not deposit.externally_callable
+            or not deposit.params or not _numeric(deposit.params[0])):
+        raise HarnessError(f"{contract} has no deposit(uint256[,address])")
+    deposit_receiver = False
+    if len(deposit.params) == 2:
+        base, _ = _param_parts(deposit.params[1])
+        if base != "address":
+            raise HarnessError(f"{contract}.deposit's second parameter is not a receiver")
+        deposit_receiver = True
+    elif len(deposit.params) != 1:
+        raise HarnessError(f"{contract}.deposit has an unsupported signature")
+    try:
+        asset = infer_asset(files, contract)
+    except ValueError as exc:
+        raise HarnessError(str(exc)) from exc
+    token = _surface(files, asset)
+    for required in ("mint", "approve", "transfer"):
+        fn = _function(token, required)
+        if fn is None or not fn.externally_callable:
+            raise HarnessError(f"asset {asset} has no external {required} function")
+    if not _has_balance_getter(token):
+        raise HarnessError(f"asset {asset} has no balanceOf getter")
+    return surface, asset, deposit_receiver
+
+
+def _render_donation_dos(files: dict[str, str], contract: str,
+                         engine: str) -> HarnessPlan:
+    surface, asset, deposit_receiver = _donation_dos_surface(files, contract)
+    deployment = _deployment(files, contract, asset)
+    if "asset" not in deployment:
+        raise HarnessError(
+            f"{contract} does not take the asset in its constructor; the generated "
+            "harness cannot deploy the target/asset pair")
+    test_name = f"{contract}{engine.title()}Harness"
+    contract_import = _import_path(files, contract)
+    token_import = _import_path(files, asset)
+    deposit_args = "1_000e18" + (", address(this)" if deposit_receiver else "")
+    skipped = tuple(
+        f"{fn.name}: not exposed (the donation-DoS harness models "
+        "deposit/donate/flashLoan only)"
+        for fn in surface.functions
+        if fn.externally_callable and fn.state_changing
+        and fn.name not in ("deposit", "flashLoan")
+    )
+    solidity = f"""// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+// Generated by BLACKHEART from the recovered source surface. A donation must
+// not make a core flash loan revert; a false property is a liveness lead, not a
+// finding.
+
+import {{{contract}}} from "{contract_import}";
+import {{{asset}}} from "{token_import}";
+
+interface IERC20Like {{
+    function approve(address spender, uint256 amount) external returns (bool);
+}}
+
+contract FlashReceiver {{
+    function onFlashLoan(address, address token, uint256 amount, uint256 fee,
+                         bytes calldata) external returns (bytes32) {{
+        IERC20Like(token).approve(msg.sender, amount + fee);
+        return keccak256("IERC3156FlashBorrower.onFlashLoan");
+    }}
+}}
+
+contract {test_name} {{
+    {contract} public vault;
+    {asset} public asset;
+    FlashReceiver public receiver;
+    bool public donated;
+
+    function setUp() public {{
+        asset = new {asset}();
+        vault = {deployment};
+        receiver = new FlashReceiver();
+        asset.mint(address(this), 1_000_000e18);
+        asset.approve(address(vault), type(uint256).max);
+        vault.deposit({deposit_args});
+    }}
+
+    function action_donate(uint256 amount) public {{
+        amount = 1 + (amount % 1_000e18);
+        asset.transfer(address(vault), amount);
+        donated = true;
+    }}
+
+    function echidna_flash_loan_survives_donation() public returns (bool) {{
+        if (!donated) return true;
+        try vault.flashLoan(address(receiver), address(asset), 1, "") {{
+            return true;
+        }} catch {{
+            return false;
+        }}
+    }}
+}}
+"""
+    return HarnessPlan(
+        contract=contract, asset=asset, engine=engine, solidity=solidity,
+        sources=dict(_production_files(files)), test_name=test_name,
+        template="denial-of-service:donation-breaks-flashloan", skipped=skipped,
+        notes=("A liveness check: an unprivileged donation must not make a core "
+               "flash loan revert. A falsification is a lead, not a finding.",),
+    )
+
+
 def generate_harness(files: dict[str, str], contract: str = "", *,
                      asset: str = "", engine: str = "echidna",
                      template: str = "auto") -> HarnessPlan:
@@ -734,6 +894,8 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
         raise HarnessError(f"contract {contract!r} was not found in the source tree")
     selected = template.strip().lower()
     templates = [
+        ("denial-of-service:donation-breaks-flashloan",
+         lambda name: _render_donation_dos(production, name, engine)),
         ("erc4626:attacker-profit",
          lambda name: _render_erc4626(production, name,
                                       asset or infer_asset(production, name), engine)),
@@ -784,7 +946,8 @@ def write_harness(plan: HarnessPlan, root: str | Path) -> Path:
     test.parent.mkdir(parents=True, exist_ok=True)
     test.write_text(plan.solidity, encoding="utf-8")
     (base / "foundry.toml").write_text(
-        '[profile.default]\nsrc = "src"\ntest = "test"\nout = "out"\nlibs = ["lib"]\n',
+        '[profile.default]\nsrc = "src"\ntest = "test"\nout = "out"\n'
+        'libs = ["lib"]\nevm_version = "paris"\n',
         encoding="utf-8",
     )
     (base / "echidna.yaml").write_text(

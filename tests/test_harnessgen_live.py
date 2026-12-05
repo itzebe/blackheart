@@ -7,6 +7,7 @@ execution of the installed Echidna, not an adapter contract.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -62,3 +63,45 @@ def test_generated_harness_discriminates(tmp_path: Path, path: str, vuln: str,
         assert bool(entry.findings) is expect, (contract, entry.findings)
         if expect:
             assert any(prop in f["title"] for f in entry.findings), entry.findings
+
+
+def _safe_dvdf_tree(tmp_path: Path) -> Path:
+    source = ROOT / "harnesses/dvdf/src"
+    target = tmp_path / "safe-src"
+    target.mkdir()
+    for path in source.glob("*.sol"):
+        shutil.copy(path, target / path.name)
+    text = (source / "UnstoppableVault.sol").read_text()
+    text = text.replace("contract UnstoppableVault {", "contract SafeUnstoppableVault {")
+    text = text.replace(
+        "        uint256 balanceBefore = totalAssets();\n"
+        "        // ERC4626 requirement the challenge authors added as a safety check.\n"
+        "        if (convertToShares(totalSupply) != balanceBefore) revert InvalidBalance();\n",
+        "        uint256 balanceBefore = totalAssets();\n        balanceBefore;\n",
+    )
+    (target / "SafeUnstoppableVault.sol").write_text(text)
+    return target
+
+
+def test_donation_dos_on_the_real_dvdf_vault_and_control(tmp_path: Path) -> None:
+    _require_echidna()
+    cases = [
+        (ROOT / "harnesses/dvdf", "UnstoppableVault", True, tmp_path / "vuln"),
+        (_safe_dvdf_tree(tmp_path), "SafeUnstoppableVault", False, tmp_path / "safe"),
+    ]
+    for source, contract, expect, workspace in cases:
+        report = run_engine_stage(
+            str(source), engines=("echidna",), generate_harness=True,
+            contract=contract, compatibility=self_test_record(),
+            target_component=contract, repository="blackheart",
+            workspace=workspace,
+            options={"test_limit": 5000, "seq_len": 50},
+        )
+        entry = report.entries[0]
+        assert entry.invoked, entry.detail
+        assert entry.state == "COMPLETED", entry.detail
+        assert entry.harness["template"] == "denial-of-service:donation-breaks-flashloan"
+        assert bool(entry.findings) is expect, (contract, entry.findings)
+        if expect:
+            assert any("echidna_flash_loan_survives_donation" in f["title"]
+                       for f in entry.findings), entry.findings
