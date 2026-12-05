@@ -19,6 +19,7 @@ from blackheart.toolchain.enforce import self_test_record
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests/fixtures/upgradeable"
 PAIRS = [
     ("harnesses/erc4626", "VulnerableVault", "SafeVault",
      "erc4626:attacker-profit", "echidna_no_attacker_profit"),
@@ -105,3 +106,20 @@ def test_donation_dos_on_the_real_dvdf_vault_and_control(tmp_path: Path) -> None
         if expect:
             assert any("echidna_flash_loan_survives_donation" in f["title"]
                        for f in entry.findings), entry.findings
+
+
+def test_upgradeable_openzeppelin_harness_runs(tmp_path: Path) -> None:
+    _require_echidna()
+    project = tmp_path / "project"
+    shutil.copytree(FIXTURE, project)
+    report = run_engine_stage(
+        str(project), engines=("echidna",), generate_harness=True,
+        contract="VulnerableUpgradeableVault", compatibility=self_test_record(),
+        target_component="VulnerableUpgradeableVault", repository="blackheart",
+        workspace=tmp_path / "stage",
+        options={"test_limit": 5000, "seq_len": 50},
+    )
+    entry = report.entries[0]
+    assert entry.invoked, entry.detail
+    assert entry.state == "COMPLETED", entry.detail
+    assert entry.harness["template"] == "erc4626:attacker-profit"

@@ -822,7 +822,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   the DVDF `UnstoppableVault` (one finding) against a patched control (none).
   Standard two-argument ERC4626 `deposit`/`withdraw` and a three-argument
   asset/owner/fee constructor are supported; `--harness-template NAME` forces a
-  template instead of `auto`. A surface that supports none is
+  template instead of `auto`. Point `--source` at the project root and the
+  generator copies its `remappings.txt`, `lib/` and `node_modules/`, pins
+  solc 0.8.28, and calls a no-argument `initialize(...)`; the Aave wrapper's
+  four-interface constructor remains a named limit. A surface that supports none is
   `UNMODELLED`, never clean; every unexposed function is listed in `skipped`.
   A generated harness is a derived execution of the same component, so the
   record binds to the component name, not the scratch path. The stage preserves
