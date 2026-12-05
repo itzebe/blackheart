@@ -814,19 +814,25 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   See `docs/ARSENAL.md`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
-  `pipeline --source --engines ... --generate-harness`). Eight templates,
+  `pipeline --source --engines ... --generate-harness`). Ten templates,
   chosen from the surface: ERC4626 attacker-profit/zero-share, protected-state
   authorization, reentrancy profit, permit replay, donation-triggered
   flash-loan DoS, a differential oracle-manipulation pair, a real
-  `AaveV3ATokenWrapper` behind a UUPS proxy with constructor mocks, and an
-  owner-unchanged fallback. A real pair selects seven of the eight; the
-  owner-unchanged fallback has no real pair in the corpus. Proven on the repo's real vulnerable/guarded pairs:
+  `AaveV3ATokenWrapper` behind a UUPS proxy with constructor mocks, a
+  solvency withdrawal-reuse pair, a governance vote-double-count pair, and an
+  owner-unchanged fallback. A real pair selects nine of the ten; the
+  owner-unchanged fallback has no real pair in the corpus. The ERC4626
+  template requires `deposit`/`withdraw` to return shares/assets, so a plain
+  bank is not misread as a vault. Proven on the repo's real vulnerable/guarded pairs:
   ERC4626, Access, Registry, Bank and Permit, the DVDF `UnstoppableVault` (one
   finding) against a patched control (none), and the adversarial
   `VulnerableLendingMarket` (one finding) against `SafeLendingMarket` (none)
   under the same spot/TWAP attack. The real `harnesses/twyne-aave-wrapper/vendor`
   wrapper deploys behind an `ERC1967Proxy` with minimal EVC/factory/pool/aToken
-  mocks and runs the deposit/redeem property (a negative, not safety).
+  mocks and runs the deposit/redeem property (a negative, not safety). The
+  solvency pair (`tests/fixtures/solvency`) falsifies a bank that pays without
+  decrementing; the governance pair (`tests/fixtures/governance`) falsifies a
+  governor that reads the current balance instead of the snapshot.
   Standard two-argument ERC4626 `deposit`/`withdraw` and a three-argument
   asset/owner/fee constructor are supported; `--harness-template NAME` forces a
   template instead of `auto`. Point `--source` at the project root and the

@@ -31,6 +31,10 @@ PAIRS = [
      "reentrancy:balance-conservation", "echidna_no_reentrancy_profit"),
     ("harnesses/historical-corpus", "VulnerablePermit", "SafePermit",
      "permit:replay", "echidna_no_permit_replay"),
+    ("tests/fixtures/solvency", "VulnerableBank", "SafeBank",
+     "solvency:withdraw-reuse", "echidna_no_attacker_profit"),
+    ("tests/fixtures/governance", "VulnerableGovernor", "SafeGovernor",
+     "governance:vote-double-count", "echidna_no_double_vote"),
 ]
 
 
@@ -154,6 +158,8 @@ def test_oracle_manipulation_pair_discriminates(tmp_path: Path) -> None:
 def test_aave_wrapper_deploys_behind_a_proxy(tmp_path: Path) -> None:
     _require_echidna()
     vendor = ROOT / "harnesses/twyne-aave-wrapper/vendor"
+    if not (vendor / "src" / "AaveV3ATokenWrapper.sol").is_file():
+        pytest.skip("the Aave wrapper vendor tree is not checked out")
     report = run_engine_stage(
         str(vendor), engines=("echidna",), generate_harness=True,
         contract="AaveV3ATokenWrapper",
