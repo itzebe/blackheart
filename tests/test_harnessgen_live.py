@@ -175,3 +175,33 @@ def test_aave_wrapper_deploys_behind_a_proxy(tmp_path: Path) -> None:
     assert entry.harness["template"] == "aave:stata-wrapper"
     assert len(entry.findings) == 1, entry.findings
     assert "echidna_no_attacker_profit" in entry.findings[0]["title"]
+
+
+def test_aave_wrapper_control_rejects_the_skim(tmp_path: Path) -> None:
+    """The patched ``skim`` (onlyOwner) must be clean under the same harness."""
+    _require_echidna()
+    vendor = ROOT / "harnesses/twyne-aave-wrapper/vendor"
+    if not (vendor / "src" / "AaveV3ATokenWrapper.sol").is_file():
+        pytest.skip("the Aave wrapper vendor tree is not checked out")
+    control = tmp_path / "control"
+    shutil.copytree(
+        vendor, control,
+        ignore=shutil.ignore_patterns(".git", "out", "cache"))
+    source = (control / "src/AaveV3ATokenWrapper.sol").read_text()
+    patched = source.replace(
+        "function skim(address receiver) external {",
+        "function skim(address receiver) external onlyOwner {")
+    assert patched != source, "the skim signature changed; update the control"
+    (control / "src/AaveV3ATokenWrapper.sol").write_text(patched)
+    report = run_engine_stage(
+        str(control), engines=("echidna",), generate_harness=True,
+        contract="AaveV3ATokenWrapper", harness_template="aave:stata-wrapper",
+        compatibility=self_test_record(),
+        target_component="AaveV3ATokenWrapper", repository="blackheart",
+        workspace=tmp_path / "control-stage",
+        options={"test_limit": 5000, "seq_len": 30},
+    )
+    entry = report.entries[0]
+    assert entry.invoked, entry.detail
+    assert entry.state == "COMPLETED", entry.detail
+    assert entry.findings == [], entry.findings

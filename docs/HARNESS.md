@@ -121,8 +121,13 @@ The mocks implement the calls the wrapper actually makes: `pool.deposit`,
 real wrapper, proxy and `initialize` are exercised. The public `skim` sweeps
 the wrapper's underlying balance to an arbitrary receiver, so the stage reports
 one lead (`echidna_no_attacker_profit`): a victim donates, the attacker calls
-`skim(attacker)` and redeems the shares. `claimReward` is `onlyOwner` and not
-modelled. A lead is not a confirmed finding.
+`skim(attacker)` and redeems the shares. The control (the same harness on a
+patched wrapper whose `skim` is `onlyOwner`) is `COMPLETED` with 0 findings.
+`claimReward` is `onlyOwner`; `rebalanceATokens_CV`/`burnShares_CV` are
+`onlyCV`; none is an unprivileged surface, so they are not modelled. The
+bounty gate against the Twyne policy returns `C_VALID_NOT_PAYABLE`: valid,
+below the program's high/critical reward bar. A lead is not a confirmed
+finding.
 
 ## Solvency: a withdrawal must not reuse a balance
 

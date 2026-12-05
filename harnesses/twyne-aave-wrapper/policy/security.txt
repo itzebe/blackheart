@@ -1,0 +1,25 @@
+Twyne - Security at Twyne (https://twyne.xyz/security, retrieved 2026-12-05)
+
+The security of our users and their assets is our highest priority. We employ
+industry-leading practices, regular audits, and continuous monitoring to ensure
+the safety and integrity of our platform.
+
+Audits & Documentation: For detailed information about our security practices,
+audit reports, and smart contract documentation, visit our security documentation.
+
+Best Practices: Regular third-party security audits; Bug bounty programs;
+Continuous monitoring and alerting.
+
+Report a Vulnerability: If you have discovered a security vulnerability, please
+report it to us. Our scope is currently limited to Twyne smart contracts. We will
+soon be making public a bug bounty program with a well-known web3 bug bounty
+provider. In the meantime, we take all smart contract reports seriously, provide
+appropriate bounties for high and critical issues, and respond in well under 72
+hours. Please include: a detailed description of the vulnerability; steps to
+reproduce the issue; potential impact of the vulnerability (optional); your
+contact information for follow-up.
+
+Responsible Disclosure: Give us reasonable time to investigate and address any
+vulnerability you report; make a good faith effort to avoid privacy violations,
+destruction of data, and interruption or degradation of our service; only
+interact with your own accounts or test accounts for security research purposes.
