@@ -82,6 +82,9 @@ class PipelineConfig:
     #: no attestation, no deployment claim, and no human-authored hypothesis.
     source_path: str = ""
     contract_name: str = ""
+    #: Source language. "auto" detects it from the tree; "cairo" selects the
+    #: Starknet/Cairo path. Only Solidity and Cairo have a source loop.
+    language: str = "auto"
     #: Compose every recovered contract into one protocol target instead of
     #: modelling a single contract. Inferred links are source-level unless a
     #: compiler call graph is supplied separately.
@@ -945,6 +948,40 @@ def _source_contracts(files: dict[str, str]):
     )
 
 
+_CAIRO_SKIP_DIRS = {"tests", "test"}
+
+
+def _cairo_source_files(path: str) -> dict[str, str]:
+    root = Path(path).expanduser()
+    if root.is_file():
+        return {root.name: root.read_text(encoding="utf-8", errors="replace")}
+    files: dict[str, str] = {}
+    for candidate in sorted(root.rglob("*.cairo")):
+        relative = candidate.relative_to(root)
+        if _CAIRO_SKIP_DIRS & set(relative.parts):
+            continue
+        key = str(relative).replace("\\", "/")
+        files[key] = candidate.read_text(encoding="utf-8", errors="replace")
+    return files
+
+
+def _cairo_contracts(files: dict[str, str]):
+    from .ingest.cairo_synth import cairo_surfaces
+
+    return tuple(
+        surface for name, text in sorted(files.items())
+        for surface in cairo_surfaces(text, name)
+    )
+
+
+def _read_files_for(language: str, path: str) -> dict[str, str]:
+    return _cairo_source_files(path) if language == "cairo" else _read_source_files(path)
+
+
+def _contracts_for(language: str, files: dict[str, str]):
+    return _cairo_contracts(files) if language == "cairo" else _source_contracts(files)
+
+
 def _load_ast_units(path: str) -> list[tuple[str, dict]]:
     """Read AST units as ``(source_path, ast)``, preserving source order.
 
@@ -1530,10 +1567,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.reasons = [str(exc)]
             return result
 
-    from .ingest import assess_coverage
+    from .ingest import assess_coverage, detect_language
+
+    language = (config.language if config.language not in ("", "auto")
+                else detect_language(config.source_path))
+    cairo = language == "cairo"
 
     coverage = assess_coverage(
-        config.source_path, "solidity", allow_unscanned=tuple(config.allow_unscanned)
+        config.source_path, "cairo" if cairo else "solidity",
+        allow_unscanned=tuple(config.allow_unscanned),
     )
     result.coverage = coverage.to_dict()
     if coverage.blocked:
@@ -1541,20 +1583,41 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = [coverage.block_message()]
         _stage(result, "coverage", "BLOCKED", coverage.block_message(), coverage.to_dict())
         return result
-    files = _read_source_files(config.source_path)
+    if cairo and config.ast_path:
+        result.status = "ERROR"
+        result.reasons = ["Cairo has no solc AST; --ast is Solidity-only"]
+        _stage(result, "model", "ERROR", result.reasons[0])
+        return result
+    if cairo and config.protocol:
+        result.status = "UNMODELLED"
+        result.reasons = ["protocol composition is Solidity-only; "
+                          "Cairo components are not composed"]
+        _stage(result, "model", "UNMODELLED", result.reasons[0])
+        return result
+    if cairo and config.fork_repro_spec:
+        result.status = "BLOCKED"
+        result.reasons = ["fork reproduction is EVM-only; "
+                          "a Cairo target has no runner here"]
+        _stage(result, "fork-repro", "BLOCKED", result.reasons[0])
+        return result
+    files = _read_files_for(language, config.source_path)
     if not files:
         result.status = "UNMODELLED"
-        result.reasons = [f"no Solidity source found at {config.source_path!r}"]
+        label = "Cairo" if cairo else "Solidity"
+        result.reasons = [f"no {label} source found at {config.source_path!r}"]
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
 
-    _run_fork_repro(config, result)
+    if not cairo:
+        _run_fork_repro(config, result)
 
-    surface_source = "scanner"
+    surface_source = "cairo-scanner" if cairo else "scanner"
     ast_reason = ""
     contracts = ()
     ast_units: list[tuple[str, dict]] = []
-    if config.ast_path:
+    if cairo:
+        contracts = _cairo_contracts(files)
+    elif config.ast_path:
         try:
             ast_units = _load_ast_units(config.ast_path)
             contracts = _ast_contracts_units(ast_units, files)
@@ -1593,7 +1656,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         else:
             ast_reason = (f"compiler AST unavailable ({compiled.status}): "
                           f"{compiled.reason}; using the lexer scanner")
-    if not contracts:
+    if not contracts and not cairo:
         contracts = _source_contracts(files)
     if config.protocol:
         return _run_protocol_source_pipeline(
@@ -1672,7 +1735,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = ["no externally callable function could be modelled"]
         return result
 
-    if config.dataflow:
+    if config.dataflow and cairo:
+        result.dataflow = {"status": "SKIPPED",
+                           "detail": "the dataflow pass is Solidity-only"}
+        _stage(result, "dataflow", "SKIPPED", result.dataflow["detail"])
+    elif config.dataflow:
         try:
             from .dataflow import analyse_source
 
@@ -1686,7 +1753,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                                "detail": f"{type(exc).__name__}: {exc}"}
             _stage(result, "dataflow", "ERROR", result.dataflow["detail"])
 
-    if config.manipulation:
+    if config.manipulation and cairo:
+        result.manipulation = {"status": "SKIPPED",
+                               "detail": "the manipulation catalog is EVM-shaped; "
+                                         "not matched on Cairo"}
+        _stage(result, "manipulation", "SKIPPED", result.manipulation["detail"])
+    elif config.manipulation:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
 
@@ -1781,8 +1853,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     control_factory = None
     control_reason = ""
     if config.control_source:
-        control_files = _read_source_files(config.control_source)
-        control_contracts = _source_contracts(control_files)
+        control_files = _read_files_for(language, config.control_source)
+        control_contracts = _contracts_for(language, control_files)
         control_contract = _pick_contract(control_contracts, config.control_contract)
         if control_contract is None:
             control_reason = "the control source has no matching contract"
@@ -1802,7 +1874,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons.append(control_reason)
 
     # Source-level Foundry PoC.
-    if config.run_poc:
+    if config.run_poc and cairo:
+        result.poc = {"status": "SKIPPED",
+                      "detail": "Cairo has no Foundry PoC runner; --poc is Solidity-only"}
+        _stage(result, "poc", "SKIPPED", result.poc["detail"], result.poc)
+    elif config.run_poc:
         candidate = render_source_poc(
             files, contract.name, report.path, steps, invariant_id,
             constructor_args=config.constructor_args, proxy=config.proxy,

@@ -466,7 +466,7 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   keeps it from being quietly softened.
 - **Close-the-loop pipeline** lives in `blackheart/pipeline.py` and is driven by
   `blackheart pipeline`. It has two entry points: `run_pipeline` for a verified
-  deployment and `run_source_pipeline` for a local `.sol` tree. The source-only
+  deployment and `run_source_pipeline` for a local `.sol` or `.cairo` tree. The source-only
   path needs no address and no hand-written hypothesis: the certifier enumerates
   every declared invariant, the value engine ranks the witnesses, a fresh model
   re-runs the selected one, an optional guarded source contract supplies the

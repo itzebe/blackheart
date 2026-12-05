@@ -2927,7 +2927,7 @@ def _cairo_files(entry: str | Path) -> list[Path]:
     if path.is_file():
         return [path]
     return sorted(p for p in path.rglob("*.cairo")
-                  if not ({"tests", "test"} & set(p.parts)))
+                  if not ({"tests", "test"} & set(p.relative_to(path).parts)))
 
 
 def _ingest_cairo(entry: str | Path) -> tuple[object, tuple, tuple]:
@@ -8171,6 +8171,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         address=args.address or "",
         source_path=getattr(args, "source", "") or "",
         contract_name=getattr(args, "contract", "") or "",
+        language=getattr(args, "language", "auto") or "auto",
         protocol=getattr(args, "protocol", False),
         protocol_infer_links=getattr(args, "protocol_infer_links", True),
         ast_path=getattr(args, "ast", "") or "",
@@ -11357,8 +11358,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="close the loop: verified source -> model -> price -> verify -> finding",
     )
     pl.add_argument("--source", default="",
-                    help="a local .sol file or tree; runs the source-only loop with "
-                         "no attestation and no deployment claim")
+                    help="a local .sol or .cairo file or tree; runs the source-only "
+                         "loop with no attestation and no deployment claim")
+    pl.add_argument("--language", choices=["auto", "solidity", "cairo"], default="auto",
+                    help="with --source, the source language (default: detect); "
+                         "only Solidity and Cairo have a source loop")
     pl.add_argument("--contract", default="",
                     help="with --source, the contract to model (default: best surface); "
                          "with --protocol, the protocol name")

@@ -64,6 +64,16 @@ optionally runs a source-level Foundry PoC. There is no attestation and no
 deployment claim: `source_bound` is false and the finding says the model is
 local.
 
+`--source` also runs on a Starknet/Cairo file or tree (`--language cairo`, or
+auto-detected from `*.cairo`/`Scarb.toml`). It uses the Cairo scanner and
+translator, then the same certifier, value engine, verifier and findings record.
+The Cairo path refuses what it cannot execute rather than faking it: `--poc` is
+`SKIPPED` (no Foundry runner), `--protocol` is `UNMODELLED` (components are not
+composed), `--ast` is an `ERROR`, `--fork-repro` is `BLOCKED`, and `--dataflow`
+and `--manipulation` are `SKIPPED` (both are Solidity/EVM-shaped). A clean Cairo
+search is `INCOMPLETE`, not `NO_VIOLATION`, because the belief stage has no Cairo
+claim extractor yet.
+
 `--control-source/--control-contract` supplies a guarded twin from source; the
 verifier then records control integrity without a second deployment. A local run
 still cannot establish on-chain scope or authorization, so the strongest honest
