@@ -178,17 +178,26 @@ is a bounded negative on that property at that commit.
 
 ## Recall over the real pairs
 
-A real pair selects **nine** of the ten templates: `erc4626:attacker-profit`,
+A real pair selects **ten** of the eleven templates: `erc4626:attacker-profit`,
 `authorization:protected-state`, `reentrancy:balance-conservation`,
 `permit:replay`, `denial-of-service:donation-breaks-flashloan`,
 `lending:oracle-manipulation`, `aave:stata-wrapper`,
-`solvency:withdraw-reuse` and `governance:vote-double-count`. The
-`authorization:owner-unchanged` template is a fallback with no real pair in the
-corpus. The matrix is pinned by `test_recall_over_every_real_pair`.
+`solvency:withdraw-reuse`, `governance:vote-double-count` and
+`generic:token-conservation`. The `authorization:owner-unchanged` template is a
+fallback with no real pair in the corpus. The matrix is pinned by
+`test_recall_over_every_real_pair`.
+
+`generic:token-conservation` is the first **template-free** path: any deployable
+contract with explicit `totalSupply()`/`balanceOf()` is attacked by an
+unprivileged `TokenCaller` across every state-changing function, and the property
+asserts the supply never changes. It catches an unauthorized `mint` — a
+Critical-class loss — on a surface no hand-written template covers;
+`tests/fixtures/token` is the vulnerable/guarded pair. A mint restricted to a
+role the caller does not hold is not a finding.
 
 ## Honest limits
 
-- Only the ten templates above are generated. A surface that supports none is
+- Only the eleven templates above are generated. A surface that supports none is
   `UNMODELLED` with the reason; it is never a clean result.
 - The ERC4626 template does not model payable value transfer, reentrancy or a
   second asset; the reentrancy template models a single re-entrant recipient;

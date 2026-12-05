@@ -37,6 +37,8 @@ PAIRS = [
      "solvency:withdraw-reuse", "echidna_no_attacker_profit"),
     ("tests/fixtures/governance", "VulnerableGovernor", "SafeGovernor",
      "governance:vote-double-count", "echidna_no_double_vote"),
+    ("tests/fixtures/token", "VulnerableToken", "SafeToken",
+     "generic:token-conservation", "echidna_total_supply_unchanged"),
 ]
 
 
@@ -226,6 +228,8 @@ RECALL = [
      "governance:vote-double-count"),
     ("tests/fixtures/ownership", "VulnerableOwnable", {},
      "authorization:owner-unchanged"),
+    ("tests/fixtures/token", "VulnerableToken", {},
+     "generic:token-conservation"),
 ]
 
 
@@ -238,7 +242,7 @@ def test_recall_over_every_real_pair() -> None:
         plan = generate_harness(files, contract, **kwargs)
         assert plan.template == template, (contract, plan.template)
         selected.append(plan.template)
-    assert len(set(selected)) >= 9
+    assert len(set(selected)) >= 10
 
 
 def test_aave_wrapper_selects_the_stata_template() -> None:
