@@ -8,13 +8,13 @@
   "policy_verified": true,
   "policy_evidence": {
     "program": "Twyne",
-    "url": "https://twyne.xyz/security",
+    "url": "https://immunefi.com/bug-bounty/twyne/information/",
     "retrieved_at": "2026-12-05",
-    "revision": "security page retrieved 2026-12-05",
-    "sha256": "6cd7643be32761b975910e256429edad8c347fb8a7414cfd03edcf8d6827477b"
+    "revision": "Immunefi program, last updated 2026-12-03",
+    "sha256": "434b9b2f53e761ea7874bc0b61858248ad672594965e29f24ed27dc495a4c86c"
   },
   "blockers": [
-    "demonstrated impact does not meet the published requirement: high or critical issue"
+    "demonstrated impact does not meet the published requirement: Critical or High smart-contract impact"
   ],
   "reasons": [
     "official policy verified: Twyne",

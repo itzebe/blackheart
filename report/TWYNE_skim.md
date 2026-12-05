@@ -45,12 +45,16 @@ rather than an arbitrary `receiver`.
 
 ## Bounty gate
 
-`blackheart bounty gate --record` against the official Twyne policy
-(`https://twyne.xyz/security`, retrieved 2026-12-05, sha256
-`6cd7643be32761b975910e256429edad8c347fb8a7414cfd03edcf8d6827477b`) returns
-**C_VALID_NOT_PAYABLE** — the finding is technically valid, but the program's
-published reward condition is "appropriate bounties for high and critical
-issues", and this lead is Low/Medium. `submission_ready: false`. This is the
+The official program is **Twyne on Immunefi**
+(`https://immunefi.com/bug-bounty/twyne/information/`, retrieved 2026-12-05,
+sha256 `434b9b2f53e761ea7874bc0b61858248ad672594965e29f24ed27dc495a4c86c`;
+snapshot `harnesses/twyne-aave-wrapper/policy/immunefi.txt`). The published
+Smart Contract rewards are **Critical** ($50,000 max, $10,000 min) and **High**
+($10,000 max, $3,000 min) only; a PoC is required.
+
+`blackheart bounty gate --record` returns **C_VALID_NOT_PAYABLE** — the finding
+is technically valid, but it is a Low/Medium donation sweep and does not reach
+the program's Critical/High reward bar. `submission_ready: false`. This is the
 program's own rule, not a score. Full record: `report/TWYNE_skim_gate.json`.
 
 ## Privileged surfaces not modelled

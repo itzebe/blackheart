@@ -1,0 +1,15 @@
+Twyne Bug Bounty | Immunefi (https://immunefi.com/bug-bounty/twyne/information/, retrieved 2026-12-05)
+
+Twyne is a modular risk layer that leverages credit-delegation to unlock new levels of capital efficiency in lending markets. ETH Defi Lending Solidity. Maximum Bounty $50,000. Live Since 16 January 2026. Last Updated 03 December 2026. PoC Required.
+
+Rewards: Twyne provides rewards in USDC on Ethereum, denominated in USD.
+
+Rewards by Threat Level - Smart Contract:
+- Critical: Max $50,000, Min $10,000 (Primacy of Impact)
+- High: Max $10,000, Min $3,000 (Primacy of Impact)
+
+Critical Reward Calculation: Mainnet assets: reward amount is 10% of the funds directly affected up to a maximum of $50,000. Minimum reward to discourage security researchers from withholding a bug report: $10,000.
+
+Rewards are distributed according to the impact of the vulnerability based on the Immunefi Vulnerability Severity Classification System V2.3.
+
+Only Critical and High smart-contract threat levels carry a reward in this program. PoC is required.
