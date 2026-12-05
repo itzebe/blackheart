@@ -39,6 +39,10 @@ PAIRS = [
      "governance:vote-double-count", "echidna_no_double_vote"),
     ("tests/fixtures/token", "VulnerableToken", "SafeToken",
      "generic:token-conservation", "echidna_total_supply_unchanged"),
+    ("tests/fixtures/token", "VulnerableTokenWithOwner", "SafeTokenWithOwner",
+     "generic:token-conservation", "echidna_total_supply_unchanged"),
+    ("tests/fixtures/token", "VulnerableOwnerToken", "SafeTokenWithOwner",
+     "generic:token-conservation", "echidna_owner_unchanged"),
 ]
 
 
@@ -128,6 +132,15 @@ def test_each_real_pair_selects_the_expected_template(
         assert plan.template == template
         assert prop in plan.solidity
         assert "function echidna_" in plan.solidity
+
+
+def test_generic_token_harness_asserts_owner_when_present() -> None:
+    files = load_source_tree(ROOT / "tests/fixtures/token")
+    with_owner = generate_harness(files, "VulnerableTokenWithOwner")
+    assert "echidna_owner_unchanged" in with_owner.solidity
+    assert "token.owner() == initialOwner" in with_owner.solidity
+    without_owner = generate_harness(files, "VulnerableToken")
+    assert "echidna_owner_unchanged" not in without_owner.solidity
 
 
 def test_protected_state_harness_uses_an_unprivileged_actor() -> None:
@@ -229,6 +242,8 @@ RECALL = [
     ("tests/fixtures/ownership", "VulnerableOwnable", {},
      "authorization:owner-unchanged"),
     ("tests/fixtures/token", "VulnerableToken", {},
+     "generic:token-conservation"),
+    ("tests/fixtures/token", "VulnerableTokenWithOwner", {},
      "generic:token-conservation"),
 ]
 

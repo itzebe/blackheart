@@ -37,6 +37,10 @@ PAIRS = [
      "governance:vote-double-count", "echidna_no_double_vote"),
     ("tests/fixtures/token", "VulnerableToken", "SafeToken",
      "generic:token-conservation", "echidna_total_supply_unchanged"),
+    ("tests/fixtures/token", "VulnerableTokenWithOwner", "SafeTokenWithOwner",
+     "generic:token-conservation", "echidna_total_supply_unchanged"),
+    ("tests/fixtures/token", "VulnerableOwnerToken", "SafeTokenWithOwner",
+     "generic:token-conservation", "echidna_owner_unchanged"),
 ]
 
 
