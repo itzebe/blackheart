@@ -79,15 +79,39 @@ blackheart pipeline --source path/to/src --contract Vault \
   --compatibility record.json --repository owner/repo --commit <sha>
 ```
 
+## Differential oracle-manipulation pair
+
+The seventh template is a **pair** template. It takes a target, a control and
+two oracles, runs the same `depositCollateral -> move the oracle -> borrow`
+attack against both markets, and asserts the target never borrows more than
+the control:
+
+```bash
+blackheart engines stage harnesses/adversarial --engines echidna \
+  --contract VulnerableLendingMarket \
+  --harness-template lending:oracle-manipulation \
+  --harness-control SafeLendingMarket \
+  --harness-oracle SpotOracle --harness-control-oracle TwapOracle
+```
+
+The vulnerable spot-oracle market falsifies; the safe TWAP-control market
+passes. The pair is a declared input: the generator never guesses which oracle
+is manipulation-resistant. It requires a constructor with
+`(collateral, debt, oracle)`, `depositCollateral(uint256)`, `borrow(uint256)`,
+`collateralOf(address)`/`debtOf(address)` getters, and two oracle contracts
+with `setReserves(uint256,uint256)` and `price(address)`.
+
 ## Honest limits
 
-- Only the six templates above are generated. A surface that supports none is
+- Only the seven templates above are generated. A surface that supports none is
   `UNMODELLED` with the reason; it is never a clean result.
 - The ERC4626 template does not model payable value transfer, reentrancy or a
   second asset; the reentrancy template models a single re-entrant recipient;
   the permit template supports the 3- and 4-parameter forms; the protected-state
   template snapshots public scalars only (a mapping or string is named in
-  `skipped`); the donation-DoS template requires the four-parameter
+  `skipped`); the oracle pair models one collateral asset, one oracle move and
+  `borrow` (not repay, liquidation or a second collateral); the donation-DoS
+  template requires the four-parameter
   `flashLoan(address,address,uint256,bytes)` form.
 - A surviving property is "not falsified within the budget", never proof of
   safety. A falsified property is a lead; it still needs certification and

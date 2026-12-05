@@ -123,3 +123,29 @@ def test_upgradeable_openzeppelin_harness_runs(tmp_path: Path) -> None:
     assert entry.invoked, entry.detail
     assert entry.state == "COMPLETED", entry.detail
     assert entry.harness["template"] == "erc4626:attacker-profit"
+
+
+def test_oracle_manipulation_pair_discriminates(tmp_path: Path) -> None:
+    _require_echidna()
+    cases = [
+        ("VulnerableLendingMarket", "SafeLendingMarket", "SpotOracle", "TwapOracle", True),
+        ("SafeLendingMarket", "VulnerableLendingMarket", "TwapOracle", "SpotOracle", False),
+    ]
+    for target, control, oracle, control_oracle, expect in cases:
+        report = run_engine_stage(
+            str(ROOT / "harnesses/adversarial"), engines=("echidna",),
+            generate_harness=True, contract=target,
+            harness_template="lending:oracle-manipulation",
+            control=control, oracle=oracle, control_oracle=control_oracle,
+            compatibility=self_test_record(), target_component=target,
+            repository="blackheart", workspace=tmp_path / target,
+            options={"test_limit": 5000, "seq_len": 50},
+        )
+        entry = report.entries[0]
+        assert entry.invoked, entry.detail
+        assert entry.state == "COMPLETED", entry.detail
+        assert entry.harness["template"] == "lending:oracle-manipulation"
+        assert bool(entry.findings) is expect, (target, entry.findings)
+        if expect:
+            assert any("echidna_no_borrow_beyond_true_ltv" in f["title"]
+                       for f in entry.findings), entry.findings

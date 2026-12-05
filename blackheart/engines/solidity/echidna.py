@@ -198,7 +198,13 @@ class EchidnaAdapter(SolidityEngineAdapter):
             # Echidna reports every property it touched; only the falsified ones
             # are findings. A "passing"/"fuzzing" status is not a vulnerability.
             status = str(record.get("status") or "").lower()
-            if status not in ("failed", "falsified", "shrinking"):
+            reason = str(record.get("reason") or "").lower()
+            # Echidna 2.4's JSON uses "solved" for a property with a
+            # counterexample; a passing property is "passed"/"fuzzing".
+            falsified = status in ("failed", "falsified", "shrinking")
+            if status == "solved" and reason and reason not in ("passed", "passing"):
+                falsified = True
+            if not falsified:
                 continue
             finding = self._normalize_one(record, result)
             if finding is not None:
