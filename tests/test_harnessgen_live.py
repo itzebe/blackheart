@@ -17,7 +17,19 @@ from blackheart.toolchain.enforce import self_test_record
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
-HARNESS = Path(__file__).resolve().parents[1] / "harnesses" / "erc4626"
+ROOT = Path(__file__).resolve().parents[1]
+PAIRS = [
+    ("harnesses/erc4626", "VulnerableVault", "SafeVault",
+     "erc4626:attacker-profit", "echidna_no_attacker_profit"),
+    ("harnesses/adversarial", "VulnerableAccess", "SafeAccess",
+     "authorization:protected-state", "echidna_protected_state_unchanged"),
+    ("harnesses/historical-corpus", "VulnerableRegistry", "SafeRegistry",
+     "authorization:protected-state", "echidna_protected_state_unchanged"),
+    ("harnesses/historical-corpus", "VulnerableBank", "SafeBank",
+     "reentrancy:balance-conservation", "echidna_no_reentrancy_profit"),
+    ("harnesses/historical-corpus", "VulnerablePermit", "SafePermit",
+     "permit:replay", "echidna_no_permit_replay"),
+]
 
 
 def _require_echidna() -> None:
@@ -25,30 +37,28 @@ def _require_echidna() -> None:
         pytest.skip("echidna is not installed on this host")
 
 
-@pytest.mark.parametrize("contract,expect_finding", [
-    ("VulnerableVault", True),
-    ("SafeVault", False),
-])
-def test_generated_harness_discriminates(tmp_path: Path, contract: str,
-                                         expect_finding: bool) -> None:
+@pytest.mark.parametrize("path,vuln,safe,template,prop", PAIRS)
+def test_generated_harness_discriminates(tmp_path: Path, path: str, vuln: str,
+                                         safe: str, template: str,
+                                         prop: str) -> None:
     _require_echidna()
-    report = run_engine_stage(
-        str(HARNESS),
-        engines=("echidna",),
-        generate_harness=True,
-        contract=contract,
-        compatibility=self_test_record(),
-        target_component=contract,
-        repository="blackheart",
-        workspace=tmp_path,
-        options={"test_limit": 5000, "seq_len": 50},
-    )
-    entry = report.entries[0]
-    assert entry.invoked, entry.detail
-    assert entry.state == "COMPLETED", entry.detail
-    assert entry.harness["template"] == "erc4626:attacker-profit"
-    assert entry.harness["contract"] == contract
-    assert bool(entry.findings) is expect_finding
-    if expect_finding:
-        assert any("echidna_no_attacker_profit" in f["title"]
-                   for f in entry.findings)
+    for contract, expect in ((vuln, True), (safe, False)):
+        report = run_engine_stage(
+            str(ROOT / path),
+            engines=("echidna",),
+            generate_harness=True,
+            contract=contract,
+            compatibility=self_test_record(),
+            target_component=contract,
+            repository="blackheart",
+            workspace=tmp_path / contract,
+            options={"test_limit": 5000, "seq_len": 50},
+        )
+        entry = report.entries[0]
+        assert entry.invoked, entry.detail
+        assert entry.state == "COMPLETED", entry.detail
+        assert entry.harness["template"] == template
+        assert entry.harness["contract"] == contract
+        assert bool(entry.findings) is expect, (contract, entry.findings)
+        if expect:
+            assert any(prop in f["title"] for f in entry.findings), entry.findings
