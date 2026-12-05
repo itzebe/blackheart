@@ -54,3 +54,42 @@ def test_mission_findings_are_leads_not_confirmations() -> None:
     assert report.verdict != "CONFIRMED"
     for entry in report.findings:
         assert "CONFIRMED" not in str(entry["finding"].get("status", ""))
+
+POLICY = """Program: corpus
+Scope: harnesses/historical-corpus
+Severity: High - loss of funds
+Required impact: theft of user funds
+Reward: up to 50000 USD
+Exclusions: known issues
+"""
+
+
+def _program_spec(**kwargs) -> MissionSpec:
+    program = {
+        "program": "corpus",
+        "authorized_by": "operator",
+        "scope": [CORPUS],
+        "policy_url": "https://example.invalid/policy",
+        "policy_text": POLICY,
+        "policy_revision": "rev-1",
+        "retrieved_at": "2026-12-05T00:00:00Z",
+    }
+    return MissionSpec(name="corpus-mission", authorization={},
+                       targets=[TargetSpec(path=CORPUS)], budget=10, program=program)
+
+
+def test_mission_without_a_program_has_no_payable_assessment() -> None:
+    report = run_mission(_spec(budget=10), compatibility=self_test_record())
+    assert report.payable == []
+    assert report.verdict == "FOUND"
+
+
+def test_mission_determines_payability_from_the_program_policy() -> None:
+    report = run_mission(_program_spec(), compatibility=self_test_record())
+    assert report.authorized is True
+    assert report.payable, "a FOUND witness must be assessed against the policy"
+    entry = report.payable[0]
+    assert entry["policy_verified"] is True
+    assert entry["determination"] in ("POTENTIALLY PAYABLE", "NOT PAYABLE", "UNRESOLVED")
+    assert entry["determination"] != "PAYABLE", "a model witness is not submission-ready"
+    assert entry["blockers"], "the model-level gap must be named"

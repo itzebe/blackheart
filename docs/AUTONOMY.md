@@ -51,6 +51,23 @@ findings are carried with their target and the report says they are leads, not
 confirmations. A `CONFIRMED` finding still requires evidence and an independent
 verification, exactly as the doctrine requires.
 
+## The payable path
+
+When the spec carries a `program` policy, the mission is **payable-aware**:
+
+- The program's own scope authorizes the targets, so the operator authorizes a
+  program once.
+- Every `FOUND` witness is turned into a `CandidateRecord` and run through
+  `blackheart/bounty/gate.py` (Gates A-D) against the program's published policy.
+- The report carries a **payable determination** per witness: `PAYABLE`,
+  `POTENTIALLY PAYABLE`, `NOT PAYABLE`, `UNRESOLVED`, with the blockers.
+
+A model-level witness is honestly `UNRESOLVED (F_NOT_ASSESSED)`: the gate names
+the exact gap ("reproduction status 'MODEL' with no evidence attached"). It does
+not call a witness payable without evidence, and it does not call it invalid
+either. A `PAYABLE` determination requires the runtime-bound truth and an
+independent reproduction, exactly as the bounty gate already requires.
+
 ## What it does not do
 
 - It does not select targets itself; the operator declares the scope.
