@@ -161,6 +161,7 @@ def test_the_ast_walk_models_the_same_loop_completely():
     assert report.modelled_ops == ("bump",)
     assert report.unmodelled_ops == ()
     assert report.unmodelled_statements == ()
+    assert report.path == "Loop.sol"
     model = target.op_model("bump")
     assert model is not None
     assert model.modelled

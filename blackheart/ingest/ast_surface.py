@@ -20,12 +20,15 @@ from typing import Any, Iterable, Optional
 from .solidity import ContractSurface, FunctionSurface
 
 
-def _source_list(sources: dict[str, str] | Iterable[str] | None) -> list[str]:
+def _source_list(
+    sources: dict[str, str] | Iterable[str] | None,
+) -> tuple[list[str], list[str] | None]:
     if sources is None:
-        return []
+        return [], None
     if isinstance(sources, dict):
-        return [sources[k] for k in sorted(sources)]
-    return [str(s) for s in sources]
+        paths = sorted(sources)
+        return [sources[k] for k in paths], paths
+    return [str(s) for s in sources], None
 
 
 def _src(src: Any) -> tuple[int, int, int]:
@@ -132,10 +135,12 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     )
 
 
-def _contract(node: dict, sources: list[str]) -> Optional[ContractSurface]:
+def _contract(node: dict, sources: list[str],
+              paths: list[str] | None = None) -> Optional[ContractSurface]:
     if node.get("nodeType") != "ContractDefinition":
         return None
-    text = _source_for(sources, _src(node.get("src"))[2])
+    index = _src(node.get("src"))[2]
+    text = _source_for(sources, index)
     name = str(node.get("name") or "")
     state_vars: list[str] = []
     state_types: list[tuple[str, str]] = []
@@ -177,7 +182,7 @@ def _contract(node: dict, sources: list[str]) -> Optional[ContractSurface]:
     return ContractSurface(
         name=name,
         kind=str(node.get("contractKind") or "contract"),
-        path=_source_for(sources, _src(node.get("src"))[2]),
+        path=(paths[index] if paths is not None and 0 <= index < len(paths) else ""),
         line=_line(text, node.get("src")),
         functions=tuple(functions),
         state_vars=tuple(state_vars),
@@ -191,12 +196,16 @@ def _contract(node: dict, sources: list[str]) -> Optional[ContractSurface]:
 def surfaces_from_ast(
     ast: Any,
     sources: dict[str, str] | Iterable[str] | None = None,
+    paths: Iterable[str] | None = None,
 ) -> tuple[ContractSurface, ...]:
     """Map one solc source-unit AST into contract surfaces.
 
     ``sources`` is the source text for every file index in ``src``. A mapping is
-    ordered by path (the order solc uses); a sequence is used as supplied. An AST
-    wrapped as ``{"AST": {...}}`` is unwrapped. A non-AST value returns ``()``.
+    ordered by path (the order solc uses); a sequence is used as supplied.
+    ``paths`` names the files of a bare sequence (the mapping's keys are used
+    when omitted); a surface's ``path`` is the file path, or empty when no path
+    is known. An AST wrapped as ``{"AST": {...}}`` is unwrapped. A non-AST
+    value returns ``()``.
     """
     if not isinstance(ast, dict):
         return ()
@@ -205,10 +214,14 @@ def surfaces_from_ast(
     nodes = ast.get("nodes")
     if not isinstance(nodes, list):
         return ()
-    texts = _source_list(sources)
+    texts, derived_paths = _source_list(sources)
+    if paths is None:
+        paths = derived_paths
+    else:
+        paths = [str(p) for p in paths]
     out: list[ContractSurface] = []
     for node in nodes:
-        contract = _contract(node, texts)
+        contract = _contract(node, texts, paths)
         if contract is not None:
             out.append(contract)
     return tuple(out)

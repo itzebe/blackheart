@@ -1049,7 +1049,9 @@ def _ast_contracts_units(units: list[tuple[str, dict]], files: dict[str, str]):
     for _, ast in units:
         # A named unit belongs to the compilation's ordered source list. An
         # unnamed unit is a single source unit, so the one text is its source.
-        contracts.extend(surfaces_from_ast(ast, texts if named else files))
+        contracts.extend(surfaces_from_ast(
+            ast, texts if named else files,
+            paths=[p for p, _ in named] if named else None))
     return tuple(contracts)
 
 
@@ -1066,7 +1068,7 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
     for artifact in artifacts.values():
         ast = getattr(artifact, "ast", None)
         if ast:
-            contracts.extend(surfaces_from_ast(ast, texts))
+            contracts.extend(surfaces_from_ast(ast, texts, paths=source_paths))
     return tuple(contracts)
 
 

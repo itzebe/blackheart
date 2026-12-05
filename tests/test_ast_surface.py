@@ -119,3 +119,12 @@ def test_an_unresolvable_body_stays_empty_instead_of_guessed():
     ast["nodes"][1]["nodes"][3]["src"] = "999999:10:0"
     vault = surfaces_from_ast(ast, {"Vault.sol": SOURCE})[1]
     assert next(f for f in vault.functions if f.name == "deposit").body == ""
+
+
+def test_the_ast_surface_records_the_file_path_not_the_source_text():
+    base, vault = surfaces_from_ast(_ast(), {"Vault.sol": SOURCE})
+    assert base.path == "Vault.sol"
+    assert vault.path == "Vault.sol"
+    # A bare sequence of texts carries no paths: the path stays unknown rather
+    # than pretending the source text is a file name.
+    assert surfaces_from_ast(_ast(), [SOURCE])[0].path == ""

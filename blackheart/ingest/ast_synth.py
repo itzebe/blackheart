@@ -288,7 +288,9 @@ def synthesize_ast_units(
     for path, ast in units:
         source_arg = texts if (named and path) else (
             list(files.values()) if not named else files)
-        surfaces.extend(surfaces_from_ast(ast, source_arg))
+        surfaces.extend(surfaces_from_ast(
+            ast, source_arg,
+            paths=[p for p, _ in named] if (named and path) else None))
         index.update(_index_nodes(
             ast, source_arg if isinstance(source_arg, list) else list(files.values())))
     if not surfaces:
