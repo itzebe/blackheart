@@ -21,7 +21,8 @@ blackheart drive --decompiled file.txt  # surface a closed component (bodies unm
    `Total`/`Balances` shape is modelled as a `PalletTarget`; an Anchor program
    is modelled as a `SolanaTarget` (its `#[derive(Accounts)]` fields are checked
    for an unbound `mut` account, and its instructions for a CPI with no
-   program-id check; lamport arithmetic is unmodelled and named).
+   program-id check (resolved through helper calls); lamport arithmetic is
+   unmodelled and named).
    All are certified by the same engine. An Anchor program with no accounts
    struct is `BLIND` and points at `blackheart svm study` (a study, never a
    certifier). A language the certifier cannot model is reported `BLIND`
@@ -53,10 +54,11 @@ blackheart drive --decompiled file.txt  # surface a closed component (bodies unm
    Every counterexample is reported (not only the first), and each `FOUND`
    witness is written to the evidence store as a durable artifact; a Rust
    pallet witness also gets a runnable model-level repro script and a rendered
-   `cargo test` harness (marked `UNVERIFIED`, since cargo is not a dependency).
-   Every `FOUND` step carries the universal value ledger, and the run is priced
-   as one campaign (distinct attacks, total attacker profit, max extraction),
-   de-duplicating nested witnesses.
+   `cargo test` harness; `blackheart cargo-repro --witness FILE` runs it for
+   real when cargo is installed and says `UNAVAILABLE` otherwise. Every `FOUND`
+   step carries the universal value ledger, and the run is priced as one
+   campaign (distinct attacks, total attacker profit, max extraction), where
+   repeats are collapsed but a reordering is a distinct attack.
 7. **report** — an operator log (what was examined, why, the result) and a
    concrete **next** action. It never asks the operator what to do next.
 

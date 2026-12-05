@@ -65,16 +65,15 @@ class DriveResult:
     def campaign(self) -> dict:
         """Price the whole run, de-duplicating nested witnesses.
 
-        ``[a]`` and ``[a, a]`` are the same attack; the frozenset of
-        ``(actor, action)`` steps collapses them to one entry, while distinct
-        attack shapes stay separate.
+        ``[a]`` and ``[a, a]`` are the same attack (collapsed), while ``[a, b]``
+        and ``[b, a]`` are different attacks -- ordering is priced, not deduped.
         """
         found = [s for s in self.steps if s.status == "FOUND"]
         unique: dict = {}
         for step in found:
-            key = frozenset(
+            key = tuple(dict.fromkeys(
                 (st.get("actor"), st.get("action")) for st in (step.sequence or [])
-            )
+            ))
             unique.setdefault(key or step.action.id, step)
         priced = list(unique.values())
         profits = [s.value.get("attacker_profit", 0) for s in priced if s.value]

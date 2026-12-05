@@ -39,9 +39,27 @@ def _is_bound(field: Any) -> bool:
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
-def _cpi_unchecked(fn: Any) -> bool:
+def _cpi_unchecked(fn: Any, module: Any) -> bool:
+    """True when the instruction reaches an ``invoke`` with no program-id check
+    anywhere in the call graph it can reach inside the module."""
     body = getattr(fn, "body", "")
-    return bool(_CPI.search(body)) and not _CPI_CHECK.search(body)
+    if not _CPI.search(body):
+        return False
+    helpers = {f.name: f.body for f in getattr(module, "functions", ())}
+    seen: set[str] = set()
+    frontier = [fn.name]
+    while frontier:
+        name = frontier.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        text = helpers.get(name, "")
+        if _CPI_CHECK.search(text):
+            return False
+        for called in re.findall(r"\b(\w+)\s*\(", text):
+            if called in helpers:
+                frontier.append(called)
+    return True
 
 
 class SolanaTarget(PureState):
@@ -110,7 +128,7 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
                 for field in accounts.fields
                 if "mut" in getattr(field, "attrs", "")
             )
-            cpi = _cpi_unchecked(fn)
+            cpi = _cpi_unchecked(fn, module)
             if mut_fields or cpi:
                 ops.append(AnchorOp(f"{module.name}.{fn.name}", mut_fields,
                                     cpi_unchecked=cpi))

@@ -110,3 +110,49 @@ def test_checked_cpi_is_clean(tmp_path):
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=2))
     assert not cert.violations
+
+
+HELPER_HEAD = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
+        check_program(&ctx)?;
+        invoke(&ix, &[ctx.accounts.vault.to_account_info()])?;
+        Ok(())
+    }
+}
+%s
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: Signer<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+HELPER_CHECKED = HELPER_HEAD % (
+    "fn check_program(ctx: &Context<Withdraw>) -> Result<()> {\n"
+    "    if ctx.accounts.vault.key() != expected.key() { "
+    "return Err(ErrorCode::Bad.into()); }\n"
+    "    Ok(())\n"
+    "}")
+HELPER_UNCHECKED = HELPER_HEAD % (
+    "fn check_program(ctx: &Context<Withdraw>) -> Result<()> {\n"
+    "    Ok(())\n"
+    "}")
+
+
+def test_cpi_check_through_a_helper_is_clean(tmp_path):
+    target = _target(tmp_path, HELPER_CHECKED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations
+
+
+def test_cpi_check_through_an_unchecked_helper_is_found(tmp_path):
+    target = _target(tmp_path, HELPER_UNCHECKED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert any(v["invariant_id"] == "cpi-program-id" for v in cert.violations)

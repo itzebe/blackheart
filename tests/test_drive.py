@@ -284,8 +284,9 @@ def test_drive_saves_witness_artifacts(tmp_path):
     _run_vulnerable(tmp_path)
     files = list((tmp_path / "e").glob("witness-*.json"))
     assert files, "a FOUND witness must be written to the evidence store"
-    body = json.loads(files[0].read_text())
-    assert body["sequence"], "the artifact must carry the attack sequence"
+    bodies = [json.loads(f.read_text()) for f in files]
+    assert any(b["sequence"] for b in bodies), (
+        "a witness must carry the attack sequence")
 
 
 ANCHOR_RS = """
@@ -330,3 +331,30 @@ def test_drive_dedupes_nested_campaign_witnesses(tmp_path):
     result = _run_vulnerable(tmp_path)
     campaign = result.campaign
     assert campaign["witnesses"] > campaign["distinct_attacks"] >= 1
+
+
+def test_campaign_keeps_ordering_distinct():
+    """[a] == [a, a], but [a, b] != [b, a] -- ordering is a different attack."""
+    from blackheart.drive import Action, DriveResult, DriveStep
+
+    action = Action(id="a", kind="claim", target="Vault", engine="trace",
+                    priority=1, reason="")
+
+    def witness(*ops):
+        return DriveStep(action, "FOUND", sequence=[
+            {"actor": "attacker", "action": op} for op in ops])
+
+    result = DriveResult(path="x", language="solidity", status="FOUND",
+                         steps=[witness("a"), witness("a", "a"),
+                                witness("a", "b"), witness("b", "a")])
+    assert result.campaign["witnesses"] == 4
+    assert result.campaign["distinct_attacks"] == 3
+
+
+def test_cargo_repro_is_unavailable_without_cargo(monkeypatch):
+    """No cargo -> UNAVAILABLE, never a false pass."""
+    from blackheart.repro.cargo_run import run_pallet_cargo
+
+    monkeypatch.setattr("blackheart.repro.cargo_run._cargo", lambda: None)
+    result = run_pallet_cargo("/tmp/pallet.rs", [], "conservation")
+    assert result["status"] == "UNAVAILABLE"

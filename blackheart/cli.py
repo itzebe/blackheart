@@ -281,6 +281,19 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cargo_repro(args: argparse.Namespace) -> int:
+    """Run a rendered pallet ``cargo test`` from a witness JSON."""
+    from .repro.cargo_run import run_pallet_cargo
+
+    with open(args.witness, encoding="utf-8") as fh:
+        witness = json.load(fh)
+    result = run_pallet_cargo(witness["path"], witness.get("sequence", []),
+                              witness.get("evidence", ""))
+    print(json.dumps(result, indent=2))
+    return {"PASS": 0, "UNAVAILABLE": 0, "FAIL": 1,
+            "UNMODELLED": 1}.get(result["status"], 2)
+
+
 def cmd_campaign(args: argparse.Namespace) -> int:
     profile = _load_profile(args.profile)
     authz = _load_authz(args.authz)
@@ -9671,6 +9684,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--steps", type=int, default=12)
     r.add_argument("--seed", type=int, default=0)
     r.set_defaults(func=cmd_reproduce)
+
+    cr = sub.add_parser("cargo-repro",
+                        help="run a pallet witness as a real cargo test")
+    cr.add_argument("--witness", required=True,
+                    help="a witness-*.json from `blackheart drive`")
+    cr.set_defaults(func=cmd_cargo_repro)
 
     tg = sub.add_parser("targets", help="list executable invariant-engine targets")
     tg.add_argument("--out")
