@@ -3828,6 +3828,34 @@ def cmd_drive(args: argparse.Namespace) -> int:
                                       "ERROR") else 1
 
 
+def cmd_autonomy(args: argparse.Namespace) -> int:
+    """Run an authorized mission across a scope, with no operator between phases.
+
+    The authorization (program, authorizer, scope) and the total budget come
+    from the spec. The mission refuses a target outside the scope, stops when
+    the budget is spent, and never reports a lead as a confirmed finding.
+    """
+    from .autonomy import load_mission_spec, run_mission
+
+    try:
+        spec = load_mission_spec(args.spec)
+    except (OSError, ValueError) as exc:
+        print(f"mission: could not load spec: {exc}", file=sys.stderr)
+        return 2
+    record = None
+    if getattr(args, "compatibility", None):
+        from .toolchain.enforce import load_record
+        try:
+            record = load_record(args.compatibility)
+        except Exception as exc:  # noqa: BLE001 -- a bad record is a refusal
+            print(f"mission: could not load compatibility record: {exc}",
+                  file=sys.stderr)
+            return 2
+    report = run_mission(spec, compatibility=record)
+    print(json.dumps(report.to_dict(), indent=2) if args.json else report.render())
+    return 0 if report.verdict in ("FOUND", "NO_FINDING") else 1
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -9772,6 +9800,13 @@ def build_parser() -> argparse.ArgumentParser:
                      help="a decompiler's text output to surface instead")
     drv.add_argument("--json", action="store_true")
     drv.set_defaults(func=cmd_drive)
+
+    aut = sub.add_parser("autonomy", help="run an authorized mission across a scope")
+    aut.add_argument("--spec", required=True, help="mission spec (JSON)")
+    aut.add_argument("--compatibility", metavar="RECORD",
+                     help="compatibility record (JSON path)")
+    aut.add_argument("--json", action="store_true")
+    aut.set_defaults(func=cmd_autonomy)
 
     itg = sub.add_parser(
         "interrogate",
