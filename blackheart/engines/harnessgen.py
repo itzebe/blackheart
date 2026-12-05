@@ -1205,6 +1205,11 @@ contract MockPool {{
         aToken.mint(onBehalfOf, amount);
     }}
 
+    function supply(address asset, uint256 amount, address onBehalfOf, uint16) external {{
+        MockUnderlying(asset).transferFrom(msg.sender, address(this), amount);
+        aToken.mint(onBehalfOf, amount);
+    }}
+
     function withdraw(address asset, uint256 amount, address to) external returns (uint256) {{
         aToken.burn(msg.sender, amount);
         MockUnderlying(asset).transfer(to, amount);
@@ -1287,6 +1292,20 @@ contract {test_name} {{
         vm.prank(actor);
         uint256 out = wrapper.redeem(shares, actor, actor);
         if (asAttacker) attackerOut += out;
+    }}
+
+    function action_donate(uint256 amount, bool asAttacker) public {{
+        amount = 1 + (amount % 1000e18);
+        address actor = asAttacker ? ATTACKER : VICTIM;
+        vm.prank(actor);
+        underlying.transfer(address(wrapper), amount);
+        if (asAttacker) attackerIn += amount;
+    }}
+
+    function action_skim(bool asAttacker) public {{
+        address actor = asAttacker ? ATTACKER : VICTIM;
+        vm.prank(actor);
+        wrapper.skim(actor);
     }}
 
     function echidna_no_attacker_profit() public view returns (bool) {{

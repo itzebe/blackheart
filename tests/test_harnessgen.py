@@ -224,6 +224,8 @@ RECALL = [
     ("tests/fixtures/solvency", "VulnerableBank", {}, "solvency:withdraw-reuse"),
     ("tests/fixtures/governance", "VulnerableGovernor", {},
      "governance:vote-double-count"),
+    ("tests/fixtures/ownership", "VulnerableOwnable", {},
+     "authorization:owner-unchanged"),
 ]
 
 
@@ -236,7 +238,7 @@ def test_recall_over_every_real_pair() -> None:
         plan = generate_harness(files, contract, **kwargs)
         assert plan.template == template, (contract, plan.template)
         selected.append(plan.template)
-    assert len(set(selected)) >= 8
+    assert len(set(selected)) >= 9
 
 
 def test_aave_wrapper_selects_the_stata_template() -> None:
@@ -252,6 +254,15 @@ def test_aave_wrapper_selects_the_stata_template() -> None:
         "MockPool",
         "getReserveNormalizedIncome",
         "wrapper.redeem",
+        "action_donate",
+        "action_skim",
         "echidna_no_attacker_profit",
     ):
         assert needle in plan.solidity
+
+
+def test_owner_unchanged_fixture_exercises_the_fallback() -> None:
+    plan = generate_harness(
+        load_source_tree(ROOT / "tests/fixtures/ownership"), "VulnerableOwnable")
+    assert plan.template == "authorization:owner-unchanged"
+    assert "echidna_owner_unchanged" in plan.solidity

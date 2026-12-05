@@ -118,8 +118,11 @@ blackheart engines stage harnesses/twyne-aave-wrapper/vendor --engines echidna \
 The mocks implement the calls the wrapper actually makes: `pool.deposit`,
 `pool.withdraw`, `pool.getReserveNormalizedIncome` (1e27), the aToken's
 `POOL`/`UNDERLYING_ASSET_ADDRESS`/`balanceOf`, and the factory's `EVC`. The
-real wrapper, proxy and `initialize` are exercised; a passing property is a
-**negative on this wrapper**, never safety.
+real wrapper, proxy and `initialize` are exercised. The public `skim` sweeps
+the wrapper's underlying balance to an arbitrary receiver, so the stage reports
+one lead (`echidna_no_attacker_profit`): a victim donates, the attacker calls
+`skim(attacker)` and redeems the shares. `claimReward` is `onlyOwner` and not
+modelled. A lead is not a confirmed finding.
 
 ## Solvency: a withdrawal must not reuse a balance
 
@@ -152,6 +155,21 @@ echidna_no_double_vote(): forVotes(id) <= token.totalSupply()
 
 The pair lives in `tests/fixtures/governance`; the vulnerable governor
 falsifies and the snapshot governor passes.
+
+## Real protocols
+
+- `harnesses/twyne-aave-wrapper/vendor` — the real `AaveV3ATokenWrapper`
+  behind an `ERC1967Proxy` with constructor mocks (`aave:stata-wrapper`). The
+  stage is `COMPLETED` with one lead on the public `skim`; the deposit/redeem
+  path is otherwise a negative.
+- `harnesses/uma-votingv2` — a hand-written harness against the real UMA
+  `VotingV2` at pinned commit `f87253ab1c81a0627d5c5fac120633979167a384`. The
+  nine pending-stakes tests pass, so the suspected stale `pendingStakes`
+  underflow is not present. A governance negative, not safety; the harness is
+  manual, not generated.
+
+Neither result is a confirmed finding. A real protocol that survives a property
+is a bounded negative on that property at that commit.
 
 ## Recall over the real pairs
 

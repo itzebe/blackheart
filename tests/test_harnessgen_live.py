@@ -173,4 +173,5 @@ def test_aave_wrapper_deploys_behind_a_proxy(tmp_path: Path) -> None:
     assert entry.invoked, entry.detail
     assert entry.state == "COMPLETED", entry.detail
     assert entry.harness["template"] == "aave:stata-wrapper"
-    assert entry.findings == []
+    assert len(entry.findings) == 1, entry.findings
+    assert "echidna_no_attacker_profit" in entry.findings[0]["title"]
