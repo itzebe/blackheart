@@ -51,17 +51,54 @@ def _helper_index(modules: Any) -> tuple[dict[str, list[str]], dict[str, str]]:
     return by_name, by_qual
 
 
+def _parse_use(raw: str) -> list[tuple[str, str]]:
+    """Expand one ``use`` statement into ``(local_name, qualified_path)`` pairs."""
+    text = raw.strip()
+    if "{" in text:
+        prefix = text[:text.index("{")].rstrip(":")
+        inner = text[text.index("{") + 1:text.rindex("}")]
+        out: list[tuple[str, str]] = []
+        for part in inner.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if " as " in part:
+                name, alias = part.rsplit(" as ", 1)
+                out.append((alias.strip(), f"{prefix}::{name.strip()}"))
+            else:
+                out.append((part, f"{prefix}::{part}"))
+        return out
+    if " as " in text:
+        base, alias = text.rsplit(" as ", 1)
+        return [(alias.strip(), base.strip())]
+    return [(text.split("::")[-1], text)]
+
+
+def _file_imports(module: Any) -> dict[str, str]:
+    """Local name -> imported path; a name two ``use``s disagree on is dropped."""
+    out: dict[str, str] = {}
+    for raw in getattr(module, "uses", ()):
+        for name, target in _parse_use(raw):
+            if name in out and out[name] != target:
+                out.pop(name, None)  # ambiguous: never guess
+            else:
+                out[name] = target
+    return out
+
+
 def _resolve(call: str, by_name: dict[str, list[str]],
-             by_qual: dict[str, str]) -> Optional[str]:
+             by_qual: dict[str, str], imports: dict[str, str]) -> Optional[str]:
     """Resolve a call (``fn`` or ``path::fn``) to its body; ambiguous is ``None``."""
     parts = call.lstrip(":").split("::")
+    if parts and parts[0] in imports:
+        parts = imports[parts[0]].split("::") + parts[1:]
     for k in (len(parts), 2):
         if 2 <= k <= len(parts):
             body = by_qual.get("::".join(parts[-k:]))
             if body is not None:
                 return body
     if len(parts) == 1:
-        bodies = by_name.get(call, [])
+        bodies = by_name.get(parts[0], [])
         return bodies[0] if len(bodies) == 1 else None
     return None
 
@@ -75,6 +112,11 @@ def _cpi_unchecked(fn: Any, modules: Any) -> bool:
     if not _CPI.search(body):
         return False
     by_name, by_qual = _helper_index(modules)
+    imports: dict[str, str] = {}
+    for module in modules:
+        if fn in getattr(module, "functions", ()):
+            imports = _file_imports(module)
+            break
     seen: set[str] = set()
     stack: list[tuple[str, str]] = [(fn.name, body)]
     while stack:
@@ -88,7 +130,7 @@ def _cpi_unchecked(fn: Any, modules: Any) -> bool:
             called = called.lstrip(":")
             if called in seen:
                 continue
-            resolved = _resolve(called, by_name, by_qual)
+            resolved = _resolve(called, by_name, by_qual, imports)
             if resolved is not None:
                 stack.append((called, resolved))
     return True

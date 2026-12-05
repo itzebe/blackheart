@@ -253,3 +253,42 @@ def test_qualified_call_to_the_unchecked_helper_is_found(tmp_path):
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=2))
     assert any(v["invariant_id"] == "cpi-program-id" for v in cert.violations)
+
+
+USE_HEAD = """
+use anchor_lang::prelude::*;
+use crate::helpers_a::check_program;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
+        check_program(&ctx)?;
+        invoke(&ix, &[ctx.accounts.vault.to_account_info()])?;
+        Ok(())
+    }
+}
+pub mod helpers_a {
+    use super::*;
+    pub fn check_program(ctx: &Context<Withdraw>) -> Result<()> {
+        if ctx.accounts.vault.key() != expected.key() { return Err(ErrorCode::Bad.into()); }
+        Ok(())
+    }
+}
+pub mod helpers_b {
+    use super::*;
+    pub fn check_program(ctx: &Context<Withdraw>) -> Result<()> { Ok(()) }
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: Signer<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def test_use_alias_resolves_the_imported_helper(tmp_path):
+    target = _target(tmp_path, USE_HEAD)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations

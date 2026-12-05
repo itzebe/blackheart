@@ -158,6 +158,9 @@ class RustModule:
     line: int
     functions: tuple[RustFunction, ...] = ()
     storage_items: tuple[str, ...] = ()
+    #: ``use`` statements in the file, so a local alias can be resolved back to
+    #: the module path it names.
+    uses: tuple[str, ...] = ()
     anchor: bool = False
     accounts: tuple[AnchorAccounts, ...] = ()
 
@@ -412,6 +415,13 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
             params_end = paren + _match_paren(rest, paren) + 1
         except Exception:  # pragma: no cover - malformed input
             continue
+        # A trait declaration (`fn f(...) -> T;`) has no body; the next `{`
+        # belongs to a different item, so skip it rather than stealing it.
+        tail = rest[params_end:]
+        next_brace = tail.find("{")
+        next_semi = tail.find(";")
+        if next_semi != -1 and (next_brace == -1 or next_semi < next_brace):
+            continue
         body_start = src.find("{", m.end() + params_end)
         if body_start == -1:
             continue
@@ -448,6 +458,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         )
 
     storage = tuple(_STORAGE.findall(src))
+    uses = tuple(re.findall(r"\buse\s+([^;]+);", src))
     if not functions and not storage:
         return None
     return RustModule(
@@ -456,6 +467,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         line=1,
         functions=tuple(functions),
         storage_items=storage,
+        uses=uses,
         anchor=anchor,
         accounts=accounts,
     )

@@ -124,3 +124,57 @@ mod blackheart_repro {{
     }}
 }}
 """
+
+
+def render_frame_support_template(pallet: str, sequence: list[dict]) -> str:
+    """Emit a ``frame_support`` ``construct_runtime!`` harness *template*.
+
+    This is a starting point for a real mock-runtime harness, not a runnable
+    test: it names the pallet and lays out the witness calls, but the pallet's
+    own ``Config`` associated types must be supplied by the operator. The
+    runnable harness remains the model in ``render_pallet_cargo_test``.
+    """
+    calls = "\n".join(
+        f"        // {a.get('actor', 'attacker')}.{a.get('action')}"
+        for a in sequence
+    )
+    return (
+        "// frame_support harness TEMPLATE for `%s`.\n"
+        "// Fill in every `type ...;` below from the pallet's own `Config`.\n"
+        "use frame_support::{construct_runtime, parameter_types};\n"
+        "use sp_runtime::BuildStorage;\n\n"
+        "construct_runtime!(\n"
+        "    pub enum Test {\n"
+        "        System: frame_system,\n"
+        "        Pallet: %s,\n"
+        "    }\n"
+        ");\n\n"
+        "impl frame_system::Config for Test {\n"
+        "    type RuntimeEvent = RuntimeEvent;\n"
+        "    type BaseCallFilter = frame_support::traits::Everything;\n"
+        "    type BlockWeights = ();\n"
+        "    type BlockLength = ();\n"
+        "    type DbWeight = ();\n"
+        "    type RuntimeOrigin = RuntimeOrigin;\n"
+        "    type RuntimeCall = RuntimeCall;\n"
+        "    type Hash = sp_core::H256;\n"
+        "    type Hashing = sp_runtime::traits::BlakeTwo256;\n"
+        "    type AccountId = u64;\n"
+        "    type Lookup = sp_runtime::traits::IdentityLookup<Self::AccountId>;\n"
+        "    type Block = frame_system::mocking::MockBlock<Test>;\n"
+        "    type RuntimeTask = ();\n"
+        "    type Nonce = u64;\n"
+        "}\n\n"
+        "impl %s::Config for Test {\n"
+        "    type RuntimeEvent = RuntimeEvent;\n"
+        "    // TODO: the pallet's remaining associated types\n"
+        "}\n\n"
+        "#[test]\n"
+        "fn reproduces_the_witness() {\n"
+        "    let mut ext = sp_io::TestExternalities::new_empty();\n"
+        "    ext.execute_with(|| {\n"
+        "        // TODO: seed state, then run the witness\n"
+        "%s\n"
+        "    });\n"
+        "}\n"
+    ) % (pallet, pallet, pallet, calls)

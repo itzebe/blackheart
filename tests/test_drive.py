@@ -361,3 +361,35 @@ def test_cargo_repro_is_unavailable_without_cargo(monkeypatch):
     monkeypatch.setattr("blackheart.repro.cargo_run._cargo", lambda: None)
     result = run_pallet_cargo("/tmp/pallet.rs", [], "conservation")
     assert result["status"] == "UNAVAILABLE"
+
+
+def test_campaign_prices_the_marginal_value_of_a_repeat():
+    """A repeat is priced by what it adds over the best shorter prefix."""
+    from blackheart.drive import Action, DriveResult, DriveStep
+
+    action = Action(id="a", kind="claim", target="Vault", engine="trace",
+                    priority=1, reason="")
+
+    def witness(profit, *ops):
+        return DriveStep(action, "FOUND",
+                         value={"attacker_profit": profit, "victim_loss": 0,
+                                "max_extraction": profit},
+                         sequence=[{"actor": "attacker", "action": op} for op in ops])
+
+    result = DriveResult(path="x", language="solidity", status="FOUND",
+                         steps=[witness(10, "a"), witness(15, "a", "a")])
+    campaign = result.campaign
+    assert campaign["repeat_attacks"] == 1
+    assert campaign["repeat_profit"] == 15
+    assert campaign["repeat_marginal"] == 5
+
+
+def test_cargo_real_returns_a_frame_support_template():
+    from blackheart.repro.cargo_run import run_pallet_cargo
+
+    result = run_pallet_cargo("vault.rs", [{"actor": "attacker", "action": "withdraw"}],
+                              "conservation", real=True)
+    assert result["status"] == "TEMPLATE"
+    assert result["kind"] == "frame_support_template"
+    assert "construct_runtime!" in result["harness"]
+    assert "vault::Config for Test" in result["harness"]

@@ -82,7 +82,13 @@ class DriveResult:
         max_mult = 0
         repeat_attacks = 0
         repeat_profit = 0
+        repeat_marginal = 0
+        seq_profit: dict[tuple, int] = {}
         for step in priced:
+            seq = tuple((st.get("actor"), st.get("action")) for st in (step.sequence or []))
+            seq_profit[seq] = step.value.get("attacker_profit", 0) if step.value else 0
+        for step in priced:
+            seq = tuple((st.get("actor"), st.get("action")) for st in (step.sequence or []))
             counts: dict = {}
             for st in (step.sequence or []):
                 pair = (st.get("actor"), st.get("action"))
@@ -91,14 +97,20 @@ class DriveResult:
             max_mult = max(max_mult, multiplicity)
             if multiplicity > 1:
                 repeat_attacks += 1
-                if step.value:
-                    repeat_profit += step.value.get("attacker_profit", 0)
+                profit = step.value.get("attacker_profit", 0) if step.value else 0
+                repeat_profit += profit
+                best_prefix = max(
+                    (seq_profit[seq[:k]] for k in range(1, len(seq)) if seq[:k] in seq_profit),
+                    default=0,
+                )
+                repeat_marginal += profit - best_prefix
         return {
             "witnesses": len(found),
             "distinct_attacks": len(priced),
             "max_multiplicity": max_mult,
             "repeat_attacks": repeat_attacks,
             "repeat_profit": repeat_profit,
+            "repeat_marginal": repeat_marginal,
             "total_attacker_profit": sum(profits),
             "total_victim_loss": sum(losses),
             "max_extraction": max(extractions, default=0),

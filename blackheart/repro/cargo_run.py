@@ -35,7 +35,13 @@ def _cargo() -> str | None:
 
 
 def run_pallet_cargo(source_path: str, sequence: list[dict],
-                     invariant_id: str) -> dict[str, Any]:
+                     invariant_id: str, real: bool = False) -> dict[str, Any]:
+    if real:
+        from .pallet_cargo import render_frame_support_template
+
+        pallet = Path(source_path).stem
+        return {"status": "TEMPLATE", "kind": "frame_support_template",
+                "harness": render_frame_support_template(pallet, sequence)}
     cargo = _cargo()
     if cargo is None:
         return {"status": "UNAVAILABLE", "kind": "model",
