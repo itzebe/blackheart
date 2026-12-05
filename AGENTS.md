@@ -245,15 +245,16 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `--tx` routes to a read-only transaction replay and `--decompiled` surfaces a
   closed component (bodies unmodelled, never source); an Anchor program with an
   accounts struct is a `SolanaTarget` (`ingest/anchor_target.py`, account
-  authorization + unchecked-CPI resolved through helper calls; lamport
-  arithmetic unmodelled), and one without is `BLIND` and points at `svm study`
-  (a study, never a certifier). The whole run is priced as one campaign
-  (repeats collapsed, reorderings distinct), and a Rust pallet witness gets a
-  runnable model-level repro script (`repro/pallet.py`) plus a rendered
-  `cargo test` harness (`repro/pallet_cargo.py`) that `blackheart cargo-repro
-  --witness FILE` runs for real when cargo is installed (`UNAVAILABLE` else).
-  A lead is never a finding and a bounded negative is never safety. Acceptance
-  bars: `tests/test_drive.py`, `tests/test_anchor_target.py`; see
+  authorization + unchecked-CPI resolved through helper calls across modules;
+  lamport arithmetic unmodelled), and one without is `BLIND` and points at
+  `svm study` (a study, never a certifier). The whole run is priced as one
+  campaign (ordering and multiplicity priced, exact sequences collapsed), and a
+  Rust pallet witness gets a runnable model-level repro script
+  (`repro/pallet.py`) plus a rendered `cargo test` harness
+  (`repro/pallet_cargo.py`) that `blackheart cargo-repro --witness FILE` runs
+  for real when cargo is installed (`UNAVAILABLE` else); CI runs it in a real
+  Rust job. A lead is never a finding and a bounded negative is never safety.
+  Acceptance bars: `tests/test_drive.py`, `tests/test_anchor_target.py`; see
   `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,

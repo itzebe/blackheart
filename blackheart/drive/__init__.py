@@ -65,23 +65,31 @@ class DriveResult:
     def campaign(self) -> dict:
         """Price the whole run, de-duplicating nested witnesses.
 
-        ``[a]`` and ``[a, a]`` are the same attack (collapsed), while ``[a, b]``
-        and ``[b, a]`` are different attacks -- ordering is priced, not deduped.
+        The key is the exact ``(actor, action)`` sequence, so ``[a]``, ``[a, a]``
+        and ``[a, b]`` are three attacks: ordering and multiplicity are priced,
+        not collapsed. ``max_multiplicity`` reports the longest repeat.
         """
         found = [s for s in self.steps if s.status == "FOUND"]
         unique: dict = {}
         for step in found:
-            key = tuple(dict.fromkeys(
-                (st.get("actor"), st.get("action")) for st in (step.sequence or [])
-            ))
+            key = tuple((st.get("actor"), st.get("action"))
+                        for st in (step.sequence or []))
             unique.setdefault(key or step.action.id, step)
         priced = list(unique.values())
         profits = [s.value.get("attacker_profit", 0) for s in priced if s.value]
         losses = [s.value.get("victim_loss", 0) for s in priced if s.value]
         extractions = [s.value.get("max_extraction", 0) for s in priced if s.value]
+        max_mult = 0
+        for step in priced:
+            counts: dict = {}
+            for st in (step.sequence or []):
+                pair = (st.get("actor"), st.get("action"))
+                counts[pair] = counts.get(pair, 0) + 1
+            max_mult = max(max_mult, max(counts.values(), default=0))
         return {
             "witnesses": len(found),
             "distinct_attacks": len(priced),
+            "max_multiplicity": max_mult,
             "total_attacker_profit": sum(profits),
             "total_victim_loss": sum(losses),
             "max_extraction": max(extractions, default=0),
@@ -114,6 +122,7 @@ class DriveResult:
                          f"({campaign['distinct_attacks']} distinct), "
                          f"attacker +{campaign['total_attacker_profit']}, "
                          f"victim -{campaign['total_victim_loss']}, "
+                         f"max multiplicity {campaign['max_multiplicity']}, "
                          f"max extraction {campaign['max_extraction']}")
         lines.append("")
         lines.append("## operator log")

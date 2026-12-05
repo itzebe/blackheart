@@ -156,3 +156,55 @@ def test_cpi_check_through_an_unchecked_helper_is_found(tmp_path):
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=2))
     assert any(v["invariant_id"] == "cpi-program-id" for v in cert.violations)
+
+
+CROSS_HEAD = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
+        helpers::check_program(&ctx)?;
+        invoke(&ix, &[ctx.accounts.vault.to_account_info()])?;
+        Ok(())
+    }
+}
+%s
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: Signer<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+CROSS_CHECKED = CROSS_HEAD % (
+    "pub mod helpers {\n"
+    "    use super::*;\n"
+    "    pub fn check_program(ctx: &Context<Withdraw>) -> Result<()> {\n"
+    "        if ctx.accounts.vault.key() != expected.key() { "
+    "return Err(ErrorCode::Bad.into()); }\n"
+    "        Ok(())\n"
+    "    }\n"
+    "}")
+CROSS_UNCHECKED = CROSS_HEAD % (
+    "pub mod helpers {\n"
+    "    use super::*;\n"
+    "    pub fn check_program(ctx: &Context<Withdraw>) -> Result<()> {\n"
+    "        Ok(())\n"
+    "    }\n"
+    "}")
+
+
+def test_cpi_check_through_a_cross_module_helper_is_clean(tmp_path):
+    target = _target(tmp_path, CROSS_CHECKED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations
+
+
+def test_cpi_check_through_an_unchecked_cross_module_helper_is_found(tmp_path):
+    target = _target(tmp_path, CROSS_UNCHECKED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert any(v["invariant_id"] == "cpi-program-id" for v in cert.violations)

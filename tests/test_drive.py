@@ -326,15 +326,15 @@ def test_drive_writes_a_rust_repro(tmp_path):
     assert "synthesize_pallet" in repros[0].read_text()
 
 
-def test_drive_dedupes_nested_campaign_witnesses(tmp_path):
-    """[a] and [a, a] are the same attack; the campaign counts it once."""
+def test_drive_campaign_collapses_duplicate_sequences(tmp_path):
+    """The same sequence from different actions is one attack."""
     result = _run_vulnerable(tmp_path)
     campaign = result.campaign
     assert campaign["witnesses"] > campaign["distinct_attacks"] >= 1
 
 
-def test_campaign_keeps_ordering_distinct():
-    """[a] == [a, a], but [a, b] != [b, a] -- ordering is a different attack."""
+def test_campaign_prices_ordering_and_multiplicity():
+    """[a], [a, a], [a, b] and [b, a] are four distinct attacks."""
     from blackheart.drive import Action, DriveResult, DriveStep
 
     action = Action(id="a", kind="claim", target="Vault", engine="trace",
@@ -347,8 +347,10 @@ def test_campaign_keeps_ordering_distinct():
     result = DriveResult(path="x", language="solidity", status="FOUND",
                          steps=[witness("a"), witness("a", "a"),
                                 witness("a", "b"), witness("b", "a")])
-    assert result.campaign["witnesses"] == 4
-    assert result.campaign["distinct_attacks"] == 3
+    campaign = result.campaign
+    assert campaign["witnesses"] == 4
+    assert campaign["distinct_attacks"] == 4
+    assert campaign["max_multiplicity"] == 2
 
 
 def test_cargo_repro_is_unavailable_without_cargo(monkeypatch):

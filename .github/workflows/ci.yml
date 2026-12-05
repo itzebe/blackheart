@@ -59,6 +59,47 @@ jobs:
           fi
           echo "doctor correctly reported the toolchain as absent"
 
+  cargo-repro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install
+        run: python -m pip install -e .
+      - name: Render a pallet witness and run it as a real cargo test
+        run: |
+          mkdir -p /tmp/bh
+          cat > /tmp/bh/pallet.rs <<'RS'
+          #[frame_support::pallet]
+          pub mod pallet {
+              #[pallet::storage]
+              pub type Total<T> = StorageValue<_, u64, ValueQuery>;
+              #[pallet::storage]
+              pub type Balances<T> = StorageMap<_, Blake2_128Concat, T::AccountId, u64, ValueQuery>;
+              #[pallet::call]
+              impl<T: Config> Pallet<T> {
+                  #[pallet::call_index(0)]
+                  pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: u64) -> DispatchResult {
+                      let who = ensure_signed(origin)?;
+                      ensure!(amount > 0u64, Error::<T>::BadInput);
+                      Self::set_balance(&to, Self::balance(&to).checked_add(amount).ok_or(Error::<T>::BadInput)?);
+                      Ok(())
+                  }
+              }
+          }
+          RS
+          python -m blackheart drive /tmp/bh/pallet.rs --evidence /tmp/bh/ev --findings /tmp/bh/fd
+          pass=0
+          for w in /tmp/bh/ev/witness-*.json; do
+            status=$(python -m blackheart cargo-repro --witness "$w" | python -c "import json,sys; print(json.load(sys.stdin)['status'])")
+            echo "$w: $status"
+            if [ "$status" = "PASS" ]; then pass=1; fi
+          done
+          test "$pass" = "1"
+
   external-registry:
     runs-on: ubuntu-latest
     steps:

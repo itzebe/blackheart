@@ -39,13 +39,21 @@ def _is_bound(field: Any) -> bool:
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
-def _cpi_unchecked(fn: Any, module: Any) -> bool:
+def _helper_index(modules: Any) -> dict[str, list[str]]:
+    by_name: dict[str, list[str]] = {}
+    for module in modules:
+        for f in getattr(module, "functions", ()):
+            by_name.setdefault(f.name, []).append(f.body)
+    return by_name
+
+
+def _cpi_unchecked(fn: Any, modules: Any) -> bool:
     """True when the instruction reaches an ``invoke`` with no program-id check
-    anywhere in the call graph it can reach inside the module."""
+    anywhere in the call graph it can reach across every module."""
     body = getattr(fn, "body", "")
     if not _CPI.search(body):
         return False
-    helpers = {f.name: f.body for f in getattr(module, "functions", ())}
+    helpers = _helper_index(modules)
     seen: set[str] = set()
     frontier = [fn.name]
     while frontier:
@@ -53,7 +61,8 @@ def _cpi_unchecked(fn: Any, module: Any) -> bool:
         if name in seen:
             continue
         seen.add(name)
-        text = helpers.get(name, "")
+        bodies = helpers.get(name, [])
+        text = bodies[0] if len(bodies) == 1 else ""
         if _CPI_CHECK.search(text):
             return False
         for called in re.findall(r"\b(\w+)\s*\(", text):
@@ -112,8 +121,9 @@ def _cpi_checked(state: Any) -> bool:
 
 def build_solana_target(report: Any) -> Optional[SolanaTarget]:
     """Build a :class:`SolanaTarget` from an Anchor ``RustSurfaceReport``."""
+    modules = list(getattr(report, "modules", ()))
     ops: list[AnchorOp] = []
-    for module in getattr(report, "modules", ()):
+    for module in modules:
         if not getattr(module, "anchor", False):
             continue
         for fn in getattr(module, "functions", ()):
@@ -128,7 +138,7 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
                 for field in accounts.fields
                 if "mut" in getattr(field, "attrs", "")
             )
-            cpi = _cpi_unchecked(fn, module)
+            cpi = _cpi_unchecked(fn, modules)
             if mut_fields or cpi:
                 ops.append(AnchorOp(f"{module.name}.{fn.name}", mut_fields,
                                     cpi_unchecked=cpi))
