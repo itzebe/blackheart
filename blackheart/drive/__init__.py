@@ -31,11 +31,13 @@ class DriveStep:
     detail: str = ""
     evidence: str = ""
     value: Optional[dict] = None
+    sequence: Optional[list] = None
 
     def as_dict(self) -> dict:
         return {"action": self.action.as_dict(), "status": self.status,
                 "detail": self.detail, "evidence": self.evidence,
-                "value": dict(self.value or {})}
+                "value": dict(self.value or {}),
+                "sequence": list(self.sequence or [])}
 
 
 @dataclass
@@ -166,6 +168,19 @@ def _model_targets(path: str, language: str) -> dict[str, Any]:
     return targets
 
 
+def _is_anchor(path: str) -> bool:
+    """True when the tree is an Anchor program (``#[program]`` in a .rs file)."""
+    p = Path(path)
+    files = [p] if p.is_file() else list(p.rglob("*.rs"))
+    for candidate in files:
+        try:
+            if "#[program]" in candidate.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _certify_models(targets: dict[str, Any], depth: int) -> list[dict]:
     """Certify each whole model and return its witnesses."""
     from ..assurance.certify import CertifyConfig, certify
@@ -234,14 +249,57 @@ def _function_name(target: str) -> str:
     return head.split(".", 1)[1] if "." in head else ""
 
 
+_STATUS_RANK = {"FOUND": 4, "UNRELATED": 3, "BOUNDED": 2, "LEAD": 1,
+                "BLOCKED": 0, "SKIPPED": -1}
+
+
+def _most_informative(statuses) -> str:
+    """The strongest verdict among one action's steps (FOUND beats BOUNDED beats BLOCKED)."""
+    return max(statuses, key=lambda s: _STATUS_RANK.get(s, -1), default="SKIPPED")
+
+
+def _save_witnesses(result: DriveResult, evidence_root: str) -> None:
+    """Write every FOUND witness to the evidence store as a reproducible artifact."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    found = [s for s in result.steps if s.status == "FOUND"]
+    if not found:
+        return
+    root = Path(evidence_root)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    for step in found:
+        body = {
+            "path": result.path,
+            "language": result.language,
+            "action": step.action.as_dict(),
+            "detail": step.detail,
+            "evidence": step.evidence,
+            "value": dict(step.value or {}),
+            "sequence": list(step.sequence or []),
+        }
+        digest = hashlib.sha256(
+            json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+        try:
+            (root / f"witness-{digest}.json").write_text(
+                json.dumps(body, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            continue
+
+
 _MISSING = object()
 
 
 def _certify_target(target, hint: str, depth: int):
     """Certify a Target's ``hint``-family invariants.
 
-    Returns the first violation, ``None`` for a clean search, or ``_MISSING``
-    when the model declares no invariant in that family.
+    Returns every violation (possibly empty), or ``_MISSING`` when the model
+    declares no invariant in that family. Every violation is priced, so the
+    whole attack sequence is reported, not only the first.
     """
     from ..assurance.certify import CertifyConfig, certify
     from ..toolchain.enforce import self_test_authority
@@ -253,97 +311,104 @@ def _certify_target(target, hint: str, depth: int):
         cert = certify(target, CertifyConfig(
             max_depth=depth, invariant_filter=tuple(i.inv_id for i in invs),
             max_sequences=50_000, price_findings=True))
-    return cert.violations[0] if cert.violations else None
+    return list(cert.violations)
 
 
 def _certify_action(action: Action, contracts: tuple, depth: int,
                     cache: Optional[dict] = None,
-                    targets: Optional[dict] = None) -> DriveStep:
+                    targets: Optional[dict] = None) -> list[DriveStep]:
     """Run the bounded-exhaustive certifier on the action's own invariant family.
 
     This is the difference between a scanner and an operator: a lead is not
     printed, it is certified. A counterexample is ``FOUND``; a clean search is
     ``BOUNDED`` (never ``CLEAN``); a witness that does not touch the action's
     function is ``UNRELATED``; a missing invariant is ``BLOCKED`` with why.
+    Every counterexample is reported, not only the first.
     """
     from ..ingest import synthesize
     from ..toolchain.enforce import self_test_authority
 
     name = _contract_name(action.target)
     if not action.hint:
-        return DriveStep(action, "BLOCKED",
-                         "no executable invariant for this lead; a fork probe is needed")
+        return [DriveStep(action, "BLOCKED",
+                          "no executable invariant for this lead; a fork probe is needed")]
     key = (name, action.hint, depth)
-    violation = cache.get(key, _MISSING) if cache is not None else _MISSING
-    if violation is _MISSING:
+    violations = cache.get(key, _MISSING) if cache is not None else _MISSING
+    if violations is _MISSING:
         target = (targets or {}).get(name)
         if target is None and targets and len(targets) == 1:
             target = next(iter(targets.values()))
         if target is None:
             contract = next((c for c in contracts if c.name == name), None)
             if contract is None:
-                return DriveStep(action, "BLOCKED",
-                                 f"could not map {action.target!r} to a recovered contract")
+                return [DriveStep(action, "BLOCKED",
+                                  f"could not map {action.target!r} to a recovered contract")]
             try:
                 with self_test_authority("drive"):
                     target, _report = synthesize(
                         contract, registry={c.name: c for c in contracts})
             except Exception as exc:  # noqa: BLE001 -- reported, never hidden
-                return DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")
+                return [DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")]
         try:
-            violation = _certify_target(target, action.hint, depth)
+            violations = _certify_target(target, action.hint, depth)
         except Exception as exc:  # noqa: BLE001
-            return DriveStep(action, "BLOCKED", f"certifier error: {exc}")
+            return [DriveStep(action, "BLOCKED", f"certifier error: {exc}")]
         if cache is not None:
-            cache[key] = violation
-    if violation is _MISSING:
-        return DriveStep(action, "BLOCKED",
-                         f"the model declares no {action.hint}* invariant")
-    if violation is None:
-        return DriveStep(
+            cache[key] = violations
+    if violations is _MISSING:
+        return [DriveStep(action, "BLOCKED",
+                          f"the model declares no {action.hint}* invariant")]
+    if not violations:
+        return [DriveStep(
             action, "BOUNDED",
             f"no {action.hint}* counterexample to depth {depth}; "
-            "a bounded negative, not safety")
-    sequence = violation.get("minimal_sequence") or []
-    witness_actions = {str(s.get("action", "")) for s in sequence}
-    func = _function_name(action.target)
-    if func and func not in witness_actions:
-        return DriveStep(
-            action, "UNRELATED",
-            f"{violation.get('invariant_id', '')} is broken by "
-            f"{sorted(witness_actions)}, not {func}; the witness does not "
-            "exercise this lead")
-    return DriveStep(
-        action, "FOUND",
-        f"{violation.get('invariant_id', '')} broken in {len(sequence)} step(s): "
-        f"{sequence}", evidence=str(violation.get("invariant_id", "")),
-        value=violation.get("economic"))
+            "a bounded negative, not safety")]
+    steps: list[DriveStep] = []
+    for violation in violations:
+        sequence = violation.get("minimal_sequence") or []
+        witness_actions = {str(s.get("action", "")) for s in sequence}
+        func = _function_name(action.target)
+        if func and func not in witness_actions:
+            steps.append(DriveStep(
+                action, "UNRELATED",
+                f"{violation.get('invariant_id', '')} is broken by "
+                f"{sorted(witness_actions)}, not {func}; the witness does not "
+                "exercise this lead"))
+            continue
+        steps.append(DriveStep(
+            action, "FOUND",
+            f"{violation.get('invariant_id', '')} broken in {len(sequence)} step(s): "
+            f"{sequence}", evidence=str(violation.get("invariant_id", "")),
+            value=violation.get("economic"), sequence=sequence))
+    return steps
 
 
 def _execute(action: Action, *, certification: dict, pipeline_status: str,
              contracts: tuple = (), depth: int = 4,
              cache: Optional[dict] = None,
              targets: Optional[dict] = None,
-             model_witness_ids: Optional[dict] = None) -> DriveStep:
+             model_witness_ids: Optional[dict] = None) -> list[DriveStep]:
     if action.kind == "witness":
         if model_witness_ids and action.id in model_witness_ids:
-            return DriveStep(action, "FOUND",
-                             action.detail or "model witness reproduced",
-                             value=model_witness_ids[action.id].get("value"))
+            witness = model_witness_ids[action.id]
+            return [DriveStep(action, "FOUND",
+                              action.detail or "model witness reproduced",
+                              value=witness.get("value"),
+                              sequence=witness.get("steps"))]
         if pipeline_status in ("VERIFIED", "REPRODUCED"):
-            return DriveStep(action, "FOUND",
-                             certification.get("verdict", "reproduced witness"),
-                             str(certification.get("finding_id", "") or ""))
+            return [DriveStep(action, "FOUND",
+                              certification.get("verdict", "reproduced witness"),
+                              str(certification.get("finding_id", "") or ""))]
         if pipeline_status == "CERTIFIED_LEAD":
-            return DriveStep(action, "LEAD",
-                             certification.get("verdict", "certified lead"))
-        return DriveStep(action, "LEAD", action.detail or "model witness recorded")
+            return [DriveStep(action, "LEAD",
+                              certification.get("verdict", "certified lead"))]
+        return [DriveStep(action, "LEAD", action.detail or "model witness recorded")]
     if action.kind in ("claim", "flow", "function"):
         return _certify_action(action, contracts, depth, cache, targets)
     if action.kind in ("chain", "primitive"):
-        return DriveStep(action, "BLOCKED",
-                         "a fork probe is needed to test this lead; supply an RPC")
-    return DriveStep(action, "SKIPPED", "")
+        return [DriveStep(action, "BLOCKED",
+                          "a fork probe is needed to test this lead; supply an RPC")]
+    return [DriveStep(action, "SKIPPED", "")]
 
 
 # --------------------------------------------------------------------------- #
@@ -383,6 +448,10 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         if model_targets:
             trace.append("surface: rust pallet accounting model: "
                          + ", ".join(model_targets))
+        elif _is_anchor(path):
+            trace.append("surface: Anchor/Solana program: no source-level "
+                         "certifier; use `blackheart svm study` (a study, not "
+                         "a certifier)")
         else:
             trace.append("surface: rust seen; no pallet accounting model "
                          "(needs a Total value and a Balances map)")
@@ -498,20 +567,24 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             trace.append(f"iterate {iteration}: depth {current_depth}, "
                          f"{len(open_actions)} action(s) still open")
         for action in open_actions[:max(0, budget)]:
-            step = _execute(action, certification=certification,
-                            pipeline_status=pipeline_status,
-                            contracts=tuple(contracts), depth=current_depth,
-                            cache=cert_cache, targets=model_targets,
-                            model_witness_ids=model_witness_ids)
-            result.steps.append(step)
-            trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
-                         + (f": {step.detail}" if step.detail else ""))
-            if step.status in ("FOUND", "UNRELATED"):
+            steps = _execute(action, certification=certification,
+                             pipeline_status=pipeline_status,
+                             contracts=tuple(contracts), depth=current_depth,
+                             cache=cert_cache, targets=model_targets,
+                             model_witness_ids=model_witness_ids)
+            result.steps.extend(steps)
+            for step in steps:
+                trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
+                             + (f": {step.detail}" if step.detail else ""))
+            status = _most_informative([s.status for s in steps])
+            if status in ("FOUND", "UNRELATED"):
                 settled.add(action.id)
                 terminal.add(action.id)
-            elif step.status == "BLOCKED":
+            elif status == "BLOCKED":
                 terminal.add(action.id)
         current_depth += 1
+
+    _save_witnesses(result, evidence_root)
 
     # verdict
     if any(s.status == "FOUND" for s in result.steps):

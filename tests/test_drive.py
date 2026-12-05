@@ -267,3 +267,40 @@ def test_drive_routes_a_decompiled_surface(tmp_path):
     text.write_text("function deposit(uint256 amount) external\n")
     args = argparse.Namespace(tx="", decompiled=str(text), json=False)
     assert cmd_drive(args) == 0
+
+
+def test_drive_reports_every_violation(tmp_path):
+    """Every counterexample is reported, not only the first."""
+    result = _run_vulnerable(tmp_path)
+    conservation = [s for s in result.steps
+                    if s.status == "FOUND" and "conservation" in s.detail]
+    assert len(conservation) >= 2
+
+
+def test_drive_saves_witness_artifacts(tmp_path):
+    """A FOUND witness is written to the evidence store as a durable artifact."""
+    import json
+
+    _run_vulnerable(tmp_path)
+    files = list((tmp_path / "e").glob("witness-*.json"))
+    assert files, "a FOUND witness must be written to the evidence store"
+    body = json.loads(files[0].read_text())
+    assert body["sequence"], "the artifact must carry the attack sequence"
+
+
+ANCHOR_RS = """
+#[program]
+pub mod my_program {
+    pub fn initialize(ctx: Context<Initialize>) -> Result<()> { Ok(()) }
+}
+"""
+
+
+def test_drive_says_anchor_has_no_certifier(tmp_path):
+    """An Anchor program is BLIND, pointed at the manual svm study, never faked."""
+    src = tmp_path / "lib.rs"
+    src.write_text(ANCHOR_RS)
+    result = drive(str(src), budget=5, findings_root=str(tmp_path / "f"),
+                   evidence_root=str(tmp_path / "e"))
+    assert any("Anchor/Solana program" in line and "svm study" in line
+               for line in result.trace)

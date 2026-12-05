@@ -239,11 +239,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   both produce the same `ContractSurface`, and a Substrate pallet with a
   `Total`/`Balances` shape is a `PalletTarget`, so all three are certified by
   the same engine; `--iterate N` re-runs a `BOUNDED` lead at depth+1 until it
-  resolves or the round cap is reached, and every `FOUND` step carries the
-  universal value ledger. `--tx` routes to a read-only transaction replay and
-  `--decompiled` surfaces a closed component (bodies unmodelled, never source).
-  A lead is never a finding and a bounded negative is never safety. Acceptance
-  bar: `tests/test_drive.py`; see `docs/DRIVE.md`.
+  resolves or the round cap is reached, every `FOUND` step carries the
+  universal value ledger, every counterexample is reported (not just the first),
+  and each witness is written to the evidence store as a durable artifact;
+  `--tx` routes to a read-only transaction replay and `--decompiled` surfaces a
+  closed component (bodies unmodelled, never source); an Anchor/Solana program
+  is `BLIND` and points at `svm study` (a study, never a certifier). A lead is
+  never a finding and a bounded negative is never safety. Acceptance bar:
+  `tests/test_drive.py`; see `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,
