@@ -7192,6 +7192,115 @@ def _budget_from_args(args: argparse.Namespace):
     )
 
 
+def _load_records(raw: str) -> list:
+    """Read a JSON list/object or JSONL of findings/records/documents."""
+    text = raw.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("findings", "records", "documents", "items"):
+            if isinstance(data.get(key), list):
+                return data[key]
+        return [data]
+    records: list = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            continue
+    return records
+
+
+def cmd_semantic(args: argparse.Namespace) -> int:
+    """BM25 recall over findings and research records: retrieval, never a verdict."""
+    from .learning.semantic import SemanticMemory
+
+    if args.sub == "index":
+        try:
+            raw = Path(args.input).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"could not read {args.input}: {exc}", file=sys.stderr)
+            return 2
+        memory = SemanticMemory(args.out) if args.out else SemanticMemory()
+        indexed = 0
+        for item in _load_records(raw):
+            if isinstance(item, dict) and item.get("doc_id") and "text" in item:
+                memory.add(str(item["doc_id"]), str(item["text"]),
+                           item.get("metadata") or {})
+                indexed += 1
+            else:
+                indexed += memory.index_records([item], kind=args.kind)
+        saved = memory.save()
+        print(f"indexed={indexed} documents={len(memory.index)} index={saved}")
+        return 0 if indexed else 1
+
+    memory = SemanticMemory(args.index)
+    hits = memory.search(args.query, args.k)
+    if args.json:
+        print(json.dumps([h.to_dict() for h in hits], indent=2))
+    else:
+        print(f"query={args.query!r} hits={len(hits)}")
+        for hit in hits:
+            meta = hit.metadata
+            print(f"  {hit.score:8.3f} {hit.doc_id} "
+                  f"{meta.get('category', '')} {meta.get('status', '')}")
+            print(f"           {hit.text[:160]}")
+    return 0 if hits else 1
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    """A grounded next-step plan; the deterministic plan is the default."""
+    from .planner import DEFAULT_ENGINES, plan_next
+    from .providers.router import build_router
+
+    context: dict = {"target": args.target}
+    if args.context:
+        try:
+            loaded = json.loads(Path(args.context).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"could not read context {args.context}: {exc}", file=sys.stderr)
+            return 2
+        if isinstance(loaded, dict):
+            context.update(loaded)
+
+    provider = None
+    if args.provider:
+        router = build_router(budget=_budget_from_args(args))
+        provider = router if router.available else None
+
+    engines = (tuple(s.strip() for s in args.known_engines.split(",") if s.strip())
+               or DEFAULT_ENGINES)
+    objectives = tuple(s.strip() for s in args.known_objectives.split(",") if s.strip())
+    plan = plan_next(
+        context,
+        provider=provider,
+        known_engines=engines,
+        known_objectives=objectives,
+        max_steps=args.max_steps,
+        budget=_budget_from_args(args),
+    )
+    if args.json:
+        print(json.dumps(plan.to_dict(), indent=2))
+    else:
+        print(plan.verdict_line())
+        for i, step in enumerate(plan.steps, 1):
+            print(f"  {i}. [{step.engine}] {step.objective}: {step.action}")
+            print(f"     why: {step.reason}")
+            print(f"     evidence: {step.evidence}")
+        for rejected in plan.rejected:
+            print(f"  rejected: {rejected['reason']}")
+    return 0 if plan.steps else 2
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     """Multi-model provider layer: list, health, benchmark, route, usage."""
     from .providers import DataClass, all_providers, benchmark_router
@@ -8447,7 +8556,7 @@ def cmd_closure(args: argparse.Namespace) -> int:
             return _closure_payload(args, audit.to_dict())
 
         if kind == "plan":
-            from .planning import plan_from_policy
+            from .planner import plan_from_policy
             from .objectives import TargetProfile
             from .program_intel.normalize import PolicyNormalizer
             policy = PolicyNormalizer().normalize(
@@ -9817,6 +9926,42 @@ def build_parser() -> argparse.ArgumentParser:
                     help="run strategies concurrently (isolated-state targets only)")
     ap.add_argument("--out")
     ap.set_defaults(func=cmd_assure)
+
+    sem = sub.add_parser(
+        "semantic",
+        help="semantic recall over findings and records (stdlib BM25)",
+    )
+    semsub = sem.add_subparsers(dest="sub", required=True)
+    si = semsub.add_parser("index", help="index findings/records from JSON or JSONL")
+    si.add_argument("--input", required=True, help="JSON list/object or JSONL")
+    si.add_argument("--out", default="", help="index file (JSONL); omit for in-memory")
+    si.add_argument("--kind", default="finding", help="record kind label")
+    si.set_defaults(func=cmd_semantic)
+    ss = semsub.add_parser("search", help="rank indexed documents for a query")
+    ss.add_argument("--index", required=True, help="index file written by 'semantic index'")
+    ss.add_argument("--query", required=True)
+    ss.add_argument("--k", type=int, default=5)
+    ss.add_argument("--json", action="store_true")
+    ss.set_defaults(func=cmd_semantic)
+
+    pln = sub.add_parser(
+        "plan",
+        help="grounded next-step plan; deterministic unless --provider is given",
+    )
+    pln.add_argument("--target", default="(unspecified)")
+    pln.add_argument("--context", default="",
+                     help="JSON context: target, candidates, facts, memory")
+    pln.add_argument("--provider", action="store_true",
+                     help="ask a configured model (the deterministic plan is the default)")
+    pln.add_argument("--known-engines", default="",
+                     help="comma-separated engines a step may name")
+    pln.add_argument("--known-objectives", default="",
+                     help="comma-separated objectives a step may name")
+    pln.add_argument("--max-steps", type=int, default=3)
+    pln.add_argument("--budget-tokens", type=int, default=None)
+    pln.add_argument("--budget-turns", type=int, default=None)
+    pln.add_argument("--json", action="store_true")
+    pln.set_defaults(func=cmd_plan)
 
     hn = sub.add_parser(
         "hunt",
