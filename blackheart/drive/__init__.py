@@ -27,13 +27,15 @@ class DriveStep:
     """One executed action and its outcome."""
 
     action: Action
-    status: str                 # FOUND | LEAD | EXAMINED | BLOCKED | SKIPPED
+    status: str                 # FOUND | BOUNDED | UNRELATED | LEAD | BLOCKED | SKIPPED
     detail: str = ""
     evidence: str = ""
+    value: Optional[dict] = None
 
     def as_dict(self) -> dict:
         return {"action": self.action.as_dict(), "status": self.status,
-                "detail": self.detail, "evidence": self.evidence}
+                "detail": self.detail, "evidence": self.evidence,
+                "value": dict(self.value or {})}
 
 
 @dataclass
@@ -89,6 +91,10 @@ class DriveResult:
             for step in self.steps:
                 lines.append(f"  {step.status:<9} {step.action.kind} {step.action.target}"
                              + (f": {step.detail}" if step.detail else ""))
+                if step.value:
+                    lines.append("            value: attacker +"
+                                 f"{step.value.get('attacker_profit', 0)}"
+                                 f", victim -{step.value.get('victim_loss', 0)}")
         if self.next_action:
             lines.append("")
             lines.append(f"next: {self.next_action.kind} {self.next_action.target} -- "
@@ -144,6 +150,45 @@ def _vyper_contracts(path: str):
     return contracts
 
 
+def _model_targets(path: str, language: str) -> dict[str, Any]:
+    """Build executable Targets for a language whose model is not a ContractSurface."""
+    targets: dict[str, Any] = {}
+    if language == "rust":
+        try:
+            from ..ingest.rust import ingest_rust
+            from ..ingest.rust_synth import synthesize_pallet
+
+            synthesis = synthesize_pallet(ingest_rust(str(path)))
+        except Exception:  # noqa: BLE001 -- reported, never hidden
+            return targets
+        if synthesis.target is not None:
+            targets[synthesis.target.name] = synthesis.target
+    return targets
+
+
+def _certify_models(targets: dict[str, Any], depth: int) -> list[dict]:
+    """Certify each whole model and return its witnesses."""
+    from ..assurance.certify import CertifyConfig, certify
+    from ..toolchain.enforce import self_test_authority
+
+    witnesses: list[dict] = []
+    for name, target in targets.items():
+        try:
+            with self_test_authority("drive"):
+                cert = certify(target, CertifyConfig(
+                    max_depth=depth, price_findings=True))
+        except Exception:  # noqa: BLE001
+            continue
+        for violation in cert.violations:
+            witnesses.append({
+                "component": name,
+                "invariant_id": violation.get("invariant_id", ""),
+                "steps": violation.get("minimal_sequence", []),
+                "value": violation.get("economic"),
+            })
+    return witnesses
+
+
 _GUARD_WORDS = ("msg.sender == owner", "msg.sender==owner", "onlyOwner", "only_owner",
                 "require(msg.sender", "require(owner", "has_one", "ensure!",
                 "if msg.sender != owner", "require(_msgSender()")
@@ -192,8 +237,28 @@ def _function_name(target: str) -> str:
 _MISSING = object()
 
 
+def _certify_target(target, hint: str, depth: int):
+    """Certify a Target's ``hint``-family invariants.
+
+    Returns the first violation, ``None`` for a clean search, or ``_MISSING``
+    when the model declares no invariant in that family.
+    """
+    from ..assurance.certify import CertifyConfig, certify
+    from ..toolchain.enforce import self_test_authority
+
+    invs = [i for i in target.invariants() if i.inv_id.startswith(hint)]
+    if not invs:
+        return _MISSING
+    with self_test_authority("drive"):
+        cert = certify(target, CertifyConfig(
+            max_depth=depth, invariant_filter=tuple(i.inv_id for i in invs),
+            max_sequences=50_000, price_findings=True))
+    return cert.violations[0] if cert.violations else None
+
+
 def _certify_action(action: Action, contracts: tuple, depth: int,
-                    cache: Optional[dict] = None) -> DriveStep:
+                    cache: Optional[dict] = None,
+                    targets: Optional[dict] = None) -> DriveStep:
     """Run the bounded-exhaustive certifier on the action's own invariant family.
 
     This is the difference between a scanner and an operator: a lead is not
@@ -201,41 +266,39 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     ``BOUNDED`` (never ``CLEAN``); a witness that does not touch the action's
     function is ``UNRELATED``; a missing invariant is ``BLOCKED`` with why.
     """
-    from ..assurance.certify import CertifyConfig, certify
     from ..ingest import synthesize
     from ..toolchain.enforce import self_test_authority
 
     name = _contract_name(action.target)
-    contract = next((c for c in contracts if c.name == name), None)
-    if contract is None:
-        return DriveStep(action, "BLOCKED",
-                         f"could not map {action.target!r} to a recovered contract")
     if not action.hint:
         return DriveStep(action, "BLOCKED",
                          "no executable invariant for this lead; a fork probe is needed")
     key = (name, action.hint, depth)
     violation = cache.get(key, _MISSING) if cache is not None else _MISSING
     if violation is _MISSING:
-        registry = {c.name: c for c in contracts}
+        target = (targets or {}).get(name)
+        if target is None and targets and len(targets) == 1:
+            target = next(iter(targets.values()))
+        if target is None:
+            contract = next((c for c in contracts if c.name == name), None)
+            if contract is None:
+                return DriveStep(action, "BLOCKED",
+                                 f"could not map {action.target!r} to a recovered contract")
+            try:
+                with self_test_authority("drive"):
+                    target, _report = synthesize(
+                        contract, registry={c.name: c for c in contracts})
+            except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+                return DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")
         try:
-            with self_test_authority("drive"):
-                target, _report = synthesize(contract, registry=registry)
-        except Exception as exc:  # noqa: BLE001 -- reported, never hidden
-            return DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")
-        invs = [i for i in target.invariants() if i.inv_id.startswith(action.hint)]
-        if not invs:
-            return DriveStep(action, "BLOCKED",
-                             f"the model declares no {action.hint}* invariant")
-        try:
-            with self_test_authority("drive"):
-                cert = certify(target, CertifyConfig(
-                    max_depth=depth, invariant_filter=tuple(i.inv_id for i in invs),
-                    max_sequences=50_000, price_findings=False))
+            violation = _certify_target(target, action.hint, depth)
         except Exception as exc:  # noqa: BLE001
             return DriveStep(action, "BLOCKED", f"certifier error: {exc}")
-        violation = cert.violations[0] if cert.violations else None
         if cache is not None:
             cache[key] = violation
+    if violation is _MISSING:
+        return DriveStep(action, "BLOCKED",
+                         f"the model declares no {action.hint}* invariant")
     if violation is None:
         return DriveStep(
             action, "BOUNDED",
@@ -253,13 +316,20 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     return DriveStep(
         action, "FOUND",
         f"{violation.get('invariant_id', '')} broken in {len(sequence)} step(s): "
-        f"{sequence}", evidence=str(violation.get("invariant_id", "")))
+        f"{sequence}", evidence=str(violation.get("invariant_id", "")),
+        value=violation.get("economic"))
 
 
 def _execute(action: Action, *, certification: dict, pipeline_status: str,
              contracts: tuple = (), depth: int = 4,
-             cache: Optional[dict] = None) -> DriveStep:
+             cache: Optional[dict] = None,
+             targets: Optional[dict] = None,
+             model_witness_ids: Optional[dict] = None) -> DriveStep:
     if action.kind == "witness":
+        if model_witness_ids and action.id in model_witness_ids:
+            return DriveStep(action, "FOUND",
+                             action.detail or "model witness reproduced",
+                             value=model_witness_ids[action.id].get("value"))
         if pipeline_status in ("VERIFIED", "REPRODUCED"):
             return DriveStep(action, "FOUND",
                              certification.get("verdict", "reproduced witness"),
@@ -269,7 +339,7 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
                              certification.get("verdict", "certified lead"))
         return DriveStep(action, "LEAD", action.detail or "model witness recorded")
     if action.kind in ("claim", "flow", "function"):
-        return _certify_action(action, contracts, depth, cache)
+        return _certify_action(action, contracts, depth, cache, targets)
     if action.kind in ("chain", "primitive"):
         return DriveStep(action, "BLOCKED",
                          "a fork probe is needed to test this lead; supply an RPC")
@@ -301,6 +371,7 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         contracts = _vyper_contracts(path)
     else:
         contracts = []
+    model_targets = _model_targets(path, language)
     functions = [fn for c in contracts for fn in c.functions]
     result.contracts = len(contracts)
     result.functions = len(functions)
@@ -308,8 +379,15 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         trace.append(f"surface: {len(contracts)} contract(s), {len(functions)} function(s)")
     elif language == "vyper":
         trace.append(f"surface: {len(contracts)} Vyper module(s), {len(functions)} function(s)")
-    elif language in ("rust", "go"):
-        trace.append(f"surface: {language} seen; modelled by interrogation only "
+    elif language == "rust":
+        if model_targets:
+            trace.append("surface: rust pallet accounting model: "
+                         + ", ".join(model_targets))
+        else:
+            trace.append("surface: rust seen; no pallet accounting model "
+                         "(needs a Total value and a Balances map)")
+    elif language == "go":
+        trace.append("surface: go seen; modelled by interrogation only "
                      "(no certifier for this language yet)")
     else:
         trace.append(f"surface: {language} seen but not modelled -- BLIND, never 'clean'")
@@ -383,7 +461,7 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         except Exception as exc:  # noqa: BLE001
             trace.append(f"dataflow: ERROR {exc}")
 
-    # witnesses from the certifier
+    # witnesses from the certifier, plus any whole-model witnesses (Rust pallet)
     witnesses: list[dict] = []
     if pipeline_status in ("REPRODUCED", "VERIFIED", "CERTIFIED_LEAD"):
         cert = certification.get("certificate") or {}
@@ -392,6 +470,13 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             "invariant_id": certification.get("invariant_id", ""),
             "steps": cert.get("minimal_sequence") or [],
         })
+    model_witnesses = _certify_models(model_targets, max_depth) if model_targets else []
+    if model_witnesses:
+        witnesses.extend(model_witnesses)
+        trace.append(f"model: {len(model_witnesses)} witness(es) on "
+                     f"{', '.join(model_targets)}")
+    model_witness_ids = {
+        f"witness:{w['component']}:{w['invariant_id']}": w for w in model_witnesses}
 
     # plan -- the driver decides the order, the operator does not
     actions = plan(witnesses=witnesses, claims=claims, flows=flows, leads=leads,
@@ -416,7 +501,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             step = _execute(action, certification=certification,
                             pipeline_status=pipeline_status,
                             contracts=tuple(contracts), depth=current_depth,
-                            cache=cert_cache)
+                            cache=cert_cache, targets=model_targets,
+                            model_witness_ids=model_witness_ids)
             result.steps.append(step)
             trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
                          + (f": {step.detail}" if step.detail else ""))

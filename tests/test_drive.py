@@ -213,3 +213,57 @@ def test_drive_iterates_deeper_until_a_lead_is_resolved(tmp_path):
                   and s.status == "FOUND"]
     assert shallow_bounded, "depth 2 should not reach the 3-step witness"
     assert deep_found, "iterate=2 must escalate to depth 3 and find it"
+
+
+VULNERABLE_RS = """
+#[frame_support::pallet]
+pub mod pallet {
+    #[pallet::storage]
+    pub type Total<T> = StorageValue<_, u64, ValueQuery>;
+    #[pallet::storage]
+    pub type Balances<T> = StorageMap<_, Blake2_128Concat, T::AccountId, u64, ValueQuery>;
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(0)]
+        pub fn transfer(origin: OriginFor<T>, to: T::AccountId, amount: u64) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            ensure!(amount > 0u64, Error::<T>::BadInput);
+            Self::set_balance(&to, Self::balance(&to).checked_add(amount).ok_or(Error::<T>::BadInput)?);
+            Ok(())
+        }
+    }
+}
+"""
+
+
+def test_drive_certifies_a_rust_pallet(tmp_path):
+    """A Substrate pallet's conservation break is certified, not merely scanned."""
+    src = tmp_path / "lib.rs"
+    src.write_text(VULNERABLE_RS)
+    result = drive(str(src), budget=20, findings_root=str(tmp_path / "f"),
+                   evidence_root=str(tmp_path / "e"))
+    assert result.language == "rust"
+    found = [s for s in result.steps if s.status == "FOUND"]
+    assert found, "the pallet's conservation break must be certified"
+    assert any(s.action.kind == "witness" and "conservation" in s.detail
+               for s in found)
+
+
+def test_drive_prices_a_witness(tmp_path):
+    """A FOUND step carries the universal value ledger, not just a verdict."""
+    result = _run_vulnerable(tmp_path)
+    priced = [s for s in result.steps if s.status == "FOUND" and s.value]
+    assert priced, "a FOUND step must carry the value ledger"
+    assert any(s.value.get("attacker_profit", 0) > 0 for s in priced)
+
+
+def test_drive_routes_a_decompiled_surface(tmp_path):
+    """drive --decompiled surfaces a closed component without pretending it is source."""
+    import argparse
+
+    from blackheart.cli import cmd_drive
+
+    text = tmp_path / "decompiled.txt"
+    text.write_text("function deposit(uint256 amount) external\n")
+    args = argparse.Namespace(tx="", decompiled=str(text), json=False)
+    assert cmd_drive(args) == 0

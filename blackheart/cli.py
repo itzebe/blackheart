@@ -3725,8 +3725,35 @@ def cmd_drive(args: argparse.Namespace) -> int:
     """Self-directed loop: observe, certify, interrogate, ideate, plan, act.
 
     It decides the next thing to look at itself; the operator only reviews.
+    It also routes to a read-only transaction replay (``--tx``) and a
+    decompiled surface (``--decompiled``) instead of a source tree.
     """
     from .drive import drive
+
+    if getattr(args, "tx", ""):
+        from .debug_tx import build_debug, render_markdown
+
+        payload = build_debug(args.tx, rpc=args.rpc, chain=args.chain)
+        print(json.dumps(payload, indent=2) if args.json else render_markdown(payload))
+        return 0 if payload.get("status") in ("OK", "TRACE_UNAVAILABLE") else 1
+
+    if getattr(args, "decompiled", ""):
+        from .improve.closed import analyze_closed
+
+        text = Path(args.decompiled).read_text(encoding="utf-8", errors="replace")
+        analysis = analyze_closed("", decompiled_text=text)
+        if args.json:
+            print(json.dumps(analysis.to_dict(), indent=2))
+        else:
+            print(f"decompiled surface: {analysis.contract} ({analysis.status})")
+            for fn in analysis.functions:
+                print(f"  {fn['signature']} [{fn['visibility']}]")
+            print(f"  {analysis.reason}")
+        return 0 if analysis.status == "SURFACE_ONLY" else 1
+
+    if not args.path:
+        print("drive: a path, --tx or --decompiled is required", file=sys.stderr)
+        return 2
 
     result = drive(args.path, budget=args.budget, run_poc=args.poc,
                    protocol=args.protocol, max_depth=args.depth,
@@ -9516,7 +9543,7 @@ def build_parser() -> argparse.ArgumentParser:
         "drive",
         help="self-directed loop: observe, certify, interrogate, ideate, plan, act "
              "(decides the next step itself)")
-    drv.add_argument("path", help="target source tree or file")
+    drv.add_argument("path", nargs="?", help="target source tree or file")
     drv.add_argument("--budget", type=int, default=20,
                      help="how many plan actions to act on")
     drv.add_argument("--poc", action="store_true",
@@ -9528,6 +9555,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="keep going deeper on open leads, up to N rounds")
     drv.add_argument("--findings", default="research/private/findings")
     drv.add_argument("--evidence", default="research/private/evidence")
+    drv.add_argument("--tx", default="",
+                     help="replay one transaction read-only instead of a tree")
+    drv.add_argument("--rpc", default=None, help="RPC endpoint for --tx")
+    drv.add_argument("--chain", default="mainnet", help="chain for --tx")
+    drv.add_argument("--decompiled", default="",
+                     help="a decompiler's text output to surface instead")
     drv.add_argument("--json", action="store_true")
     drv.set_defaults(func=cmd_drive)
 

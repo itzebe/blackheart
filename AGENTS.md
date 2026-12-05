@@ -236,11 +236,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   each planned claim/flow/function against its own invariant family, so every lead
   becomes a witness, a bounded negative, an unrelated-witness verdict, or a blocked
   probe with its reason -- it never merely prints a lead. Solidity and Vyper
-  both produce the same `ContractSurface`, so both are certified by the same
-  engine; `--iterate N` re-runs a `BOUNDED` lead at depth+1 until it resolves or
-  the round cap is reached. A lead is never a finding
-  and a bounded negative is never safety. Acceptance bar: `tests/test_drive.py`; see
-  `docs/DRIVE.md`.
+  both produce the same `ContractSurface`, and a Substrate pallet with a
+  `Total`/`Balances` shape is a `PalletTarget`, so all three are certified by
+  the same engine; `--iterate N` re-runs a `BOUNDED` lead at depth+1 until it
+  resolves or the round cap is reached, and every `FOUND` step carries the
+  universal value ledger. `--tx` routes to a read-only transaction replay and
+  `--decompiled` surfaces a closed component (bodies unmodelled, never source).
+  A lead is never a finding and a bounded negative is never safety. Acceptance
+  bar: `tests/test_drive.py`; see `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,

@@ -10,14 +10,17 @@ blackheart drive path/to/src            # observe, certify, interrogate, ideate,
 blackheart drive path/to/src --poc      # also render and run a PoC for a witness
 blackheart drive path/to/src --iterate 3  # keep going deeper on open leads
 blackheart drive path/to/src --json     # the same run as data
+blackheart drive --tx 0x… --rpc URL     # replay one transaction read-only
+blackheart drive --decompiled file.txt  # surface a closed component (bodies unmodelled)
 ```
 
 ## The phases
 
 1. **observe** — detect the language and recover the surface. Solidity and
-   Vyper both produce the same `ContractSurface`, so both are certified by the
-   same engine. A language the certifier cannot model is reported `BLIND`
-   ("seen, not modelled"), never "clean".
+   Vyper both produce the same `ContractSurface`; a Substrate pallet with a
+   `Total`/`Balances` shape is modelled as a `PalletTarget`. All three are
+   certified by the same engine. A language the certifier cannot model is
+   reported `BLIND` ("seen, not modelled"), never "clean".
 2. **certify** — for Solidity, run `run_source_pipeline` (scan → synthesise →
    bounded-exhaustive certify → value → verify). A negative is `NO_VIOLATION`
    *within the bound*, never a proof of safety.
@@ -41,6 +44,9 @@ blackheart drive path/to/src --json     # the same run as data
    With `--iterate N` the driver keeps going: a lead that was `BOUNDED` at
    depth *d* is re-run at depth *d+1* in the next round, until every lead is
    `FOUND`, `UNRELATED` or `BLOCKED`, or the round cap is reached.
+
+   Every `FOUND` step also carries the universal value ledger (attacker profit,
+   victim loss), so a verdict is priced, not just printed.
 7. **report** — an operator log (what was examined, why, the result) and a
    concrete **next** action. It never asks the operator what to do next.
 
