@@ -232,7 +232,11 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   total budget, and one honest verdict across targets. It refuses a target
   outside the scope, never runs the drive on a refused/budget-exhausted target,
   and never upgrades a lead to `CONFIRMED`. Acceptance bar:
-  `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
+  With a `program` policy it is **payable-aware**: the policy's scope
+  authorizes the targets and every `FOUND` witness runs through the bounty gate
+  to a payable determination, naming the gap (a model-level witness is
+  `UNRESOLVED`, never `PAYABLE`). Acceptance bar: `tests/test_autonomy.py`; see
+  `docs/AUTONOMY.md`.
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete

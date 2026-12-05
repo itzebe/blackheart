@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from ..bounty.gate import CandidateRecord, gate
 from ..drive import drive
+from ..program_intel.normalize import PolicyNormalizer
 
 _TERMINAL = ("FOUND", "NO_FINDING", "NO_SURFACE", "UNMODELLED", "ERROR", "BLOCKED")
 _AUTHORIZATION_FIELDS = ("program", "authorized_by", "scope")
@@ -39,6 +41,9 @@ class MissionSpec:
     authorization: dict = field(default_factory=dict)
     targets: list[TargetSpec] = field(default_factory=list)
     budget: int = 20
+    #: Optional program policy. When present, its scope authorizes the targets
+    #: and every FOUND witness is assessed against it by the bounty gate.
+    program: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict) -> "MissionSpec":
@@ -47,6 +52,7 @@ class MissionSpec:
             authorization=dict(data.get("authorization") or {}),
             targets=[TargetSpec.from_dict(t) for t in (data.get("targets") or [])],
             budget=int(data.get("budget") or 20),
+            program=dict(data.get("program") or {}),
         )
 
 
@@ -80,6 +86,7 @@ class MissionReport:
     verdict: str = "REFUSED"
     targets: list[TargetResult] = field(default_factory=list)
     findings: list[dict] = field(default_factory=list)
+    payable: list[dict] = field(default_factory=list)
     reason: str = ""
     trace: list[str] = field(default_factory=list)
 
@@ -91,6 +98,7 @@ class MissionReport:
             "verdict": self.verdict,
             "targets": [t.to_dict() for t in self.targets],
             "findings": list(self.findings),
+            "payable": list(self.payable),
             "reason": self.reason,
             "trace": list(self.trace),
         }
@@ -109,6 +117,11 @@ class MissionReport:
                 lines.append(f"    next: {target.next_action.get('kind')} "
                              f"{target.next_action.get('target')}")
         lines.append(f"  findings: {len(self.findings)} (leads, not confirmations)")
+        for entry in self.payable:
+            lines.append(f"  payable: {entry['target']} -> {entry['determination']} "
+                         f"({entry['disposition']})")
+            for blocker in entry.get("blockers", [])[:3]:
+                lines.append(f"    blocker: {blocker}")
         return "\n".join(lines)
 
 
@@ -119,13 +132,78 @@ def load_mission_spec(path: str | Path) -> MissionSpec:
     return MissionSpec.from_dict(data)
 
 
-def _authorized(spec: MissionSpec) -> tuple[bool, str]:
+def _program_authorization(spec: MissionSpec) -> dict:
+    program = spec.program
+    if not program:
+        return spec.authorization
+    return {
+        "program": program.get("program") or spec.name,
+        "authorized_by": program.get("authorized_by") or "",
+        "scope": list(program.get("scope") or []),
+    }
+
+
+def _authorized(authorization: dict) -> tuple[bool, str]:
     missing = [name for name in _AUTHORIZATION_FIELDS
-               if not spec.authorization.get(name)]
+               if not authorization.get(name)]
     if missing:
         return False, ("mission refused: the authorization is missing "
                        + ", ".join(missing))
     return True, ""
+
+
+def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
+    """Assess every FOUND witness against the program's own published policy."""
+    program = spec.program
+    if not program or not report.findings:
+        return
+    text = str(program.get("policy_text") or "")
+    policy = PolicyNormalizer().normalize(
+        text,
+        program=str(program.get("program") or spec.name),
+        source_url=str(program.get("policy_url") or ""),
+        version=str(program.get("policy_revision") or ""),
+        retrieved_at=str(program.get("retrieved_at") or "") or None,
+    )
+    for entry in report.findings:
+        finding = entry["finding"]
+        record = CandidateRecord(
+            candidate_id=str(finding.get("action") or finding.get("sequence") or "candidate"),
+            target=str(entry["target"]),
+            component=str(program.get("component") or ""),
+            program=str(policy.program),
+            policy_url=str(policy.source_url),
+            policy_verified_at=str(policy.retrieved_at),
+            policy_revision=str(policy.version),
+            policy_sha256=str(policy.source_sha256),
+            policy_text=str(policy.source_text),
+            in_scope_assets=list(policy.in_scope_assets()),
+            out_of_scope_assets=list(policy.out_of_scope_assets()),
+            exclusions=list(policy.known_issues) + list(policy.testing_restrictions),
+            severity_criteria=dict(policy.severity_definitions),
+            required_impact=str(policy.poc_standard),
+            reward_conditions=str(policy.payouts),
+            demonstrated_impact=str(finding.get("value") or finding.get("status") or ""),
+            attacker_prerequisites=["unprivileged caller"],
+            reproduction_status="MODEL",
+            root_cause=str(finding.get("action") or ""),
+            affected_deployment=str(entry["target"]),
+            deployment_verified=False,
+            asset_scope="in_scope",
+            known_or_fixed=False,
+            reward_available=True,
+        )
+        outcome = gate(record)
+        report.payable.append({
+            "target": entry["target"],
+            "finding": finding,
+            "disposition": outcome.disposition,
+            "determination": outcome.determination,
+            "label": outcome.label,
+            "policy_verified": outcome.policy_verified,
+            "blockers": list(outcome.blockers),
+            "reasons": list(outcome.reasons),
+        })
 
 
 def _in_scope(path: str, scopes: list[str]) -> bool:
@@ -144,14 +222,15 @@ def run_mission(spec: MissionSpec, *,
                 compatibility: object = None) -> MissionReport:
     """Run the mission: authorization, scope, budget, then the drive loop."""
     run = drive_fn or drive
-    report = MissionReport(name=spec.name, authorization=dict(spec.authorization))
-    ok, reason = _authorized(spec)
+    authorization = _program_authorization(spec)
+    report = MissionReport(name=spec.name, authorization=dict(authorization))
+    ok, reason = _authorized(authorization)
     if not ok:
         report.reason = reason
         report.trace.append(reason)
         return report
     report.authorized = True
-    scopes = [str(s) for s in (spec.authorization.get("scope") or [])]
+    scopes = [str(s) for s in (authorization.get("scope") or [])]
     if not spec.targets:
         report.verdict = "NO_FINDING"
         report.reason = "the mission has no targets"
@@ -196,8 +275,12 @@ def run_mission(spec: MissionSpec, *,
             report.findings.append({"target": target.path, "finding": finding})
         report.trace.append(f"{target.path}: {target_result.status}")
 
+    _gate_findings(spec, report)
     statuses = [t.status for t in report.targets]
-    if "FOUND" in statuses:
+    if any(entry["determination"] in ("PAYABLE", "POTENTIALLY PAYABLE")
+           for entry in report.payable):
+        report.verdict = "PAYABLE_CANDIDATE"
+    elif "FOUND" in statuses:
         report.verdict = "FOUND"
     elif any(s in ("UNMODELLED", "NO_SURFACE", "ERROR", "BLOCKED") for s in statuses):
         report.verdict = "INCOMPLETE"
