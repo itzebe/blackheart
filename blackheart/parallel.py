@@ -8,6 +8,7 @@ is clamped: more threads than independent jobs is not speed.
 
 from __future__ import annotations
 
+import contextvars
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
@@ -32,13 +33,25 @@ class TaskOutcome:
 
 def map_parallel(tasks: Sequence[Any], worker: Callable[[Any], Any], *,
                  workers: int = 4) -> list[TaskOutcome]:
-    """Run ``worker`` over ``tasks`` with at most ``workers`` threads."""
+    """Run ``worker`` over ``tasks`` with at most ``workers`` threads.
+
+    Each task runs in a *copy* of the caller's context. Threads do not inherit
+    context automatically, and the compatibility authority is a ``ContextVar``:
+    without this copy a gated engine would read as BLOCKED inside the pool even
+    though the caller was authorised.
+    """
     if not tasks:
         return []
     count = max(1, min(int(workers), MAX_WORKERS, len(tasks)))
     outcomes: dict[int, TaskOutcome] = {}
+
+    def _in_context(ctx: contextvars.Context, task: Any) -> Any:
+        return ctx.run(worker, task)
+
     with ThreadPoolExecutor(max_workers=count) as pool:
-        futures = {pool.submit(worker, task): i for i, task in enumerate(tasks)}
+        futures = {}
+        for i, task in enumerate(tasks):
+            futures[pool.submit(_in_context, contextvars.copy_context(), task)] = i
         for future in as_completed(futures):
             index = futures[future]
             try:

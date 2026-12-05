@@ -79,6 +79,9 @@ class CertifyConfig:
     invariant_filter: tuple[str, ...] = ()
     #: Per-invariant counterexample cap (shortest first).
     max_failures_per_invariant: int = 3
+    #: When set, reuse a certificate whose fingerprint matches. Not a search
+    #: budget, so it is deliberately absent from :meth:`to_dict`.
+    cache_dir: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -168,6 +171,12 @@ class CoverageCertificate:
             "notes": self.notes,
             "model_coverage": dict(self.model_coverage),
         }
+
+    @classmethod
+    def from_dict(cls, payload: dict) -> "CoverageCertificate":
+        """Rebuild a certificate stored by :meth:`to_dict` (unknown keys ignored)."""
+        names = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in payload.items() if k in names})
 
     def verdict_line(self) -> str:
         """The one honest sentence the certificate entitles us to state."""
@@ -383,6 +392,21 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     """
     cfg = config or CertifyConfig()
     name = getattr(target, "name", "target")
+
+    cache = None
+    cache_key = ""
+    if cfg.cache_dir:
+        from .incremental import CertificateCache, target_fingerprint
+
+        cache = CertificateCache(cfg.cache_dir)
+        cache_key = target_fingerprint(target, cfg)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            cert = CoverageCertificate.from_dict(cached)
+            cert.notes.append(
+                f"served from incremental cache (key {cache_key[:12]})")
+            return cert
+
     cert = CoverageCertificate(target=name, max_depth=cfg.max_depth)
     try:
         from ..ingest.model_coverage import coverage_for_target
@@ -401,6 +425,8 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     if not alphabet:
         cert.notes.append("target declares no operations; nothing to enumerate")
         cert.truncated_reason = "empty alphabet"
+        if cache is not None:
+            cache.put(cache_key, cert.to_dict())
         return cert
 
     invs = target.invariants()
@@ -429,6 +455,8 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
             "no declared invariant broken within the enumerated bound; see the "
             "bound's limits on the certificate before reading this as secure"
         )
+    if cache is not None:
+        cache.put(cache_key, cert.to_dict())
     return cert
 
 
