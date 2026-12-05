@@ -14,9 +14,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .planner import Action, plan
+
+if TYPE_CHECKING:
+    from ..ingest.solidity import ContractSurface
 
 #: Languages the certifier can execute end-to-end today.
 CERTIFIABLE = frozenset({"solidity"})
@@ -147,10 +150,10 @@ def _sol_files(path: str) -> dict[str, str]:
     return files
 
 
-def _solidity_contracts(path: str):
+def _solidity_contracts(path: str) -> list[ContractSurface]:
     from ..ingest.solidity import scan_source
 
-    contracts = []
+    contracts: list[ContractSurface] = []
     for file_path, text in _sol_files(path).items():
         contracts.extend(scan_source(text, file_path))
     return contracts
@@ -370,7 +373,7 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
         return [DriveStep(action, "BLOCKED",
                           "no executable invariant for this lead; a fork probe is needed")]
     key = (name, action.hint, depth)
-    violations = cache.get(key, _MISSING) if cache is not None else _MISSING
+    violations: Any = cache.get(key, _MISSING) if cache is not None else _MISSING
     if violations is _MISSING:
         target = (targets or {}).get(name)
         if target is None and targets and len(targets) == 1:
