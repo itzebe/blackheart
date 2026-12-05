@@ -97,10 +97,31 @@ def test_wake_finds_detections_and_keeps_provenance(harness_root, tmp_path):
 
 
 @pytest.mark.slow
-def test_halmos_produces_a_symbolic_counterexample(harness_root, tmp_path):
+def test_halmos_produces_a_symbolic_counterexample(tmp_path):
     _require("halmos")
+    # The adversarial harness imports forge-std, which Halmos does not model
+    # (deployCode/cheatcodes). The adapter refuses it honestly rather than
+    # reporting a clean scan, so this test uses a self-contained plain-Solidity
+    # check -- the remedy the adapter names -- and proves Halmos explores it.
+    project = tmp_path / "halmos-project"
+    (project / "src").mkdir(parents=True)
+    (project / "test").mkdir(parents=True)
+    (project / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\ntest = "test"\nout = "out"\nlibs = ["lib"]\n',
+        encoding="utf-8",
+    )
+    (project / "test" / "HalmosCheck.t.sol").write_text(
+        "// SPDX-License-Identifier: MIT\n"
+        "pragma solidity ^0.8.20;\n"
+        "contract HalmosCheck {\n"
+        "    function check_bounded(uint256 a) public pure {\n"
+        "        assert(a < 10);\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
     adapter = get_adapter("halmos", tmp_path)
-    result = adapter.execute_scan(harness_root, timeout_s=900)
+    result = adapter.execute_scan(str(project), timeout_s=900)
 
     assert result.state is EngineState.COMPLETED, result.metadata.note
     findings = adapter.normalize_findings(result)
