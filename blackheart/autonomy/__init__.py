@@ -181,7 +181,8 @@ def run_mission(spec: MissionSpec, *,
             report.trace.append(f"error on {target.path}: {type(exc).__name__}")
             continue
         remaining -= max(1, getattr(result, "actions_used", 0) or 1)
-        next_action = result.next_action.as_dict() if getattr(result, "next_action", None) else {}
+        action = getattr(result, "next_action", None)
+        next_action = action.as_dict() if action is not None else {}
         target_result = TargetResult(
             path=target.path,
             status=str(getattr(result, "status", "ERROR")),
