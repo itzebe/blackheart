@@ -39,6 +39,24 @@ Pass `--harness-template NAME` to force one template instead of `auto`. The
 standard two-argument ERC4626 `deposit(uint256,address)`/`withdraw(uint256,address)`
 and a three-argument asset/owner/fee constructor are supported.
 
+## Dependencies and upgradeable targets
+
+Point `--source` at the **project root** — the directory holding
+`remappings.txt`, `foundry.toml` and `lib/` — not its parent. When the target
+imports `@openzeppelin`, `forge-std`, `solmate` or `solady`, the generator reads
+the project's `remappings.txt`, copies `lib/` and `node_modules/` into the
+generated project, and pins `solc = "0.8.28"` with `evm_version = "paris"`. An
+import is accepted only when its remapping resolves to a file that exists.
+
+A contract with a no-argument constructor and an `initialize(...)` is deployed
+and initialized in `setUp`: the asset parameter gets the deployed asset, an
+`address` gets `address(this)`, a `string` gets a placeholder, and a numeric
+gets `0`. This covers an upgradeable ERC4626. The real
+`harnesses/twyne-aave-wrapper/vendor` tree resolves its OpenZeppelin imports;
+its `AaveV3ATokenWrapper` constructor takes four interfaces (EVC, collateral
+vault factory, Aave pool, rewards controller) and still needs a mock strategy,
+which is a named limit rather than a silent success.
+
 ## How it runs
 
 ```bash
@@ -80,6 +98,8 @@ blackheart pipeline --source path/to/src --contract Vault \
   vendored dependency tree is refused with that reason.
 
 Acceptance bars: `tests/test_harnessgen.py` (unit, including the repo's five
-vulnerable/guarded pairs and the DVDF vault) and `tests/test_harnessgen_live.py`
-(`-m live`, a real Echidna run that falsifies the vulnerable member of each pair
-and leaves the guarded twin clean, plus the DVDF DoS and its patched control).
+vulnerable/guarded pairs and the DVDF vault), `tests/test_harnessgen_dependencies.py`
+(dependency remappings, the initializer, and the real Aave tree) and
+`tests/test_harnessgen_live.py` (`-m live`, a real Echidna run that falsifies
+the vulnerable member of each pair and leaves the guarded twin clean, plus the
+DVDF DoS/control and the upgradeable OpenZeppelin fixture).

@@ -19,6 +19,10 @@ Foundry-layout project with:
     core flash loan revert), and
   * an owner-unchanged fallback for an owner surface with no setter.
 
+It resolves a project's ``remappings.txt`` and copies its ``lib``/``node_modules``
+when given the project root, and it initializes a no-argument upgradeable target
+through its ``initialize(...)``.
+
 The output is a *lead generator*, never a verdict. A property that survives is
 "not falsified within the budget", and every function the harness does not
 expose is named in ``skipped`` rather than silently treated as safe.
@@ -27,6 +31,7 @@ expose is named in ``skipped`` rather than silently treated as safe.
 from __future__ import annotations
 
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -95,7 +100,26 @@ def _production_files(files: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def _check_resolved(files: dict[str, str], names: Iterable[str]) -> None:
+def _remapping_covers(project_root: str | Path, marker: str) -> bool:
+    base = Path(project_root)
+    remap = base / "remappings.txt"
+    if remap.is_file():
+        for line in remap.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            prefix, target = line.split("=", 1)
+            if marker in prefix or prefix in marker:
+                if (base / target).exists():
+                    return True
+    for dep in ("lib", "node_modules"):
+        if (base / dep / marker.strip("/")).exists():
+            return True
+    return False
+
+
+def _check_resolved(files: dict[str, str], names: Iterable[str],
+                    project_root: str | Path = "") -> None:
     for name in names:
         path = next((p for p, t in files.items()
                      if any(c.name == name for c in _scan(p, t))), "")
@@ -104,10 +128,13 @@ def _check_resolved(files: dict[str, str], names: Iterable[str]) -> None:
         text = files[path].lower()
         for marker in _UNRESOLVED_IMPORTS:
             if marker in text:
+                if project_root and _remapping_covers(project_root, marker):
+                    continue
                 raise HarnessError(
                     f"{path} imports {marker!r}; a generated project has no vendored "
                     "dependency tree. Point the harness at a self-contained source "
-                    "tree or vendor the dependency first"
+                    "tree, or pass the project root so its remappings.txt and lib/ "
+                    "are copied"
                 )
 
 
@@ -224,14 +251,40 @@ def _deployment(files: dict[str, str], contract: str, asset: str) -> str:
     return f"new {contract}({', '.join(args)})"
 
 
+def _initializer(files: dict[str, str], contract: str, asset: str) -> str:
+    surface = _surface(files, contract)
+    init = _function(surface, "initialize")
+    if init is None or not init.externally_callable:
+        return ""
+    args: list[str] = []
+    for position, param in enumerate(init.params):
+        base, _ = _param_parts(param)
+        if asset and (base == asset or asset in param):
+            args.append("asset")
+        elif base == "address":
+            args.append("address(this)")
+        elif base == "string":
+            args.append('"Blackheart Harness"' if position else '"BLACKHEART"')
+        elif base == "bool":
+            args.append("false")
+        elif base.startswith("uint") or base.startswith("int"):
+            args.append("0")
+        else:
+            raise HarnessError(
+                f"{contract}.initialize parameter {param!r} cannot be inferred")
+    return f"vault.initialize({', '.join(args)});"
+
+
 def _render_erc4626(files: dict[str, str], contract: str, asset: str,
                     engine: str) -> HarnessPlan:
     _, _, deposit_receiver, withdraw_receiver = _erc4626_surface(files, contract)
     deployment = _deployment(files, contract, asset)
-    if "asset" not in deployment:
+    initializer = _initializer(files, contract, asset)
+    if "asset" not in deployment and not initializer:
         raise HarnessError(
             f"{contract} does not take the asset in its constructor; the generated "
             "harness cannot deploy the target/asset pair")
+    initializer_line = f"        {initializer}\n" if initializer else ""
     deposit_args = "assets" + (", actor" if deposit_receiver else "")
     withdraw_args = "shares" + (", actor" if withdraw_receiver else "")
     test_name = f"{contract}{engine.title()}Harness"
@@ -266,7 +319,7 @@ contract {test_name} {{
 
     function setUp() public {{
 {asset_setup}        vault = {deployment};
-        asset.mint(ATTACKER, 1_000_000e18);
+{initializer_line}        asset.mint(ATTACKER, 1_000_000e18);
         asset.mint(VICTIM, 1_000_000e18);
         vm.prank(ATTACKER);
         asset.approve(address(vault), type(uint256).max);
@@ -868,7 +921,7 @@ contract {test_name} {{
 
 def generate_harness(files: dict[str, str], contract: str = "", *,
                      asset: str = "", engine: str = "echidna",
-                     template: str = "auto") -> HarnessPlan:
+                     template: str = "auto", project_root: str | Path = "") -> HarnessPlan:
     """Generate a property harness for ``contract``, or refuse with the reason.
 
     ``contract`` empty means "choose the first production contract the generator
@@ -917,7 +970,7 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
     failures: list[str] = []
     for name in candidates:
         try:
-            _check_resolved(production, (name,))
+            _check_resolved(production, (name,), project_root)
         except HarnessError as exc:
             failures.append(f"{name}: {exc}")
             continue
@@ -930,7 +983,8 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
     raise HarnessError(f"no contract could be modelled: {detail}")
 
 
-def write_harness(plan: HarnessPlan, root: str | Path) -> Path:
+def write_harness(plan: HarnessPlan, root: str | Path, *,
+                  project_root: str | Path | None = None) -> Path:
     """Write ``plan`` as a minimal Foundry project and return the test path."""
     base = Path(root)
     for path, text in plan.sources.items():
@@ -945,9 +999,19 @@ def write_harness(plan: HarnessPlan, root: str | Path) -> Path:
     test = base / "test" / f"{plan.test_name}.t.sol"
     test.parent.mkdir(parents=True, exist_ok=True)
     test.write_text(plan.solidity, encoding="utf-8")
+    if project_root:
+        source = Path(project_root)
+        for dependency in ("lib", "node_modules"):
+            tree = source / dependency
+            if tree.is_dir():
+                shutil.copytree(tree, base / dependency, dirs_exist_ok=True,
+                                symlinks=True)
+        remap = source / "remappings.txt"
+        if remap.is_file():
+            shutil.copy2(remap, base / "remappings.txt")
     (base / "foundry.toml").write_text(
         '[profile.default]\nsrc = "src"\ntest = "test"\nout = "out"\n'
-        'libs = ["lib"]\nevm_version = "paris"\n',
+        'libs = ["lib"]\nsolc = "0.8.28"\nevm_version = "paris"\n',
         encoding="utf-8",
     )
     (base / "echidna.yaml").write_text(

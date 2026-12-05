@@ -174,9 +174,10 @@ def run_engine_stage(
                 files = load_source_tree(source)
                 plan = generate_property_harness(
                     files, contract, asset=asset, engine=name,
-                    template=harness_template or "auto")
+                    template=harness_template or "auto",
+                    project_root=str(source))
                 project = work / f"autoharness-{name}-{plan.contract}"
-                write_harness(plan, project)
+                write_harness(plan, project, project_root=source)
             except (HarnessError, ValueError, OSError) as exc:
                 report.entries.append(EngineStageEntry(
                     engine=name, state="UNMODELLED",
