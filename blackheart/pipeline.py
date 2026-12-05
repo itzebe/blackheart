@@ -161,6 +161,9 @@ class PipelineConfig:
     allow_unscanned: tuple[str, ...] = ()
     #: Injected for tests and for callers that already hold a record.
     compatibility: Any = None
+    #: Optional PoC runner override (a callable ``(cmd, cwd, timeout)``); the
+    #: pipeline never guesses a command line, so an absent runner is BLOCKED.
+    poc_runner: Any = None
     client: Any = None
     control_client: Any = None
 
@@ -737,10 +740,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             _stage(result, "poc", candidate.status, candidate.reason,
                    candidate.to_dict())
         else:
+            poc_compat, poc_repo, poc_commit = _poc_gate(config, identity)
             outcome = execute_source_poc(
-                candidate, compatibility=config.compatibility,
-                target_component=identity.name, repository=identity.repository,
-                commit=identity.commit, timeout=config.poc_timeout,
+                candidate, compatibility=poc_compat,
+                target_component=identity.name, repository=poc_repo,
+                commit=poc_commit, timeout=config.poc_timeout,
                 runner=getattr(config, "poc_runner", None),
                 fork_url=config.rpc, fork_block=config.block,
             )
@@ -1374,10 +1378,11 @@ def _run_protocol_source_pipeline(
             else:
                 try:
                     with self_test_authority("source-pipeline-protocol-poc"):
+                        poc_compat, poc_repo, poc_commit = _poc_gate(config, identity)
                         outcome = execute_source_poc(
-                            candidate, compatibility=config.compatibility,
+                            candidate, compatibility=poc_compat,
                             target_component=identity.name,
-                            repository=identity.repository, commit=identity.commit,
+                            repository=poc_repo, commit=poc_commit,
                             timeout=config.poc_timeout,
                             runner=getattr(config, "poc_runner", None),
                         )
@@ -1497,6 +1502,24 @@ def _run_protocol_source_pipeline(
         report_path.write_text(repo.export_markdown(record), encoding="utf-8")
         result.report_path = str(report_path)
     return result
+
+
+
+def _poc_gate(config: "PipelineConfig", identity) -> tuple:
+    """The PoC inherits the current execution authority when no record is given.
+
+    The model gate already runs under the installed authority; the PoC gate must
+    too, or a local target can satisfy one and not the other. An explicit
+    ``config.compatibility`` always wins.
+    """
+    from .toolchain.enforce import execution_authority
+
+    if config.compatibility is not None:
+        return config.compatibility, identity.repository, identity.commit
+    authority = execution_authority()
+    if authority is not None:
+        return authority.record, authority.target.repository, ""
+    return None, identity.repository, identity.commit
 
 
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
@@ -1817,10 +1840,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         else:
             try:
                 with self_test_authority("source-pipeline-poc"):
+                    poc_compat, poc_repo, poc_commit = _poc_gate(config, identity)
                     outcome = execute_source_poc(
-                        candidate, compatibility=config.compatibility,
+                        candidate, compatibility=poc_compat,
                         target_component=identity.name,
-                        repository=identity.repository, commit=identity.commit,
+                        repository=poc_repo, commit=poc_commit,
                         timeout=config.poc_timeout,
                         runner=getattr(config, "poc_runner", None),
                     )

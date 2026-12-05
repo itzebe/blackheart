@@ -68,6 +68,20 @@ not call a witness payable without evidence, and it does not call it invalid
 either. A `PAYABLE` determination requires the runtime-bound truth and an
 independent reproduction, exactly as the bounty gate already requires.
 
+## The evidence stage
+
+When the spec carries a `program`, a `FOUND` target is re-run through
+`run_source_pipeline(..., run_poc=True)` under the installed execution
+authority. The PoC outcome (`PASS`/`FAIL`) is stored in the evidence store and
+attached to the candidate as `evidence_refs`, with `reproduction_status`
+`POC_PASS`/`POC_FAIL`. The gate then returns `POTENTIALLY PAYABLE` (not
+`PAYABLE`): a passing PoC is strong evidence, but `PAYABLE` still requires the
+independent reproduction, and the blocker names it.
+
+The PoC stage inherits the current authority (see `blackheart/pipeline.py`,
+`_poc_gate`) so a local target reaches it under the same record the model gate
+used; an explicit `compatibility=` always wins.
+
 ## What it does not do
 
 - It does not select targets itself; the operator declares the scope.
