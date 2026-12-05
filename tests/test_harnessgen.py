@@ -79,7 +79,7 @@ def test_generated_project_has_the_expected_layout(tmp_path: Path) -> None:
 
 def test_auto_selection_chooses_a_supported_contract() -> None:
     plan = generate_harness(_files())
-    assert plan.contract in {"VulnerableVault", "SafeVault"}
+    assert plan.contract in {"VulnerableVault", "SafeVault", "MockERC20"}
 
 
 def test_refuses_a_surface_it_cannot_model() -> None:
@@ -141,6 +141,17 @@ def test_generic_token_harness_asserts_owner_when_present() -> None:
     assert "token.owner() == initialOwner" in with_owner.solidity
     without_owner = generate_harness(files, "VulnerableToken")
     assert "echidna_owner_unchanged" not in without_owner.solidity
+
+
+def test_generic_token_accepts_public_state_var_getters() -> None:
+    source = (ROOT / "harnesses/twyne-aave-wrapper/vendor/lib/aave-v3-origin/"
+              "src/contracts/dependencies/weth/WETH9.sol")
+    if not source.is_file():
+        pytest.skip("the vendored WETH9 source is not checked out")
+    plan = generate_harness({"WETH9.sol": source.read_text()}, "WETH9")
+    assert plan.template == "generic:token-conservation"
+    assert "function action_deposit_0() public {" in plan.solidity
+    assert "token.deposit.selector));" in plan.solidity
 
 
 def test_protected_state_harness_uses_an_unprivileged_actor() -> None:

@@ -383,7 +383,7 @@ contract {test_name} {{
 def _owner_surface(files: dict[str, str], contract: str) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     surface = _surface(files, contract)
     owner = next((name for name in ("owner", "admin", "governance", "authority")
-                  if _function(surface, name) is not None), "")
+                  if _public_getter(surface, name)), "")
     if not owner:
         raise HarnessError(f"{contract} has no explicit owner/admin getter")
     actions: list[str] = []
@@ -468,6 +468,21 @@ contract {test_name} {{
     )
 
 
+
+def _public_getter(surface, name: str, *, mapping: bool = False) -> bool:
+    """True when ``name`` is an explicit getter or a public state-variable getter."""
+    if _function(surface, name) is not None:
+        return True
+    for var, typ in surface.state_types:
+        if var != name:
+            continue
+        compact = "".join(typ.split())
+        if mapping:
+            return compact.startswith("mapping(address=>")
+        return compact.startswith(("uint", "int", "address", "bool"))
+    return False
+
+
 def _render_token_conservation(files: dict[str, str], contract: str,
                                engine: str) -> HarnessPlan:
     """Template-free token harness: an unprivileged caller must not change supply."""
@@ -475,8 +490,8 @@ def _render_token_conservation(files: dict[str, str], contract: str,
     if surface.kind != "contract":
         raise HarnessError(
             f"{contract} is a {surface.kind}, not a deployable contract")
-    if (_function(surface, "totalSupply") is None
-            or _function(surface, "balanceOf") is None):
+    if (not _public_getter(surface, "totalSupply")
+            or not _public_getter(surface, "balanceOf", mapping=True)):
         raise HarnessError(
             f"{contract} has no explicit totalSupply()/balanceOf() surface")
     deployment = _deployment(files, contract, "")
@@ -513,10 +528,11 @@ def _render_token_conservation(files: dict[str, str], contract: str,
                 break
         if not supported:
             continue
+        arg_suffix = f", {', '.join(args)}" if args else ""
         actions.append(
             f"    function action_{fn.name}_{index}({', '.join(params)}) public {{\n"
             f"        caller.call(address(token), abi.encodeWithSelector(\n"
-            f"            token.{fn.name}.selector, {', '.join(args)}));\n"
+            f"            token.{fn.name}.selector{arg_suffix}));\n"
             f"    }}")
     if not actions:
         raise HarnessError(

@@ -844,7 +844,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   four-interface constructor remains a named limit. A surface that supports none is
   `UNMODELLED`, never clean; every unexposed function is listed in `skipped`.
   An eleventh, **template-free** path, `generic:token-conservation`, attacks any
-  deployable `totalSupply()/balanceOf()` surface with an unprivileged caller and
+  deployable surface exposing `totalSupply`/`balanceOf` (as functions or public
+  state-variable getters) with an unprivileged caller and
   asserts the supply never changes (and the owner getter, when present, never
   changes) — it catches an unauthorized `mint` or `transferOwnership`, a
   Critical-class loss, on a surface no hand-written template covers
@@ -1072,7 +1073,10 @@ remaining limit. `blackheart improve status [--json]` lists all ten;
 acceptance bar. The compiler path also fixed a real defect: `forge build --json`
 returns an empty contracts map on a warm cache, so the one-shot compile now forces
 a rebuild and `parse_forge_artifacts` walks the nested Foundry shape instead of
-silently reporting zero artifacts.
+silently reporting zero artifacts. It also reads the solc standard JSON
+  `evm.bytecode.object`/`evm.deployedBytecode.object` that `forge build
+  --json --ast` actually emits — the missing shape made every `deployment
+  bind` a `RECOMPILE_FAILED`.
 
 ## Copied from ARTEX (operational depth)
 
