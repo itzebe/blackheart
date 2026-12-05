@@ -232,3 +232,67 @@ mod Vault {
     assert ownerless and ownerless[0].function == "<module>"
     assert not any(f.rule == "cairo-ownerless-init"
                    for f in evaluate_cairo(scan_cairo(SAMPLE)))
+
+
+def test_visibility_prefixes_are_recovered():
+    source = '''#[starknet::contract]
+pub mod Core {
+    #[storage]
+    pub struct Storage { owner: ContractAddress, total: u256 }
+
+    #[constructor]
+    pub fn constructor(ref self: ContractState, owner: ContractAddress) {
+        self.owner.write(owner);
+    }
+
+    #[abi(embed_v0)]
+    pub impl CoreImpl of ICore<ContractState> {
+        fn deposit(ref self: ContractState, amount: u256) {
+            self.total.write(self.total.read() + amount);
+        }
+    }
+}
+'''
+    contracts = scan_cairo(source).contracts
+    assert [c.name for c in contracts] == ["Core"]
+    contract = contracts[0]
+    assert set(contract.state_vars) == {"owner", "total"}
+    by_name = {f.name: f for f in contract.functions}
+    assert by_name["constructor"].constructor and by_name["constructor"].external
+    assert by_name["deposit"].external
+
+
+def test_an_impl_alias_does_not_mark_a_later_function_external():
+    source = '''#[starknet::contract]
+mod C {
+    #[storage]
+    struct Storage { n: u256 }
+
+    #[abi(embed_v0)]
+    impl OwnableImpl = OwnableComponent::OwnableImpl<ContractState>;
+
+    fn helper(ref self: ContractState) { self.n.write(1); }
+}
+'''
+    contract = scan_cairo(source).contracts[0]
+    assert [f.name for f in contract.functions] == ["helper"]
+    assert contract.functions[0].external is False
+
+
+def test_an_external_impl_block_exposes_its_functions():
+    source = '''#[starknet::contract]
+mod Account {
+    #[storage]
+    struct Storage { n: u256 }
+
+    #[external(v0)]
+    impl AccountImpl of IAccount<ContractState> {
+        fn set(ref self: ContractState, v: u256) {
+            self.n.write(v);
+        }
+    }
+}
+'''
+    contract = scan_cairo(source).contracts[0]
+    assert [f.name for f in contract.functions] == ["set"]
+    assert contract.functions[0].external is True

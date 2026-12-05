@@ -135,3 +135,24 @@ mod Weird {
 def test_an_unknown_contract_name_is_refused():
     with pytest.raises(ValueError, match="no contract named"):
         cairo_to_surface(VULNERABLE, name="Missing")
+
+
+def test_a_component_call_leaves_the_model_incomplete():
+    source = '''#[starknet::contract]
+pub mod Core {
+    #[storage]
+    struct Storage { total: u256 }
+
+    #[abi(embed_v0)]
+    pub impl CoreImpl of ICore<ContractState> {
+        fn deposit(ref self: ContractState, amount: u256) {
+            self.deposit.deposit(amount);
+        }
+    }
+}
+'''
+    surface = cairo_to_surface(source)
+    assert [f.visibility for f in surface.functions] == ["external"]
+    _, report = synthesize_cairo(source)
+    assert report.model_coverage["complete"] is False
+    assert report.unmodelled_statements

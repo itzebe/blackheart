@@ -377,6 +377,17 @@ at deployment, so it is excluded from the model alphabet and coverage marks it
 unreachable. `match`, `loop`, dispatcher calls and tuple-keyed maps stay
 unmodelled and are reported.
 
+Declaration forms seen in real trees are handled: `pub mod` and `pub(crate) mod`
+contracts, `pub struct Storage`, `pub impl` entry-point blocks, the older
+`#[external(v0)] impl` form, and `pub fn` under an attribute. A **component**
+architecture is not composed: `#[starknet::component]` modules, `#[substorage(v0)]`
+fields and `#[abi(embed_v0)] impl X = Component::Impl<...>;` embeddings are not
+resolved, so a contract whose entry points live in a component is reported
+**incomplete** by the model-coverage ledger, never clean. On a real perp DEX
+(StarkWare's Starknet Perpetual) that is 8 component modules and 113 functions
+outside the model, and the main `Core` contract reports `complete=False` with 98
+named gaps instead of a false clean.
+
 It is source-level only. Scarb and Starknet Foundry are registered in the
 toolchain but not driven here, so `--synthesize --exec` and `--compile` refuse a
 Cairo target rather than pretending to execute it. `tests/test_cairo_synth.py`

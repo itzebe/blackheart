@@ -22,10 +22,17 @@ from .solidity import strip_noise
 SEVERITIES = ("info", "low", "medium", "high")
 
 _CONTRACT_RE = re.compile(
-    r"#\[starknet::contract\]\s*(?:\n\s*)?mod\s+([A-Za-z_]\w*)\s*\{")
-_STORAGE_RE = re.compile(r"#\[storage\]\s*(?:\n\s*)?struct\s+Storage\s*\{")
+    r"#\[starknet::contract\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{")
+_COMPONENT_RE = re.compile(
+    r"#\[starknet::component\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{")
+_STORAGE_RE = re.compile(
+    r"#\[storage\]\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+Storage\s*\{")
 _FN_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*\(")
-_ABI_IMPL_RE = re.compile(r"#\[abi\(embed_v0\)\]\s*(?:\n\s*)?impl\b")
+#: An impl whose functions are entry points: `#[abi(embed_v0)] impl` or the
+#: older `#[external(v0)] impl` form.
+_ENTRY_IMPL_RE = re.compile(
+    r"#\[(?:abi\(embed_v0\)|external(?:\([^)]*\))?)\]\s*"
+    r"(?:pub(?:\([^)]*\))?\s+)?impl\b")
 
 #: State slots whose write is a privilege change, not ordinary accounting.
 PRIVILEGED_SLOTS = (
@@ -173,9 +180,16 @@ def _split_top(text: str, sep: str = ",") -> tuple[str, ...]:
 
 
 def _attributes_before(body: str, pos: int) -> tuple[str, ...]:
-    """Collect the attribute block above a function, skipping blanked comments."""
+    """Collect the attribute block above a function, skipping blanked comments.
+
+    ``pos`` is the index of the ``fn`` keyword, which may be preceded by a
+    visibility on the same line (``pub fn``); the scan starts at the beginning of
+    that line so ``pub`` does not hide the attribute above it.
+    """
     attrs: list[str] = []
-    cursor = pos
+    line_start = body.rfind("\n", 0, pos) + 1
+    prefix = body[line_start:pos].strip()
+    cursor = line_start if re.fullmatch(r"(?:pub(?:\([^)]*\))?)?", prefix) else pos
     for _ in range(12):
         j = cursor
         while j > 0 and body[j - 1] in " \t\r\n":
@@ -195,10 +209,14 @@ def _attributes_before(body: str, pos: int) -> tuple[str, ...]:
     return tuple(reversed(attrs))
 
 
-def _in_abi_impl(body: str, pos: int) -> bool:
-    for match in _ABI_IMPL_RE.finditer(body):
+def _in_entry_impl(body: str, pos: int) -> bool:
+    for match in _ENTRY_IMPL_RE.finditer(body):
         brace = body.find("{", match.end())
-        if brace == -1:
+        semi = body.find(";", match.end())
+        # `impl X = Component::Impl<ContractState>;` embeds a component and has no
+        # block of its own; treating the next `{` as its body would mark unrelated
+        # functions as external.
+        if brace == -1 or (semi != -1 and semi < brace):
             continue
         _, end = _brace_body(body, brace)
         if match.start() < pos < end:
@@ -211,11 +229,10 @@ def _parse_storage(body: str, contract: CairoContract) -> None:
     if not match:
         return
     fields, _ = _brace_body(body, match.end() - 1)
-    for raw in fields.splitlines():
-        line = raw.strip().rstrip(",")
-        if not line or ":" not in line:
+    for raw in _split_top(fields, ","):
+        if ":" not in raw:
             continue
-        name, typ = line.split(":", 1)
+        name, typ = raw.split(":", 1)
         contract.state_vars[name.strip()] = typ.strip()
 
 
@@ -246,7 +263,7 @@ def _parse_module(name: str, body: str, base: int, text: str,
         external = (
             any(a.startswith("#[external") or a.startswith("#[l1_handler")
                 or a.startswith("#[constructor") for a in attributes)
-            or _in_abi_impl(body, match.start())
+            or _in_entry_impl(body, match.start())
         )
         contract.functions.append(CairoFunction(
             name=fn_name,
