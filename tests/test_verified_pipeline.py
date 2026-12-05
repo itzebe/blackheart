@@ -163,7 +163,8 @@ def test_a_mismatching_recompilation_is_reported_not_hidden():
     assert any("does not reproduce" in reason for reason in result.reasons)
 
 
-def test_runtime_code_without_a_compiler_is_not_bound():
+def test_runtime_code_without_a_compiler_is_not_bound(monkeypatch):
+    monkeypatch.setattr("blackheart.ingest.solc.find_compiler", lambda: None)
     address = "0x6666666666666666666666666666666666666666"
     client = FakeClient({address.lower(): _bundle(address, VULNERABLE)})
     result = build_verified_model(1, address, client=client, runtime_code=b"\x01")
