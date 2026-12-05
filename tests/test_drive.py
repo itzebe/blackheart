@@ -154,3 +154,62 @@ def test_drive_blocks_a_lead_it_cannot_certify_with_a_reason(tmp_path):
     assert primitive, "the manipulation lead should be planned"
     assert primitive[0].status == "BLOCKED"
     assert "fork" in primitive[0].detail.lower()
+
+
+VULNERABLE_VY = """
+owner: public(address)
+balances: public(HashMap[address, uint256])
+totalSupply: public(uint256)
+
+@external
+def deposit(amount: uint256):
+    self.balances[msg.sender] += amount
+    self.totalSupply += amount
+
+@external
+def setOwner(newOwner: address):
+    self.owner = newOwner
+"""
+
+
+def test_drive_certifies_vyper(tmp_path):
+    """Vyper is certified, not merely interrogated."""
+    src = tmp_path / "Vault.vy"
+    src.write_text(VULNERABLE_VY)
+    result = drive(str(src), budget=20, findings_root=str(tmp_path / "f"),
+                   evidence_root=str(tmp_path / "e"))
+    assert result.language == "vyper"
+    found = [s for s in result.steps if s.status == "FOUND"]
+    assert found, "Vyper must be certified, not only interrogated"
+    assert any("authorization:owner" in s.detail and "setOwner" in s.detail
+               for s in found)
+
+
+def test_interrogate_has_a_vyper_branch(tmp_path):
+    from blackheart.interrogate import interrogate
+
+    src = tmp_path / "Vault.vy"
+    src.write_text(VULNERABLE_VY)
+    verdicts, language, _blind = interrogate(str(src), language="vyper")
+    assert language == "vyper"
+    assert verdicts, "a Vyper module must produce claims"
+
+
+def test_drive_iterates_deeper_until_a_lead_is_resolved(tmp_path):
+    """At depth 2 the 3-step conservation witness is missed; iterate=2 finds it."""
+    src = tmp_path / "Vault.sol"
+    src.write_text(VULNERABLE)
+    shallow = drive(str(src), budget=20, max_depth=2, iterate=1,
+                    findings_root=str(tmp_path / "f1"),
+                    evidence_root=str(tmp_path / "e1"))
+    deep = drive(str(src), budget=20, max_depth=2, iterate=2,
+                 findings_root=str(tmp_path / "f2"),
+                 evidence_root=str(tmp_path / "e2"))
+    shallow_bounded = [s for s in shallow.steps
+                       if s.action.kind == "claim" and "conservation:" in s.detail
+                       and s.status == "BOUNDED"]
+    deep_found = [s for s in deep.steps
+                  if s.action.kind == "claim" and "conservation:" in s.detail
+                  and s.status == "FOUND"]
+    assert shallow_bounded, "depth 2 should not reach the 3-step witness"
+    assert deep_found, "iterate=2 must escalate to depth 3 and find it"

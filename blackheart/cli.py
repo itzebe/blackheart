@@ -3730,6 +3730,7 @@ def cmd_drive(args: argparse.Namespace) -> int:
 
     result = drive(args.path, budget=args.budget, run_poc=args.poc,
                    protocol=args.protocol, max_depth=args.depth,
+                   iterate=args.iterate,
                    findings_root=args.findings, evidence_root=args.evidence)
     if args.json:
         print(json.dumps(result.as_dict(), indent=2))
@@ -9523,6 +9524,8 @@ def build_parser() -> argparse.ArgumentParser:
     drv.add_argument("--protocol", action="store_true",
                      help="compose every recovered contract into one target")
     drv.add_argument("--depth", type=int, default=4, help="certifier depth")
+    drv.add_argument("--iterate", type=int, default=1,
+                     help="keep going deeper on open leads, up to N rounds")
     drv.add_argument("--findings", default="research/private/findings")
     drv.add_argument("--evidence", default="research/private/evidence")
     drv.add_argument("--json", action="store_true")

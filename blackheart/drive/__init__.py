@@ -127,6 +127,23 @@ def _solidity_contracts(path: str):
     return contracts
 
 
+def _vyper_contracts(path: str):
+    """Recover Vyper modules as the same ContractSurface the certifier consumes."""
+    from ..ingest.vyper_synth import vyper_to_surface
+
+    p = Path(path)
+    paths = sorted(p.rglob("*.vy")) if p.is_dir() else [p]
+    contracts = []
+    for candidate in paths:
+        try:
+            source = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        contracts.append(vyper_to_surface(source, name=candidate.stem,
+                                          path=str(candidate)))
+    return contracts
+
+
 _GUARD_WORDS = ("msg.sender == owner", "msg.sender==owner", "onlyOwner", "only_owner",
                 "require(msg.sender", "require(owner", "has_one", "ensure!",
                 "if msg.sender != owner", "require(_msgSender()")
@@ -263,7 +280,7 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
 # The loop
 # --------------------------------------------------------------------------- #
 def drive(path: str, *, budget: int = 20, run_poc: bool = False,
-          protocol: bool = False, max_depth: int = 4,
+          protocol: bool = False, max_depth: int = 4, iterate: int = 1,
           findings_root: str = "research/private/findings",
           evidence_root: str = "research/private/evidence",
           compatibility: Any = None) -> DriveResult:
@@ -278,13 +295,20 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     result.language = language
     trace.append(f"observe: language={language}")
 
-    contracts = _solidity_contracts(path) if language == "solidity" else []
+    if language == "solidity":
+        contracts = _solidity_contracts(path)
+    elif language == "vyper":
+        contracts = _vyper_contracts(path)
+    else:
+        contracts = []
     functions = [fn for c in contracts for fn in c.functions]
     result.contracts = len(contracts)
     result.functions = len(functions)
     if language == "solidity":
         trace.append(f"surface: {len(contracts)} contract(s), {len(functions)} function(s)")
-    elif language in ("rust", "go", "vyper"):
+    elif language == "vyper":
+        trace.append(f"surface: {len(contracts)} Vyper module(s), {len(functions)} function(s)")
+    elif language in ("rust", "go"):
         trace.append(f"surface: {language} seen; modelled by interrogation only "
                      "(no certifier for this language yet)")
     else:
@@ -309,13 +333,18 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             trace.append(f"certify: {pipeline.status} -- {pipeline.verdict_line()}")
         except Exception as exc:  # noqa: BLE001 -- reported, never hidden
             trace.append(f"certify: ERROR {exc}")
+    elif language == "vyper":
+        result.coverage = {"complete": False,
+                           "reason": "Vyper is certified per claim; no aggregated ledger"}
     else:
         result.coverage = {"complete": False, "reason": "no certifier for this language"}
 
     # interrogate (the code's own claims)
     claims: list[dict] = []
     try:
-        verdicts, _lang, blind = interrogate(str(path))
+        verdicts, _lang, blind = interrogate(
+            str(path),
+            language=language if language in ("solidity", "rust", "go", "vyper") else "auto")
         for verdict in verdicts:
             entry = verdict.as_dict()
             key = getattr(getattr(verdict, "claim", None), "key", "") or ""
@@ -371,15 +400,32 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     trace.append(f"plan: {len(actions)} action(s)"
                  + (f"; next = {actions[0].kind} {actions[0].target}" if actions else ""))
 
-    # act
+    # act -- and, when asked, keep going deeper until nothing is open
     cert_cache: dict = {}
-    for action in actions[:max(0, budget)]:
-        step = _execute(action, certification=certification,
-                        pipeline_status=pipeline_status, contracts=tuple(contracts),
-                        depth=max_depth, cache=cert_cache)
-        result.steps.append(step)
-        trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
-                     + (f": {step.detail}" if step.detail else ""))
+    settled: set[str] = set()    # FOUND or UNRELATED
+    terminal: set[str] = set()   # never re-run: FOUND, UNRELATED or BLOCKED
+    current_depth = max_depth
+    for iteration in range(max(1, iterate)):
+        open_actions = [a for a in actions if a.id not in terminal]
+        if not open_actions:
+            break
+        if iteration:
+            trace.append(f"iterate {iteration}: depth {current_depth}, "
+                         f"{len(open_actions)} action(s) still open")
+        for action in open_actions[:max(0, budget)]:
+            step = _execute(action, certification=certification,
+                            pipeline_status=pipeline_status,
+                            contracts=tuple(contracts), depth=current_depth,
+                            cache=cert_cache)
+            result.steps.append(step)
+            trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
+                         + (f": {step.detail}" if step.detail else ""))
+            if step.status in ("FOUND", "UNRELATED"):
+                settled.add(action.id)
+                terminal.add(action.id)
+            elif step.status == "BLOCKED":
+                terminal.add(action.id)
+        current_depth += 1
 
     # verdict
     if any(s.status == "FOUND" for s in result.steps):
@@ -397,9 +443,7 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     else:
         result.status = "LEADS" if actions else "NO_SURFACE"
 
-    resolved = {s.action.id for s in result.steps
-                if s.status in ("FOUND", "UNRELATED")}
-    result.next_action = next((a for a in actions if a.id not in resolved), None)
+    result.next_action = next((a for a in actions if a.id not in settled), None)
     return result
 
 

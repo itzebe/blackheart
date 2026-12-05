@@ -859,6 +859,29 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
 
         report = ingest_go(path)
         return _go_claims(report), "go", report.errors
+    if resolved == "vyper":
+        from pathlib import Path
+
+        from .ingest.solidity import SurfaceReport
+        from .ingest.vyper_synth import vyper_to_surface
+
+        p = Path(path)
+        paths = sorted(p.rglob("*.vy")) if p.is_dir() else [p]
+        contracts = []
+        files = []
+        errors: list[str] = []
+        for candidate in paths:
+            try:
+                source = candidate.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                errors.append(f"{candidate}: {exc}")
+                continue
+            files.append(str(candidate))
+            contracts.append(vyper_to_surface(source, name=candidate.stem,
+                                              path=str(candidate)))
+        report = SurfaceReport(root=str(p), files=tuple(files),
+                               contracts=tuple(contracts), errors=tuple(errors))
+        return _solidity_claims(report), "vyper", report.errors
     from .ingest import language_census
 
     census = language_census(path)

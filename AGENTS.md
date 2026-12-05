@@ -235,7 +235,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   a falsified claim, a claim a flow, a flow a chain). The `act` phase **certifies**
   each planned claim/flow/function against its own invariant family, so every lead
   becomes a witness, a bounded negative, an unrelated-witness verdict, or a blocked
-  probe with its reason -- it never merely prints a lead. A lead is never a finding
+  probe with its reason -- it never merely prints a lead. Solidity and Vyper
+  both produce the same `ContractSurface`, so both are certified by the same
+  engine; `--iterate N` re-runs a `BOUNDED` lead at depth+1 until it resolves or
+  the round cap is reached. A lead is never a finding
   and a bounded negative is never safety. Acceptance bar: `tests/test_drive.py`; see
   `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
