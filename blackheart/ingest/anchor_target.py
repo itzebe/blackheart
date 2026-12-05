@@ -39,35 +39,58 @@ def _is_bound(field: Any) -> bool:
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
-def _helper_index(modules: Any) -> dict[str, list[str]]:
+def _helper_index(modules: Any) -> tuple[dict[str, list[str]], dict[str, str]]:
     by_name: dict[str, list[str]] = {}
+    by_qual: dict[str, str] = {}
     for module in modules:
         for f in getattr(module, "functions", ()):
             by_name.setdefault(f.name, []).append(f.body)
-    return by_name
+            enclosing = getattr(f, "enclosing_mod", "")
+            if enclosing:
+                by_qual[f"{enclosing}::{f.name}"] = f.body
+    return by_name, by_qual
+
+
+def _resolve(call: str, by_name: dict[str, list[str]],
+             by_qual: dict[str, str]) -> Optional[str]:
+    """Resolve a call (``fn`` or ``path::fn``) to its body; ambiguous is ``None``."""
+    parts = call.lstrip(":").split("::")
+    for k in (len(parts), 2):
+        if 2 <= k <= len(parts):
+            body = by_qual.get("::".join(parts[-k:]))
+            if body is not None:
+                return body
+    if len(parts) == 1:
+        bodies = by_name.get(call, [])
+        return bodies[0] if len(bodies) == 1 else None
+    return None
 
 
 def _cpi_unchecked(fn: Any, modules: Any) -> bool:
     """True when the instruction reaches an ``invoke`` with no program-id check
-    anywhere in the call graph it can reach across every module."""
+    anywhere in the call graph it can reach across every module. A qualified
+    call (``helpers::check``) is resolved by its path; an ambiguous bare name is
+    unchecked, never assumed checked."""
     body = getattr(fn, "body", "")
     if not _CPI.search(body):
         return False
-    helpers = _helper_index(modules)
+    by_name, by_qual = _helper_index(modules)
     seen: set[str] = set()
-    frontier = [fn.name]
-    while frontier:
-        name = frontier.pop()
+    stack: list[tuple[str, str]] = [(fn.name, body)]
+    while stack:
+        name, text = stack.pop()
         if name in seen:
             continue
         seen.add(name)
-        bodies = helpers.get(name, [])
-        text = bodies[0] if len(bodies) == 1 else ""
         if _CPI_CHECK.search(text):
             return False
-        for called in re.findall(r"\b(\w+)\s*\(", text):
-            if called in helpers:
-                frontier.append(called)
+        for called in re.findall(r"[\w:]+(?=\s*\()", text):
+            called = called.lstrip(":")
+            if called in seen:
+                continue
+            resolved = _resolve(called, by_name, by_qual)
+            if resolved is not None:
+                stack.append((called, resolved))
     return True
 
 

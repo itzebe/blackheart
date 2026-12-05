@@ -38,10 +38,11 @@ def run_pallet_cargo(source_path: str, sequence: list[dict],
                      invariant_id: str) -> dict[str, Any]:
     cargo = _cargo()
     if cargo is None:
-        return {"status": "UNAVAILABLE", "reason": "cargo is not installed"}
+        return {"status": "UNAVAILABLE", "kind": "model",
+                "reason": "cargo is not installed"}
     harness = render_pallet_cargo_test(source_path, sequence, invariant_id)
     if not harness:
-        return {"status": "UNMODELLED",
+        return {"status": "UNMODELLED", "kind": "model",
                 "reason": "no Total/Balances accounting shape"}
     with tempfile.TemporaryDirectory() as tmp:
         crate = Path(tmp)
@@ -52,8 +53,8 @@ def run_pallet_cargo(source_path: str, sequence: list[dict],
             proc = subprocess.run([cargo, "test", "--quiet"], cwd=crate,
                                   capture_output=True, text=True, timeout=180)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"status": "ERROR", "reason": str(exc)}
+            return {"status": "ERROR", "kind": "model", "reason": str(exc)}
         output = (proc.stdout + proc.stderr)[-4000:]
         if proc.returncode == 0:
-            return {"status": "PASS", "output": output}
-        return {"status": "FAIL", "output": output}
+            return {"status": "PASS", "kind": "model", "output": output}
+        return {"status": "FAIL", "kind": "model", "output": output}

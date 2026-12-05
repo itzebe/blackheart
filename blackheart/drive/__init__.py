@@ -80,16 +80,25 @@ class DriveResult:
         losses = [s.value.get("victim_loss", 0) for s in priced if s.value]
         extractions = [s.value.get("max_extraction", 0) for s in priced if s.value]
         max_mult = 0
+        repeat_attacks = 0
+        repeat_profit = 0
         for step in priced:
             counts: dict = {}
             for st in (step.sequence or []):
                 pair = (st.get("actor"), st.get("action"))
                 counts[pair] = counts.get(pair, 0) + 1
-            max_mult = max(max_mult, max(counts.values(), default=0))
+            multiplicity = max(counts.values(), default=0)
+            max_mult = max(max_mult, multiplicity)
+            if multiplicity > 1:
+                repeat_attacks += 1
+                if step.value:
+                    repeat_profit += step.value.get("attacker_profit", 0)
         return {
             "witnesses": len(found),
             "distinct_attacks": len(priced),
             "max_multiplicity": max_mult,
+            "repeat_attacks": repeat_attacks,
+            "repeat_profit": repeat_profit,
             "total_attacker_profit": sum(profits),
             "total_victim_loss": sum(losses),
             "max_extraction": max(extractions, default=0),

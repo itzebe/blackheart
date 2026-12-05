@@ -117,6 +117,9 @@ class RustFunction:
     #: The Anchor ``Context<T>`` / ``#[pallet::call]`` Accounts type, when the
     #: handler takes one. Empty for a plain Rust function.
     accounts_struct: str = ""
+    #: The innermost ``mod <name>`` that encloses the function, so a qualified
+    #: call (``helpers::check``) resolves to the right definition.
+    enclosing_mod: str = ""
 
     @property
     def is_public(self) -> bool:
@@ -352,6 +355,20 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         if brace != -1:
             program_ranges.append((m.start(), _match_brace(src, brace)))
 
+    # Innermost enclosing `mod X {` for a byte, so a qualified call such as
+    # `helpers::check` resolves to the definition in that module, not just the
+    # file's flattened module.
+    mod_ranges: list[tuple[int, int, str]] = []
+    for m in re.finditer(r"\bmod\s+(\w+)\s*\{", src):
+        mod_ranges.append((m.start(), _match_brace(src, m.end() - 1), m.group(1)))
+
+    def enclosing_mod(idx: int) -> str:
+        best, best_start = "", -1
+        for start, end, name in mod_ranges:
+            if start <= idx <= end and start > best_start:
+                best, best_start = name, start
+        return best
+
     # Which byte ranges are inside a `#[pallet::call]` impl block. Modern pallets
     # spell it `#[pallet::call(weight(<T as Config>::WeightInfo))]`, so the marker
     # must allow a parenthesised argument; matching only the bare form silently
@@ -426,6 +443,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
                 body=src[body_start:body_end + 1],
                 line=line_of(src, m.start()),
                 accounts_struct=accounts_struct,
+                enclosing_mod=enclosing_mod(m.start()),
             )
         )
 

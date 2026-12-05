@@ -351,6 +351,7 @@ def test_campaign_prices_ordering_and_multiplicity():
     assert campaign["witnesses"] == 4
     assert campaign["distinct_attacks"] == 4
     assert campaign["max_multiplicity"] == 2
+    assert campaign["repeat_attacks"] == 1
 
 
 def test_cargo_repro_is_unavailable_without_cargo(monkeypatch):

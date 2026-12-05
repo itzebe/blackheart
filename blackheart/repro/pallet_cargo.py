@@ -3,8 +3,8 @@
 The harness is a standalone Rust ``#[test]`` module that mirrors the pallet's
 parsed accounting actions and replays the witness. It is a **model-level**
 reproduction, not a mock Substrate runtime: it proves the accounting shape, not
-the chain. It is rendered here, not executed -- cargo is not installed, so the
-harness is marked ``UNVERIFIED``.
+the chain. The runner compiles and runs it when cargo is installed; a PASS is a
+model reproduction, never a chain reproduction.
 """
 
 from __future__ import annotations
@@ -84,9 +84,9 @@ def render_pallet_cargo_test(source_path: str, sequence: list[dict],
     call_body = "\n".join(calls)
     return f"""// Model-level cargo test for {invariant_id} on {source_path}.
 //
-// UNVERIFIED: rendered by BLACKHEART, not compiled or run here (cargo is not
-// installed). It mirrors the pallet's parsed accounting actions, not a mock
-// Substrate runtime.
+// MODEL-LEVEL: it mirrors the pallet's parsed accounting actions, not a mock
+// Substrate runtime. The runner compiles and runs it with cargo; a PASS is a
+// model reproduction, never a chain reproduction.
 #[cfg(test)]
 mod blackheart_repro {{
     use std::collections::BTreeMap;
