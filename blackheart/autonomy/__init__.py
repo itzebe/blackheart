@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 from ..bounty.gate import CandidateRecord, gate
 from ..drive import drive
 from ..evidence import EvidenceStore
+from ..ingest.truth import validate_deployment_truth
 from ..program_intel.normalize import PolicyNormalizer
 from ..toolchain.enforce import self_test_authority
 
@@ -49,6 +50,7 @@ class MissionSpec:
     evidence_root: str = "research/private/evidence"
     poc_runner: Any = None
     review: Any = None
+    deployment: Any = None
 
     @classmethod
     def from_dict(cls, data: dict) -> "MissionSpec":
@@ -212,6 +214,21 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
                         getattr(independence, "value", independence) or "SAME_MODEL")
             except Exception:  # noqa: BLE001 -- a crashed review is unrecorded
                 review_independence = "UNRECORDED"
+        deployment_verified = False
+        deployment_truth: dict = {}
+        affected_deployment = str(entry["target"])
+        binding = spec.deployment
+        if binding is not None:
+            truth = (binding.get("truth") if isinstance(binding, dict)
+                     else getattr(binding, "truth", None)) or {}
+            bound = (binding.get("bound") if isinstance(binding, dict)
+                     else getattr(binding, "bound", False))
+            address = (binding.get("address") if isinstance(binding, dict)
+                       else getattr(binding, "address", "")) or ""
+            if bound and validate_deployment_truth(truth)[0]:
+                deployment_verified = True
+                deployment_truth = dict(truth)
+                affected_deployment = address or affected_deployment
         record = CandidateRecord(
             candidate_id=str(finding.get("action") or finding.get("sequence") or "candidate"),
             target=str(entry["target"]),
@@ -235,8 +252,10 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
             review_independence=review_independence,
             reviewer=reviewer,
             root_cause=str(finding.get("action") or ""),
-            affected_deployment=str(entry["target"]),
-            deployment_verified=False,
+            affected_deployment=affected_deployment,
+            deployment_verified=deployment_verified,
+            deployment_truth=deployment_truth,
+            program_severity=str(finding.get("severity") or ""),
             asset_scope="in_scope",
             known_or_fixed=False,
             reward_available=True,

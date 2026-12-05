@@ -727,3 +727,20 @@ def test_cli_gate_accepts_a_runtime_bound_truth_record(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["disposition"] == Disposition.SUBMISSION_READY
+
+
+def test_verified_deployment_with_independent_review_is_payable():
+    out = gate_candidate(_record())
+    assert out.determination == "PAYABLE"
+
+
+def test_confirmed_without_a_verified_deployment_is_not_payable():
+    out = gate_candidate(_record(deployment_verified=False))
+    assert out.determination == "NOT PAYABLE"
+    assert any("deployment" in b for b in out.blockers)
+
+
+def test_verified_deployment_without_a_truth_record_is_potentially_payable():
+    out = gate_candidate(_record(deployment_truth={}))
+    assert out.determination == "POTENTIALLY PAYABLE"
+    assert any("deployment truth" in b for b in out.blockers)

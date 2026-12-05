@@ -185,3 +185,33 @@ def test_mission_stays_potentially_payable_without_an_independent_review(tmp_pat
     entry = report.payable[0]
     assert entry["determination"] == "POTENTIALLY PAYABLE"
     assert any("not CONFIRMED" in b for b in entry["blockers"])
+
+
+def test_mission_consumes_a_bound_deployment_truth(tmp_path) -> None:
+    from blackheart.ingest.deployment import DeploymentBinding
+    target = tmp_path / "Vault.sol"
+    target.write_text(VAULT, encoding="utf-8")
+    policy = ("Program: vault\nScope: " + str(tmp_path) + "\n"
+              "Severity: High - loss of funds\nRequired impact: theft of user funds\n"
+              "Reward: up to 50000 USD\nExclusions: known issues\n")
+    binding = DeploymentBinding(
+        status="BOUND", address="0x" + "1" * 40, chain_id=1,
+        truth={"status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40,
+               "chain_id": 1, "source_bound": True,
+               "runtime_binding": {"status": "EXACT"}})
+    spec = MissionSpec(name="vault", authorization={},
+                       targets=[TargetSpec(path=str(tmp_path))], budget=10,
+                       program={"program": "vault", "authorized_by": "operator",
+                                "scope": [str(tmp_path)],
+                                "policy_url": "https://example.invalid/p",
+                                "policy_text": policy, "policy_revision": "r1",
+                                "retrieved_at": "2026-12-05T00:00:00Z"},
+                       evidence_root=str(tmp_path / "evidence"),
+                       poc_runner=_fake_runner, review=_independent_review,
+                       deployment=binding)
+    report = run_mission(spec)
+    entry = report.payable[0]
+    # The deployment gate is satisfied by the bound truth; severity is the remaining
+    # honest blocker because the fixture's finding carries no program severity.
+    assert not any("deployment" in b.lower() for b in entry["blockers"])
+    assert any("severity" in b.lower() for b in entry["blockers"])
