@@ -16,7 +16,9 @@ from typing import Any, Callable, Optional
 
 from ..bounty.gate import CandidateRecord, gate
 from ..drive import drive
+from ..evidence import EvidenceStore
 from ..program_intel.normalize import PolicyNormalizer
+from ..toolchain.enforce import self_test_authority
 
 _TERMINAL = ("FOUND", "NO_FINDING", "NO_SURFACE", "UNMODELLED", "ERROR", "BLOCKED")
 _AUTHORIZATION_FIELDS = ("program", "authorized_by", "scope")
@@ -44,6 +46,8 @@ class MissionSpec:
     #: Optional program policy. When present, its scope authorizes the targets
     #: and every FOUND witness is assessed against it by the bounty gate.
     program: dict = field(default_factory=dict)
+    evidence_root: str = "research/private/evidence"
+    poc_runner: Any = None
 
     @classmethod
     def from_dict(cls, data: dict) -> "MissionSpec":
@@ -53,6 +57,7 @@ class MissionSpec:
             targets=[TargetSpec.from_dict(t) for t in (data.get("targets") or [])],
             budget=int(data.get("budget") or 20),
             program=dict(data.get("program") or {}),
+            evidence_root=str(data.get("evidence_root") or "research/private/evidence"),
         )
 
 
@@ -64,6 +69,7 @@ class TargetResult:
     functions: int = 0
     findings: list[dict] = field(default_factory=list)
     next_action: dict = field(default_factory=dict)
+    poc: dict = field(default_factory=dict)
     reason: str = ""
 
     def to_dict(self) -> dict:
@@ -74,6 +80,7 @@ class TargetResult:
             "functions": self.functions,
             "findings": list(self.findings),
             "next_action": dict(self.next_action),
+            "poc": dict(self.poc),
             "reason": self.reason,
         }
 
@@ -165,8 +172,28 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
         version=str(program.get("policy_revision") or ""),
         retrieved_at=str(program.get("retrieved_at") or "") or None,
     )
+    store = EvidenceStore(spec.evidence_root)
     for entry in report.findings:
         finding = entry["finding"]
+        poc = next((t.poc for t in report.targets if t.path == entry["target"]), {})
+        evidence_refs: list[str] = []
+        reproduction_status = "MODEL"
+        if poc:
+            status = str(poc.get("status") or "").strip().upper()
+            reproduction_status = {
+                "PASS": "POC_PASS", "FAIL": "POC_FAIL",
+                "BLOCKED": "POC_BLOCKED", "INCOMPLETE": "POC_INCOMPLETE",
+            }.get(status, "MODEL")
+            try:
+                stored = store.put_json(poc, kind="poc-outcome",
+                                        description="source-level PoC outcome")
+                evidence_refs.append(stored.evidence_id)
+                if poc.get("solidity"):
+                    stored_src = store.put_text(str(poc["solidity"]), kind="poc-source",
+                                                description="rendered Foundry PoC")
+                    evidence_refs.append(stored_src.evidence_id)
+            except OSError:
+                evidence_refs = []
         record = CandidateRecord(
             candidate_id=str(finding.get("action") or finding.get("sequence") or "candidate"),
             target=str(entry["target"]),
@@ -185,7 +212,8 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
             reward_conditions=str(policy.payouts),
             demonstrated_impact=str(finding.get("value") or finding.get("status") or ""),
             attacker_prerequisites=["unprivileged caller"],
-            reproduction_status="MODEL",
+            reproduction_status=reproduction_status,
+            evidence_refs=evidence_refs,
             root_cause=str(finding.get("action") or ""),
             affected_deployment=str(entry["target"]),
             deployment_verified=False,
@@ -201,6 +229,7 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
             "determination": outcome.determination,
             "label": outcome.label,
             "policy_verified": outcome.policy_verified,
+            "evidence_refs": list(evidence_refs),
             "blockers": list(outcome.blockers),
             "reasons": list(outcome.reasons),
         })
@@ -252,7 +281,10 @@ def run_mission(spec: MissionSpec, *,
             continue
         per_target = max(1, remaining)
         try:
-            result = run(target.path, budget=per_target, compatibility=compatibility)
+            with self_test_authority("autonomy-mission"):
+                result = run(target.path, budget=per_target, compatibility=compatibility,
+                             run_poc=bool(spec.program),
+                             evidence_root=spec.evidence_root)
         except Exception as exc:  # noqa: BLE001 -- a crashed target is a result
             report.targets.append(TargetResult(
                 path=target.path, status="ERROR",
@@ -270,6 +302,19 @@ def run_mission(spec: MissionSpec, *,
             findings=list(getattr(result, "findings", []) or []),
             next_action=next_action,
         )
+        if spec.program and target_result.status == "FOUND":
+            try:
+                from ..pipeline import PipelineConfig, run_source_pipeline
+
+                with self_test_authority("autonomy-poc"):
+                    cfg = PipelineConfig(source_path=target.path, run_poc=True)
+                    if spec.poc_runner is not None:
+                        cfg.poc_runner = spec.poc_runner
+                    pipeline = run_source_pipeline(cfg)
+                target_result.poc = dict(pipeline.poc or {})
+            except Exception as exc:  # noqa: BLE001 -- a crashed PoC is a result
+                target_result.poc = {"status": "ERROR",
+                                     "detail": f"{type(exc).__name__}: {exc}"}
         report.targets.append(target_result)
         for finding in target_result.findings:
             report.findings.append({"target": target.path, "finding": finding})

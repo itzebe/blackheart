@@ -1,5 +1,8 @@
 """The mission runner: authorization, scope, budget, and honest verdicts."""
 
+import json
+import subprocess
+
 from blackheart.autonomy import MissionSpec, TargetSpec, run_mission
 from blackheart.toolchain.enforce import self_test_record
 
@@ -93,3 +96,54 @@ def test_mission_determines_payability_from_the_program_policy() -> None:
     assert entry["determination"] in ("POTENTIALLY PAYABLE", "NOT PAYABLE", "UNRESOLVED")
     assert entry["determination"] != "PAYABLE", "a model witness is not submission-ready"
     assert entry["blockers"], "the model-level gap must be named"
+
+
+VAULT = """
+contract Vault {
+    address public owner;
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    function deposit(uint256 amount) external {
+        balanceOf[msg.sender] += amount;
+        totalSupply += amount;
+    }
+
+    function setOwner(address newOwner) external { owner = newOwner; }
+
+    function drain() external {
+        require(msg.sender == owner);
+        totalSupply = 0;
+    }
+}
+"""
+
+
+def _fake_runner(cmd, cwd, timeout):
+    payload = {"test/Poc.t.sol:BlackheartCertificateTest": {
+        "passed": ["test_certificate_witness()"]}}
+    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+
+def test_mission_finds_a_payable_candidate_with_a_poc(tmp_path) -> None:
+    target = tmp_path / "Vault.sol"
+    target.write_text(VAULT, encoding="utf-8")
+    policy = ("Program: vault\nScope: " + str(tmp_path) + "\n"
+              "Severity: High - loss of funds\nRequired impact: theft of user funds\n"
+              "Reward: up to 50000 USD\nExclusions: known issues\n")
+    spec = MissionSpec(name="vault", authorization={},
+                       targets=[TargetSpec(path=str(tmp_path))], budget=10,
+                       program={"program": "vault", "authorized_by": "operator",
+                                "scope": [str(tmp_path)],
+                                "policy_url": "https://example.invalid/p",
+                                "policy_text": policy, "policy_revision": "r1",
+                                "retrieved_at": "2026-12-05T00:00:00Z"},
+                       evidence_root=str(tmp_path / "evidence"),
+                       poc_runner=_fake_runner)
+    report = run_mission(spec)
+    assert report.verdict == "PAYABLE_CANDIDATE"
+    assert report.targets[0].poc.get("status") == "PASS"
+    entry = report.payable[0]
+    assert entry["determination"] == "POTENTIALLY PAYABLE"
+    assert entry["evidence_refs"], "the PoC outcome must be stored as evidence"
+    assert any("not CONFIRMED" in b for b in entry["blockers"])

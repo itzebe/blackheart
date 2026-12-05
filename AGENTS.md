@@ -236,7 +236,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   authorizes the targets and every `FOUND` witness runs through the bounty gate
   to a payable determination, naming the gap (a model-level witness is
   `UNRESOLVED`, never `PAYABLE`). Acceptance bar: `tests/test_autonomy.py`; see
-  `docs/AUTONOMY.md`.
+  With a `program` policy it runs the PoC under the inherited authority, stores
+  the outcome as evidence, and returns `POTENTIALLY PAYABLE` for a passing PoC
+  (never `PAYABLE` without the independent reproduction). Acceptance bar:
+  `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete
