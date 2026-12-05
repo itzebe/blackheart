@@ -23,8 +23,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from ..control import load_source_tree
 from . import get_adapter
 from .contract import EngineState, EngineUnavailable
+from .harnessgen import (
+    PROPERTY_ENGINES,
+    HarnessError,
+    generate_harness as generate_property_harness,
+    write_harness,
+)
 
 #: The engines this stage runs by default. All three take a Solidity project
 #: and return a counterexample (or a clean run) on their own budget: the two
@@ -45,6 +52,8 @@ class EngineStageEntry:
     detail: str = ""
     findings: list[dict] = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
+    #: The generated harness this entry ran, when auto-generation was requested.
+    harness: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -55,6 +64,7 @@ class EngineStageEntry:
             "finding_count": len(self.findings),
             "findings": self.findings,
             "metadata": self.metadata,
+            "harness": self.harness,
         }
 
 
@@ -119,6 +129,12 @@ def run_engine_stage(
     workspace: Optional[str | Path] = None,
     config: Optional[dict] = None,
     options: Optional[dict] = None,
+    generate_harness: bool = False,
+    contract: str = "",
+    asset: str = "",
+    target_component: str = "",
+    repository: str = "",
+    commit: str = "",
 ) -> EngineStageReport:
     """Run ``engines`` over ``source`` behind the compatibility gate.
 
@@ -126,6 +142,14 @@ def run_engine_stage(
     :class:`~blackheart.toolchain.enforce.CompatibilityRecord`. ``None`` means
     "no record", and every installed engine is reported ``BLOCKED`` without being
     invoked. A missing engine is reported ``MISSING`` without being invoked.
+
+    With ``generate_harness=True``, a property harness is generated from the
+    recovered surface for each property engine (Echidna/Medusa) and the engine
+    runs against that project. A surface the generator cannot model is
+    ``UNMODELLED`` with the reason, never a clean result. The harness is a
+    derived execution of the named component, so ``target_component`` (and the
+    record's repository/commit) authorise it without pretending the scratch
+    project is a new target.
     """
     if not source:
         raise ValueError("an external engine stage needs a source path")
@@ -135,12 +159,36 @@ def run_engine_stage(
     report = EngineStageReport(source=str(source))
 
     for name in engines:
+        scan_target = str(source)
+        harness_entry: dict = {}
+        if generate_harness:
+            if name not in PROPERTY_ENGINES:
+                report.entries.append(EngineStageEntry(
+                    engine=name, state="UNMODELLED",
+                    detail=(f"auto-harness generation supports "
+                            f"{', '.join(PROPERTY_ENGINES)}; {name} needs a "
+                            "different harness")))
+                continue
+            try:
+                files = load_source_tree(source)
+                plan = generate_property_harness(files, contract, asset=asset, engine=name)
+                project = work / f"autoharness-{name}-{plan.contract}"
+                write_harness(plan, project)
+            except (HarnessError, ValueError, OSError) as exc:
+                report.entries.append(EngineStageEntry(
+                    engine=name, state="UNMODELLED",
+                    detail=f"auto-harness refused: {exc}"))
+                continue
+            scan_target = str(project)
+            harness_entry = plan.to_dict()
+
         try:
             adapter = get_adapter(name, work, config=config)
         except Exception as exc:  # noqa: BLE001 -- an unknown/broken adapter is a result
             report.entries.append(EngineStageEntry(
                 engine=name, state="FAILED",
-                detail=f"adapter could not be constructed: {type(exc).__name__}: {exc}"))
+                detail=f"adapter could not be constructed: {type(exc).__name__}: {exc}",
+                harness=harness_entry))
             continue
 
         try:
@@ -148,49 +196,72 @@ def run_engine_stage(
         except Exception as exc:  # noqa: BLE001 -- a probe failure is not clean
             report.entries.append(EngineStageEntry(
                 engine=name, state="FAILED",
-                detail=f"health probe failed: {type(exc).__name__}: {exc}"))
+                detail=f"health probe failed: {type(exc).__name__}: {exc}",
+                harness=harness_entry))
             continue
 
         if health.state not in _RUNNABLE:
             report.entries.append(EngineStageEntry(
-                engine=name, state=health.state.value, detail=health.detail))
+                engine=name, state=health.state.value, detail=health.detail,
+                harness=harness_entry))
             continue
 
         if compatibility is None:
             report.entries.append(EngineStageEntry(
                 engine=name, state="BLOCKED",
                 detail=("no compatibility record bound to this target; the engine "
-                        "was not invoked (the gate fails closed)")))
+                        "was not invoked (the gate fails closed)"),
+                harness=harness_entry))
             continue
 
         try:
-            result = adapter.execute_scan(source, compatibility=compatibility, **opts)
+            result = adapter.execute_scan(
+                scan_target,
+                compatibility=compatibility,
+                target_component=(target_component
+                                  or harness_entry.get("contract", "")),
+                repository=repository,
+                commit=commit,
+                **opts,
+            )
         except EngineUnavailable as exc:
             report.entries.append(EngineStageEntry(
-                engine=name, state="MISSING", detail=str(exc)))
+                engine=name, state="MISSING", detail=str(exc),
+                harness=harness_entry))
             continue
         except Exception as exc:  # noqa: BLE001 -- one engine must not sink the stage
             state = "BLOCKED" if type(exc).__name__ == "CompatibilityError" else "FAILED"
             report.entries.append(EngineStageEntry(
                 engine=name, state=state,
-                detail=f"{type(exc).__name__}: {exc}"))
+                detail=f"{type(exc).__name__}: {exc}",
+                harness=harness_entry))
             continue
 
         try:
-            findings = adapter.normalize_findings(result)
+            normalized = adapter.normalize_findings(result)
         except Exception as exc:  # noqa: BLE001 -- an unreadable report is PARTIAL
-            findings = []
+            normalized = []
             detail = f"output could not be normalized: {type(exc).__name__}: {exc}"
         else:
             detail = health.detail
+
+        findings: list[dict] = []
+        for finding in normalized:
+            if isinstance(finding, dict):
+                findings.append(dict(finding))
+            elif hasattr(finding, "to_dict"):
+                findings.append(finding.to_dict())
+            else:
+                findings.append(dict(finding))
 
         report.entries.append(EngineStageEntry(
             engine=name,
             state=result.state.value,
             invoked=True,
             detail=detail,
-            findings=[dict(f) for f in findings if isinstance(f, dict)],
+            findings=findings,
             metadata=result.metadata.to_dict(),
+            harness=harness_entry,
         ))
 
     return report

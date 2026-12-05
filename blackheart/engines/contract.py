@@ -372,7 +372,15 @@ class EngineAdapter:
         @functools.wraps(original)
         def execute_scan(self, target, *args, **kw):
             compatibility = kw.pop("compatibility", None)
-            with guarded(compatibility, ExecutionTarget(name=str(target)),
+            # A generated harness is a derived execution of the *same* component,
+            # not a new one: the caller names the component the record was bound
+            # to rather than the scratch project path the adapter runs in.
+            name = kw.pop("target_component", "") or str(target)
+            repository = kw.pop("repository", "")
+            commit = kw.pop("commit", "")
+            with guarded(compatibility,
+                         ExecutionTarget(name=name, repository=repository,
+                                         commit=commit),
                          f"{type(self).__name__}.execute_scan"):
                 return original(self, target, *args, **kw)
 

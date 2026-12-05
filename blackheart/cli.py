@@ -1507,8 +1507,16 @@ def cmd_engines(args: argparse.Namespace) -> int:
             args.source,
             compatibility=record,
             engines=names or DEFAULT_ENGINES,
-            workspace=args.workdir,
+            workspace=getattr(args, "workdir", None),
             options={"timeout_s": args.timeout} if args.timeout else None,
+            generate_harness=getattr(args, "generate_harness", False),
+            contract=getattr(args, "harness_contract", ""),
+            asset=getattr(args, "harness_asset", ""),
+            target_component=(getattr(args, "target_component", "")
+                              or getattr(record, "target_component", "")),
+            repository=(getattr(args, "repository", "")
+                        or getattr(record, "repository", "")),
+            commit=(getattr(args, "commit", "") or getattr(record, "commit", "")),
         )
         if args.json:
             print(json.dumps(report.to_dict(), indent=2))
@@ -1518,6 +1526,10 @@ def cmd_engines(args: argparse.Namespace) -> int:
                 print(f"  {e.engine:8} {e.state:18} "
                       f"invoked={'yes' if e.invoked else 'no':3} "
                       f"findings={len(e.findings)} {e.detail}")
+                if e.harness:
+                    print(f"      harness: {e.harness.get('template')} "
+                          f"contract={e.harness.get('contract')} "
+                          f"skipped={len(e.harness.get('skipped', []))}")
             print(report.verdict_line())
         return 0 if report.invoked else 2
 
@@ -8329,6 +8341,16 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             workspace=getattr(args, "engines_workdir", "") or None,
             options=({"timeout_s": args.engine_timeout}
                      if getattr(args, "engine_timeout", 0) else None),
+            generate_harness=getattr(args, "generate_harness", False),
+            contract=(getattr(args, "harness_contract", "")
+                      or config.contract_name or ""),
+            asset=getattr(args, "harness_asset", ""),
+            target_component=(getattr(args, "harness_contract", "")
+                              or config.contract_name
+                              or getattr(record, "target_component", "")),
+            repository=(getattr(args, "repository", "")
+                        or getattr(record, "repository", "")),
+            commit=(getattr(args, "commit", "") or getattr(record, "commit", "")),
         )
         result.external_engines = stage_report.to_dict()
         result.stages.append(PipelineStage(
@@ -10637,6 +10659,18 @@ def build_parser() -> argparse.ArgumentParser:
                       help="compatibility record bound to this target (required to run)")
     enst.add_argument("--timeout", type=float, default=0.0,
                       help="per-engine wall-clock budget in seconds")
+    enst.add_argument("--generate-harness", action="store_true",
+                      help="generate an Echidna/Medusa property harness from the "
+                           "recovered surface and run the engine against it")
+    enst.add_argument("--harness-contract", default="",
+                      help="contract to model (default: first supported surface)")
+    enst.add_argument("--harness-asset", default="",
+                      help="asset contract for an ERC4626-shaped target")
+    enst.add_argument("--target-component", default="",
+                      help="component name the compatibility record was verified against")
+    enst.add_argument("--repository", default="",
+                      help="repository identity for a wildcard compatibility record")
+    enst.add_argument("--commit", default="")
     enst.add_argument("--json", action="store_true")
     enst.set_defaults(func=cmd_engines)
 
@@ -11601,6 +11635,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="per-engine wall-clock budget in seconds")
     pl.add_argument("--engines-workdir", default="",
                     help="scratch workspace for external engine runs")
+    pl.add_argument("--generate-harness", action="store_true",
+                    help="with --engines, generate an Echidna/Medusa property harness "
+                         "from the recovered surface and run the engine against it")
+    pl.add_argument("--harness-contract", default="",
+                    help="contract to model (default: first supported surface)")
+    pl.add_argument("--harness-asset", default="",
+                    help="asset contract for an ERC4626-shaped target")
     pl.add_argument("--require-belief", action="store_true",
                     help="falsify the target's claims first and refuse to run if any "
                          "claim was never actually tested (status UNFALSIFIED)")
