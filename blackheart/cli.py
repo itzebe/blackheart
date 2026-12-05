@@ -725,6 +725,7 @@ def cmd_assure(args: argparse.Namespace) -> int:
             max_depth=args.depth,
             max_sequences=args.max_sequences,
             price_findings=not args.no_price,
+            cache_dir=getattr(args, "incremental", "") or "",
         ))
         payload = cert.to_dict()
         if args.out:
@@ -748,6 +749,7 @@ def cmd_assure(args: argparse.Namespace) -> int:
             certify_max_sequences=args.max_sequences,
             corpus_sequences=args.runs,
             random_runs=args.random_runs,
+            workers=getattr(args, "workers", 1),
             **({"strategies": strategies} if strategies else {}),
         )
         res = run_portfolio(target, cfg)
@@ -9782,6 +9784,9 @@ def build_parser() -> argparse.ArgumentParser:
     ac.add_argument("--depth", type=int, default=3, help="max sequence length enumerated")
     ac.add_argument("--max-sequences", type=int, default=200000)
     ac.add_argument("--no-price", action="store_true", help="skip value pricing of hits")
+    ac.add_argument("--incremental", default="",
+                    help="reuse a certificate whose target/budget fingerprint matches "
+                         "(a directory; a miss re-runs the search)")
     ac.add_argument("--out")
     ac.set_defaults(func=cmd_assure)
     ad = asub.add_parser(
@@ -9808,6 +9813,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="comma-separated subset (default: all) of "
                          "oracles,exhaustive,adaptive,guided,corpus,random")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=1,
+                    help="run strategies concurrently (isolated-state targets only)")
     ap.add_argument("--out")
     ap.set_defaults(func=cmd_assure)
 

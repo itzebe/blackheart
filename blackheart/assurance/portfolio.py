@@ -77,6 +77,10 @@ class PortfolioConfig:
     random_depth: int = 12
     #: Price every counterexample once with the universal value engine.
     price_findings: bool = True
+    #: Run the strategies concurrently. Only honoured for a target that declares
+    #: an isolated state; otherwise the portfolio stays sequential (see
+    #: :func:`_target_thread_safe`). Threads are GIL-bound for pure-Python work.
+    workers: int = 1
 
     def to_dict(self) -> dict:
         return {
@@ -92,6 +96,7 @@ class PortfolioConfig:
             "random_runs": self.random_runs,
             "random_depth": self.random_depth,
             "price_findings": self.price_findings,
+            "workers": self.workers,
         }
 
 
@@ -260,6 +265,111 @@ def _price_once(target: Any, v: dict, price: bool) -> None:
                             getattr(target, "name", "")).to_dict()
 
 
+def _target_thread_safe(target: Any) -> bool:
+    """True only for a target that declares an isolated state.
+
+    Each strategy then calls ``reset()`` and mutates only the state it was
+    given, so concurrent strategies cannot race. A target with external effects
+    is never run in parallel.
+    """
+    fn = getattr(target, "state_is_isolated", None)
+    try:
+        return bool(fn()) if callable(fn) else False
+    except Exception:  # noqa: BLE001 -- a failing probe means "not safe"
+        return False
+
+
+def _execute_strategy(target: Any, cfg: PortfolioConfig,
+                      strategy: str) -> tuple[StageResult, list[dict], dict]:
+    """Run one strategy in isolation; return its stage, raw hits and extras.
+
+    The caller owns normalisation, pricing and the union, so a parallel run
+    merges in the same deterministic order as a sequential one.
+    """
+    stage = StageResult(strategy=strategy)
+    violations: list[dict] = []
+    extras: dict = {}
+    try:
+        if strategy == "oracles":
+            audit = audit_oracles(target, OracleAuditConfig(
+                max_depth=min(cfg.certify_depth, 3),
+            ))
+            extras["oracle_audit"] = audit
+            stage.ran = True
+            stage.sequences = audit.states_sampled
+            stage.invariants_found = [f.inv_id for f in audit.weak]
+            stage.note = (f"{len(audit.findings)} invariant(s) audited, "
+                          f"{len(audit.weak)} weak")
+        elif strategy == "exhaustive":
+            cert = certify(target, CertifyConfig(
+                max_depth=cfg.certify_depth,
+                max_sequences=cfg.certify_max_sequences,
+                price_findings=False,
+            ))
+            extras["certificate"] = cert
+            stage.ran = True
+            stage.sequences = cert.sequences_tested
+            violations = list(cert.violations)
+            stage.note = (
+                f"exhaustive to depth {cert.complete_to_depth} "
+                f"(space={cert.sequences_in_space}, exhaustive={cert.exhaustive})"
+            )
+        elif strategy == "adaptive":
+            rep = AdaptiveExplorer(target, AdaptiveConfig(
+                seed=cfg.seed, max_steps=cfg.adaptive_depth,
+                max_sequences=cfg.adaptive_sequences,
+            )).explore()
+            stage.ran = True
+            stage.sequences = rep.sequences_tried
+            violations = [v.to_dict() for v in rep.violations]
+        elif strategy == "guided":
+            from ..statespace.explore import ExploreConfig, StateSpaceExplorer
+            from ..discovery.harness import model_from_target
+
+            # The guided explorer is model-driven. An invariant-engine target
+            # (the registry targets) exposes no model, so one is derived from
+            # its declared operations and invariants rather than skipped --
+            # otherwise the portfolio would silently drop a strategy on
+            # exactly the targets the rest of the engine uses.
+            model = target.model() if hasattr(target, "model") else model_from_target(target)
+            hyps = HypothesisGenerator(model).generate().hypotheses
+            rep = StateSpaceExplorer(target, ExploreConfig(
+                seed=cfg.seed, max_steps=cfg.guided_depth,
+            )).explore(hyps)
+            stage.ran = True
+            stage.sequences = rep.sequences_tried
+            violations = [v.to_dict() for v in rep.violations]
+            stage.unevaluable = list(rep.unevaluable)
+        elif strategy == "corpus":
+            rep = CoverageGuidedFuzzer(target, CorpusConfig(
+                seed=cfg.seed, max_sequences=cfg.corpus_sequences,
+                max_steps=cfg.corpus_depth,
+            )).run()
+            stage.ran = True
+            stage.sequences = rep.sequences_executed
+            violations = [
+                {"invariant_id": f.inv_id,
+                 "minimal_sequence": [s.to_dict() for s in f.minimal_sequence],
+                 "reachable_by_attacker": f.reachable_by_attacker,
+                 "observed": f.observed,
+                 "economic": e}
+                for f, e in zip(rep.failures, rep.economic + [None] * len(rep.failures))
+            ]
+        elif strategy == "random":
+            rep = StatefulFuzzer(target, FuzzConfig(
+                runs=cfg.random_runs, steps_per_run=cfg.random_depth, seed=cfg.seed,
+            )).run()
+            stage.ran = True
+            stage.sequences = rep.seeds_tried
+            violations = [f.to_dict() for f in rep.failures]
+            stage.unevaluable = list(rep.unevaluable)
+        else:
+            stage.note = f"unknown strategy {strategy!r} (skipped)"
+    except Exception as exc:  # noqa: BLE001 -- one stage must not sink the portfolio
+        stage.error = f"{type(exc).__name__}: {exc}"
+    return stage, violations, extras
+
+
 def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> PortfolioResult:
     """Run every strategy on ``target``, union the results, report the ledger.
 
@@ -293,87 +403,37 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                 union[key] = norm
         return sorted(set(found))
 
-    for strategy in cfg.strategies:
-        stage = StageResult(strategy=strategy)
-        try:
-            if strategy == "oracles":
-                audit = audit_oracles(target, OracleAuditConfig(
-                    max_depth=min(cfg.certify_depth, 3),
-                ))
-                result.oracle_audit = audit
-                stage.ran = True
-                stage.sequences = audit.states_sampled
-                stage.invariants_found = [f.inv_id for f in audit.weak]
-                stage.note = (f"{len(audit.findings)} invariant(s) audited, "
-                              f"{len(audit.weak)} weak")
-            elif strategy == "exhaustive":
-                cert = certify(target, CertifyConfig(
-                    max_depth=cfg.certify_depth,
-                    max_sequences=cfg.certify_max_sequences,
-                    price_findings=False,
-                ))
-                result.certificate = cert
-                stage.ran = True
-                stage.sequences = cert.sequences_tested
-                stage.invariants_found = add(cert.violations, "exhaustive")
-                stage.note = (
-                    f"exhaustive to depth {cert.complete_to_depth} "
-                    f"(space={cert.sequences_in_space}, exhaustive={cert.exhaustive})"
-                )
-            elif strategy == "adaptive":
-                rep = AdaptiveExplorer(target, AdaptiveConfig(
-                    seed=cfg.seed, max_steps=cfg.adaptive_depth,
-                    max_sequences=cfg.adaptive_sequences,
-                )).explore()
-                stage.ran = True
-                stage.sequences = rep.sequences_tried
-                stage.invariants_found = add([v.to_dict() for v in rep.violations], "adaptive")
-            elif strategy == "guided":
-                from ..statespace.explore import ExploreConfig, StateSpaceExplorer
-                from ..discovery.harness import model_from_target
-
-                # The guided explorer is model-driven. An invariant-engine target
-                # (the registry targets) exposes no model, so one is derived from
-                # its declared operations and invariants rather than skipped --
-                # otherwise the portfolio would silently drop a strategy on
-                # exactly the targets the rest of the engine uses.
-                model = target.model() if hasattr(target, "model") else model_from_target(target)
-                hyps = HypothesisGenerator(model).generate().hypotheses
-                rep = StateSpaceExplorer(target, ExploreConfig(
-                    seed=cfg.seed, max_steps=cfg.guided_depth,
-                )).explore(hyps)
-                stage.ran = True
-                stage.sequences = rep.sequences_tried
-                stage.invariants_found = add([v.to_dict() for v in rep.violations], "guided")
-                stage.unevaluable = list(rep.unevaluable)
-            elif strategy == "corpus":
-                rep = CoverageGuidedFuzzer(target, CorpusConfig(
-                    seed=cfg.seed, max_sequences=cfg.corpus_sequences,
-                    max_steps=cfg.corpus_depth,
-                )).run()
-                stage.ran = True
-                stage.sequences = rep.sequences_executed
-                stage.invariants_found = add(
-                    [{"invariant_id": f.inv_id,
-                      "minimal_sequence": [s.to_dict() for s in f.minimal_sequence],
-                      "reachable_by_attacker": f.reachable_by_attacker,
-                      "observed": f.observed,
-                      "economic": e}
-                     for f, e in zip(rep.failures, rep.economic + [None] * len(rep.failures))],
-                    "corpus")
-            elif strategy == "random":
-                rep = StatefulFuzzer(target, FuzzConfig(
-                    runs=cfg.random_runs, steps_per_run=cfg.random_depth, seed=cfg.seed,
-                )).run()
-                stage.ran = True
-                stage.sequences = rep.seeds_tried
-                stage.invariants_found = add([f.to_dict() for f in rep.failures], "random")
-                stage.unevaluable = list(rep.unevaluable)
-            else:
-                stage.note = f"unknown strategy {strategy!r} (skipped)"
-        except Exception as exc:  # noqa: BLE001 -- one stage must not sink the portfolio
-            stage.error = f"{type(exc).__name__}: {exc}"
+    def merge(outcome: tuple[StageResult, list[dict], dict]) -> None:
+        stage, violations, extras = outcome
+        if extras.get("oracle_audit") is not None:
+            result.oracle_audit = extras["oracle_audit"]
+        if extras.get("certificate") is not None:
+            result.certificate = extras["certificate"]
+        if stage.strategy != "oracles":
+            stage.invariants_found = add(violations, stage.strategy)
         result.stages.append(stage)
+
+    if cfg.workers > 1 and _target_thread_safe(target):
+        # Threads, not processes: a target model is not picklable, and the
+        # strategies are pure-Python, so the GIL bounds the speed-up. This is a
+        # structural win (one slow strategy no longer blocks the others) and the
+        # seam for a process backend later; correctness is order-preserving.
+        from ..parallel import map_parallel
+
+        outcomes = map_parallel(
+            list(cfg.strategies),
+            lambda s: _execute_strategy(target, cfg, s),
+            workers=cfg.workers,
+        )
+        for outcome in outcomes:
+            if outcome.ok:
+                merge(outcome.value)
+            else:
+                result.stages.append(StageResult(strategy="unknown",
+                                                 error=outcome.error))
+    else:
+        for strategy in cfg.strategies:
+            merge(_execute_strategy(target, cfg, strategy))
 
     # A stable, useful order: shortest first, then by invariant id.
     result.violations = sorted(
