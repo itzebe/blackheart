@@ -1,0 +1,23 @@
+{
+  "candidate_id": "twyne-aave-wrapper-skim-public",
+  "disposition": "C_VALID_NOT_PAYABLE",
+  "determination": "NOT PAYABLE",
+  "classification": "C",
+  "label": "C \u2014 valid but not payable: technically valid, but excluded or otherwise ineligible under the program rules",
+  "submission_ready": false,
+  "policy_verified": true,
+  "policy_evidence": {
+    "program": "Twyne",
+    "url": "https://twyne.xyz/security",
+    "retrieved_at": "2026-12-05",
+    "revision": "security page retrieved 2026-12-05",
+    "sha256": "6cd7643be32761b975910e256429edad8c347fb8a7414cfd03edcf8d6827477b"
+  },
+  "blockers": [
+    "demonstrated impact does not meet the published requirement: high or critical issue"
+  ],
+  "reasons": [
+    "official policy verified: Twyne",
+    "reproduction status 'COMPLETED: the real wrapper harness falsifies echidna_no_attacker_profit; the patched skim (onlyOwner) control is clean' is moot: the impact cannot qualify under this program's rules"
+  ]
+}

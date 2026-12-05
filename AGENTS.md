@@ -830,7 +830,9 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   under the same spot/TWAP attack. The real `harnesses/twyne-aave-wrapper/vendor`
   wrapper deploys behind an `ERC1967Proxy` with minimal EVC/factory/pool/aToken
   mocks and runs the deposit/redeem/skim property: one lead on the public
-  `skim` (an unprivileged caller can take a donation), not safety. The
+  `skim` (an unprivileged caller can take a donation); the patched `skim`
+  (`onlyOwner`) control is clean under the same harness, so the target
+  falsifies and the control rejects. Not safety. The
   solvency pair (`tests/fixtures/solvency`) falsifies a bank that pays without
   decrementing; the governance pair (`tests/fixtures/governance`) falsifies a
   governor that reads the current balance instead of the snapshot.

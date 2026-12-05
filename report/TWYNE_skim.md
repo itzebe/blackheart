@@ -20,6 +20,9 @@ deposit; the caller gains it.
   `action_withdraw` as an unprivileged actor.
 - `blackheart engines stage` returns `COMPLETED`, one finding:
   `echidna_no_attacker_profit` (`attackerOut > attackerIn`).
+- **Control:** the same harness on a patched wrapper (`skim` restricted to
+  `onlyOwner`) returns `COMPLETED` with **0 findings**. The target falsifies;
+  the control rejects. `tests/test_harnessgen_live.py::test_aave_wrapper_control_rejects_the_skim`.
 
 ## Impact
 
@@ -35,6 +38,23 @@ rather than an arbitrary `receiver`.
 ## Limitations
 
 - The harness models a 1:1 pool, a non-rebasing aToken and an empty EVC.
-- The guarded twin is the patched `skim`; not yet built.
-- A lead, not a confirmed finding; confirmation needs evidence and an
-  independent verification.
+- The guarded twin is the patched `skim` (`onlyOwner`); it is clean under the
+  same harness. A stronger lead, still not a confirmed finding: confirmation
+  needs evidence and an independent verification, and the bounty gate needs the
+  official policy.
+
+## Bounty gate
+
+`blackheart bounty gate --record` against the official Twyne policy
+(`https://twyne.xyz/security`, retrieved 2026-12-05, sha256
+`6cd7643be32761b975910e256429edad8c347fb8a7414cfd03edcf8d6827477b`) returns
+**C_VALID_NOT_PAYABLE** — the finding is technically valid, but the program's
+published reward condition is "appropriate bounties for high and critical
+issues", and this lead is Low/Medium. `submission_ready: false`. This is the
+program's own rule, not a score. Full record: `report/TWYNE_skim_gate.json`.
+
+## Privileged surfaces not modelled
+
+`claimReward` is `onlyOwner`; `rebalanceATokens_CV` and `burnShares_CV` are
+`onlyCV`. None is reachable by an unprivileged actor, so the harness does not
+model them and they are not claimed as part of this lead.
