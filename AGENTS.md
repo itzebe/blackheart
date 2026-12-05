@@ -226,7 +226,15 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `arsenal`, `schedule`,
-  `compat`, `scan`.
+  `compat`, `scan`, `drive`.
+- **Self-directed loop** lives in `blackheart/drive/` and is driven by
+  `blackheart drive <path>`. It answers "what next" itself: observe → certify →
+  interrogate → ideate → plan → act, and reports an operator log with a concrete
+  next action, so the operator only reviews. It adds no engine; every action names
+  the engine that runs it and the reason it outranks the others (a witness outranks
+  a falsified claim, a claim a flow, a flow a chain). A lead is never a finding and
+  a bounded negative is never safety. Acceptance bar: `tests/test_drive.py`; see
+  `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,

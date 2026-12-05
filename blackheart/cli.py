@@ -3721,6 +3721,24 @@ def cmd_agent(args: argparse.Namespace) -> int:
     return 0 if result.status not in ("BLIND", "BLOCKED", "EMPTY") else 1
 
 
+def cmd_drive(args: argparse.Namespace) -> int:
+    """Self-directed loop: observe, certify, interrogate, ideate, plan, act.
+
+    It decides the next thing to look at itself; the operator only reviews.
+    """
+    from .drive import drive
+
+    result = drive(args.path, budget=args.budget, run_poc=args.poc,
+                   protocol=args.protocol, max_depth=args.depth,
+                   findings_root=args.findings, evidence_root=args.evidence)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(result.render())
+    return 0 if result.status not in ("BLOCKED", "NOT_VERIFIED", "UNMODELLED",
+                                      "ERROR") else 1
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -9492,6 +9510,23 @@ def build_parser() -> argparse.ArgumentParser:
     agt.add_argument("--max-targets", type=int, default=0)
     agt.add_argument("--json", action="store_true")
     agt.set_defaults(func=cmd_agent)
+
+    drv = sub.add_parser(
+        "drive",
+        help="self-directed loop: observe, certify, interrogate, ideate, plan, act "
+             "(decides the next step itself)")
+    drv.add_argument("path", help="target source tree or file")
+    drv.add_argument("--budget", type=int, default=20,
+                     help="how many plan actions to act on")
+    drv.add_argument("--poc", action="store_true",
+                     help="render and run a PoC for a witness")
+    drv.add_argument("--protocol", action="store_true",
+                     help="compose every recovered contract into one target")
+    drv.add_argument("--depth", type=int, default=4, help="certifier depth")
+    drv.add_argument("--findings", default="research/private/findings")
+    drv.add_argument("--evidence", default="research/private/evidence")
+    drv.add_argument("--json", action="store_true")
+    drv.set_defaults(func=cmd_drive)
 
     itg = sub.add_parser(
         "interrogate",
