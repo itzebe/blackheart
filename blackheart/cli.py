@@ -2922,6 +2922,41 @@ def _ingest_vyper(entry: str | Path) -> tuple[object, tuple, tuple]:
             (), tuple(leads))
 
 
+def _cairo_files(entry: str | Path) -> list[Path]:
+    path = Path(entry)
+    if path.is_file():
+        return [path]
+    return sorted(p for p in path.rglob("*.cairo")
+                  if not ({"tests", "test"} & set(p.parts)))
+
+
+def _ingest_cairo(entry: str | Path) -> tuple[object, tuple, tuple]:
+    """Ingest a Cairo/Starknet module (or a tree of them) as contract surfaces."""
+    from .ingest.cairo import evaluate_cairo, scan_cairo
+    from .ingest.cairo_synth import cairo_surfaces
+    from .ingest.solidity import SurfaceReport
+
+    path = Path(entry)
+    contracts = []
+    leads = []
+    errors: list[str] = []
+    files: list[str] = []
+    for candidate in _cairo_files(entry):
+        try:
+            source = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            errors.append(f"{candidate}: {exc}")
+            continue
+        files.append(str(candidate))
+        contracts.extend(cairo_surfaces(source, path=str(candidate)))
+        leads.extend(evaluate_cairo(scan_cairo(source, str(candidate))))
+    if not contracts:
+        errors.append(f"no #[starknet::contract] module found under {path}")
+    return (SurfaceReport(root=str(path), files=tuple(files),
+                          contracts=tuple(contracts), errors=tuple(errors)),
+            (), tuple(leads))
+
+
 def cmd_completeness(args: argparse.Namespace) -> int:
     """Which ways this target can still be missed, and whether a negative holds.
 
@@ -2976,12 +3011,15 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     search_payload = None
     composition_payload = None
     symbolic_payload = None
-    if language in ("solidity", "vyper"):
+    if language in ("solidity", "vyper", "cairo"):
         from .ingest.synthesize import synthesize
 
         vyper_leads: tuple | None = None
+        cairo_leads: tuple | None = None
         if language == "vyper":
             surface, unresolved_imports, vyper_leads = _ingest_vyper(args.path)
+        elif language == "cairo":
+            surface, unresolved_imports, cairo_leads = _ingest_cairo(args.path)
         else:
             surface, unresolved_imports = _ingest_with_imports(args.path)
         available = True
@@ -3036,6 +3074,8 @@ def cmd_completeness(args: argparse.Namespace) -> int:
 
         if vyper_leads is not None:
             leads_report = {"leads": vyper_leads, "suppressed": ()}
+        elif cairo_leads is not None:
+            leads_report = {"leads": cairo_leads, "suppressed": ()}
         else:
             suppressed: tuple = ()
             try:
@@ -3845,7 +3885,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         census = language_census(args.path)
         detail = (
             "both found: " + ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
-            if census else "no Solidity or Rust source found"
+            if census else "no Solidity, Rust, Vyper, Go or Cairo source found"
         )
         print(
             f"{detail} under {args.path!r}; pass --language to choose a scanner explicitly",
@@ -3853,15 +3893,37 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         )
         return 2
 
-    report = ingest(args.path)
-    flags = evaluate(report)
-    payload = as_dict(report, flags)
-    payload["language_coverage"] = coverage.to_dict()
-    text = render_markdown(report, flags)
-    not_read = unread_sources(args.path, "solidity")
-    if not_read:
-        payload["not_read"] = list(not_read)
-        text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
+    if language == "cairo":
+        from .ingest import cairo_as_dict, evaluate_cairo, scan_cairo
+        from .ingest.cairo import render_cairo_markdown
+
+        report, _, flags = _ingest_cairo(args.path)
+        pairs = []
+        for candidate in _cairo_files(args.path):
+            try:
+                source = candidate.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            file_report = scan_cairo(source, str(candidate))
+            pairs.append((file_report, evaluate_cairo(file_report)))
+        payload = {"surfaces": [cairo_as_dict(r, f) for r, f in pairs],
+                   "language_coverage": coverage.to_dict()}
+        if report.errors:
+            payload["errors"] = list(report.errors)
+        text = "\n\n".join(render_cairo_markdown(r, f) for r, f in pairs) \
+            or f"no .cairo files found under {args.path!r}"
+        if report.errors:
+            text += "\n## Errors\n\n" + "\n".join(f"- {e}" for e in report.errors) + "\n"
+    else:
+        report = ingest(args.path)
+        flags = evaluate(report)
+        payload = as_dict(report, flags)
+        payload["language_coverage"] = coverage.to_dict()
+        text = render_markdown(report, flags)
+        not_read = unread_sources(args.path, "solidity")
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
 
     if getattr(args, "synthesize", False) or getattr(args, "coverage", False):
         from .assurance.certify import CertifyConfig, certify
@@ -3922,6 +3984,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if getattr(args, "synthesize", False):
             payload["synthesis"] = synthesis_as_dict(results)
             text = text + "\n" + render_synthesis(results)
+            if getattr(args, "exec", False) and language == "cairo":
+                print(
+                    "ingest --synthesize --exec is Foundry/Solidity-only; Cairo "
+                    "execution needs a Scarb/snforge runner that is not wired "
+                    "(docs/SECURITY_TOOL_COMPATIBILITY.md)",
+                    file=sys.stderr,
+                )
+                return 2
             if getattr(args, "exec", False):
                 from .ingest.execute import (
                     contract_path_for, execute_witness, read_solidity_sources,
@@ -3985,6 +4055,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             payload["symbolic_reachability"] = symbolic
             text = text + "\n" + _render_symbolic_reachability(symbolic)
 
+    if getattr(args, "compile", False) and language == "cairo":
+        print(
+            "ingest --compile is Solidity-only; Cairo has no wired compiler runner "
+            "(the source-level model does not need one)",
+            file=sys.stderr,
+        )
+        return 2
     compile_status = "OK"
     if getattr(args, "compile", False):
         from .ingest.compile import compile_project, models_from_compiled
@@ -9281,7 +9358,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="which ways this target can still be missed, and whether a negative is admissible",
     )
     cmp.add_argument("path", help="a source file or a directory")
-    cmp.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
+    cmp.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go", "cairo"],
                      default="auto")
     cmp.add_argument("--allow-unscanned", action="append", default=[],
                      dest="allow_unscanned", metavar="LANG")
@@ -9327,7 +9404,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
-    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
+    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go", "cairo"],
                      default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
     ing.add_argument("--allow-unscanned", action="append", default=[],

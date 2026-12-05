@@ -362,8 +362,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 - **More than one environment is ingested, and each is fail-closed.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
   `blackheart/ingest/rust.py` for Rust/Substrate **and Solana/Anchor**
-  (`--language rust` forces it), and
-  `blackheart/ingest/golang.py` for Go / Cosmos SDK (`--language go`). The Rust
+  (`--language rust` forces it), `blackheart/ingest/vyper.py` for Vyper
+  (`--language vyper`), and
+  `blackheart/ingest/golang.py` for Go / Cosmos SDK (`--language go`).
+  `blackheart/ingest/cairo.py` (surface + six category-linked rules) and
+  `cairo_synth.py` (the same `ContractSurface`/certifier) add Cairo/Starknet as a
+  **source-level** environment (`--language cairo`); Scarb/snforge are not driven,
+  so `--synthesize --exec` and `--compile` refuse a Cairo target. Acceptance bars:
+  `tests/test_ingest_cairo.py`, `tests/test_cairo_synth.py`. The Rust
   scanner recovers Substrate pallets/dispatchables **and** Anchor instruction
   handlers (`#[program]` plus every `Context<T>` function) with their
   `#[derive(Accounts)]` structs, per-field constraints, multi-line attributes and

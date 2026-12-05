@@ -100,6 +100,21 @@ def _scan_vyper(records: list[FileRecord]) -> tuple[int, list[str]]:
     return units, errors
 
 
+def _scan_cairo(records: list[FileRecord]) -> tuple[int, list[str]]:
+    from ..ingest.cairo import scan_cairo
+
+    units: int = 0
+    errors: list[str] = []
+    for record in records:
+        try:
+            report = scan_cairo(_read(record), record.absolute)
+            units += len(report.functions)
+            errors.extend(f"{record.path}: {e}" for e in report.errors)
+        except Exception as exc:  # noqa: BLE001 -- per-file isolation
+            errors.append(f"{record.path}: {type(exc).__name__}: {exc}")
+    return units, errors
+
+
 def _scan_rust(root: str) -> tuple[int, list[str]]:
     from ..ingest.rust import ingest_rust
 
@@ -117,6 +132,7 @@ def _scan_go(root: str) -> tuple[int, list[str]]:
 _SCANNERS = {
     "solidity": ("scan_source", _scan_solidity),
     "vyper": ("scan_vyper", _scan_vyper),
+    "cairo": ("scan_cairo", _scan_cairo),
     "rust": ("ingest_rust", _scan_rust),
     "go": ("ingest_go", _scan_go),
 }
@@ -142,7 +158,7 @@ def intake(root: str | Path, *, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
             continue
         records = [r for r in production if r.language == language]
         try:
-            units, errors = (scanner(records) if language in ("solidity", "vyper")  # type: ignore[operator]
+            units, errors = (scanner(records) if language in ("solidity", "vyper", "cairo")  # type: ignore[operator]
                              else scanner(walk.root))  # type: ignore[operator]
             status = "SCANNED_WITH_ERRORS" if errors else "SCANNED"
         except Exception as exc:  # noqa: BLE001 -- the tree must still complete

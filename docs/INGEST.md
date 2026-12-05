@@ -338,6 +338,50 @@ its vulnerable shape and requires the guarded twin to be silent.
 Anything the scanner could not read is returned in `errors`, never dropped. A
 dispatchable it failed to recognise is a blind spot the caller must know about.
 
+## Cairo / Starknet: the fourth environment
+
+A Starknet contract is a `#[starknet::contract] mod`, its state lives behind
+`self.x.read()` / `self.x.write(v)`, and its entry points are `#[external(v0)]`
+functions, `#[l1_handler]` functions, or the functions of an `#[abi(embed_v0)]`
+impl. A Solidity lexer pointed at it produces a confident, empty surface.
+`blackheart ingest <path> --language cairo` dispatches to
+`blackheart/ingest/cairo.py`; detection picks it up from `Scarb.toml` or
+`*.cairo`.
+
+The scanner recovers, per contract: the module name and line; every storage slot
+(`#[storage] struct Storage`); and every function with its attributes,
+parameters, return type, body and line. Comments and strings are blanked with
+line numbers preserved.
+
+The rules (`evaluate_cairo`) judge only external entry points:
+
+| Rule | Category | Question |
+|---|---|---|
+| `cairo-unguarded-privileged-write` | access-control | can I take `owner`/`admin`/`implementation` without a caller check? |
+| `cairo-unprotected-upgrade` | access-control | can I `replace_class_syscall` without a caller check? |
+| `cairo-l1-handler-unchecked-sender` | cross-chain-replay | can I forge an L1 message because `from_address` is not bound? |
+| `cairo-untrusted-call-target` | cross-contract | can I point a dispatcher at a contract I control? |
+| `cairo-unwrap-dos` | denial-of-service | can I make a fallible call panic the entry point? |
+| `cairo-ownerless-init` | access-control | is `owner` used but never set by a constructor? |
+
+A flag is a lead. The guarded twin — caller check, `from_address` bound,
+allow-listed target, no `unwrap`, constructor sets `owner` — must stay silent;
+`tests/test_ingest_cairo.py` pins that.
+
+`--synthesize` translates the surface into the same `ContractSurface` the
+Solidity interpreter consumes (`cairo_synth.py`): `self.x.read()` becomes `x`,
+`self.x.write(v)` becomes `x = v`, `get_caller_address()` becomes `msg.sender`,
+`assert!(c)` becomes `require(c)`, and `let` becomes a local declaration. The
+same certifier then runs. A constructor is **not** an attacker operation: it runs
+at deployment, so it is excluded from the model alphabet and coverage marks it
+unreachable. `match`, `loop`, dispatcher calls and tuple-keyed maps stay
+unmodelled and are reported.
+
+It is source-level only. Scarb and Starknet Foundry are registered in the
+toolchain but not driven here, so `--synthesize --exec` and `--compile` refuse a
+Cairo target rather than pretending to execute it. `tests/test_cairo_synth.py`
+pins the model and the refusal.
+
 ## Taint leads (`blackheart dataflow`)
 
 The scanner produces a surface; `blackheart dataflow <path>` adds an SSA-lite

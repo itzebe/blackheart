@@ -206,3 +206,12 @@ def test_distinct_engine_verification_is_claimed_with_its_opt_in_limit():
     assert cap.status == "partial"
     assert "opt-in" in cap.limitation
     assert "REPRODUCED" in cap.limitation
+
+
+def test_cairo_model_is_claimed_with_its_source_level_limit():
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["cairo-model-synthesis"]
+    assert cap.status == "partial"
+    assert "Scarb" in cap.limitation
+    assert "unmodelled" in cap.limitation
+    assert "constructor" in cap.limitation

@@ -22,6 +22,17 @@ Public surface:
 
 from __future__ import annotations
 
+from .cairo import (
+    CairoContract,
+    CairoFlag,
+    CairoFunction,
+    CairoSurfaceReport,
+    cairo_as_dict,
+    evaluate_cairo,
+    render_cairo_markdown,
+    scan_cairo,
+    strip_cairo_noise,
+)
 from .compile import (
     CompileOutcome,
     CompiledArtifact,
@@ -96,7 +107,7 @@ from .solidity import (
 
 def detect_language(path: str) -> str:
     """Which scanner this tree needs: ``"go"``, ``"rust"``, ``"solidity"``,
-    ``"vyper"`` or ``"unknown"``.
+    ``"vyper"``, ``"cairo"`` or ``"unknown"``.
 
     A crate root is decided by its manifest, not by counting files: a Polkadot
     pallet directory may hold more markdown than Rust, and a Foundry project may
@@ -107,21 +118,24 @@ def detect_language(path: str) -> str:
 
     root = Path(path).expanduser()
     if root.is_file():
-        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go"}.get(
-            root.suffix.lstrip("."), "unknown")
+        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go",
+                "cairo": "cairo"}.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
-    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0}
+    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0, "cairo": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
         counts["go"] += 100
+    if (root / "Scarb.toml").is_file():
+        counts["cairo"] += 100
     for candidate in root.rglob("*"):
         if any(part in skip for part in candidate.parts):
             continue
-        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go"}.get(candidate.suffix)
+        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper",
+                    ".go": "go", ".cairo": "cairo"}.get(candidate.suffix)
         if language:
             counts[language] += 1
     present = {k: v for k, v in counts.items() if v > 0}
@@ -133,7 +147,8 @@ def detect_language(path: str) -> str:
     return winners[0] if len(winners) == 1 else "unknown"
 
 
-_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go"}
+_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go",
+              ".cairo": "cairo"}
 _UNREAD_SKIP = {
     "target", "vendor", "node_modules", ".git", "lib", "out", "cache",
     "benches", "tests", "test", "examples", "mocks", "mock",
@@ -193,6 +208,10 @@ def unread_sources(path: str, language: str) -> tuple[str, ...]:
 __all__ = [
     "RULES",
     "RUST_RULES",
+    "CairoContract",
+    "CairoFlag",
+    "CairoFunction",
+    "CairoSurfaceReport",
     "CandidateFlag",
     "CoverageError",
     "GO_RULES",
@@ -225,21 +244,26 @@ __all__ = [
     "as_dict",
     "assert_coverage",
     "assess_coverage",
+    "cairo_as_dict",
     "detect",
     "detect_language",
     "language_census",
     "evaluate",
+    "evaluate_cairo",
     "evaluate_go",
     "evaluate_rust",
     "ingest",
     "ingest_go",
     "ingest_rust",
     "render_markdown",
+    "render_cairo_markdown",
     "render_synthesis",
     "run_foundry",
+    "scan_cairo",
     "scan_source",
     "solidity_record",
     "strip_noise",
+    "strip_cairo_noise",
     "strip_rust_noise",
     "synthesis_as_dict",
     "synthesize",

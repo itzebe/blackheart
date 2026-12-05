@@ -37,7 +37,7 @@ PRODUCTION: frozenset[str] = frozenset({
 })
 
 #: Languages this build can open with a scanner.
-SCANNED: frozenset[str] = frozenset({"solidity", "vyper", "rust", "go"})
+SCANNED: frozenset[str] = frozenset({"solidity", "vyper", "rust", "go", "cairo"})
 
 
 def detect_language(name: str, text: str) -> str:
@@ -56,6 +56,8 @@ def detect_language(name: str, text: str) -> str:
     head = text[:4000].lower()
     if "pragma solidity" in head:
         return "solidity"
+    if "#[starknet::contract]" in head or "starknet::contractstate" in head:
+        return "cairo"
     if "@external" in head and "def " in head:
         return "vyper"
     if "#[pallet::" in head or "fn main(" in head or "#[program]" in head:

@@ -667,6 +667,23 @@ CAPABILITIES: tuple[Capability, ...] = (
         "unmodelled, and the translation does not type-check Vyper.",
     ),
     Capability(
+        "cairo-model-synthesis",
+        "partial",
+        "Recovers `#[starknet::contract]` modules, storage slots and entry points "
+        "(`#[external]`, `#[l1_handler]`, `#[abi(embed_v0)]` impls) and translates "
+        "`self.x.read/write`, `get_caller_address`, `assert!` and `let` into the same "
+        "ContractSurface the Solidity interpreter consumes, so a Starknet contract "
+        "reaches the same model, invariants and certifier.",
+        "`blackheart.ingest.cairo`, `blackheart.ingest.cairo_synth`, "
+        "`python3 -m blackheart ingest <path> --language cairo`; "
+        "tests/test_ingest_cairo.py, tests/test_cairo_synth.py",
+        "Lexer-grade and source-level only: it does not run Scarb or Starknet Foundry, "
+        "so nothing is executed; `match`, `loop`, dispatcher calls and tuple-keyed "
+        "maps stay unmodelled, trait resolution is not performed, and a constructor is "
+        "excluded from the attacker alphabet because it is not an unprivileged "
+        "operation.",
+    ),
+    Capability(
         "cross-target-transfer",
         "partial",
         "Records the assumptions a certificate relied on (required operations, actor "
@@ -1097,14 +1114,16 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "partial",
         "`blackheart scan` adds a dependency-free rule pack for 23 languages and a "
         "generic secrets/debug pack over every text file, with a fail-closed coverage "
-        "ledger and a static triage of every lead. The deep engines remain the four "
-        "above; the rest are breadth, not a certified model.",
+        "ledger and a static triage of every lead. Cairo now also has a source-level "
+        "scanner and model (`ingest --language cairo`), but not execution. The deep "
+        "execution engines remain the four above; the rest are breadth, not a "
+        "certified model.",
     ),
     Diagnosis(
         "A rule lead was not triaged in-engine outside Solidity",
         "The synthesiser, certifier, dataflow and symbolic engines model Solidity "
-        "(and, in part, Rust/Go/Vyper). A `scan` lead in Java, PHP, Ruby, C#, Move or "
-        "Cairo had no in-engine analysis behind it.",
+        "(and, in part, Rust/Go/Vyper/Cairo). A `scan` lead in Java, PHP, Ruby, C#, "
+        "Move had no in-engine analysis behind it.",
         "partial",
         "`blackheart scan` now triages every lead statically: entry reachability, "
         "guard dominance and taint produce REACHABLE_UNGUARDED / GUARDED / NOT_ENTRY / "

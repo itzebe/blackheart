@@ -27,6 +27,7 @@ SCANNER_FOR_LANGUAGE: dict[str, str] = {
     "Rust/Substrate": "rust",
     "Vyper": "vyper",
     "Go": "go",
+    "Cairo": "cairo",
 }
 LANGUAGE_FOR_SCANNER: dict[str, str] = {v: k for k, v in SCANNER_FOR_LANGUAGE.items()}
 
