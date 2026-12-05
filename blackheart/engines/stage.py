@@ -133,6 +133,9 @@ def run_engine_stage(
     contract: str = "",
     asset: str = "",
     harness_template: str = "",
+    control: str = "",
+    oracle: str = "",
+    control_oracle: str = "",
     target_component: str = "",
     repository: str = "",
     commit: str = "",
@@ -175,7 +178,9 @@ def run_engine_stage(
                 plan = generate_property_harness(
                     files, contract, asset=asset, engine=name,
                     template=harness_template or "auto",
-                    project_root=str(source))
+                    project_root=str(source),
+                    control=control, oracle=oracle,
+                    control_oracle=control_oracle)
                 project = work / f"autoharness-{name}-{plan.contract}"
                 write_harness(plan, project, project_root=source)
             except (HarnessError, ValueError, OSError) as exc:

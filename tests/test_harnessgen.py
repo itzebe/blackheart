@@ -174,3 +174,23 @@ def test_standard_erc4626_receiver_is_passed_to_deposit_and_withdraw() -> None:
                             "UnstoppableVault", template="erc4626:attacker-profit")
     assert "vault.deposit(assets, actor)" in plan.solidity
     assert "vault.withdraw(shares, actor)" in plan.solidity
+
+
+def test_oracle_pair_harness_on_the_adversarial_lending_market() -> None:
+    files = load_source_tree(ROOT / "harnesses/adversarial")
+    plan = generate_harness(
+        files, "VulnerableLendingMarket", control="SafeLendingMarket",
+        oracle="SpotOracle", control_oracle="TwapOracle",
+        template="lending:oracle-manipulation",
+    )
+    assert plan.template == "lending:oracle-manipulation"
+    for needle in (
+        "echidna_no_borrow_beyond_true_ltv",
+        "new SpotOracle(1000, 1000)",
+        "new TwapOracle(1e18)",
+        "new VulnerableLendingMarket(collateral, debt, targetOracle)",
+        "new SafeLendingMarket(collateral, debt, controlOracle)",
+        "target.debtOf(ATTACKER) <= control.debtOf(ATTACKER)",
+        "vm.prank(ATTACKER)",
+    ):
+        assert needle in plan.solidity

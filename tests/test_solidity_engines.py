@@ -238,6 +238,19 @@ def test_echidna_falsified_property_is_a_finding(tmp_path):
     assert f.confidence == "fuzzed"
 
 
+def test_echidna_solved_counterexample_is_a_finding(tmp_path):
+    adapter = get_adapter("echidna", tmp_path)
+    record = {
+        "status": "solved",
+        "reason": "ReturnFalse",
+        "property": "echidna_no_borrow_beyond_true_ltv",
+        "transactions": [{"function": "action_attack", "arguments": ["0"]}],
+    }
+    findings = adapter.normalize_findings(_result([record]))
+    assert len(findings) == 1
+    assert "echidna_no_borrow_beyond_true_ltv" in findings[0].title
+
+
 def test_echidna_passing_property_is_not_a_finding(tmp_path):
     """Echidna reports every property it touched; only falsified ones count."""
     adapter = get_adapter("echidna", tmp_path)
