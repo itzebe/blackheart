@@ -11,26 +11,37 @@ and named, never guessed.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState
 
 _BOUND = ("Signer", "has_one", "owner", "constraint")
+_CPI = re.compile(r"\binvoke(_signed)?\s*\(")
+_CPI_CHECK = re.compile(
+    r"\.key\(\)\s*[!=]=|program_id\s*\(\)\s*[!=]=|address\s*=|require_keys_eq!")
 
 
 @dataclass(frozen=True)
 class AnchorOp:
-    """One instruction: its name and each ``mut`` field with its binding state."""
+    """One instruction: its name, each ``mut`` field with its binding state, and
+    whether it makes a CPI without a program-id check."""
 
     name: str
     mut_fields: tuple[tuple[str, bool], ...]
+    cpi_unchecked: bool = False
 
 
 def _is_bound(field: Any) -> bool:
     if "Signer" in getattr(field, "type", "") or "Signer" in getattr(field, "attrs", ""):
         return True
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
+
+
+def _cpi_unchecked(fn: Any) -> bool:
+    body = getattr(fn, "body", "")
+    return bool(_CPI.search(body)) and not _CPI_CHECK.search(body)
 
 
 class SolanaTarget(PureState):
@@ -43,15 +54,17 @@ class SolanaTarget(PureState):
         self.name = "anchor:" + (ops[0].name.split(".", 1)[0] if ops else "program")
 
     def reset(self) -> dict[str, Any]:
-        return {"written": {}, "owner": {}, "signer": ""}
+        return {"written": {}, "owner": {}, "signer": "", "cpi_unchecked": False}
 
     def ops(self) -> list[OpSpec]:
         return [OpSpec(name, ["attacker", "victim"], {}, description="instruction")
                 for name in self._ops]
 
     def invariants(self) -> list[InvariantSpec]:
-        return [InvariantSpec("authorization",
-                              "no unbound writable account", _authorized)]
+        return [
+            InvariantSpec("authorization", "no unbound writable account", _authorized),
+            InvariantSpec("cpi-program-id", "no unchecked CPI program id", _cpi_checked),
+        ]
 
     def step(self, state: dict[str, Any], op_name: str, actor: str,
              params: dict[str, Any]) -> None:
@@ -59,6 +72,7 @@ class SolanaTarget(PureState):
         if op is None:
             return
         state["signer"] = actor
+        state["cpi_unchecked"] = op.cpi_unchecked
         for field, bound in op.mut_fields:
             state["written"][field] = actor
             state["owner"][field] = actor if bound else "victim"
@@ -71,6 +85,11 @@ def _authorized(state: Any) -> bool:
     """Every written field is owned by the actor who wrote it."""
     return all(state["owner"].get(field) == actor
                for field, actor in state["written"].items())
+
+
+def _cpi_checked(state: Any) -> bool:
+    """No instruction makes a CPI without a program-id check."""
+    return not state["cpi_unchecked"]
 
 
 def build_solana_target(report: Any) -> Optional[SolanaTarget]:
@@ -91,8 +110,10 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
                 for field in accounts.fields
                 if "mut" in getattr(field, "attrs", "")
             )
-            if mut_fields:
-                ops.append(AnchorOp(f"{module.name}.{fn.name}", mut_fields))
+            cpi = _cpi_unchecked(fn)
+            if mut_fields or cpi:
+                ops.append(AnchorOp(f"{module.name}.{fn.name}", mut_fields,
+                                    cpi_unchecked=cpi))
     if not ops:
         return None
     return SolanaTarget(tuple(ops))

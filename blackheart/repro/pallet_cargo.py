@@ -1,0 +1,126 @@
+"""Render a model-level ``cargo test`` for a pallet witness.
+
+The harness is a standalone Rust ``#[test]`` module that mirrors the pallet's
+parsed accounting actions and replays the witness. It is a **model-level**
+reproduction, not a mock Substrate runtime: it proves the accounting shape, not
+the chain. It is rendered here, not executed -- cargo is not installed, so the
+harness is marked ``UNVERIFIED``.
+"""
+
+from __future__ import annotations
+
+
+def _acct(name, params):
+    return name if name in params else f'"{name}"'
+
+
+def _expr(e, params):
+    kind = e[0]
+    if kind == "num":
+        return f"{e[1]}u64"
+    if kind == "var":
+        return e[1]
+    if kind == "add":
+        return f"({_expr(e[1], params)} + {_expr(e[2], params)})"
+    if kind == "sub":
+        return f"({_expr(e[1], params)} - {_expr(e[2], params)})"
+    if kind == "read_balance":
+        return f"self.balance({_acct(e[1], params)})"
+    if kind == "read_total":
+        return "self.total"
+    raise ValueError(f"unsupported expr: {kind}")
+
+
+def _action(a, params):
+    kind = a[0]
+    if kind == "signed":
+        return "        // signed by `who`"
+    if kind == "guard":
+        op, left, right = a[1]
+        return (f"        assert!({_expr(left, params)} {op} {_expr(right, params)});")
+    if kind == "set_balance":
+        return (f"        self.set_balance({_acct(a[1], params)}, "
+                f"{_expr(a[2], params)});")
+    if kind == "set_total":
+        return f"        self.total = {_expr(a[1], params)};"
+    if kind == "add_total":
+        return f"        self.total += {_expr(a[1], params)};"
+    if kind == "bind":
+        return f"        let {a[1]} = {_expr(a[2], params)};"
+    raise ValueError(f"unsupported action: {kind}")
+
+
+def _method(name, program) -> str:
+    params = program.param_names
+    args = [f"{p}: u64" if p == "amount" else f"{p}: &str" for p in params]
+    body = "\n".join(_action(a, params) for a in program.actions)
+    return (f"    fn {name}(&mut self, who: &str, {', '.join(args)}) {{\n"
+            f"        let _ = who;\n{body}\n    }}")
+
+
+def render_pallet_cargo_test(source_path: str, sequence: list[dict],
+                             invariant_id: str) -> str:
+    """A standalone ``#[test]`` that replays ``sequence`` against the model."""
+    from ..ingest.rust import ingest_rust
+    from ..ingest.rust_synth import synthesize_pallet
+
+    target = synthesize_pallet(ingest_rust(source_path)).target
+    if target is None:
+        return ""
+    programs = target._programs
+    methods = "\n\n".join(_method(name, prog) for name, prog in programs.items())
+    calls = []
+    for step in sequence:
+        name = step.get("action")
+        if name not in programs:
+            continue
+        actor = step.get("actor", "attacker")
+        params = step.get("params") or {}
+        args = [f'"{actor}"']
+        for p in programs[name].param_names:
+            v = params.get(p, 0)
+            args.append(f"{v}u64" if p == "amount" else f'"{v}"')
+        calls.append(f"        m.{name}({', '.join(args)});")
+    call_body = "\n".join(calls)
+    return f"""// Model-level cargo test for {invariant_id} on {source_path}.
+//
+// UNVERIFIED: rendered by BLACKHEART, not compiled or run here (cargo is not
+// installed). It mirrors the pallet's parsed accounting actions, not a mock
+// Substrate runtime.
+#[cfg(test)]
+mod blackheart_repro {{
+    use std::collections::BTreeMap;
+
+    struct Model {{
+        total: u64,
+        balances: BTreeMap<String, u64>,
+    }}
+
+    impl Model {{
+        fn new() -> Self {{
+            let mut balances = BTreeMap::new();
+            balances.insert("alice".to_string(), 100u64);
+            balances.insert("bob".to_string(), 100u64);
+            Self {{ total: 200, balances }}
+        }}
+
+        fn balance(&self, who: &str) -> u64 {{
+            *self.balances.get(who).unwrap_or(&0)
+        }}
+
+        fn set_balance(&mut self, who: &str, amount: u64) {{
+            self.balances.insert(who.to_string(), amount);
+        }}
+
+{methods}
+    }}
+
+    #[test]
+    fn reproduces_the_witness() {{
+        let mut m = Model::new();
+{call_body}
+        let sum: u64 = m.balances.values().sum();
+        assert_ne!(m.total, sum, "{invariant_id} broken");
+    }}
+}}
+"""

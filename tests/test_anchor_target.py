@@ -71,3 +71,42 @@ def test_drive_certifies_an_anchor_program(tmp_path):
                    evidence_root=str(tmp_path / "e"))
     assert any(s.status == "FOUND" and "authorization" in s.detail
                for s in result.steps)
+
+
+CPI_HEAD = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
+        %s
+        Ok(())
+    }
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: Signer<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+CPI_VULNERABLE = CPI_HEAD % "invoke(&ix, &[ctx.accounts.vault.to_account_info()])?;"
+CPI_GUARDED = CPI_HEAD % (
+    "if ctx.accounts.vault.key() != expected.key() { "
+    "return Err(ErrorCode::Bad.into()); }\n"
+    "        invoke(&ix, &[ctx.accounts.vault.to_account_info()])?;")
+
+
+def test_unchecked_cpi_breaks_program_id(tmp_path):
+    target = _target(tmp_path, CPI_VULNERABLE)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert any(v["invariant_id"] == "cpi-program-id" for v in cert.violations)
+
+
+def test_checked_cpi_is_clean(tmp_path):
+    target = _target(tmp_path, CPI_GUARDED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations

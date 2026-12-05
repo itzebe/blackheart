@@ -63,13 +63,26 @@ class DriveResult:
 
     @property
     def campaign(self) -> dict:
-        """Price the whole run: every witness, summed, with the max extraction."""
+        """Price the whole run, de-duplicating nested witnesses.
+
+        ``[a]`` and ``[a, a]`` are the same attack; the frozenset of
+        ``(actor, action)`` steps collapses them to one entry, while distinct
+        attack shapes stay separate.
+        """
         found = [s for s in self.steps if s.status == "FOUND"]
-        profits = [s.value.get("attacker_profit", 0) for s in found if s.value]
-        losses = [s.value.get("victim_loss", 0) for s in found if s.value]
-        extractions = [s.value.get("max_extraction", 0) for s in found if s.value]
+        unique: dict = {}
+        for step in found:
+            key = frozenset(
+                (st.get("actor"), st.get("action")) for st in (step.sequence or [])
+            )
+            unique.setdefault(key or step.action.id, step)
+        priced = list(unique.values())
+        profits = [s.value.get("attacker_profit", 0) for s in priced if s.value]
+        losses = [s.value.get("victim_loss", 0) for s in priced if s.value]
+        extractions = [s.value.get("max_extraction", 0) for s in priced if s.value]
         return {
             "witnesses": len(found),
+            "distinct_attacks": len(priced),
             "total_attacker_profit": sum(profits),
             "total_victim_loss": sum(losses),
             "max_extraction": max(extractions, default=0),
@@ -98,7 +111,8 @@ class DriveResult:
                  f"functions: {self.functions}"]
         campaign = self.campaign
         if campaign["witnesses"]:
-            lines.append(f"campaign: {campaign['witnesses']} witness(es), "
+            lines.append(f"campaign: {campaign['witnesses']} witness(es) "
+                         f"({campaign['distinct_attacks']} distinct), "
                          f"attacker +{campaign['total_attacker_profit']}, "
                          f"victim -{campaign['total_victim_loss']}, "
                          f"max extraction {campaign['max_extraction']}")
@@ -323,12 +337,19 @@ def _save_witnesses(result: DriveResult, evidence_root: str) -> None:
         if (result.language == "rust" and not step.action.target.startswith("anchor:")
                 and step.sequence):
             from ..repro.pallet import render_pallet_repro
+            from ..repro.pallet_cargo import render_pallet_cargo_test
 
             script = render_pallet_repro(result.path, list(step.sequence), step.evidence)
             try:
                 (root / f"repro-{digest}.py").write_text(script, encoding="utf-8")
             except OSError:
                 pass
+            cargo = render_pallet_cargo_test(result.path, list(step.sequence), step.evidence)
+            if cargo:
+                try:
+                    (root / f"cargo-{digest}.rs").write_text(cargo, encoding="utf-8")
+                except OSError:
+                    pass
 
 
 _MISSING = object()

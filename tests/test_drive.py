@@ -323,3 +323,10 @@ def test_drive_writes_a_rust_repro(tmp_path):
     repros = list((tmp_path / "e").glob("repro-*.py"))
     assert repros, "a Rust witness must get a repro script"
     assert "synthesize_pallet" in repros[0].read_text()
+
+
+def test_drive_dedupes_nested_campaign_witnesses(tmp_path):
+    """[a] and [a, a] are the same attack; the campaign counts it once."""
+    result = _run_vulnerable(tmp_path)
+    campaign = result.campaign
+    assert campaign["witnesses"] > campaign["distinct_attacks"] >= 1
