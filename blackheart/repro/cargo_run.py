@@ -40,8 +40,12 @@ def run_pallet_cargo(source_path: str, sequence: list[dict],
         from .pallet_cargo import render_frame_support_template
 
         pallet = Path(source_path).stem
+        try:
+            source = Path(source_path).read_text(encoding="utf-8")
+        except OSError:
+            source = None
         return {"status": "TEMPLATE", "kind": "frame_support_template",
-                "harness": render_frame_support_template(pallet, sequence)}
+                "harness": render_frame_support_template(pallet, sequence, source)}
     cargo = _cargo()
     if cargo is None:
         return {"status": "UNAVAILABLE", "kind": "model",

@@ -9,6 +9,8 @@ model reproduction, never a chain reproduction.
 
 from __future__ import annotations
 
+import re
+
 
 def _acct(name, params):
     return name if name in params else f'"{name}"'
@@ -126,26 +128,69 @@ mod blackheart_repro {{
 """
 
 
-def render_frame_support_template(pallet: str, sequence: list[dict]) -> str:
+_CONFIG_DEFAULTS = {
+    "RuntimeEvent": "RuntimeEvent",
+    "RuntimeOrigin": "RuntimeOrigin",
+    "RuntimeCall": "RuntimeCall",
+    "RuntimeHoldReason": "RuntimeHoldReason",
+    "RuntimeFreezeReason": "RuntimeFreezeReason",
+    "Currency": "Balances",
+    "NativeBalance": "Balances",
+    "WeightInfo": "()",
+}
+
+
+def _config_types(source: str | None) -> list[tuple[str, str | None]]:
+    """The pallet's ``#[pallet::config]`` associated types and their defaults."""
+    if not source:
+        return []
+    m = re.search(
+        r"#\[pallet::config\][\s\S]*?\btrait\s+Config\b[\s\S]*?\{([\s\S]*?)\n\s*\}",
+        source,
+    )
+    body = m.group(1) if m else ""
+    return [(n, _CONFIG_DEFAULTS.get(n))
+            for n in re.findall(r"\btype\s+([A-Z]\w*)\s*:", body)]
+
+
+def render_frame_support_template(pallet: str, sequence: list[dict],
+                                  source: str | None = None) -> str:
     """Emit a ``frame_support`` ``construct_runtime!`` harness *template*.
 
-    This is a starting point for a real mock-runtime harness, not a runnable
-    test: it names the pallet and lays out the witness calls, but the pallet's
-    own ``Config`` associated types must be supplied by the operator. The
-    runnable harness remains the model in ``render_pallet_cargo_test``.
+    The ``#[pallet::config]`` associated types are read from ``source`` when it
+    is given: a known type gets a working default (``RuntimeEvent``,
+    ``RuntimeOrigin``, ``Currency = Balances``, ``WeightInfo = ()``) and an
+    unknown one is emitted as a named ``TODO``, never guessed. It remains a
+    template: the unknown associated types and the witness body are completed
+    by the operator. The runnable harness is ``render_pallet_cargo_test``.
     """
     calls = "\n".join(
         f"        // {a.get('actor', 'attacker')}.{a.get('action')}"
         for a in sequence
     )
+    types = _config_types(source)
+    assoc = ["    type RuntimeEvent = RuntimeEvent;"]
+    needs_balances = False
+    for name, default in types:
+        if name == "RuntimeEvent":
+            continue
+        if default == "Balances":
+            needs_balances = True
+        if default is not None:
+            assoc.append(f"    type {name} = {default};")
+        else:
+            assoc.append(
+                f"    // TODO: supply `type {name} = ...;` from the pallet's Config")
+    balances = "        Balances: pallet_balances,\n" if needs_balances else ""
     return (
         "// frame_support harness TEMPLATE for `%s`.\n"
-        "// Fill in every `type ...;` below from the pallet's own `Config`.\n"
-        "use frame_support::{construct_runtime, parameter_types};\n"
+        "// Fill in the remaining `TODO` types from the pallet's own `Config`.\n"
+        "use frame_support::construct_runtime;\n"
         "use sp_runtime::BuildStorage;\n\n"
         "construct_runtime!(\n"
         "    pub enum Test {\n"
         "        System: frame_system,\n"
+        "%s"
         "        Pallet: %s,\n"
         "    }\n"
         ");\n\n"
@@ -166,8 +211,7 @@ def render_frame_support_template(pallet: str, sequence: list[dict]) -> str:
         "    type Nonce = u64;\n"
         "}\n\n"
         "impl %s::Config for Test {\n"
-        "    type RuntimeEvent = RuntimeEvent;\n"
-        "    // TODO: the pallet's remaining associated types\n"
+        "%s\n"
         "}\n\n"
         "#[test]\n"
         "fn reproduces_the_witness() {\n"
@@ -177,4 +221,4 @@ def render_frame_support_template(pallet: str, sequence: list[dict]) -> str:
         "%s\n"
         "    });\n"
         "}\n"
-    ) % (pallet, pallet, pallet, calls)
+    ) % (pallet, balances, pallet, pallet, "\n".join(assoc), calls)

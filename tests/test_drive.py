@@ -393,3 +393,23 @@ def test_cargo_real_returns_a_frame_support_template():
     assert result["kind"] == "frame_support_template"
     assert "construct_runtime!" in result["harness"]
     assert "vault::Config for Test" in result["harness"]
+
+
+def test_frame_support_template_infers_config_types():
+    from blackheart.repro.pallet_cargo import render_frame_support_template
+
+    source = (
+        "#[pallet::config]\n"
+        "pub trait Config: frame_system::Config {\n"
+        "    type RuntimeEvent: From<Event<Self>>;\n"
+        "    type Currency: ReservableCurrency<Self::AccountId>;\n"
+        "    type WeightInfo: WeightInfo;\n"
+        "    type MaxVotes: Get<u32>;\n"
+        "}\n"
+    )
+    out = render_frame_support_template(
+        "pallet_democracy", [{"actor": "attacker", "action": "vote"}], source)
+    assert "type Currency = Balances;" in out
+    assert "Balances: pallet_balances," in out
+    assert "type WeightInfo = ();" in out
+    assert "TODO: supply `type MaxVotes = ...;`" in out

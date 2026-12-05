@@ -120,6 +120,9 @@ class RustFunction:
     #: The innermost ``mod <name>`` that encloses the function, so a qualified
     #: call (``helpers::check``) resolves to the right definition.
     enclosing_mod: str = ""
+    #: The enclosing ``impl ... {`` header, so ``self.method()`` resolves to the
+    #: method defined in that same impl rather than to an ambiguous name.
+    enclosing_impl: str = ""
 
     @property
     def is_public(self) -> bool:
@@ -372,6 +375,22 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
                 best, best_start = name, start
         return best
 
+    # The enclosing `impl ... {` header, so `self.method()` resolves to the
+    # method declared in the same impl block.
+    impl_ranges: list[tuple[int, int, str]] = []
+    for m in re.finditer(r"\bimpl\b([^{]*)\{", src):
+        impl_ranges.append((m.start(), _match_brace(src, m.end() - 1),
+                            " ".join(m.group(1).split())))
+
+    def enclosing_impl(idx: int) -> str:
+        best, best_start = "", -1
+        for start, end, header in impl_ranges:
+            if start <= idx <= end and start > best_start:
+                # `start` makes two impls with the same header distinct keys, so
+                # `self.m()` resolves to the method in *its own* impl block.
+                best, best_start = f"{header}@{start}", start
+        return best
+
     # Which byte ranges are inside a `#[pallet::call]` impl block. Modern pallets
     # spell it `#[pallet::call(weight(<T as Config>::WeightInfo))]`, so the marker
     # must allow a parenthesised argument; matching only the bare form silently
@@ -454,6 +473,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
                 line=line_of(src, m.start()),
                 accounts_struct=accounts_struct,
                 enclosing_mod=enclosing_mod(m.start()),
+                enclosing_impl=enclosing_impl(m.start()),
             )
         )
 

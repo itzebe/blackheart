@@ -39,16 +39,21 @@ def _is_bound(field: Any) -> bool:
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
-def _helper_index(modules: Any) -> tuple[dict[str, list[str]], dict[str, str]]:
+def _helper_index(modules: Any) -> tuple[dict[str, list[str]], dict[str, str],
+                                        dict[str, dict[str, str]]]:
     by_name: dict[str, list[str]] = {}
     by_qual: dict[str, str] = {}
+    by_impl: dict[str, dict[str, str]] = {}
     for module in modules:
         for f in getattr(module, "functions", ()):
             by_name.setdefault(f.name, []).append(f.body)
             enclosing = getattr(f, "enclosing_mod", "")
             if enclosing:
                 by_qual[f"{enclosing}::{f.name}"] = f.body
-    return by_name, by_qual
+            impl = getattr(f, "enclosing_impl", "")
+            if impl:
+                by_impl.setdefault(impl, {})[f.name] = f.body
+    return by_name, by_qual, by_impl
 
 
 def _parse_use(raw: str) -> list[tuple[str, str]]:
@@ -87,8 +92,18 @@ def _file_imports(module: Any) -> dict[str, str]:
 
 
 def _resolve(call: str, by_name: dict[str, list[str]],
-             by_qual: dict[str, str], imports: dict[str, str]) -> Optional[str]:
-    """Resolve a call (``fn`` or ``path::fn``) to its body; ambiguous is ``None``."""
+             by_qual: dict[str, str], imports: dict[str, str],
+             impl_scope: str = "", by_impl: Optional[dict[str, dict[str, str]]] = None,
+             is_self: bool = False) -> Optional[str]:
+    """Resolve a call (``fn`` or ``path::fn``) to its body; ambiguous is ``None``.
+
+    ``self.method()`` resolves inside the caller's own ``impl`` block, so a
+    method name shared by several impls is no longer ambiguous there.
+    """
+    if is_self and by_impl is not None:
+        body = by_impl.get(impl_scope, {}).get(call)
+        if body is not None:
+            return body
     parts = call.lstrip(":").split("::")
     if parts and parts[0] in imports:
         parts = imports[parts[0]].split("::") + parts[1:]
@@ -111,28 +126,31 @@ def _cpi_unchecked(fn: Any, modules: Any) -> bool:
     body = getattr(fn, "body", "")
     if not _CPI.search(body):
         return False
-    by_name, by_qual = _helper_index(modules)
+    by_name, by_qual, by_impl = _helper_index(modules)
     imports: dict[str, str] = {}
     for module in modules:
         if fn in getattr(module, "functions", ()):
             imports = _file_imports(module)
             break
     seen: set[str] = set()
-    stack: list[tuple[str, str]] = [(fn.name, body)]
+    stack: list[tuple[str, str, str]] = [
+        (fn.name, body, getattr(fn, "enclosing_impl", ""))]
     while stack:
-        name, text = stack.pop()
+        name, text, impl = stack.pop()
         if name in seen:
             continue
         seen.add(name)
         if _CPI_CHECK.search(text):
             return False
-        for called in re.findall(r"[\w:]+(?=\s*\()", text):
+        for receiver, called in re.findall(r"(?:(\w+)\.)?([\w:]+)(?=\s*\()", text):
             called = called.lstrip(":")
             if called in seen:
                 continue
-            resolved = _resolve(called, by_name, by_qual, imports)
+            resolved = _resolve(called, by_name, by_qual, imports,
+                                impl_scope=impl, by_impl=by_impl,
+                                is_self=(receiver == "self"))
             if resolved is not None:
-                stack.append((called, resolved))
+                stack.append((called, resolved, impl if receiver == "self" else ""))
     return True
 
 
