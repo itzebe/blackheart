@@ -27,9 +27,23 @@ blackheart drive path/to/src --json     # the same run as data
    witness (100) > falsified claim (85) > unguarded flow (75) > chain (65) >
    survived claim (55) > primitive (45) > unguarded value-moving function (35) >
    unguarded arithmetic/external-call function (30) > untested claim (25).
-6. **act** — execute the top `--budget` actions and record each outcome.
+6. **act** — execute the top `--budget` actions. A claim, flow or function is
+   **certified**: the driver synthesises the contract's model and runs the
+   bounded-exhaustive certifier on the action's own invariant family
+   (`authorization:` or `conservation:`). A counterexample is `FOUND` with its
+   exact step sequence; a clean search is `BOUNDED` (never `CLEAN`); a witness
+   that does not touch the action's function is `UNRELATED`; a lead with no
+   executable invariant (a primitive or chain) is `BLOCKED` with the reason
+   (a fork probe is needed). **No lead is merely printed.**
 7. **report** — an operator log (what was examined, why, the result) and a
    concrete **next** action. It never asks the operator what to do next.
+
+## Why this is not a scanner
+
+A scanner lists suspects and stops. `drive` does not: every planned action is
+run, and every run produces a verdict — a witness, a bounded negative, an
+unrelated witness, or a blocked probe with its reason. The verdicts are the
+product, not a count of "findings".
 
 ## What it will not do
 

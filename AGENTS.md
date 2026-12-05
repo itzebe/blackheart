@@ -232,8 +232,11 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   interrogate → ideate → plan → act, and reports an operator log with a concrete
   next action, so the operator only reviews. It adds no engine; every action names
   the engine that runs it and the reason it outranks the others (a witness outranks
-  a falsified claim, a claim a flow, a flow a chain). A lead is never a finding and
-  a bounded negative is never safety. Acceptance bar: `tests/test_drive.py`; see
+  a falsified claim, a claim a flow, a flow a chain). The `act` phase **certifies**
+  each planned claim/flow/function against its own invariant family, so every lead
+  becomes a witness, a bounded negative, an unrelated-witness verdict, or a blocked
+  probe with its reason -- it never merely prints a lead. A lead is never a finding
+  and a bounded negative is never safety. Acceptance bar: `tests/test_drive.py`; see
   `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,

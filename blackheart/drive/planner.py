@@ -5,8 +5,9 @@ engines already produced, so the operator (and the test suite) can read exactly
 why one item outranks another. The point is that BLACKHEART answers "what next"
 itself instead of asking the operator to choose.
 
-Every ``Action`` names the engine that will run it, so a plan is also a to-do
-list the driver can execute without further input.
+Every ``Action`` names the engine that will run it and the invariant family it
+must certify, so a plan is also a to-do list the driver can execute without
+further input.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ P_FUNCTION_VALUE = 35        # unguarded entry point that moves value
 P_FUNCTION_SURFACE = 30      # unguarded entry point with arithmetic / external call
 P_CLAIM_UNTESTABLE = 25      # a claim that was never actually tested
 
+#: Sink kinds whose invariant family is value conservation, not authorization.
+_CONSERVATION_SINKS = frozenset({"asset-movement", "call", "external-call", "state-write"})
+
 
 @dataclass(frozen=True)
 class Action:
@@ -38,6 +42,9 @@ class Action:
     priority: int
     reason: str
     detail: str = ""
+    #: The invariant family the action must certify (e.g. ``"conservation:"``).
+    #: Empty means no executable invariant -- a fork probe is needed instead.
+    hint: str = ""
 
     def as_dict(self) -> dict:
         return {
@@ -48,6 +55,7 @@ class Action:
             "priority": self.priority,
             "reason": self.reason,
             "detail": self.detail,
+            "hint": self.hint,
         }
 
 
@@ -79,43 +87,57 @@ def plan(*, witnesses: Iterable[Mapping[str, Any]] = (),
             _id("witness", target, inv), "witness", target, "poc", P_WITNESS,
             f"the certifier produced a {inv or 'model'} witness on "
             f"{target or 'the target'}; reproduce it before anything else",
-            f"{inv} via {len(steps)} step(s)" if inv else "model witness"))
+            f"{inv} via {len(steps)} step(s)" if inv else "model witness",
+            hint=inv))
 
     for claim in claims:
         status = str(claim.get("status") or "")
         subject = str(claim.get("subject") or claim.get("claim") or "")
         location = str(claim.get("location") or "")
         target = f"{subject} @ {location}" if location else subject
+        hint = str(claim.get("hint") or "")
         if status == "FALSIFIED":
             add(Action(
                 _id("claim", target, str(claim.get("counterexample") or "")), "claim",
                 target, "examine", P_CLAIM_FALSIFIED,
-                "the code's own claim is falsified; confirm the counterexample and "
-                "turn it into a sequence",
-                str(claim.get("counterexample") or claim.get("evidence") or "")))
+                "the code's own claim is falsified; certify its invariant to turn "
+                "the counterexample into a sequence",
+                str(claim.get("counterexample") or claim.get("evidence") or ""),
+                hint=hint))
         elif status == "SURVIVED":
             add(Action(
                 _id("claim", target, str(claim.get("blind_spot") or "")), "claim",
                 target, "examine", P_CLAIM_SURVIVED,
-                "the claim survived only within a bound; attack the blind spot",
-                str(claim.get("blind_spot") or "")))
+                "the claim survived only within a bound; certify deeper to attack "
+                "the blind spot",
+                str(claim.get("blind_spot") or ""), hint=hint))
         else:
             add(Action(
                 _id("claim", target, status), "claim", target, "examine",
                 P_CLAIM_UNTESTABLE,
                 "the claim was never actually tested; design a probe",
-                str(claim.get("blind_spot") or status)))
+                str(claim.get("blind_spot") or status), hint=hint))
 
     for flow in flows:
         if flow.get("guarded"):
             continue
-        target = str(flow.get("function") or flow.get("sink") or "")
+        contract = str(flow.get("contract") or "")
+        func = str(flow.get("function") or flow.get("sink") or "")
+        target = f"{contract}.{func}" if contract and func else func
+        sink = str(flow.get("sink_kind") or "")
+        sink_name = str(flow.get("sink") or "").split("[", 1)[0].split(".", 1)[0].lower()
+        if sink_name in ("owner", "admin", "admins", "authority", "governance"):
+            hint = "authorization:"
+        elif sink in _CONSERVATION_SINKS:
+            hint = "conservation:"
+        else:
+            hint = "authorization:"
         add(Action(
             _id("flow", target, str(flow.get("sink") or "")), "flow", target,
             "trace", P_FLOW_UNGUARDED,
-            "unprivileged input reaches a sensitive sink with no guard; trace the "
-            "flow to a state change",
-            f"{flow.get('source', '')} -> {flow.get('sink', '')}"))
+            "unprivileged input reaches a sensitive sink with no guard; certify the "
+            "invariant it can break",
+            f"{flow.get('source', '')} -> {flow.get('sink', '')}", hint=hint))
 
     for chain in chains:
         steps = chain.get("steps") or []
@@ -138,17 +160,16 @@ def plan(*, witnesses: Iterable[Mapping[str, Any]] = (),
             add(Action(
                 _id("function", target), "function", target, "examine",
                 P_FUNCTION_VALUE,
-                "an unguarded entry point moves value; the certifier saw no witness "
-                "yet, so inspect ordering and arithmetic",
-                str(fn.get("detail") or "")))
+                "an unguarded entry point moves value; certify conservation on it",
+                str(fn.get("detail") or ""), hint="conservation:"))
         elif fn.get("unguarded") and (fn.get("has_arithmetic")
                                       or fn.get("has_external_call")):
             add(Action(
                 _id("function", target), "function", target, "examine",
                 P_FUNCTION_SURFACE,
-                "an unguarded entry point has arithmetic or an external call; check it "
-                "for a boundary or reentrancy path",
-                str(fn.get("detail") or "")))
+                "an unguarded entry point has arithmetic or an external call; "
+                "certify authorization on it",
+                str(fn.get("detail") or ""), hint="authorization:"))
 
     actions.sort(key=lambda a: (-a.priority, a.kind, a.target))
     return actions

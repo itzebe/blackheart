@@ -93,6 +93,9 @@ class DriveResult:
             lines.append("")
             lines.append(f"next: {self.next_action.kind} {self.next_action.target} -- "
                          f"{self.next_action.reason}")
+        elif self.steps:
+            lines.append("")
+            lines.append("next: none -- every planned action was run; review the witnesses")
         return "\n".join(lines)
 
 
@@ -158,7 +161,87 @@ def _function_signal(fn: Any) -> dict:
 # --------------------------------------------------------------------------- #
 # Act
 # --------------------------------------------------------------------------- #
-def _execute(action: Action, *, certification: dict, pipeline_status: str) -> DriveStep:
+def _contract_name(target: str) -> str:
+    """The contract part of an action target ('Vault.deposit @ f:1' -> 'Vault')."""
+    return target.split(" ", 1)[0].split(".", 1)[0].strip()
+
+
+def _function_name(target: str) -> str:
+    """The function part of an action target ('Vault.deposit @ f:1' -> 'deposit')."""
+    head = target.split(" ", 1)[0]
+    return head.split(".", 1)[1] if "." in head else ""
+
+
+_MISSING = object()
+
+
+def _certify_action(action: Action, contracts: tuple, depth: int,
+                    cache: Optional[dict] = None) -> DriveStep:
+    """Run the bounded-exhaustive certifier on the action's own invariant family.
+
+    This is the difference between a scanner and an operator: a lead is not
+    printed, it is certified. A counterexample is ``FOUND``; a clean search is
+    ``BOUNDED`` (never ``CLEAN``); a witness that does not touch the action's
+    function is ``UNRELATED``; a missing invariant is ``BLOCKED`` with why.
+    """
+    from ..assurance.certify import CertifyConfig, certify
+    from ..ingest import synthesize
+    from ..toolchain.enforce import self_test_authority
+
+    name = _contract_name(action.target)
+    contract = next((c for c in contracts if c.name == name), None)
+    if contract is None:
+        return DriveStep(action, "BLOCKED",
+                         f"could not map {action.target!r} to a recovered contract")
+    if not action.hint:
+        return DriveStep(action, "BLOCKED",
+                         "no executable invariant for this lead; a fork probe is needed")
+    key = (name, action.hint, depth)
+    violation = cache.get(key, _MISSING) if cache is not None else _MISSING
+    if violation is _MISSING:
+        registry = {c.name: c for c in contracts}
+        try:
+            with self_test_authority("drive"):
+                target, _report = synthesize(contract, registry=registry)
+        except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+            return DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")
+        invs = [i for i in target.invariants() if i.inv_id.startswith(action.hint)]
+        if not invs:
+            return DriveStep(action, "BLOCKED",
+                             f"the model declares no {action.hint}* invariant")
+        try:
+            with self_test_authority("drive"):
+                cert = certify(target, CertifyConfig(
+                    max_depth=depth, invariant_filter=tuple(i.inv_id for i in invs),
+                    max_sequences=50_000, price_findings=False))
+        except Exception as exc:  # noqa: BLE001
+            return DriveStep(action, "BLOCKED", f"certifier error: {exc}")
+        violation = cert.violations[0] if cert.violations else None
+        if cache is not None:
+            cache[key] = violation
+    if violation is None:
+        return DriveStep(
+            action, "BOUNDED",
+            f"no {action.hint}* counterexample to depth {depth}; "
+            "a bounded negative, not safety")
+    sequence = violation.get("minimal_sequence") or []
+    witness_actions = {str(s.get("action", "")) for s in sequence}
+    func = _function_name(action.target)
+    if func and func not in witness_actions:
+        return DriveStep(
+            action, "UNRELATED",
+            f"{violation.get('invariant_id', '')} is broken by "
+            f"{sorted(witness_actions)}, not {func}; the witness does not "
+            "exercise this lead")
+    return DriveStep(
+        action, "FOUND",
+        f"{violation.get('invariant_id', '')} broken in {len(sequence)} step(s): "
+        f"{sequence}", evidence=str(violation.get("invariant_id", "")))
+
+
+def _execute(action: Action, *, certification: dict, pipeline_status: str,
+             contracts: tuple = (), depth: int = 4,
+             cache: Optional[dict] = None) -> DriveStep:
     if action.kind == "witness":
         if pipeline_status in ("VERIFIED", "REPRODUCED"):
             return DriveStep(action, "FOUND",
@@ -168,13 +251,11 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str) -> Dr
             return DriveStep(action, "LEAD",
                              certification.get("verdict", "certified lead"))
         return DriveStep(action, "LEAD", action.detail or "model witness recorded")
-    if action.kind == "claim":
-        return DriveStep(action, "LEAD", action.detail or "claim verdict recorded")
-    if action.kind in ("flow", "chain", "primitive"):
-        return DriveStep(action, "LEAD", action.detail)
-    if action.kind == "function":
-        return DriveStep(action, "EXAMINED",
-                         "the certifier covered this surface; no witness at this depth")
+    if action.kind in ("claim", "flow", "function"):
+        return _certify_action(action, contracts, depth, cache)
+    if action.kind in ("chain", "primitive"):
+        return DriveStep(action, "BLOCKED",
+                         "a fork probe is needed to test this lead; supply an RPC")
     return DriveStep(action, "SKIPPED", "")
 
 
@@ -235,7 +316,11 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     claims: list[dict] = []
     try:
         verdicts, _lang, blind = interrogate(str(path))
-        claims = [v.as_dict() for v in verdicts]
+        for verdict in verdicts:
+            entry = verdict.as_dict()
+            key = getattr(getattr(verdict, "claim", None), "key", "") or ""
+            entry["hint"] = (key.split(":", 1)[0] + ":") if ":" in key else ""
+            claims.append(entry)
         falsified = sum(1 for c in claims if c.get("status") == "FALSIFIED")
         survived = sum(1 for c in claims if c.get("status") == "SURVIVED")
         untested = sum(1 for c in claims if c.get("status") == "UNTESTABLE")
@@ -287,9 +372,11 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
                  + (f"; next = {actions[0].kind} {actions[0].target}" if actions else ""))
 
     # act
+    cert_cache: dict = {}
     for action in actions[:max(0, budget)]:
         step = _execute(action, certification=certification,
-                        pipeline_status=pipeline_status)
+                        pipeline_status=pipeline_status, contracts=tuple(contracts),
+                        depth=max_depth, cache=cert_cache)
         result.steps.append(step)
         trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
                      + (f": {step.detail}" if step.detail else ""))
@@ -301,6 +388,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         result.status = "NO_VIOLATION"
     elif pipeline_status in ("BLOCKED", "NOT_VERIFIED", "UNMODELLED"):
         result.status = pipeline_status
+    elif any(s.status == "BOUNDED" for s in result.steps):
+        result.status = "BOUNDED"
     elif any(s.status == "LEAD" for s in result.steps):
         result.status = "LEADS"
     elif pipeline_status:
@@ -308,9 +397,9 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     else:
         result.status = "LEADS" if actions else "NO_SURFACE"
 
-    result.next_action = next(
-        (a for a in actions if a.id not in {s.action.id for s in result.steps
-                                            if s.status == "FOUND"}), None)
+    resolved = {s.action.id for s in result.steps
+                if s.status in ("FOUND", "UNRELATED")}
+    result.next_action = next((a for a in actions if a.id not in resolved), None)
     return result
 
 

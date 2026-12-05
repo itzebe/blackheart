@@ -109,3 +109,48 @@ def test_drive_returns_a_concrete_next_action_without_prompting(tmp_path):
                    evidence_root=str(tmp_path / "evidence"))
     assert result.next_action is not None
     assert result.next_action.engine in ("poc", "examine", "trace", "compose", "probe")
+
+
+def _run_vulnerable(tmp_path):
+    src = tmp_path / "Vault.sol"
+    src.write_text(VULNERABLE)
+    return drive(str(src), budget=20, findings_root=str(tmp_path / "f"),
+                 evidence_root=str(tmp_path / "e"))
+
+
+def test_drive_certifies_a_lead_to_a_witness_not_a_lead_list(tmp_path):
+    """The act phase runs the certifier: a claim becomes a witness, not a row."""
+    result = _run_vulnerable(tmp_path)
+    found = [s for s in result.steps if s.status == "FOUND"]
+    assert found, "the driver must certify at least one lead to a witness"
+    auth = [s for s in found if "authorization:owner" in s.detail]
+    assert auth, "setOwner must be certified as an authorization witness"
+    assert "setOwner" in auth[0].detail
+
+
+def test_drive_certifies_a_flow(tmp_path):
+    """A dataflow lead is certified, not left as a scanner row."""
+    result = _run_vulnerable(tmp_path)
+    flow_steps = [s for s in result.steps if s.action.kind == "flow"]
+    assert flow_steps
+    assert all(s.status != "BLOCKED" for s in flow_steps), \
+        "a flow must be certified, not left as a scanner row"
+
+
+def test_drive_does_not_attribute_a_witness_to_the_wrong_function(tmp_path):
+    """deposit's authorization claim must not claim setOwner's witness."""
+    result = _run_vulnerable(tmp_path)
+    deposit_claim = next(
+        s for s in result.steps
+        if s.action.kind == "claim" and s.action.target.startswith("Vault.deposit"))
+    assert deposit_claim.status == "UNRELATED"
+    assert "setOwner" in deposit_claim.detail
+
+
+def test_drive_blocks_a_lead_it_cannot_certify_with_a_reason(tmp_path):
+    """A lead with no executable invariant is BLOCKED with why, never silently listed."""
+    result = _run_vulnerable(tmp_path)
+    primitive = [s for s in result.steps if s.action.kind == "primitive"]
+    assert primitive, "the manipulation lead should be planned"
+    assert primitive[0].status == "BLOCKED"
+    assert "fork" in primitive[0].detail.lower()
