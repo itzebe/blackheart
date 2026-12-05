@@ -194,8 +194,12 @@ the supply never changes — plus, when an explicit owner/admin getter exists, t
 the owner never changes too. It catches an unauthorized `mint` or
 `transferOwnership` — a Critical-class loss — on a surface no hand-written
 template covers; `tests/fixtures/token` is the corpus (plain, ungated-mint and
-ungated-ownership twins against the same guarded token). A mint or owner change
-restricted to a role the caller does not hold is not a finding.
+ungated-ownership twins against the same guarded token). The getters may be
+explicit functions or public state variables (`mapping(address => uint) public
+balanceOf`, `address public owner`), so a real token like WETH9 is covered
+without a template; on the real WETH9 the property holds (a bounded negative). A
+mint or owner change restricted to a role the caller does not hold is not a
+finding.
 
 ## Honest limits
 

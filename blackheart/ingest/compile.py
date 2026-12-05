@@ -147,12 +147,17 @@ def parse_forge_artifacts(payload: Any) -> dict[str, CompiledArtifact]:
             abi = node.get("abi")
             if abi is None:
                 return
+            evm = node.get("evm") if isinstance(node.get("evm"), dict) else {}
             bytecode = node.get("bytecode")
             if isinstance(bytecode, dict):
                 bytecode = bytecode.get("object", "")
+            if not bytecode and evm:
+                bytecode = (evm.get("bytecode") or {}).get("object", "")
             deployed = node.get("deployedBytecode")
             if isinstance(deployed, dict):
                 deployed = deployed.get("object", "")
+            if not deployed and evm:
+                deployed = (evm.get("deployedBytecode") or {}).get("object", "")
             raw_name = node.get("contractName") or hint or path
             name = str(raw_name).split(":")[-1] if raw_name else "contract"
             out[name] = CompiledArtifact(

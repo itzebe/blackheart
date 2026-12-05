@@ -94,6 +94,29 @@ def _safe_dvdf_tree(tmp_path: Path) -> Path:
     return target
 
 
+def test_generic_token_on_real_weth9(tmp_path: Path) -> None:
+    source = (ROOT / "harnesses/twyne-aave-wrapper/vendor/lib/aave-v3-origin/"
+              "src/contracts/dependencies/weth/WETH9.sol")
+    if not source.is_file():
+        pytest.skip("the vendored WETH9 source is not checked out")
+    _require_echidna()
+    target = tmp_path / "weth9"
+    target.mkdir()
+    shutil.copy(source, target / "WETH9.sol")
+    report = run_engine_stage(
+        str(target), engines=("echidna",), generate_harness=True,
+        contract="WETH9", harness_template="generic:token-conservation",
+        compatibility=self_test_record(), target_component="WETH9",
+        repository="blackheart", workspace=tmp_path / "weth9-stage",
+        options={"test_limit": 2000, "seq_len": 20},
+    )
+    entry = report.entries[0]
+    assert entry.invoked, entry.detail
+    assert entry.state == "COMPLETED", entry.detail
+    assert entry.harness["template"] == "generic:token-conservation"
+    assert entry.findings == [], entry.findings
+
+
 def test_donation_dos_on_the_real_dvdf_vault_and_control(tmp_path: Path) -> None:
     _require_echidna()
     cases = [

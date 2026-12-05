@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import subprocess
 
-import pytest
 
 from blackheart.ingest import compile as compile_mod
 from blackheart.ingest.compile import (
@@ -49,6 +48,19 @@ def test_parse_forge_artifacts_reads_mapping_shape():
     assert set(artifacts) == {"Token", "IERC20"}
     assert artifacts["Token"].abi[0]["name"] == "mint"
     assert artifacts["Token"].bytecode == "0x6001"
+
+
+def test_parse_forge_artifacts_reads_the_standard_json_bytecode_shape():
+    payload = {"contracts": {"WETH9.sol": {"WETH9": {
+        "abi": [],
+        "evm": {
+            "bytecode": {"object": "0x6001"},
+            "deployedBytecode": {"object": "0x6002"},
+        },
+    }}}}
+    artifacts = parse_forge_artifacts(payload)
+    assert artifacts["WETH9"].bytecode == "0x6001"
+    assert artifacts["WETH9"].runtime_bytecode == "0x6002"
 
 
 def test_parse_forge_artifacts_reads_list_shape():
