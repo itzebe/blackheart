@@ -1,0 +1,98 @@
+"""An executable model of an Anchor program's account authorization.
+
+The model answers one question: can an unprivileged caller write an account the
+program did not bind to the signer? An Anchor ``#[derive(Accounts)]`` field is
+authorized when it is ``Signer``, ``has_one``, ``owner`` or ``constraint``-bound;
+a bare ``mut`` field is writable by anyone. The target certifies that shape.
+
+It does **not** model the handler's lamport arithmetic -- that is ``UNMODELLED``
+and named, never guessed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from ..invariants.engine import InvariantSpec, OpSpec, PureState
+
+_BOUND = ("Signer", "has_one", "owner", "constraint")
+
+
+@dataclass(frozen=True)
+class AnchorOp:
+    """One instruction: its name and each ``mut`` field with its binding state."""
+
+    name: str
+    mut_fields: tuple[tuple[str, bool], ...]
+
+
+def _is_bound(field: Any) -> bool:
+    if "Signer" in getattr(field, "type", "") or "Signer" in getattr(field, "attrs", ""):
+        return True
+    return any(word in getattr(field, "attrs", "") for word in _BOUND)
+
+
+class SolanaTarget(PureState):
+    """An executable reference model of an Anchor program's account writes."""
+
+    name = "anchor-program"
+
+    def __init__(self, ops: tuple[AnchorOp, ...]) -> None:
+        self._ops = {op.name: op for op in ops}
+        self.name = "anchor:" + (ops[0].name.split(".", 1)[0] if ops else "program")
+
+    def reset(self) -> dict[str, Any]:
+        return {"written": {}, "owner": {}, "signer": ""}
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec(name, ["attacker", "victim"], {}, description="instruction")
+                for name in self._ops]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("authorization",
+                              "no unbound writable account", _authorized)]
+
+    def step(self, state: dict[str, Any], op_name: str, actor: str,
+             params: dict[str, Any]) -> None:
+        op = self._ops.get(op_name)
+        if op is None:
+            return
+        state["signer"] = actor
+        for field, bound in op.mut_fields:
+            state["written"][field] = actor
+            state["owner"][field] = actor if bound else "victim"
+
+    def snapshot(self, state: dict[str, Any]) -> dict[str, Any]:
+        return {"written": dict(state["written"]), "owner": dict(state["owner"])}
+
+
+def _authorized(state: Any) -> bool:
+    """Every written field is owned by the actor who wrote it."""
+    return all(state["owner"].get(field) == actor
+               for field, actor in state["written"].items())
+
+
+def build_solana_target(report: Any) -> Optional[SolanaTarget]:
+    """Build a :class:`SolanaTarget` from an Anchor ``RustSurfaceReport``."""
+    ops: list[AnchorOp] = []
+    for module in getattr(report, "modules", ()):
+        if not getattr(module, "anchor", False):
+            continue
+        for fn in getattr(module, "functions", ()):
+            struct_name = getattr(fn, "accounts_struct", "")
+            if not struct_name:
+                continue
+            accounts = module.accounts_for(struct_name)
+            if accounts is None:
+                continue
+            mut_fields = tuple(
+                (field.name, _is_bound(field))
+                for field in accounts.fields
+                if "mut" in getattr(field, "attrs", "")
+            )
+            if mut_fields:
+                ops.append(AnchorOp(f"{module.name}.{fn.name}", mut_fields))
+    if not ops:
+        return None
+    return SolanaTarget(tuple(ops))

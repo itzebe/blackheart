@@ -243,10 +243,14 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   universal value ledger, every counterexample is reported (not just the first),
   and each witness is written to the evidence store as a durable artifact;
   `--tx` routes to a read-only transaction replay and `--decompiled` surfaces a
-  closed component (bodies unmodelled, never source); an Anchor/Solana program
-  is `BLIND` and points at `svm study` (a study, never a certifier). A lead is
-  never a finding and a bounded negative is never safety. Acceptance bar:
-  `tests/test_drive.py`; see `docs/DRIVE.md`.
+  closed component (bodies unmodelled, never source); an Anchor program with an
+  accounts struct is a `SolanaTarget` (`ingest/anchor_target.py`, account
+  authorization; lamport arithmetic unmodelled), and one without is `BLIND` and
+  points at `svm study` (a study, never a certifier). The whole run is priced
+  as one campaign, and a Rust pallet witness gets a runnable model-level repro
+  script (`repro/pallet.py`). A lead is never a finding and a bounded negative
+  is never safety. Acceptance bars: `tests/test_drive.py`,
+  `tests/test_anchor_target.py`; see `docs/DRIVE.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,

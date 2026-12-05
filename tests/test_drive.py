@@ -304,3 +304,22 @@ def test_drive_says_anchor_has_no_certifier(tmp_path):
                    evidence_root=str(tmp_path / "e"))
     assert any("Anchor/Solana program" in line and "svm study" in line
                for line in result.trace)
+
+
+def test_drive_prices_the_campaign(tmp_path):
+    """The whole run is priced as one campaign, not one witness at a time."""
+    result = _run_vulnerable(tmp_path)
+    campaign = result.campaign
+    assert campaign["witnesses"] >= 1
+    assert campaign["total_attacker_profit"] > 0
+
+
+def test_drive_writes_a_rust_repro(tmp_path):
+    """A Rust pallet witness gets a runnable, model-level repro script."""
+    src = tmp_path / "lib.rs"
+    src.write_text(VULNERABLE_RS)
+    drive(str(src), budget=10, findings_root=str(tmp_path / "f"),
+          evidence_root=str(tmp_path / "e"))
+    repros = list((tmp_path / "e").glob("repro-*.py"))
+    assert repros, "a Rust witness must get a repro script"
+    assert "synthesize_pallet" in repros[0].read_text()

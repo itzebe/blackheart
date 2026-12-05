@@ -58,6 +58,20 @@ class DriveResult:
     def findings(self) -> list[dict]:
         return [s.as_dict() for s in self.steps if s.status == "FOUND"]
 
+    @property
+    def campaign(self) -> dict:
+        """Price the whole run: every witness, summed, with the max extraction."""
+        found = [s for s in self.steps if s.status == "FOUND"]
+        profits = [s.value.get("attacker_profit", 0) for s in found if s.value]
+        losses = [s.value.get("victim_loss", 0) for s in found if s.value]
+        extractions = [s.value.get("max_extraction", 0) for s in found if s.value]
+        return {
+            "witnesses": len(found),
+            "total_attacker_profit": sum(profits),
+            "total_victim_loss": sum(losses),
+            "max_extraction": max(extractions, default=0),
+        }
+
     def as_dict(self) -> dict:
         return {
             "path": self.path,
@@ -71,6 +85,7 @@ class DriveResult:
             "steps": [s.as_dict() for s in self.steps],
             "next_action": self.next_action.as_dict() if self.next_action else None,
             "findings": self.findings,
+            "campaign": self.campaign,
             "trace": list(self.trace),
         }
 
@@ -78,6 +93,12 @@ class DriveResult:
         lines = [f"# drive {self.path}", f"status: {self.status}",
                  f"language: {self.language}  contracts: {self.contracts}  "
                  f"functions: {self.functions}"]
+        campaign = self.campaign
+        if campaign["witnesses"]:
+            lines.append(f"campaign: {campaign['witnesses']} witness(es), "
+                         f"attacker +{campaign['total_attacker_profit']}, "
+                         f"victim -{campaign['total_victim_loss']}, "
+                         f"max extraction {campaign['max_extraction']}")
         lines.append("")
         lines.append("## operator log")
         lines.extend(f"  {line}" for line in self.trace)
@@ -160,11 +181,18 @@ def _model_targets(path: str, language: str) -> dict[str, Any]:
             from ..ingest.rust import ingest_rust
             from ..ingest.rust_synth import synthesize_pallet
 
-            synthesis = synthesize_pallet(ingest_rust(str(path)))
+            report = ingest_rust(str(path))
+            synthesis = synthesize_pallet(report)
         except Exception:  # noqa: BLE001 -- reported, never hidden
             return targets
         if synthesis.target is not None:
             targets[synthesis.target.name] = synthesis.target
+        else:
+            from ..ingest.anchor_target import build_solana_target
+
+            anchor = build_solana_target(report)
+            if anchor is not None:
+                targets[anchor.name] = anchor
     return targets
 
 
@@ -289,6 +317,15 @@ def _save_witnesses(result: DriveResult, evidence_root: str) -> None:
                 json.dumps(body, indent=2) + "\n", encoding="utf-8")
         except OSError:
             continue
+        if (result.language == "rust" and not step.action.target.startswith("anchor:")
+                and step.sequence):
+            from ..repro.pallet import render_pallet_repro
+
+            script = render_pallet_repro(result.path, list(step.sequence), step.evidence)
+            try:
+                (root / f"repro-{digest}.py").write_text(script, encoding="utf-8")
+            except OSError:
+                pass
 
 
 _MISSING = object()
@@ -393,6 +430,7 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
             witness = model_witness_ids[action.id]
             return [DriveStep(action, "FOUND",
                               action.detail or "model witness reproduced",
+                              evidence=str(witness.get("invariant_id", "")),
                               value=witness.get("value"),
                               sequence=witness.get("steps"))]
         if pipeline_status in ("VERIFIED", "REPRODUCED"):
@@ -445,7 +483,10 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     elif language == "vyper":
         trace.append(f"surface: {len(contracts)} Vyper module(s), {len(functions)} function(s)")
     elif language == "rust":
-        if model_targets:
+        if any(name.startswith("anchor:") for name in model_targets):
+            trace.append("surface: Anchor program: account authorization model "
+                         "(lamport arithmetic unmodelled)")
+        elif model_targets:
             trace.append("surface: rust pallet accounting model: "
                          + ", ".join(model_targets))
         elif _is_anchor(path):

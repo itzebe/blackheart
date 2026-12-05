@@ -18,11 +18,13 @@ blackheart drive --decompiled file.txt  # surface a closed component (bodies unm
 
 1. **observe** — detect the language and recover the surface. Solidity and
    Vyper both produce the same `ContractSurface`; a Substrate pallet with a
-   `Total`/`Balances` shape is modelled as a `PalletTarget`. All three are
-   certified by the same engine. An Anchor/Solana program has no source-level
-   certifier, so it says so and points at `blackheart svm study` (a study,
-   never a certifier). A language the certifier cannot model is reported
-   `BLIND` ("seen, not modelled"), never "clean".
+   `Total`/`Balances` shape is modelled as a `PalletTarget`; an Anchor program
+   is modelled as a `SolanaTarget` (its `#[derive(Accounts)]` fields are checked
+   for an unbound `mut` account; lamport arithmetic is unmodelled and named).
+   All are certified by the same engine. An Anchor program with no accounts
+   struct is `BLIND` and points at `blackheart svm study` (a study, never a
+   certifier). A language the certifier cannot model is reported `BLIND`
+   ("seen, not modelled"), never "clean".
 2. **certify** — for Solidity, run `run_source_pipeline` (scan → synthesise →
    bounded-exhaustive certify → value → verify). A negative is `NO_VIOLATION`
    *within the bound*, never a proof of safety.
@@ -48,9 +50,10 @@ blackheart drive --decompiled file.txt  # surface a closed component (bodies unm
    `FOUND`, `UNRELATED` or `BLOCKED`, or the round cap is reached.
 
    Every counterexample is reported (not only the first), and each `FOUND`
-   witness is written to the evidence store as a durable artifact. Every
-   `FOUND` step also carries the universal value ledger (attacker profit,
-   victim loss), so a verdict is priced, not just printed.
+   witness is written to the evidence store as a durable artifact; a Rust
+   pallet witness also gets a runnable model-level repro script. Every `FOUND`
+   step carries the universal value ledger, and the run is priced as one
+   campaign (total attacker profit, max extraction), not one witness at a time.
 7. **report** — an operator log (what was examined, why, the result) and a
    concrete **next** action. It never asks the operator what to do next.
 

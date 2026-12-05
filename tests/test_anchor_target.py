@@ -1,0 +1,73 @@
+"""Acceptance bar for the Anchor/Solana account-authorization target.
+
+It models one shape -- an instruction's ``#[derive(Accounts)]`` fields and their
+constraints -- and proves it with a vulnerable/guarded pair: a bare ``mut``
+account is writable by anyone, a ``has_one``-bound account is not. The handler's
+lamport arithmetic is deliberately unmodelled and named.
+"""
+
+from __future__ import annotations
+
+from blackheart.assurance import CertifyConfig, certify
+from blackheart.ingest.anchor_target import build_solana_target
+from blackheart.ingest.rust import ingest_rust
+
+HEAD = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> { Ok(()) }
+}
+"""
+
+VULNERABLE = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+GUARDED = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut, has_one = authority)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def _target(tmp_path, source):
+    path = tmp_path / "lib.rs"
+    path.write_text(source, encoding="utf-8")
+    return build_solana_target(ingest_rust(path))
+
+
+def test_unbound_mut_account_breaks_authorization(tmp_path):
+    target = _target(tmp_path, VULNERABLE)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert cert.violations, "an unbound writable account must be found"
+    assert any(v["invariant_id"] == "authorization" for v in cert.violations)
+
+
+def test_has_one_bound_account_is_clean(tmp_path):
+    target = _target(tmp_path, GUARDED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations, "a has_one-bound account must not be reported"
+
+
+def test_drive_certifies_an_anchor_program(tmp_path):
+    from blackheart.drive import drive
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(VULNERABLE, encoding="utf-8")
+    result = drive(str(src), budget=10, findings_root=str(tmp_path / "f"),
+                   evidence_root=str(tmp_path / "e"))
+    assert any(s.status == "FOUND" and "authorization" in s.detail
+               for s in result.steps)
