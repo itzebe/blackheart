@@ -4,6 +4,8 @@ import json
 import subprocess
 
 from blackheart.autonomy import MissionSpec, TargetSpec, run_mission
+from blackheart.models import ReviewIndependence
+from blackheart.reviewer import ReviewOutcome
 from blackheart.toolchain.enforce import self_test_record
 
 CORPUS = "harnesses/historical-corpus"
@@ -125,7 +127,19 @@ def _fake_runner(cmd, cwd, timeout):
     return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
 
 
-def test_mission_finds_a_payable_candidate_with_a_poc(tmp_path) -> None:
+def _independent_review(prompt):
+    return ReviewOutcome(status="INDEPENDENT",
+                         independence=ReviewIndependence.INDEPENDENT_MODEL,
+                         provider="ollama", model="ollama:qwen", text="ok", verified=True)
+
+
+def _same_model_review(prompt):
+    return ReviewOutcome(status="SAME_MODEL",
+                         independence=ReviewIndependence.SAME_MODEL,
+                         provider="", model="", text="ok")
+
+
+def test_mission_confirms_reproduction_with_an_independent_review(tmp_path) -> None:
     target = tmp_path / "Vault.sol"
     target.write_text(VAULT, encoding="utf-8")
     policy = ("Program: vault\nScope: " + str(tmp_path) + "\n"
@@ -139,11 +153,35 @@ def test_mission_finds_a_payable_candidate_with_a_poc(tmp_path) -> None:
                                 "policy_text": policy, "policy_revision": "r1",
                                 "retrieved_at": "2026-12-05T00:00:00Z"},
                        evidence_root=str(tmp_path / "evidence"),
-                       poc_runner=_fake_runner)
+                       poc_runner=_fake_runner, review=_independent_review)
     report = run_mission(spec)
-    assert report.verdict == "PAYABLE_CANDIDATE"
+    assert report.verdict == "FOUND"
     assert report.targets[0].poc.get("status") == "PASS"
     entry = report.payable[0]
-    assert entry["determination"] == "POTENTIALLY PAYABLE"
+    # The independent review satisfies the reproduction gate; a source-level fixture
+    # still has no verified deployment, so the gate is right to call it NOT PAYABLE.
+    assert entry["determination"] == "NOT PAYABLE"
     assert entry["evidence_refs"], "the PoC outcome must be stored as evidence"
+    assert not any("independent reviewer is required" in b for b in entry["blockers"])
+    assert any("deployment" in b for b in entry["blockers"])
+
+
+def test_mission_stays_potentially_payable_without_an_independent_review(tmp_path) -> None:
+    target = tmp_path / "Vault.sol"
+    target.write_text(VAULT, encoding="utf-8")
+    policy = ("Program: vault\nScope: " + str(tmp_path) + "\n"
+              "Severity: High - loss of funds\nRequired impact: theft of user funds\n"
+              "Reward: up to 50000 USD\nExclusions: known issues\n")
+    spec = MissionSpec(name="vault", authorization={},
+                       targets=[TargetSpec(path=str(tmp_path))], budget=10,
+                       program={"program": "vault", "authorized_by": "operator",
+                                "scope": [str(tmp_path)],
+                                "policy_url": "https://example.invalid/p",
+                                "policy_text": policy, "policy_revision": "r1",
+                                "retrieved_at": "2026-12-05T00:00:00Z"},
+                       evidence_root=str(tmp_path / "evidence"),
+                       poc_runner=_fake_runner, review=_same_model_review)
+    report = run_mission(spec)
+    entry = report.payable[0]
+    assert entry["determination"] == "POTENTIALLY PAYABLE"
     assert any("not CONFIRMED" in b for b in entry["blockers"])

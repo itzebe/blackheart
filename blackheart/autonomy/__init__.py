@@ -48,6 +48,7 @@ class MissionSpec:
     program: dict = field(default_factory=dict)
     evidence_root: str = "research/private/evidence"
     poc_runner: Any = None
+    review: Any = None
 
     @classmethod
     def from_dict(cls, data: dict) -> "MissionSpec":
@@ -194,6 +195,23 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
                     evidence_refs.append(stored_src.evidence_id)
             except OSError:
                 evidence_refs = []
+        review_independence = ""
+        reviewer = ""
+        if reproduction_status == "POC_PASS" and spec.review is not None:
+            try:
+                outcome = spec.review(
+                    f"PoC PASS for {entry['target']}: "
+                    f"{finding.get('action') or finding.get('sequence') or ''}")
+                if getattr(outcome, "independent", False):
+                    review_independence = "INDEPENDENT_MODEL"
+                    reviewer = str(getattr(outcome, "model", "") or "")
+                    reproduction_status = "CONFIRMED"
+                else:
+                    independence = getattr(outcome, "independence", "SAME_MODEL")
+                    review_independence = str(
+                        getattr(independence, "value", independence) or "SAME_MODEL")
+            except Exception:  # noqa: BLE001 -- a crashed review is unrecorded
+                review_independence = "UNRECORDED"
         record = CandidateRecord(
             candidate_id=str(finding.get("action") or finding.get("sequence") or "candidate"),
             target=str(entry["target"]),
@@ -214,6 +232,8 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
             attacker_prerequisites=["unprivileged caller"],
             reproduction_status=reproduction_status,
             evidence_refs=evidence_refs,
+            review_independence=review_independence,
+            reviewer=reviewer,
             root_cause=str(finding.get("action") or ""),
             affected_deployment=str(entry["target"]),
             deployment_verified=False,

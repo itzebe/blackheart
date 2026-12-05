@@ -82,6 +82,23 @@ The PoC stage inherits the current authority (see `blackheart/pipeline.py`,
 `_poc_gate`) so a local target reaches it under the same record the model gate
 used; an explicit `compatibility=` always wins.
 
+## The review gate
+
+A `POC_PASS` becomes `CONFIRMED` only when a review returns
+`ReviewIndependence.INDEPENDENT_MODEL`. The mission takes an injectable
+`review` callable (the local Ollama reviewer, or any verified distinct model);
+a same-model review leaves `reproduction_status=POC_PASS` and the gate stays
+`POTENTIALLY PAYABLE`. The gate itself refuses a `CONFIRMED` claim whose
+`review_independence` is not `INDEPENDENT_MODEL`, so a same-model review cannot
+be laundered into a confirmation.
+
+`PAYABLE` is a further step: the candidate must also have a **verified
+deployment** (`deployment_verified`). A source-level fixture with an independent
+review is `CONFIRMED` but `NOT PAYABLE` — "a source-level defect alone is not a
+live vulnerability". The honest ladder is
+`POC_PASS -> POTENTIALLY PAYABLE` (same-model) or `CONFIRMED -> NOT PAYABLE`
+(source-only) or, with a verified deployment, `PAYABLE`.
+
 ## What it does not do
 
 - It does not select targets itself; the operator declares the scope.
