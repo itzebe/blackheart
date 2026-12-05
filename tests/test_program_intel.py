@@ -297,6 +297,58 @@ def test_a_word_that_merely_starts_with_a_cue_is_not_a_heading():
     assert all(e.asset != "api.example.com only" for e in policy.scope)
 
 
+def test_a_document_title_does_not_hijack_the_section():
+    """`# Bounty program` starts with the payout cue `bounty`. Reading it as a
+    heading made the whole document a payout section: the exclusion was lost and
+    no uncertainty was recorded, so an empty scope looked like a clean parse."""
+    policy = _norm(
+        "# Bounty program\n\n"
+        "## Program Rewards\n"
+        "- Critical (up to $500,000): unintended financial consequences.\n"
+        "- High (up to $50,000): network downtime or liveness failures.\n\n"
+        "## Program Rules\n"
+        "- The SDK is out of scope for the bounty program.\n"
+    )
+    assert set(policy.payouts) == {"critical", "high"}
+    assert [r.class_key for r in policy.class_rules] == ["the-sdk-is-out"]
+    assert all(r.eligible is False for r in policy.class_rules)
+    assert any("scope" in u.lower() for u in policy.uncertainties)
+
+
+def test_a_policy_with_no_in_scope_section_is_an_uncertainty():
+    """An empty scope must never read as "no restrictions"."""
+    policy = _norm("# Policy\n## Program Rules\n- Do not use scanners.\n")
+    assert policy.scope == []
+    assert any("no in-scope section" in u for u in policy.uncertainties)
+
+
+def test_a_title_line_without_markdown_does_not_open_a_section():
+    policy = _norm("Bounty program\n## Program Rewards\n- Critical (up to $1): loss.\n")
+    assert set(policy.payouts) == {"critical"}
+
+
+def test_a_scope_overview_heading_still_opens_scope():
+    """The title rule must not reject a real scope heading."""
+    policy = _norm("# Policy\n## Scope overview\n- https://app.example.com\n")
+    assert [e.asset for e in policy.scope] == ["https://app.example.com"]
+
+
+def test_a_value_carrying_h1_is_still_a_section():
+    """Only a value-less H1 is a document title."""
+    policy = _norm("# In scope: api.example.com\n")
+    assert [e.asset for e in policy.scope] == ["api.example.com"]
+
+
+def test_a_severity_word_must_be_a_whole_word():
+    """`following` contains `low`; a substring match turned safe-harbour prose
+    into a Low severity definition."""
+    assert coerce_band("We commit not to take legal action, following guidelines") is Band.UNKNOWN
+    assert coerce_band("self-XSS is allowed") is Band.UNKNOWN
+    assert coerce_band("Low") is Band.LOW
+    assert coerce_band("Critical (up to $500,000)") is Band.CRITICAL
+    assert coerce_band("informational") is Band.INFO
+
+
 def test_a_lowered_severity_floor_requires_program_wide_reassessment():
     """Lowering the floor makes findings of *every* class newly eligible, even
     when no class rule is declared. Reporting no reassessment is wrong."""

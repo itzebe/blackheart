@@ -95,15 +95,39 @@ def _current_section(line: str, current: str) -> tuple[str, str]:
                 # "Proof of concept required", "Severity and rewards". Only accept
                 # it at a word boundary, so "scoped" is not a heading.
                 if remainder[:1].isspace() and len(remainder.split()) <= 12:
+                    # A document title such as "Bounty program" starts with the
+                    # payout cue but is not a section: its remainder is only a
+                    # title noun. Treating it as a heading turned the whole
+                    # document into one section and silently dropped scope.
+                    words = [w.strip(": ").lower() for w in remainder.split()]
+                    if all(w in _TITLE_NOUNS for w in words):
+                        return current, ""
                     return section, remainder.strip()
                 return current, ""
+    # A heading led by a generic noun ("Program Rewards", "Program Rules"):
+    # find the cue at a split point and require only the prefix to be filler.
+    words = low.split()
+    for k in range(1, len(words)):
+        if not all(w in _HEADING_FILLER for w in words[:k]):
+            break
+        rest = " ".join(words[k:])
+        for section, cues in _SECTION_CUES.items():
+            if rest in cues:
+                return section, ""
     return current, ""
 
 
 _HEADING_FILLER = frozenset({
     "activities", "and rewards", "classification", "definitions", "details",
-    "levels", "notes", "overview", "policy", "required", "rules", "scope",
+    "levels", "notes", "overview", "policy", "program", "required", "rules",
+    "scope",
 })
+
+#: A document title is "<cue> <title-noun>" ("Bounty program"). The remainder is
+#: not a value, so the line is not a section heading. Kept apart from
+#: ``_HEADING_FILLER`` because a filler word such as "required" is a real value in
+#: "Proof of concept required".
+_TITLE_NOUNS = frozenset({"program", "programs"})
 _REPORTING_CUES = (
     "report privately", "acknowledgement", "triage decision", "payment",
     "disclosure", "safe harbour", "safe harbor", "how a report travels",
@@ -176,14 +200,26 @@ class PolicyNormalizer:
             return policy
 
         section = ""
+        saw_in_scope = False
+        first_line = True
         for raw in _lines(text):
             bullet = _BULLET.match(raw)
             line = bullet.group(1) if bullet else raw.strip()
             if not line:
                 continue
+            if first_line:
+                first_line = False
+                # The document's H1 is a title, not a section. "Bounty program"
+                # would otherwise open the payout section and swallow the rest.
+                # A heading that carries a value ("# In scope: x") is still a
+                # section, so only a value-less H1 is skipped.
+                if raw.lstrip().startswith("# ") and not _current_section(raw, "")[1]:
+                    continue
             new_section, inline = _current_section(raw, section)
             if new_section != section:
                 section = new_section
+                if section == "in_scope":
+                    saw_in_scope = True
                 if not inline:
                     continue
                 # The heading carried a value on the same line: absorb it under
@@ -195,6 +231,15 @@ class PolicyNormalizer:
                 self._absorb(policy, section, inline, raw, bool(bullet), inline=True)
                 continue
             self._absorb(policy, section, line, raw, bool(bullet))
+        if not saw_in_scope and not any(
+            e.classification is AssetClass.IN_SCOPE for e in policy.scope
+        ):
+            # No in-scope section means scope was never established. Say so
+            # rather than letting an empty scope read as "no restrictions".
+            self.uncertainties.append(
+                "no in-scope section was found; scope was not established "
+                "from the policy text"
+            )
         self._derive(policy)
         policy.uncertainties = list(self.uncertainties)
         return policy
@@ -317,8 +362,8 @@ class PolicyNormalizer:
     def _absorb_severity(self, policy: NormalizedPolicy, line: str, raw: str) -> None:
         band = coerce_band(line)
         if band is Band.UNKNOWN:
-            if "payout" in raw.lower() or "$" in line or "usd" in line.lower():
-                policy.payouts[line.split(":")[0].strip()] = line
+            # No band means no payout key. A prose sentence used as a key reads
+            # as a severity the program never published; the source text keeps it.
             return
         # "Critical: $10,000" or "High - up to $5000" -> payout/severity map.
         key = band.value
