@@ -560,7 +560,7 @@ contract {test_name} {{
     return HarnessPlan(
         contract=contract, asset="", engine=engine, solidity=solidity,
         sources=dict(_production_files(files)), test_name=test_name,
-        template="generic:token-conservation", skipped=skipped,
+        template="generic:token-conservation", skipped=tuple(skipped),
         notes=("The harness is the only caller; a mint restricted to a role the "
                "unprivileged caller does not hold is not modelled as a finding.",),
     )
