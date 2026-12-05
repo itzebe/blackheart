@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from ..ingest.solidity import ContractSurface
+from ..ingest.ast_property import derive_properties
 from ..ingest.generated_invariant import (
     _function,
     _import_path,
@@ -484,16 +485,22 @@ def _public_getter(surface, name: str, *, mapping: bool = False) -> bool:
 
 
 def _render_token_conservation(files: dict[str, str], contract: str,
-                               engine: str) -> HarnessPlan:
+                               engine: str, ast: dict | None = None) -> HarnessPlan:
     """Template-free token harness: an unprivileged caller must not change supply."""
     surface = _surface(files, contract)
     if surface.kind != "contract":
         raise HarnessError(
             f"{contract} is a {surface.kind}, not a deployable contract")
-    if (not _public_getter(surface, "totalSupply")
-            or not _public_getter(surface, "balanceOf", mapping=True)):
+    props = derive_properties(ast, contract) if ast else []
+    supply_prop = next((p for p in props if p.kind == "supply-conservation"), None)
+    owner_prop = next((p for p in props if p.kind == "owner-unchanged"), None)
+    if not (supply_prop or _public_getter(surface, "totalSupply")):
         raise HarnessError(
             f"{contract} has no explicit totalSupply()/balanceOf() surface")
+    if not (_public_getter(surface, "balanceOf", mapping=True) or supply_prop):
+        raise HarnessError(
+            f"{contract} has no explicit totalSupply()/balanceOf() surface")
+    supply_getter = supply_prop.getter if supply_prop else "totalSupply"
     deployment = _deployment(files, contract, "")
     test_name = f"{contract}{engine.title()}Harness"
     contract_import = _import_path(files, contract)
@@ -538,8 +545,9 @@ def _render_token_conservation(files: dict[str, str], contract: str,
         raise HarnessError(
             f"{contract} has no externally callable state-changing function the "
             "generator can wrap")
-    owner = next((name for name in ("owner", "admin", "governance", "authority")
-                  if _function(surface, name) is not None), "")
+    owner = (owner_prop.getter if owner_prop else
+             next((name for name in ("owner", "admin", "governance", "authority")
+                   if _public_getter(surface, name)), ""))
     owner_state = "    address public initialOwner;\n" if owner else ""
     owner_setup = f"        initialOwner = token.{owner}();\n" if owner else ""
     owner_property = (
@@ -571,13 +579,13 @@ contract {test_name} {{
     function setUp() public {{
         token = {deployment};
         caller = new TokenCaller();
-        initialSupply = token.totalSupply();
+        initialSupply = token.{supply_getter}();
 {owner_setup}    }}
 
 {chr(10).join(actions)}
 
     function echidna_total_supply_unchanged() public view returns (bool) {{
-        return address(token) == address(0) || token.totalSupply() == initialSupply;
+        return address(token) == address(0) || token.{supply_getter}() == initialSupply;
     }}
 {owner_property}}}
 """
@@ -1625,7 +1633,7 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
                      asset: str = "", engine: str = "echidna",
                      template: str = "auto", project_root: str | Path = "",
                      control: str = "", oracle: str = "",
-                     control_oracle: str = "") -> HarnessPlan:
+                     control_oracle: str = "", ast: dict | None = None) -> HarnessPlan:
     """Generate a property harness for ``contract``, or refuse with the reason.
 
     ``contract`` empty means "choose the first production contract the generator
@@ -1679,7 +1687,7 @@ def generate_harness(files: dict[str, str], contract: str = "", *,
         ("governance:vote-double-count",
          lambda name: _render_governance(production, name, engine)),
         ("generic:token-conservation",
-         lambda name: _render_token_conservation(production, name, engine)),
+         lambda name: _render_token_conservation(production, name, engine, ast)),
         ("authorization:protected-state",
          lambda name: _render_protected_state(production, name, engine)),
         ("authorization:owner-unchanged",

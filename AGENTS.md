@@ -849,7 +849,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   asserts the supply never changes (and the owner getter, when present, never
   changes) — it catches an unauthorized `mint` or `transferOwnership`, a
   Critical-class loss, on a surface no hand-written template covers
-  (`tests/fixtures/token`). A generated harness is a derived execution of the same component, so the
+  (`tests/fixtures/token`). Its property is derived from the compiler AST
+  (`ingest/ast_property.py`): a state variable, a writer and a getter must all
+  exist, so a getter name alone is not a property (`tests/test_ast_property.py`).
+  A generated harness is a derived execution of the same component, so the
   record binds to the component name, not the scratch path. The stage preserves
   each engine's `NormalizedFinding` objects as dicts — it used to drop them,
   hiding every Echidna/Medusa hit from the pipeline. Echidna 2.4's JSON calls a
