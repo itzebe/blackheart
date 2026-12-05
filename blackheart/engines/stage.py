@@ -1,0 +1,196 @@
+"""Run external engines as a gated stage for the source pipeline.
+
+This is the bridge between the engine adapters (:mod:`blackheart.engines`) and
+the research loops (:mod:`blackheart.pipeline`). It adds no engine and no
+verdict: every engine keeps its own state, and every finding it returns is a
+*lead* that still has to be certified and independently verified.
+
+The order is the rule:
+
+1. An engine that is not installed is ``MISSING`` and is **not invoked**.
+2. An engine that is installed but has no compatibility record bound to the
+   target is ``BLOCKED`` and is **not invoked** -- the gate fails closed.
+3. An engine that runs reports its own state; a failure is recorded, never
+   raised into the caller.
+4. No result here is ever called clean. An engine that found nothing within its
+   budget is "no lead within budget", which is not a proof of safety.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from . import get_adapter
+from .contract import EngineState, EngineUnavailable
+
+#: The engines this stage runs by default. All three take a Solidity project
+#: and return a counterexample (or a clean run) on their own budget: the two
+#: property fuzzers and the symbolic executor.
+DEFAULT_ENGINES: tuple[str, ...] = ("echidna", "medusa", "halmos")
+
+#: Engine states that mean "this engine can actually be invoked".
+_RUNNABLE = frozenset({EngineState.INSTALLED, EngineState.READY})
+
+
+@dataclass
+class EngineStageEntry:
+    """What one external engine did in this stage."""
+
+    engine: str
+    state: str
+    invoked: bool = False
+    detail: str = ""
+    findings: list[dict] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "engine": self.engine,
+            "state": self.state,
+            "invoked": self.invoked,
+            "detail": self.detail,
+            "finding_count": len(self.findings),
+            "findings": self.findings,
+            "metadata": self.metadata,
+        }
+
+
+@dataclass
+class EngineStageReport:
+    """The whole stage: per-engine outcomes and one honest summary."""
+
+    source: str
+    entries: list[EngineStageEntry] = field(default_factory=list)
+
+    @property
+    def invoked(self) -> list[EngineStageEntry]:
+        return [e for e in self.entries if e.invoked]
+
+    @property
+    def findings(self) -> list[dict]:
+        """Every engine's normalized finding, tagged with its engine."""
+        out: list[dict] = []
+        for entry in self.entries:
+            for finding in entry.findings:
+                lead = dict(finding)
+                lead.setdefault("engine", entry.engine)
+                out.append(lead)
+        return out
+
+    @property
+    def blocked(self) -> list[EngineStageEntry]:
+        return [e for e in self.entries if e.state == "BLOCKED"]
+
+    def verdict_line(self) -> str:
+        if self.findings:
+            engines = sorted({f.get("engine", "?") for f in self.findings})
+            return (f"LEADS ONLY: {len(self.findings)} candidate(s) from "
+                    f"{', '.join(engines)}; none is certified or verified here.")
+        if self.invoked:
+            return ("NO LEAD within the external engines' own budgets. This is "
+                    "'not found within budget', never a proof of safety.")
+        reasons = "; ".join(f"{e.engine}={e.state}" for e in self.entries) or "no engine"
+        return (f"NOT RUN: no external engine was invoked ({reasons}). "
+                "A blocked or missing engine is not a clean target.")
+
+    def to_dict(self) -> dict:
+        return {
+            "source": self.source,
+            "entries": [e.to_dict() for e in self.entries],
+            "invoked": [e.engine for e in self.invoked],
+            "finding_count": len(self.findings),
+            "findings": self.findings,
+            "verdict": self.verdict_line(),
+        }
+
+
+def _default_workspace() -> Path:
+    return Path(tempfile.gettempdir()) / "blackheart-engines"
+
+
+def run_engine_stage(
+    source: str,
+    *,
+    compatibility: Any = None,
+    engines: tuple[str, ...] = DEFAULT_ENGINES,
+    workspace: Optional[str | Path] = None,
+    config: Optional[dict] = None,
+    options: Optional[dict] = None,
+) -> EngineStageReport:
+    """Run ``engines`` over ``source`` behind the compatibility gate.
+
+    ``compatibility`` is a record path, a record dict, or a
+    :class:`~blackheart.toolchain.enforce.CompatibilityRecord`. ``None`` means
+    "no record", and every installed engine is reported ``BLOCKED`` without being
+    invoked. A missing engine is reported ``MISSING`` without being invoked.
+    """
+    if not source:
+        raise ValueError("an external engine stage needs a source path")
+    work = Path(workspace) if workspace else _default_workspace()
+    work.mkdir(parents=True, exist_ok=True)
+    opts = dict(options or {})
+    report = EngineStageReport(source=str(source))
+
+    for name in engines:
+        try:
+            adapter = get_adapter(name, work, config=config)
+        except Exception as exc:  # noqa: BLE001 -- an unknown/broken adapter is a result
+            report.entries.append(EngineStageEntry(
+                engine=name, state="FAILED",
+                detail=f"adapter could not be constructed: {type(exc).__name__}: {exc}"))
+            continue
+
+        try:
+            health = adapter.verify_health()
+        except Exception as exc:  # noqa: BLE001 -- a probe failure is not clean
+            report.entries.append(EngineStageEntry(
+                engine=name, state="FAILED",
+                detail=f"health probe failed: {type(exc).__name__}: {exc}"))
+            continue
+
+        if health.state not in _RUNNABLE:
+            report.entries.append(EngineStageEntry(
+                engine=name, state=health.state.value, detail=health.detail))
+            continue
+
+        if compatibility is None:
+            report.entries.append(EngineStageEntry(
+                engine=name, state="BLOCKED",
+                detail=("no compatibility record bound to this target; the engine "
+                        "was not invoked (the gate fails closed)")))
+            continue
+
+        try:
+            result = adapter.execute_scan(source, compatibility=compatibility, **opts)
+        except EngineUnavailable as exc:
+            report.entries.append(EngineStageEntry(
+                engine=name, state="MISSING", detail=str(exc)))
+            continue
+        except Exception as exc:  # noqa: BLE001 -- one engine must not sink the stage
+            state = "BLOCKED" if type(exc).__name__ == "CompatibilityError" else "FAILED"
+            report.entries.append(EngineStageEntry(
+                engine=name, state=state,
+                detail=f"{type(exc).__name__}: {exc}"))
+            continue
+
+        try:
+            findings = adapter.normalize_findings(result)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable report is PARTIAL
+            findings = []
+            detail = f"output could not be normalized: {type(exc).__name__}: {exc}"
+        else:
+            detail = health.detail
+
+        report.entries.append(EngineStageEntry(
+            engine=name,
+            state=result.state.value,
+            invoked=True,
+            detail=detail,
+            findings=[dict(f) for f in findings if isinstance(f, dict)],
+            metadata=result.metadata.to_dict(),
+        ))
+
+    return report

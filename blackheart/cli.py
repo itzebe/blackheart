@@ -1476,6 +1476,36 @@ def cmd_engines(args: argparse.Namespace) -> int:
 
     sub = args.sub
 
+    if sub == "stage":
+        from .engines.stage import DEFAULT_ENGINES, run_engine_stage
+        from .toolchain.enforce import load_record
+
+        record = None
+        if getattr(args, "compatibility", ""):
+            try:
+                record = load_record(args.compatibility)
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"could not load compatibility record: {exc}", file=sys.stderr)
+                return 2
+        names = tuple(s.strip() for s in (args.engines or "").split(",") if s.strip())
+        report = run_engine_stage(
+            args.source,
+            compatibility=record,
+            engines=names or DEFAULT_ENGINES,
+            workspace=args.workdir,
+            options={"timeout_s": args.timeout} if args.timeout else None,
+        )
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            print(f"engines stage source={report.source}")
+            for e in report.entries:
+                print(f"  {e.engine:8} {e.state:18} "
+                      f"invoked={'yes' if e.invoked else 'no':3} "
+                      f"findings={len(e.findings)} {e.detail}")
+            print(report.verdict_line())
+        return 0 if report.invoked else 2
+
     if sub == "list":
         rows = []
         for name in list_engines():
@@ -8094,7 +8124,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     independently re-runs it, and an optional Foundry PoC proves it. A local run
     never claims a deployment binding.
     """
-    from .pipeline import PipelineConfig, run_pipeline, run_source_pipeline
+    from .pipeline import PipelineConfig, PipelineStage, run_pipeline, run_source_pipeline
     from .toolchain.enforce import load_record
 
     record = None
@@ -8164,6 +8194,25 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     )
     result = (run_source_pipeline(config) if config.source_path
               else run_pipeline(config))
+    if getattr(args, "engines", "") and config.source_path:
+        from .engines.stage import DEFAULT_ENGINES, run_engine_stage
+
+        names = tuple(s.strip() for s in args.engines.split(",") if s.strip())
+        stage_report = run_engine_stage(
+            config.source_path,
+            compatibility=record,
+            engines=names or DEFAULT_ENGINES,
+            workspace=getattr(args, "engines_workdir", "") or None,
+            options=({"timeout_s": args.engine_timeout}
+                     if getattr(args, "engine_timeout", 0) else None),
+        )
+        result.external_engines = stage_report.to_dict()
+        result.stages.append(PipelineStage(
+            "engines",
+            "LEADS" if stage_report.findings else "NO_LEAD",
+            stage_report.verdict_line(),
+            stage_report.to_dict(),
+        ))
     payload = result.to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -8177,6 +8226,12 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         for stage in result.stages:
             print(f"  {stage.stage:9} {stage.status:18} {stage.summary}")
         print(result.verdict_line())
+        if result.external_engines:
+            for e in result.external_engines.get("entries", []):
+                print(f"  engine   {e['engine']:8} {e['state']:18} "
+                      f"invoked={'yes' if e['invoked'] else 'no':3} "
+                      f"findings={e['finding_count']}")
+            print(f"  {result.external_engines.get('verdict', '')}")
         if result.finding_id:
             print(f"  finding: {result.finding_id} ({result.finding_status})")
         if result.report_path:
@@ -10403,6 +10458,17 @@ def build_parser() -> argparse.ArgumentParser:
     env.add_argument("--engine", help="one engine (default: all)")
     env.set_defaults(func=cmd_engines)
 
+    enst = ensub.add_parser("stage", parents=[en_common],
+                            help="run Echidna/Medusa/Halmos over a source tree behind the gate")
+    enst.add_argument("--source", required=True, help="Solidity project or file to analyse")
+    enst.add_argument("--engines", help="comma-separated (default: echidna,medusa,halmos)")
+    enst.add_argument("--compatibility", metavar="RECORD",
+                      help="compatibility record bound to this target (required to run)")
+    enst.add_argument("--timeout", type=float, default=0.0,
+                      help="per-engine wall-clock budget in seconds")
+    enst.add_argument("--json", action="store_true")
+    enst.set_defaults(func=cmd_engines)
+
     enr = ensub.add_parser("run", parents=[en_common],
                            help="run an authorization-gated multi-engine assessment")
     enr.add_argument("--target", required=True, help="target URL or local path")
@@ -11357,6 +11423,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "STRONGLY_SUPPORTED, never CONFIRMED")
     pl.add_argument("--max-depth", type=int, default=4,
                     help="bounded-exhaustive certifier depth over the source model")
+    pl.add_argument("--engines", default="",
+                    help="with --source, run external engines (Echidna/Medusa/Halmos) "
+                         "as a gated lead stage (comma-separated)")
+    pl.add_argument("--engine-timeout", type=float, default=0.0,
+                    help="per-engine wall-clock budget in seconds")
+    pl.add_argument("--engines-workdir", default="",
+                    help="scratch workspace for external engine runs")
     pl.add_argument("--require-belief", action="store_true",
                     help="falsify the target's claims first and refuse to run if any "
                          "claim was never actually tested (status UNFALSIFIED)")

@@ -241,6 +241,8 @@ class PipelineResult:
     coverage: dict = field(default_factory=dict)
     #: Statement/model-level coverage for the executable model.
     model_coverage: dict = field(default_factory=dict)
+    #: External engines (Echidna/Medusa/Halmos) run as a gated lead stage.
+    external_engines: dict = field(default_factory=dict)
 
     @property
     def confirmed(self) -> bool:
@@ -343,6 +345,7 @@ class PipelineResult:
             "identity": dict(self.identity),
             "coverage": dict(self.coverage),
             "model_coverage": dict(self.model_coverage),
+            "external_engines": dict(self.external_engines),
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
             "verdict": self.verdict_line(),
