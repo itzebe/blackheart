@@ -175,12 +175,20 @@ def run_engine_stage(
                 continue
             try:
                 files = load_source_tree(source)
+                ast: dict = {}
+                try:
+                    from ..ingest.solc import compile_sources
+                    compiled = compile_sources(files, project_root=str(source))
+                    artifact = compiled.artifacts.get(contract) if contract else None
+                    ast = artifact.ast if artifact else {}
+                except Exception:  # noqa: BLE001 -- the AST is an enhancement, not a gate
+                    ast = {}
                 plan = generate_property_harness(
                     files, contract, asset=asset, engine=name,
                     template=harness_template or "auto",
                     project_root=str(source),
                     control=control, oracle=oracle,
-                    control_oracle=control_oracle)
+                    control_oracle=control_oracle, ast=ast)
                 project = work / f"autoharness-{name}-{plan.contract}"
                 write_harness(plan, project, project_root=source)
             except (HarnessError, ValueError, OSError) as exc:

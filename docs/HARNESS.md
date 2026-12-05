@@ -201,6 +201,13 @@ without a template; on the real WETH9 the property holds (a bounded negative). A
 mint or owner change restricted to a role the caller does not hold is not a
 finding.
 
+The property is **derived from the compiler AST** (`blackheart/ingest/ast_property.py`):
+a state variable, a function that writes it, and a getter that reads it must all
+exist. A getter name alone is not a property. `run_engine_stage` compiles the AST
+and passes it to the generator; without a compiler it falls back to the surface
+getters. The evidence (the state variable, the writers, the getter) is carried on
+the plan.
+
 ## Honest limits
 
 - Only the eleven templates above are generated. A surface that supports none is
