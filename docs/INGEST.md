@@ -380,13 +380,19 @@ unmodelled and are reported.
 Declaration forms seen in real trees are handled: `pub mod` and `pub(crate) mod`
 contracts, `pub struct Storage`, `pub impl` entry-point blocks, the older
 `#[external(v0)] impl` form, and `pub fn` under an attribute. A **component**
-architecture is not composed: `#[starknet::component]` modules, `#[substorage(v0)]`
-fields and `#[abi(embed_v0)] impl X = Component::Impl<...>;` embeddings are not
-resolved, so a contract whose entry points live in a component is reported
-**incomplete** by the model-coverage ledger, never clean. On a real perp DEX
-(StarkWare's Starknet Perpetual) that is 8 component modules and 113 functions
-outside the model, and the main `Core` contract reports `complete=False` with 98
-named gaps instead of a false clean.
+architecture is **composed**: the scanner records `#[substorage(v0)]` fields,
+`component!(...)` macros, `impl X = Component::Impl<...>` aliases and
+`self.<field>.<method>()` calls; the translator inlines the component's
+`#[embeddable_as]` entry points, flattens its storage into `<field>_<slot>` (a
+trust-root `owner` keeps its name when free, so the authorization invariant
+applies), and rewrites the known `assert_only_owner` guard into a real caller
+check. An alias that cannot be resolved, a missing substorage field or a name
+collision becomes a declaration-only entry point, so the coverage ledger reports
+it as unmodelled rather than the contract looking complete. On a real perp DEX
+(StarkWare's Starknet Perpetual) that composes 102 entry points on `Core`
+(1 modelled, 31 named gaps, 34 state-changing) and keeps `complete=False`, never
+a false clean. Nested component calls, `assert_only_role`, `match`/`loop` bodies
+and unknown guards stay unmodelled; the model is still source-level.
 
 It is source-level only. Scarb and Starknet Foundry are registered in the
 toolchain but not driven here, so `--synthesize --exec` and `--compile` refuse a

@@ -156,3 +156,130 @@ pub mod Core {
     _, report = synthesize_cairo(source)
     assert report.model_coverage["complete"] is False
     assert report.unmodelled_statements
+
+
+COMPOSED_VULNERABLE = '''
+#[starknet::component]
+mod VaultComponent {
+    #[storage]
+    struct Storage {
+        owner: ContractAddress,
+        total: u256,
+    }
+
+    fn assert_only_owner(self: @ComponentState<TContractState>) {
+        assert(get_caller_address() == self.owner.read(), 'not owner');
+    }
+
+    #[embeddable_as(VaultImpl)]
+    impl VaultImpl of IVault<ContractState> {
+        fn set_owner(ref self: ComponentState<TContractState>, new_owner: ContractAddress) {
+            self.owner.write(new_owner);
+        }
+
+        fn set_total(ref self: ComponentState<TContractState>, amount: u256) {
+            self.assert_only_owner();
+            self.total.write(amount);
+        }
+    }
+}
+
+#[starknet::contract]
+mod Vault {
+    component!(path: VaultComponent, storage: vault, event: VaultEvent);
+
+    #[storage]
+    struct Storage {
+        #[substorage(v0)]
+        vault: VaultComponent::Storage,
+    }
+
+    #[abi(embed_v0)]
+    impl VaultImpl = VaultComponent::VaultImpl<ContractState>;
+}
+'''
+
+COMPOSED_GUARDED = COMPOSED_VULNERABLE.replace(
+    "            self.owner.write(new_owner);",
+    "            self.assert_only_owner();\n            self.owner.write(new_owner);")
+
+UNRESOLVED = '''
+#[starknet::contract]
+mod Vault {
+    #[storage]
+    struct Storage {
+        #[substorage(v0)]
+        vault: MissingComponent::Storage,
+    }
+
+    #[abi(embed_v0)]
+    impl VaultImpl = MissingComponent::VaultImpl<ContractState>;
+}
+'''
+
+COLLISION = '''
+#[starknet::component]
+mod C {
+    #[storage]
+    struct Storage { x: u256 }
+
+    #[embeddable_as(CImpl)]
+    impl CImpl of IC<ContractState> {
+        fn set(ref self: ComponentState<TContractState>, v: u256) {
+            self.x.write(v);
+        }
+    }
+}
+
+#[starknet::contract]
+mod Vault {
+    #[storage]
+    struct Storage {
+        #[substorage(v0)]
+        c: C::Storage,
+    }
+
+    #[abi(embed_v0)]
+    impl VaultImpl of IVault<ContractState> {
+        fn set(ref self: ContractState, v: u256) {
+        }
+    }
+
+    #[abi(embed_v0)]
+    impl CImpl = C::CImpl<ContractState>;
+}
+'''
+
+
+def test_a_component_entry_point_is_composed_into_the_contract():
+    surface = cairo_to_surface(COMPOSED_VULNERABLE)
+    names = [f.name for f in surface.functions]
+    assert "set_owner" in names
+    assert "set_total" in names
+    assert "assert_only_owner" not in names
+    assert "owner" in surface.state_vars
+    assert "vault_total" in surface.state_vars
+    target, report = synthesize_cairo(COMPOSED_VULNERABLE)
+    assert report.model_coverage["complete"] is True
+    assert any(i.inv_id == "authorization:owner" for i in target.invariants())
+
+
+def test_a_component_guard_is_rewritten_to_a_real_check():
+    surface = cairo_to_surface(COMPOSED_GUARDED)
+    set_owner = next(f for f in surface.functions if f.name == "set_owner")
+    assert "require(msg.sender == owner" in set_owner.body
+
+
+def test_an_unresolvable_component_is_an_unmodelled_entry_point():
+    surface = cairo_to_surface(UNRESOLVED)
+    assert any(f.declaration_only for f in surface.functions)
+    _, report = synthesize_cairo(UNRESOLVED)
+    assert report.model_coverage["complete"] is False
+
+
+def test_a_name_collision_is_reported_not_overwritten():
+    surface = cairo_to_surface(COLLISION)
+    own = next(f for f in surface.functions if f.name == "set")
+    assert own.declaration_only is False
+    gap = next(f for f in surface.functions if f.name == "CImpl.set")
+    assert gap.declaration_only is True

@@ -831,6 +831,122 @@ def _go_http_auth_claim(func, subject: str, location: str) -> Verdict:
     )
 
 
+# --------------------------------------------------------------------------- #
+# Cairo
+# --------------------------------------------------------------------------- #
+
+_CAIRO_GUARD_CALL = re.compile(r"\bassert_only_(?:owner|admin|role|roles)\s*\(")
+_CAIRO_PANIC = re.compile(r"\.(?:unwrap|expect)\s*\(")
+_CAIRO_TRUST_WRITE = re.compile(r"\b(?:owner|admin|governance|authority)\s*=(?!=)")
+_CAIRO_INIT_NAMES = ("initialize", "init", "setup")
+
+
+def _cairo_guard(func) -> bool:
+    body = func.body
+    if _CAIRO_GUARD_CALL.search(body):
+        return True
+    if "msg.sender" not in body:
+        return False
+    return bool(
+        re.search(r"\b(?:require|assert)\s*\([^;]*msg\.sender", body)
+        or re.search(r"if\s*\([^)]*msg\.sender[^)]*\)\s*\{\s*revert", body)
+    )
+
+
+def _cairo_claims(report) -> list[Verdict]:
+    """Derive and attempt the claims a Cairo surface makes.
+
+    The surface is the one the model sees (components already composed), so a
+    rewritten component guard is a real check and an uncomposed component is an
+    explicit unmodelled entry point, never a silent pass.
+    """
+    from .ingest.cairo_synth import surfaces_from_report
+
+    verdicts: list[Verdict] = []
+    for surface in surfaces_from_report(report):
+        for func in surface.functions:
+            if not (func.externally_callable and func.state_changing):
+                continue
+            if func.declaration_only:
+                continue
+            location = f"{surface.path}:{func.line}"
+            claim = Claim(
+                key=f"authorization:{surface.name}.{func.name}",
+                subject=f"{surface.name}.{func.name}",
+                statement=(
+                    f"only an authorized caller can change state through {func.name}"),
+                location=location,
+                question=(
+                    f"What stops an unprivileged account from calling {func.name} "
+                    "and changing state?"),
+            )
+            if _cairo_guard(func):
+                verdicts.append(Verdict(
+                    claim=claim, status=SURVIVED,
+                    method="static: caller check present in the translated body",
+                    evidence=_first_line(
+                        func.body, r"require|assert|assert_only_\w+") or "",
+                    blind_spot=(
+                        "a guard that checks the wrong dimension (a role that can be "
+                        "self-granted, a component guard this pass did not resolve) "
+                        "passes this check"),
+                ))
+            else:
+                verdicts.append(Verdict(
+                    claim=claim, status=FALSIFIED,
+                    method="static: externally callable, state-changing, no caller check",
+                    evidence=_first_line(func.body, r"\w+") or func.signature,
+                    counterexample=(
+                        f"any account can call {func.name} and reach "
+                        f"`{' '.join(func.body.split())[:80]}`"),
+                    blind_spot=(
+                        "an internal guard this scanner does not resolve (a component "
+                        "call, a module-level helper) could still gate the function"),
+                ))
+            if _CAIRO_PANIC.search(func.body):
+                verdicts.append(Verdict(
+                    claim=Claim(
+                        key=f"no-panic:{surface.name}.{func.name}",
+                        subject=f"{surface.name}.{func.name}",
+                        statement=f"{func.name} cannot be made to panic on caller input",
+                        location=location,
+                        question=f"Can I make {func.name} panic by choosing its input?",
+                    ),
+                    status=FALSIFIED,
+                    method="static: an unwrap/expect on a fallible result",
+                    evidence=_first_line(func.body, r"\.(?:unwrap|expect)\s*\(") or "",
+                    counterexample=f"{func.name} unwraps a fallible result",
+                    blind_spot=(
+                        "the failing branch may be unreachable for any input the "
+                        "caller can supply"),
+                ))
+            if func.name in _CAIRO_INIT_NAMES and _CAIRO_TRUST_WRITE.search(func.body):
+                initialized = ("is_zero" in func.body
+                               or "initialized" in func.body.lower()
+                               or "already" in func.body.lower())
+                verdicts.append(Verdict(
+                    claim=Claim(
+                        key=f"one-shot:{surface.name}.{func.name}",
+                        subject=f"{surface.name}.{func.name}",
+                        statement=f"{func.name} can run at most once",
+                        location=location,
+                        question=(
+                            f"Can I call {func.name} a second time and re-take the "
+                            "trust root?"),
+                    ),
+                    status=SURVIVED if initialized else FALSIFIED,
+                    method="static: initialization guard inspection",
+                    evidence=_first_line(
+                        func.body, r"is_zero|initialized|owner\s*=") or "",
+                    counterexample=("" if initialized else
+                                    f"a second {func.name} call can rewrite the owner"),
+                    blind_spot=(
+                        "a guard implemented in a base component this pass did not "
+                        "resolve passes this check"),
+                ))
+    return verdicts
+
+
 def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, tuple[str, ...]]:
     """Derive the claims a tree makes and attempt to falsify each one.
 
@@ -859,14 +975,19 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
 
         report = ingest_go(path)
         return _go_claims(report), "go", report.errors
+    if resolved == "cairo":
+        from .ingest.cairo import ingest_cairo
+
+        report = ingest_cairo(path)
+        return _cairo_claims(report), "cairo", tuple(report.errors)
     from .ingest import language_census
 
     census = language_census(path)
     if census:
         found = ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
         return [], resolved, (
-            f"ambiguous tree ({found}); pass --language solidity, rust, vyper or go "
-            "to interrogate one, then the others",
+            f"ambiguous tree ({found}); pass --language solidity, rust, vyper, go "
+            "or cairo to interrogate one, then the others",
         )
     return [], resolved, (f"no scannable source found under {path!r}",)
 

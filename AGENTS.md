@@ -368,8 +368,19 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `blackheart/ingest/cairo.py` (surface + six category-linked rules) and
   `cairo_synth.py` (the same `ContractSurface`/certifier) add Cairo/Starknet as a
   **source-level** environment (`--language cairo`); Scarb/snforge are not driven,
-  so `--synthesize --exec` and `--compile` refuse a Cairo target. Acceptance bars:
-  `tests/test_ingest_cairo.py`, `tests/test_cairo_synth.py`. The Rust
+  so `--synthesize --exec` and `--compile` refuse a Cairo target. A component
+  architecture is **composed**, not skipped: `#[substorage(v0)]` fields,
+  `component!(...)`, `impl X = Component::Impl<...>` aliases and
+  `self.<field>.<method>()` calls are recorded, the component's
+  `#[embeddable_as]` entry points are inlined, storage is flattened to
+  `<field>_<slot>` (a trust-root `owner` keeps its name when free), and the known
+  `assert_only_owner` guard is rewritten into a real caller check; an
+  unresolvable alias or a name collision becomes a declaration-only entry point,
+  so the coverage ledger reports it as unmodelled. `_cairo_claims` in
+  `interrogate.py` tests the composed surface, so a clean Cairo search can close
+  `NO_VIOLATION` when the model is complete and the belief is `TESTED`.
+  Acceptance bars: `tests/test_ingest_cairo.py`, `tests/test_cairo_synth.py`,
+  `tests/test_interrogate_cairo.py`, `tests/test_pipeline_cairo.py`. The Rust
   scanner recovers Substrate pallets/dispatchables **and** Anchor instruction
   handlers (`#[program]` plus every `Context<T>` function) with their
   `#[derive(Accounts)]` structs, per-field constraints, multi-line attributes and

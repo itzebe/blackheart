@@ -67,12 +67,15 @@ local.
 `--source` also runs on a Starknet/Cairo file or tree (`--language cairo`, or
 auto-detected from `*.cairo`/`Scarb.toml`). It uses the Cairo scanner and
 translator, then the same certifier, value engine, verifier and findings record.
-The Cairo path refuses what it cannot execute rather than faking it: `--poc` is
-`SKIPPED` (no Foundry runner), `--protocol` is `UNMODELLED` (components are not
-composed), `--ast` is an `ERROR`, `--fork-repro` is `BLOCKED`, and `--dataflow`
+Component entry points are composed (see `docs/INGEST.md`). The Cairo path
+refuses what it cannot execute rather than faking it: `--poc` is `SKIPPED` (no
+Foundry runner), `--protocol` is `UNMODELLED` (components are composed, not
+protocols), `--ast` is an `ERROR`, `--fork-repro` is `BLOCKED`, and `--dataflow`
 and `--manipulation` are `SKIPPED` (both are Solidity/EVM-shaped). A clean Cairo
-search is `INCOMPLETE`, not `NO_VIOLATION`, because the belief stage has no Cairo
-claim extractor yet.
+search closes (`NO_VIOLATION`) only when the belief ledger is `TESTED` and model
+coverage is complete; the Cairo claim extractor tests the composed surface
+(authorization, no-panic, one-shot initialization), so a guarded component can
+close and an uncomposed component stays a named gap.
 
 `--control-source/--control-contract` supplies a guarded twin from source; the
 verifier then records control integrity without a second deployment. A local run

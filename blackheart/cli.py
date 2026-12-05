@@ -2941,14 +2941,21 @@ def _ingest_cairo(entry: str | Path) -> tuple[object, tuple, tuple]:
     leads = []
     errors: list[str] = []
     files: list[str] = []
+    sources: list[tuple[Path, str]] = []
+    registry: dict[str, object] = {}
     for candidate in _cairo_files(entry):
         try:
             source = candidate.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             errors.append(f"{candidate}: {exc}")
             continue
+        sources.append((candidate, source))
+        for component in scan_cairo(source, str(candidate)).components:
+            registry[component.name] = component
+    for candidate, source in sources:
         files.append(str(candidate))
-        contracts.extend(cairo_surfaces(source, path=str(candidate)))
+        contracts.extend(cairo_surfaces(
+            source, path=str(candidate), components=registry))
         leads.extend(evaluate_cairo(scan_cairo(source, str(candidate))))
     if not contracts:
         errors.append(f"no #[starknet::contract] module found under {path}")
@@ -4138,7 +4145,7 @@ def cmd_interrogate(args: argparse.Namespace) -> int:
         print(coverage.block_message(), file=sys.stderr)
         return 2
     verdicts, language, errors = interrogate(args.path, declared)
-    if language in ("solidity", "rust", "go"):
+    if language in ("solidity", "rust", "go", "cairo"):
         # A mixed tree is the easiest way to believe the ledger covered more than
         # it did; name the part that was not interrogated.
         allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
@@ -9611,7 +9618,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="derive the claims the code makes and try to falsify each one",
     )
     itg.add_argument("path", help="a .sol/.rs file or a directory to interrogate")
-    itg.add_argument("--language", choices=["auto", "solidity", "rust", "go"], default="auto",
+    itg.add_argument("--language", choices=["auto", "solidity", "rust", "go", "cairo"],
+                     default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
     itg.add_argument("--allow-unscanned", action="append", default=[],
                      metavar="LANG",

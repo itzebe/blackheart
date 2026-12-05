@@ -296,3 +296,61 @@ mod Account {
     contract = scan_cairo(source).contracts[0]
     assert [f.name for f in contract.functions] == ["set"]
     assert contract.functions[0].external is True
+
+
+COMPONENT_SOURCE = '''#[starknet::component]
+mod VaultComponent {
+    #[storage]
+    struct Storage {
+        owner: ContractAddress,
+        total: u256,
+    }
+
+    fn assert_only_owner(self: @ComponentState<TContractState>) {
+        assert(get_caller_address() == self.owner.read(), 'not owner');
+    }
+
+    #[embeddable_as(VaultImpl)]
+    impl VaultImpl of IVault<ContractState> {
+        fn set_owner(ref self: ComponentState<TContractState>, new_owner: ContractAddress) {
+            self.owner.write(new_owner);
+        }
+    }
+}
+
+#[starknet::contract]
+mod Vault {
+    component!(path: VaultComponent, storage: vault, event: VaultEvent);
+
+    #[storage]
+    struct Storage {
+        #[substorage(v0)]
+        vault: VaultComponent::Storage,
+    }
+
+    #[abi(embed_v0)]
+    impl VaultImpl = VaultComponent::VaultImpl<ContractState>;
+}
+'''
+
+
+def test_a_component_is_scanned_separately_from_contracts():
+    report = scan_cairo(COMPONENT_SOURCE)
+    assert [c.name for c in report.contracts] == ["Vault"]
+    assert [c.name for c in report.components] == ["VaultComponent"]
+    assert report.components[0].kind == "component"
+
+
+def test_component_wiring_is_recorded():
+    contract = scan_cairo(COMPONENT_SOURCE).contracts[0]
+    assert contract.substorage == {"vault": "VaultComponent"}
+    assert contract.component_aliases == {"VaultImpl": "VaultComponent"}
+    # The `#[substorage(v0)]` attribute is not part of the slot name.
+    assert contract.state_vars == {"vault": "VaultComponent::Storage"}
+
+
+def test_component_functions_are_attributed_to_their_impl():
+    component = scan_cairo(COMPONENT_SOURCE).components[0]
+    impls = {fn.name: fn.impl_name for fn in component.functions}
+    assert impls["set_owner"] == "VaultImpl"
+    assert impls["assert_only_owner"] == ""

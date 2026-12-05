@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Iterable
 
 from ..objectives import _OBJECTIVE_CATALOG
@@ -31,8 +32,19 @@ _FN_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*\(")
 #: An impl whose functions are entry points: `#[abi(embed_v0)] impl` or the
 #: older `#[external(v0)] impl` form.
 _ENTRY_IMPL_RE = re.compile(
-    r"#\[(?:abi\(embed_v0\)|external(?:\([^)]*\))?)\]\s*"
+    r"#\[(?:abi\(embed_v0\)|external(?:\([^)]*\))?|embeddable_as\([^)]*\))\]\s*"
     r"(?:pub(?:\([^)]*\))?\s+)?impl\b")
+_IMPL_RE = re.compile(r"\bimpl\s+([A-Za-z_]\w*)")
+_SUBSTORAGE_RE = re.compile(
+    r"#\[substorage\(v0\)\]\s*(?:pub(?:\([^)]*\))?\s+)?"
+    r"([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)::Storage")
+_COMPONENT_MACRO_RE = re.compile(
+    r"component!\s*\(\s*path\s*:\s*([A-Za-z_]\w*)\s*,\s*storage\s*:\s*([A-Za-z_]\w*)")
+_IMPL_ALIAS_RE = re.compile(
+    r"#\[(?:abi\(embed_v0\)|external(?:\([^)]*\))?)\]\s*"
+    r"(?:pub(?:\([^)]*\))?\s+)?impl\s+([A-Za-z_]\w*)\s*=\s*"
+    r"([A-Za-z_]\w*)::([A-Za-z_]\w*)\s*<")
+_COMPONENT_CALL_RE = re.compile(r"self\.([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(")
 
 #: State slots whose write is a privilege change, not ordinary accounting.
 PRIVILEGED_SLOTS = (
@@ -53,6 +65,9 @@ class CairoFunction:
     external: bool = False
     constructor: bool = False
     l1_handler: bool = False
+    #: The enclosing `impl` block, so an `#[embeddable_as(A)]` impl's functions
+    #: can be selected by the alias a contract embeds.
+    impl_name: str = ""
 
     def writes_state(self) -> bool:
         return re.search(r"self\.[A-Za-z_]\w*\.write\s*\(", self.body) is not None
@@ -75,12 +90,24 @@ class CairoContract:
     line: int
     functions: list[CairoFunction] = field(default_factory=list)
     state_vars: dict[str, str] = field(default_factory=dict)
+    path: str = ""
+    kind: str = "contract"
+    #: `#[substorage(v0)] field: Component::Storage` (and the `component!` macro).
+    substorage: dict[str, str] = field(default_factory=dict)
+    #: `#[abi(embed_v0)] impl Alias = Component::Impl<ContractState>;`
+    component_aliases: dict[str, str] = field(default_factory=dict)
+    #: `self.<field>.<method>(` call sites against an embedded component.
+    component_calls: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
             "name": self.name,
+            "kind": self.kind,
             "line": self.line,
             "state_vars": dict(self.state_vars),
+            "substorage": dict(self.substorage),
+            "component_aliases": dict(self.component_aliases),
+            "component_calls": list(self.component_calls),
             "functions": [
                 {"name": f.name, "external": f.external,
                  "constructor": f.constructor, "l1_handler": f.l1_handler,
@@ -94,6 +121,7 @@ class CairoContract:
 class CairoSurfaceReport:
     path: str
     contracts: list[CairoContract] = field(default_factory=list)
+    components: list[CairoContract] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -104,6 +132,7 @@ class CairoSurfaceReport:
         return {
             "path": self.path,
             "contracts": [c.to_dict() for c in self.contracts],
+            "components": [c.to_dict() for c in self.components],
             "errors": list(self.errors),
         }
 
@@ -224,6 +253,22 @@ def _in_entry_impl(body: str, pos: int) -> bool:
     return False
 
 
+def _enclosing_impl(body: str, pos: int) -> str:
+    """The name of the innermost `impl` block containing ``pos``, if any."""
+    name = ""
+    for match in _IMPL_RE.finditer(body):
+        if match.start() > pos:
+            break
+        brace = body.find("{", match.end())
+        semi = body.find(";", match.end())
+        if brace == -1 or (semi != -1 and semi < brace):
+            continue
+        _, end = _brace_body(body, brace)
+        if brace < pos < end:
+            name = match.group(1)
+    return name
+
+
 def _parse_storage(body: str, contract: CairoContract) -> None:
     match = _STORAGE_RE.search(body)
     if not match:
@@ -233,13 +278,27 @@ def _parse_storage(body: str, contract: CairoContract) -> None:
         if ":" not in raw:
             continue
         name, typ = raw.split(":", 1)
-        contract.state_vars[name.strip()] = typ.strip()
+        name = re.sub(r"#\[[^\]]*\]\s*", "", name).strip()
+        if not name:
+            continue
+        contract.state_vars[name] = typ.strip()
 
 
 def _parse_module(name: str, body: str, base: int, text: str,
-                  line: int) -> CairoContract:
-    contract = CairoContract(name=name, line=line)
+                  line: int, kind: str = "contract", path: str = "") -> CairoContract:
+    contract = CairoContract(name=name, line=line, kind=kind, path=path)
     _parse_storage(body, contract)
+    for match in _SUBSTORAGE_RE.finditer(body):
+        contract.substorage[match.group(1)] = match.group(2)
+    for match in _COMPONENT_MACRO_RE.finditer(body):
+        contract.substorage.setdefault(match.group(2), match.group(1))
+    for match in _IMPL_ALIAS_RE.finditer(body):
+        contract.component_aliases[match.group(1)] = match.group(2)
+    contract.component_calls = tuple(sorted({
+        f"{field}.{method}"
+        for field, method in _COMPONENT_CALL_RE.findall(body)
+        if method not in ("read", "write") and field in contract.substorage
+    }))
     source_lines = text.splitlines()
     for match in _FN_RE.finditer(body):
         fn_name = match.group(1)
@@ -276,6 +335,7 @@ def _parse_module(name: str, body: str, base: int, text: str,
             external=external,
             constructor=any(a.startswith("#[constructor") for a in attributes),
             l1_handler=any(a.startswith("#[l1_handler") for a in attributes),
+            impl_name=_enclosing_impl(body, match.start()),
         ))
     return contract
 
@@ -293,7 +353,45 @@ def scan_cairo(source: str, path: str = "<memory>") -> CairoSurfaceReport:
         body, _ = _brace_body(text, match.end() - 1)
         line = text[:match.start()].count("\n") + 1
         report.contracts.append(
-            _parse_module(match.group(1), body, match.end(), text, line))
+            _parse_module(match.group(1), body, match.end(), text, line,
+                          path=path))
+    for match in _COMPONENT_RE.finditer(text):
+        body, _ = _brace_body(text, match.end() - 1)
+        line = text[:match.start()].count("\n") + 1
+        report.components.append(
+            _parse_module(match.group(1), body, match.end(), text, line,
+                          kind="component", path=path))
+    return report
+
+
+def ingest_cairo(path: str | Path) -> CairoSurfaceReport:
+    """Read a Cairo file or tree into one surface report.
+
+    ``tests``/``test`` directories inside the root are skipped; the root's own
+    ancestors are never inspected, so a checkout under a directory named ``test``
+    is still scanned.
+    """
+    root = Path(path).expanduser()
+    report = CairoSurfaceReport(path=str(root))
+    if root.is_file():
+        candidates = [root]
+    elif root.is_dir():
+        candidates = sorted(
+            candidate for candidate in root.rglob("*.cairo")
+            if not ({"tests", "test"} & set(candidate.relative_to(root).parts)))
+    else:
+        report.errors.append(f"no such path: {root}")
+        return report
+    for candidate in candidates:
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            report.errors.append(f"{candidate}: {exc}")
+            continue
+        scanned = scan_cairo(text, str(candidate))
+        report.contracts.extend(scanned.contracts)
+        report.components.extend(scanned.components)
+        report.errors.extend(scanned.errors)
     return report
 
 

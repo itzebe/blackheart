@@ -966,11 +966,16 @@ def _cairo_source_files(path: str) -> dict[str, str]:
 
 
 def _cairo_contracts(files: dict[str, str]):
+    from .ingest.cairo import scan_cairo
     from .ingest.cairo_synth import cairo_surfaces
 
+    registry = {}
+    for name, text in sorted(files.items()):
+        for component in scan_cairo(text, name).components:
+            registry[component.name] = component
     return tuple(
         surface for name, text in sorted(files.items())
-        for surface in cairo_surfaces(text, name)
+        for surface in cairo_surfaces(text, name, components=registry)
     )
 
 

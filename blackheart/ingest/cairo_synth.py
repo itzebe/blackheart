@@ -16,9 +16,10 @@ is silently treated as a no-op.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Optional
 
-from .cairo import CairoFunction, scan_cairo
+from .cairo import CairoContract, CairoFunction, scan_cairo
 from .solidity import ContractSurface, FunctionSurface
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 
@@ -181,7 +182,8 @@ def _function(fn: CairoFunction, contract: str,
               state_vars: dict[str, str]) -> FunctionSurface:
     params, renames = _params(fn.params, state_vars)
     body = _translate_body(fn.body, renames)
-    state_changing = fn.writes_state() or any(
+    declaration_only = any(a == "#[declaration_only]" for a in fn.attributes)
+    state_changing = declaration_only or fn.writes_state() or any(
         token in body for token in ("call_contract", "Dispatcher", "replace_class"))
     return FunctionSurface(
         contract=contract,
@@ -197,6 +199,7 @@ def _function(fn: CairoFunction, contract: str,
         body=body,
         line=fn.line,
         returns=_returns(fn.returns),
+        declaration_only=declaration_only,
     )
 
 
@@ -205,32 +208,174 @@ def _is_mapping(typ: str) -> bool:
     return base in ("Map", "LegacyMap")
 
 
-def cairo_surfaces(source: str, path: str = "<cairo>") -> tuple[ContractSurface, ...]:
-    """Recover every Starknet contract in one source file."""
-    report = scan_cairo(source, path)
+#: A component guard that can be resolved to a concrete storage check.
+_OWNER_GUARDS = ("assert_only_owner",)
+#: State slots that are a trust root and keep their name when flattened.
+_TRUST_SLOTS = ("owner", "admin", "governance", "authority")
+
+
+def _component_field(contract: CairoContract, component_name: str) -> Optional[str]:
+    for field, name in contract.substorage.items():
+        if name == component_name:
+            return field
+    return None
+
+
+def _component_functions(component: CairoContract,
+                         alias: str) -> tuple[CairoFunction, ...]:
+    marked = tuple(
+        fn for fn in component.functions
+        if fn.impl_name == alias and not fn.constructor)
+    if marked:
+        return marked
+    return tuple(fn for fn in component.functions
+                 if fn.external and not fn.constructor)
+
+
+def _component_gap(contract: CairoContract, alias: str, component_name: str,
+                   name: str = "") -> CairoFunction:
+    """A named, unmodelled entry point for a component we could not compose."""
+    label = f"{alias}.{name}" if name else f"<component {alias}: {component_name}>"
+    return CairoFunction(
+        name=label, attributes=("#[declaration_only]",), params="", returns="",
+        body="", line=contract.line, evidence="", external=True)
+
+
+def _contract_state(contract: CairoContract,
+                    registry: dict[str, CairoContract],
+                    ) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
+    """Flatten every substorage component's state into the contract's slots.
+
+    The interpreter models ``self.x``, not a nested path, so ``vault.total``
+    becomes ``vault_total``. A trust-root slot (``owner``) keeps its name when it
+    is free, so the existing authorization invariant applies to it; the second
+    component with an owner is prefixed instead of silently overwriting.
+    """
+    slot_maps: dict[str, dict[str, str]] = {}
+    extra_state: dict[str, str] = {}
+    reserved = {name for name in contract.state_vars if name not in contract.substorage}
+    for field, component_name in contract.substorage.items():
+        component = registry.get(component_name)
+        if component is None:
+            continue
+        mapping: dict[str, str] = {}
+        for slot in component.state_vars:
+            flat = f"{field}_{slot}"
+            if slot in _TRUST_SLOTS and slot not in reserved:
+                flat = slot
+            mapping[slot] = flat
+            reserved.add(flat)
+        slot_maps[field] = mapping
+        extra_state.update({flat: component.state_vars[slot]
+                            for slot, flat in mapping.items()})
+    return slot_maps, extra_state
+
+
+def _compose_component(contract: CairoContract, component: CairoContract,
+                       field: str, alias: str,
+                       slot_maps: dict[str, dict[str, str]],
+                       ) -> list[CairoFunction]:
+    """Inline a component's entry points under the contract's substorage field.
+
+    A known owner guard is rewritten to the concrete caller check; an unknown
+    guard call stays in the body and marks the operation unmodelled rather than
+    being treated as satisfied.
+    """
+    composed: list[CairoFunction] = []
+    slot_map = slot_maps.get(field, {})
+    for fn in _component_functions(component, alias):
+        body = fn.body
+        for slot, flat in slot_map.items():
+            body = re.sub(rf"self\.{re.escape(slot)}\b", f"self.{flat}", body)
+        if "owner" in slot_map:
+            owner = slot_map["owner"]
+            for guard in _OWNER_GUARDS:
+                body = re.sub(
+                    rf"self\.{guard}\s*\(\s*\)",
+                    f"assert(get_caller_address() == self.{owner}.read(), "
+                    f"'not owner')",
+                    body)
+        for other in contract.substorage:
+            other_owner = slot_maps.get(other, {}).get("owner")
+            if not other_owner:
+                continue
+            for guard in _OWNER_GUARDS:
+                body = re.sub(
+                    rf"self\.{re.escape(other)}\.{guard}\s*\(\s*\)",
+                    f"assert(get_caller_address() == self.{other_owner}.read(), "
+                    f"'not owner')",
+                    body)
+        composed.append(replace(fn, body=body, external=True, constructor=False,
+                                line=contract.line, evidence=""))
+    return composed
+
+
+def surfaces_from_report(report,
+                         components: Optional[dict[str, CairoContract]] = None,
+                         ) -> tuple[ContractSurface, ...]:
+    """Recover every contract surface from an already-scanned report.
+
+    ``components`` supplies components recovered from other files; components in
+    this report are registered automatically. An alias that cannot be resolved, a
+    missing substorage field, or a name collision becomes an explicit
+    declaration-only entry point, so the coverage ledger reports it as
+    unmodelled instead of the contract looking complete.
+    """
+    registry = dict(components or {})
+    registry.update({component.name: component for component in report.components})
     surfaces: list[ContractSurface] = []
     for contract in report.contracts:
-        functions = tuple(_function(fn, contract.name, contract.state_vars)
-                          for fn in contract.functions)
+        slot_maps, extra_state = _contract_state(contract, registry)
+        composed: list[CairoFunction] = []
+        names = {fn.name for fn in contract.functions}
+        for alias, component_name in contract.component_aliases.items():
+            component = registry.get(component_name)
+            field = _component_field(contract, component_name)
+            if component is None or field is None:
+                composed.append(_component_gap(contract, alias, component_name))
+                continue
+            for fn in _compose_component(
+                    contract, component, field, alias, slot_maps):
+                if fn.name in names:
+                    composed.append(_component_gap(
+                        contract, alias, component_name, fn.name))
+                    continue
+                names.add(fn.name)
+                composed.append(fn)
+        own_state = {name: typ for name, typ in contract.state_vars.items()
+                     if name not in contract.substorage}
+        state_vars = {**own_state, **extra_state}
+        functions = tuple(
+            [_function(fn, contract.name, state_vars) for fn in contract.functions]
+            + [_function(fn, contract.name, state_vars) for fn in composed])
         state_types = tuple(
             (name, "mapping" if _is_mapping(typ) else _map_type(typ))
-            for name, typ in contract.state_vars.items())
+            for name, typ in state_vars.items())
         surfaces.append(ContractSurface(
             name=contract.name,
             kind="contract",
-            path=path,
+            path=contract.path or report.path,
             line=contract.line,
             functions=functions,
-            state_vars=tuple(contract.state_vars),
+            state_vars=tuple(state_vars),
             state_types=state_types,
         ))
     return tuple(surfaces)
 
 
+def cairo_surfaces(source: str, path: str = "<cairo>",
+                   components: Optional[dict[str, CairoContract]] = None,
+                   ) -> tuple[ContractSurface, ...]:
+    """Recover every Starknet contract in one source file."""
+    return surfaces_from_report(scan_cairo(source, path), components=components)
+
+
 def cairo_to_surface(source: str, name: Optional[str] = None,
-                     path: str = "<cairo>") -> ContractSurface:
+                     path: str = "<cairo>",
+                     components: Optional[dict[str, CairoContract]] = None,
+                     ) -> ContractSurface:
     """Recover one ``ContractSurface``; ``name`` selects among several."""
-    surfaces = cairo_surfaces(source, path)
+    surfaces = cairo_surfaces(source, path, components=components)
     if not surfaces:
         raise ValueError("no #[starknet::contract] module found")
     if name:
@@ -242,6 +387,9 @@ def cairo_to_surface(source: str, name: Optional[str] = None,
 
 
 def synthesize_cairo(source: str, name: Optional[str] = None,
-                     path: str = "<cairo>") -> tuple[SynthesizedTarget, SynthesisReport]:
+                     path: str = "<cairo>",
+                     components: Optional[dict[str, CairoContract]] = None,
+                     ) -> tuple[SynthesizedTarget, SynthesisReport]:
     """Build the executable model for a Cairo contract."""
-    return synthesize(cairo_to_surface(source, name=name, path=path))
+    return synthesize(cairo_to_surface(
+        source, name=name, path=path, components=components))

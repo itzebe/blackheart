@@ -8,7 +8,12 @@ it reads the claims the code makes and tries to falsify each one.
 python3 -m blackheart interrogate <path>                 # auto-detect the stack
 python3 -m blackheart interrogate <path> --json
 python3 -m blackheart interrogate <path> --language rust
+python3 -m blackheart interrogate <path> --language cairo
 ```
+
+Cairo is included: the claim extractor evaluates the **composed** surface, so a
+component guard rewritten to `require(msg.sender == owner)` is a real check and an
+uncomposed component is an explicit unmodelled entry point, never a silent pass.
 
 ## The claims
 
