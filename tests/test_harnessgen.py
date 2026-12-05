@@ -194,3 +194,52 @@ def test_oracle_pair_harness_on_the_adversarial_lending_market() -> None:
         "vm.prank(ATTACKER)",
     ):
         assert needle in plan.solidity
+
+
+RECALL = [
+    ("harnesses/erc4626", "VulnerableVault", {}, "erc4626:attacker-profit"),
+    ("harnesses/adversarial", "VulnerableAccess", {},
+     "authorization:protected-state"),
+    ("harnesses/historical-corpus", "VulnerableRegistry", {},
+     "authorization:protected-state"),
+    ("harnesses/historical-corpus", "VulnerableBank", {},
+     "reentrancy:balance-conservation"),
+    ("harnesses/historical-corpus", "VulnerablePermit", {}, "permit:replay"),
+    ("harnesses/dvdf", "UnstoppableVault", {},
+     "denial-of-service:donation-breaks-flashloan"),
+    ("tests/fixtures/upgradeable", "VulnerableUpgradeableVault",
+     {"project_root": ROOT / "tests/fixtures/upgradeable"},
+     "erc4626:attacker-profit"),
+    ("harnesses/adversarial", "VulnerableLendingMarket",
+     {"control": "SafeLendingMarket", "oracle": "SpotOracle",
+      "control_oracle": "TwapOracle"},
+     "lending:oracle-manipulation"),
+    ("harnesses/twyne-aave-wrapper/vendor", "AaveV3ATokenWrapper",
+     {"project_root": ROOT / "harnesses/twyne-aave-wrapper/vendor"},
+     "aave:stata-wrapper"),
+]
+
+
+def test_recall_over_every_real_pair() -> None:
+    selected = []
+    for path, contract, kwargs, template in RECALL:
+        plan = generate_harness(load_source_tree(ROOT / path), contract, **kwargs)
+        assert plan.template == template, (contract, plan.template)
+        selected.append(plan.template)
+    assert len(set(selected)) == 7
+
+
+def test_aave_wrapper_selects_the_stata_template() -> None:
+    vendor = ROOT / "harnesses/twyne-aave-wrapper/vendor"
+    plan = generate_harness(
+        load_source_tree(vendor), "AaveV3ATokenWrapper", project_root=vendor)
+    assert plan.template == "aave:stata-wrapper"
+    for needle in (
+        "ERC1967Proxy",
+        "abi.encodeCall",
+        "MockPool",
+        "getReserveNormalizedIncome",
+        "wrapper.redeem",
+        "echidna_no_attacker_profit",
+    ):
+        assert needle in plan.solidity
