@@ -35,6 +35,8 @@ PAIRS = [
      "solvency:withdraw-reuse", "echidna_no_attacker_profit"),
     ("tests/fixtures/governance", "VulnerableGovernor", "SafeGovernor",
      "governance:vote-double-count", "echidna_no_double_vote"),
+    ("tests/fixtures/token", "VulnerableToken", "SafeToken",
+     "generic:token-conservation", "echidna_total_supply_unchanged"),
 ]
 
 

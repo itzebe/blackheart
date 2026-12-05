@@ -843,7 +843,11 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   solc 0.8.28, and calls a no-argument `initialize(...)`; the Aave wrapper's
   four-interface constructor remains a named limit. A surface that supports none is
   `UNMODELLED`, never clean; every unexposed function is listed in `skipped`.
-  A generated harness is a derived execution of the same component, so the
+  An eleventh, **template-free** path, `generic:token-conservation`, attacks any
+  deployable `totalSupply()/balanceOf()` surface with an unprivileged caller and
+  asserts the supply never changes — it catches an unauthorized `mint`, a
+  Critical-class loss, on a surface no hand-written template covers
+  (`tests/fixtures/token`). A generated harness is a derived execution of the same component, so the
   record binds to the component name, not the scratch path. The stage preserves
   each engine's `NormalizedFinding` objects as dicts — it used to drop them,
   hiding every Echidna/Medusa hit from the pipeline. Echidna 2.4's JSON calls a
