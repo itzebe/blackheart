@@ -126,6 +126,13 @@ install_python_tools() {
       say "WARN: could not activate solc 0.8.26; run 'solc-select install 0.8.26'"
     fi
   fi
+
+  # Echidna and Medusa compile through crytic-compile, which ships in the
+  # slither venv. Expose it in ~/.blackheart/bin so a direct `echidna`/`medusa`
+  # invocation works, not only a run that inherited the adapter's PATH prefix.
+  if [ -x "$VENV_DIR/slither/bin/crytic-compile" ]; then
+    ln -sf "$VENV_DIR/slither/bin/crytic-compile" "$BIN_DIR/crytic-compile"
+  fi
 }
 
 # --------------------------------------------------------------------------- #

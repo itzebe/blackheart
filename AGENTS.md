@@ -808,7 +808,21 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   forge-std v1.17's `deployCode` cheatcode and is recorded as failed, never clean.
   A relative run workspace used to lose the report and report `FAILED` — fixed in
   `EngineAdapter.__init__`, acceptance bar `tests/test_engine_workspace.py`.
+  A live Halmos run now proves a symbolic counterexample on a self-contained
+  plain-Solidity check (`tests/test_engines_live.py`); the forge-std harness stays
+  refused with the adapter's honest `UNSUPPORTED` remedy.
   See `docs/ARSENAL.md`.
+- **A property harness can be generated from the recovered surface**
+  (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
+  `pipeline --source --engines ... --generate-harness`). Two templates:
+  ERC4626 attacker-profit/zero-share and owner-unchanged. A surface that supports
+  neither is `UNMODELLED`, never clean; every unexposed function is listed in
+  `skipped`. A generated harness is a derived execution of the same component,
+  so the record binds to the component name, not the scratch path. The stage now
+  preserves each engine's `NormalizedFinding` objects as dicts — it used to drop
+  them, hiding every Echidna/Medusa hit from the pipeline. Acceptance bars:
+  `tests/test_harnessgen.py`, `tests/test_harnessgen_live.py`; see
+  `docs/HARNESS.md`.
 - **SVM probing** lives in `blackheart/svm/` and is driven by
   `blackheart svm {study,probe,alt}`. Reading an account proves nothing about behaviour, so this
   builds Solana instructions by hand (legacy wire format, ALT resolution by exact fit, CPI context
