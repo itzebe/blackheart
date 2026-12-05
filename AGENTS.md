@@ -814,15 +814,25 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   See `docs/ARSENAL.md`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
-  `pipeline --source --engines ... --generate-harness`). Seven templates,
+  `pipeline --source --engines ... --generate-harness`). Ten templates,
   chosen from the surface: ERC4626 attacker-profit/zero-share, protected-state
   authorization, reentrancy profit, permit replay, donation-triggered
-  flash-loan DoS, a differential oracle-manipulation pair, and an
-  owner-unchanged fallback. Proven on the repo's real vulnerable/guarded pairs:
+  flash-loan DoS, a differential oracle-manipulation pair, a real
+  `AaveV3ATokenWrapper` behind a UUPS proxy with constructor mocks, a
+  solvency withdrawal-reuse pair, a governance vote-double-count pair, and an
+  owner-unchanged fallback. A real pair selects nine of the ten; the
+  owner-unchanged fallback has no real pair in the corpus. The ERC4626
+  template requires `deposit`/`withdraw` to return shares/assets, so a plain
+  bank is not misread as a vault. Proven on the repo's real vulnerable/guarded pairs:
   ERC4626, Access, Registry, Bank and Permit, the DVDF `UnstoppableVault` (one
   finding) against a patched control (none), and the adversarial
   `VulnerableLendingMarket` (one finding) against `SafeLendingMarket` (none)
-  under the same spot/TWAP attack.
+  under the same spot/TWAP attack. The real `harnesses/twyne-aave-wrapper/vendor`
+  wrapper deploys behind an `ERC1967Proxy` with minimal EVC/factory/pool/aToken
+  mocks and runs the deposit/redeem property (a negative, not safety). The
+  solvency pair (`tests/fixtures/solvency`) falsifies a bank that pays without
+  decrementing; the governance pair (`tests/fixtures/governance`) falsifies a
+  governor that reads the current balance instead of the snapshot.
   Standard two-argument ERC4626 `deposit`/`withdraw` and a three-argument
   asset/owner/fee constructor are supported; `--harness-template NAME` forces a
   template instead of `auto`. Point `--source` at the project root and the
@@ -836,9 +846,9 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   hiding every Echidna/Medusa hit from the pipeline. Echidna 2.4's JSON calls a
   falsified property `"solved"` (not `"failed"`), so the adapter accepts a
   `"solved"` record with a real failure reason; a `"passed"` record stays clean.
-  Acceptance bars: `tests/test_harnessgen.py`,
-  `tests/test_harnessgen_live.py`, `tests/test_solidity_engines.py`; see
-  `docs/HARNESS.md`.
+  Acceptance bars: `tests/test_harnessgen.py` (including
+  `test_recall_over_every_real_pair`), `tests/test_harnessgen_live.py`,
+  `tests/test_solidity_engines.py`; see `docs/HARNESS.md`.
 - **SVM probing** lives in `blackheart/svm/` and is driven by
   `blackheart svm {study,probe,alt}`. Reading an account proves nothing about behaviour, so this
   builds Solana instructions by hand (legacy wire format, ALT resolution by exact fit, CPI context

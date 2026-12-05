@@ -101,17 +101,83 @@ is manipulation-resistant. It requires a constructor with
 `collateralOf(address)`/`debtOf(address)` getters, and two oracle contracts
 with `setReserves(uint256,uint256)` and `price(address)`.
 
+## Real Aave wrapper behind a UUPS proxy
+
+The eighth template, `aave:stata-wrapper`, deploys the real
+`AaveV3ATokenWrapper` behind an `ERC1967Proxy` with minimal mocks for the
+constructor's four dependencies (EVC, collateral vault factory, Aave pool,
+rewards controller), then runs the deposit/redeem attacker property:
+
+```bash
+blackheart engines stage harnesses/twyne-aave-wrapper/vendor --engines echidna \
+  --contract AaveV3ATokenWrapper --harness-template aave:stata-wrapper \
+  --compatibility record.json --target-component AaveV3ATokenWrapper \
+  --repository owner/repo --commit <sha>
+```
+
+The mocks implement the calls the wrapper actually makes: `pool.deposit`,
+`pool.withdraw`, `pool.getReserveNormalizedIncome` (1e27), the aToken's
+`POOL`/`UNDERLYING_ASSET_ADDRESS`/`balanceOf`, and the factory's `EVC`. The
+real wrapper, proxy and `initialize` are exercised; a passing property is a
+**negative on this wrapper**, never safety.
+
+## Solvency: a withdrawal must not reuse a balance
+
+The ninth template, `solvency:withdraw-reuse`, takes a bank with
+`deposit(uint256)`, `withdraw(uint256)` and `balanceOf(address)`. The attacker
+and a victim deposit; the attacker withdraws repeatedly. A bank that pays
+without decrementing the balance pays the same deposit twice:
+
+```text
+action_deposit(amount, asAttacker)
+action_withdraw(amount, asAttacker)  // bounded by balanceOf
+echidna_no_attacker_profit(): attackerOut <= attackerIn + 0.01%
+```
+
+The pair lives in `tests/fixtures/solvency`; the vulnerable bank falsifies and
+the guarded bank passes.
+
+## Governance: a vote must use the snapshot
+
+The tenth template, `governance:vote-double-count`, takes a governor with
+`propose()`, `castVote(uint256,bool)` and `forVotes(uint256)`, plus a
+checkpointed token with `balanceOfAt`/`totalSupply`/`transfer`/`mint`. The
+attacker votes, moves the tokens to a second address at the next block, and
+votes again. A governor that reads the current balance counts the same tokens
+twice:
+
+```text
+echidna_no_double_vote(): forVotes(id) <= token.totalSupply()
+```
+
+The pair lives in `tests/fixtures/governance`; the vulnerable governor
+falsifies and the snapshot governor passes.
+
+## Recall over the real pairs
+
+A real pair selects **nine** of the ten templates: `erc4626:attacker-profit`,
+`authorization:protected-state`, `reentrancy:balance-conservation`,
+`permit:replay`, `denial-of-service:donation-breaks-flashloan`,
+`lending:oracle-manipulation`, `aave:stata-wrapper`,
+`solvency:withdraw-reuse` and `governance:vote-double-count`. The
+`authorization:owner-unchanged` template is a fallback with no real pair in the
+corpus. The matrix is pinned by `test_recall_over_every_real_pair`.
+
 ## Honest limits
 
-- Only the seven templates above are generated. A surface that supports none is
+- Only the ten templates above are generated. A surface that supports none is
   `UNMODELLED` with the reason; it is never a clean result.
 - The ERC4626 template does not model payable value transfer, reentrancy or a
   second asset; the reentrancy template models a single re-entrant recipient;
   the permit template supports the 3- and 4-parameter forms; the protected-state
   template snapshots public scalars only (a mapping or string is named in
   `skipped`); the oracle pair models one collateral asset, one oracle move and
-  `borrow` (not repay, liquidation or a second collateral); the donation-DoS
-  template requires the four-parameter
+  `borrow` (not repay, liquidation or a second collateral); the Aave wrapper
+  uses a 1:1 pool, a non-rebasing aToken and an empty EVC, so it covers
+  deposit/redeem only; the solvency template models deposit/withdraw (not
+  interest or a second token); the governance template models one proposal and
+  two votes (not delegation, quorum or execution); the donation-DoS template
+  requires the four-parameter
   `flashLoan(address,address,uint256,bytes)` form.
 - A surviving property is "not falsified within the budget", never proof of
   safety. A falsified property is a lead; it still needs certification and
