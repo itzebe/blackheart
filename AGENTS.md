@@ -814,13 +814,20 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   See `docs/ARSENAL.md`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
-  `pipeline --source --engines ... --generate-harness`). Two templates:
-  ERC4626 attacker-profit/zero-share and owner-unchanged. A surface that supports
-  neither is `UNMODELLED`, never clean; every unexposed function is listed in
-  `skipped`. A generated harness is a derived execution of the same component,
-  so the record binds to the component name, not the scratch path. The stage now
-  preserves each engine's `NormalizedFinding` objects as dicts — it used to drop
-  them, hiding every Echidna/Medusa hit from the pipeline. Acceptance bars:
+  `pipeline --source --engines ... --generate-harness`). Six templates, chosen
+  from the surface: ERC4626 attacker-profit/zero-share, protected-state
+  authorization, reentrancy profit, permit replay, donation-triggered
+  flash-loan DoS, and an owner-unchanged fallback. Proven on the repo's real
+  vulnerable/guarded pairs: ERC4626, Access, Registry, Bank and Permit, plus
+  the DVDF `UnstoppableVault` (one finding) against a patched control (none).
+  Standard two-argument ERC4626 `deposit`/`withdraw` and a three-argument
+  asset/owner/fee constructor are supported; `--harness-template NAME` forces a
+  template instead of `auto`. A surface that supports none is
+  `UNMODELLED`, never clean; every unexposed function is listed in `skipped`.
+  A generated harness is a derived execution of the same component, so the
+  record binds to the component name, not the scratch path. The stage preserves
+  each engine's `NormalizedFinding` objects as dicts — it used to drop them,
+  hiding every Echidna/Medusa hit from the pipeline. Acceptance bars:
   `tests/test_harnessgen.py`, `tests/test_harnessgen_live.py`; see
   `docs/HARNESS.md`.
 - **SVM probing** lives in `blackheart/svm/` and is driven by

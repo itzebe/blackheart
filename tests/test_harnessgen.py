@@ -18,7 +18,22 @@ from blackheart.engines.harnessgen import HarnessError, generate_harness, write_
 from blackheart.engines.schema import NormalizedFinding
 from blackheart.models import utcnow
 
-HARNESS = Path(__file__).resolve().parents[1] / "harnesses" / "erc4626"
+ROOT = Path(__file__).resolve().parents[1]
+HARNESS = ROOT / "harnesses" / "erc4626"
+
+#: The repo's real vulnerable/guarded pairs the generator can model today.
+PAIRS = [
+    ("harnesses/erc4626", "VulnerableVault", "SafeVault",
+     "erc4626:attacker-profit", "echidna_no_attacker_profit"),
+    ("harnesses/adversarial", "VulnerableAccess", "SafeAccess",
+     "authorization:protected-state", "echidna_protected_state_unchanged"),
+    ("harnesses/historical-corpus", "VulnerableRegistry", "SafeRegistry",
+     "authorization:protected-state", "echidna_protected_state_unchanged"),
+    ("harnesses/historical-corpus", "VulnerableBank", "SafeBank",
+     "reentrancy:balance-conservation", "echidna_no_reentrancy_profit"),
+    ("harnesses/historical-corpus", "VulnerablePermit", "SafePermit",
+     "permit:replay", "echidna_no_permit_replay"),
+]
 
 
 def _files() -> dict[str, str]:
@@ -95,3 +110,67 @@ def test_stage_keeps_normalized_findings_as_dicts(monkeypatch, tmp_path: Path) -
     assert len(entry.findings) == 1
     assert isinstance(entry.findings[0], dict)
     assert entry.findings[0]["title"] == "a real hit"
+
+
+@pytest.mark.parametrize("path,vuln,safe,template,prop", PAIRS)
+def test_each_real_pair_selects_the_expected_template(
+        path: str, vuln: str, safe: str, template: str, prop: str) -> None:
+    files = load_source_tree(ROOT / path)
+    for contract in (vuln, safe):
+        plan = generate_harness(files, contract)
+        assert plan.contract == contract
+        assert plan.template == template
+        assert prop in plan.solidity
+        assert "function echidna_" in plan.solidity
+
+
+def test_protected_state_harness_uses_an_unprivileged_actor() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/historical-corpus"),
+                            "VulnerableRegistry")
+    assert "vm.prank(ATTACKER)" in plan.solidity
+    assert "target.setProtectedValue" in plan.solidity
+    assert "target.owner() == originalOwner" in plan.solidity
+
+
+def test_reentrancy_harness_has_payable_actions() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/historical-corpus"),
+                            "VulnerableBank")
+    assert "function action_fund() public payable" in plan.solidity
+    assert "function action_attack() public payable" in plan.solidity
+    assert "attacker.received() <= attackerIn" in plan.solidity
+
+
+def test_permit_harness_replays_the_same_call() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/historical-corpus"),
+                            "VulnerablePermit")
+    assert plan.solidity.count("target.permit(ATTACKER, ATTACKER, amount") == 2
+    assert "function echidna_no_permit_replay()" in plan.solidity
+
+
+@pytest.mark.parametrize("path,vuln,safe,template,prop", PAIRS)
+def test_each_real_pair_writes_a_foundry_project(tmp_path: Path, path: str,
+                                                 vuln: str, safe: str,
+                                                 template: str, prop: str) -> None:
+    files = load_source_tree(ROOT / path)
+    for contract in (vuln, safe):
+        plan = generate_harness(files, contract)
+        test = write_harness(plan, tmp_path / contract)
+        assert test.is_file()
+        assert (tmp_path / contract / "foundry.toml").is_file()
+        assert (tmp_path / contract / "src").is_dir()
+
+
+def test_donation_dos_on_the_real_dvdf_vault() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/dvdf"),
+                            "UnstoppableVault")
+    assert plan.template == "denial-of-service:donation-breaks-flashloan"
+    assert "echidna_flash_loan_survives_donation" in plan.solidity
+    assert "new UnstoppableVault(asset, address(this), address(this))" in plan.solidity
+    assert "vault.deposit(1_000e18, address(this))" in plan.solidity
+
+
+def test_standard_erc4626_receiver_is_passed_to_deposit_and_withdraw() -> None:
+    plan = generate_harness(load_source_tree(ROOT / "harnesses/dvdf"),
+                            "UnstoppableVault", template="erc4626:attacker-profit")
+    assert "vault.deposit(assets, actor)" in plan.solidity
+    assert "vault.withdraw(shares, actor)" in plan.solidity

@@ -1512,6 +1512,7 @@ def cmd_engines(args: argparse.Namespace) -> int:
             generate_harness=getattr(args, "generate_harness", False),
             contract=getattr(args, "harness_contract", ""),
             asset=getattr(args, "harness_asset", ""),
+            harness_template=getattr(args, "harness_template", ""),
             target_component=(getattr(args, "target_component", "")
                               or getattr(record, "target_component", "")),
             repository=(getattr(args, "repository", "")
@@ -8345,6 +8346,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             contract=(getattr(args, "harness_contract", "")
                       or config.contract_name or ""),
             asset=getattr(args, "harness_asset", ""),
+            harness_template=getattr(args, "harness_template", ""),
             target_component=(getattr(args, "harness_contract", "")
                               or config.contract_name
                               or getattr(record, "target_component", "")),
@@ -10666,6 +10668,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="contract to model (default: first supported surface)")
     enst.add_argument("--harness-asset", default="",
                       help="asset contract for an ERC4626-shaped target")
+    enst.add_argument("--harness-template", default="",
+                      help="auto or a template name (see docs/HARNESS.md)")
     enst.add_argument("--target-component", default="",
                       help="component name the compatibility record was verified against")
     enst.add_argument("--repository", default="",
@@ -11642,6 +11646,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="contract to model (default: first supported surface)")
     pl.add_argument("--harness-asset", default="",
                     help="asset contract for an ERC4626-shaped target")
+    pl.add_argument("--harness-template", default="",
+                    help="auto or a template name (see docs/HARNESS.md)")
     pl.add_argument("--require-belief", action="store_true",
                     help="falsify the target's claims first and refuse to run if any "
                          "claim was never actually tested (status UNFALSIFIED)")
