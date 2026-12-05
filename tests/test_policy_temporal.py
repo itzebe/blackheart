@@ -76,6 +76,8 @@ def _candidate(**overrides) -> CandidateRecord:
         policy_sha256=sha256_text(text),
         policy_text=text,
         reproduction_status="CONFIRMED",
+        review_independence="INDEPENDENT_MODEL",
+        reviewer="ollama:qwen",
         evidence_refs=["evidence-1"],
         asset_scope="in_scope",
         deployment_verified=True,

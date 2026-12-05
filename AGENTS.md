@@ -239,7 +239,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   With a `program` policy it runs the PoC under the inherited authority, stores
   the outcome as evidence, and returns `POTENTIALLY PAYABLE` for a passing PoC
   (never `PAYABLE` without the independent reproduction). Acceptance bar:
-  `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
+  A `POC_PASS` becomes `CONFIRMED` only with an `INDEPENDENT_MODEL` review (the
+  gate refuses a same-model `CONFIRMED`); `PAYABLE` still requires a verified
+  deployment, so a source-only fixture is `CONFIRMED` but `NOT PAYABLE`.
+  Acceptance bar: `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete

@@ -243,7 +243,7 @@ def _record(**overrides) -> CandidateRecord:
         vulnerability_class="rate-limit",
         root_cause="no rate limit on the login endpoint allows password guessing",
         demonstrated_impact="credential stuffing",
-        reproduction_status="CONFIRMED",
+        reproduction_status="CONFIRMED", review_independence="INDEPENDENT_MODEL", reviewer="ollama:qwen",
         evidence_refs=["evidence-1"],
         deployment_verified=True,
         impact_meets_policy=True,

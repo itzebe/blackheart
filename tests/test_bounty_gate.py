@@ -74,6 +74,8 @@ def _record(**kw) -> CandidateRecord:
         demonstrated_impact="drains the vault",
         attacker_prerequisites=["unprivileged user"],
         reproduction_status="CONFIRMED",
+        review_independence="INDEPENDENT_MODEL",
+        reviewer="ollama:qwen",
         evidence_refs=["ev/run.txt"],
         root_cause="missing access check",
         affected_deployment="0xvault on mainnet",

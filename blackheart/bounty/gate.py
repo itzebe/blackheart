@@ -209,6 +209,8 @@ class CandidateRecord:
     attacker_prerequisites: list[str] = field(default_factory=list)
     reproduction_status: str = ""
     evidence_refs: list[str] = field(default_factory=list)
+    review_independence: str = ""
+    reviewer: str = ""
     root_cause: str = ""
     affected_deployment: str = ""
     deployment_verified: Optional[bool] = None
@@ -417,6 +419,13 @@ def gate(record: CandidateRecord) -> GateOutcome:
         out.blockers.append("CONFIRMED claim with no evidence references attached")
         return out
     out.reasons.append(f"reproduced with {len(record.evidence_refs)} evidence reference(s)")
+    if (record.review_independence or "").strip().upper() != "INDEPENDENT_MODEL":
+        out.disposition = Disposition.POTENTIALLY_PAYABLE
+        out.blockers.append(
+            f"CONFIRMED claim rests on a {record.review_independence or 'UNRECORDED'} "
+            "review; an independent reviewer is required for PAYABLE")
+        return out
+    out.reasons.append(f"independently reviewed by {record.reviewer or 'an independent model'}")
 
     # -- Gate C: eligibility, against the program's own rules. ---------------
     scope = (record.asset_scope or "").strip().lower()
