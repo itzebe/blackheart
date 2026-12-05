@@ -227,6 +227,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `arsenal`, `schedule`,
   `compat`, `scan`, `drive`.
+- **Autonomy** (`blackheart/autonomy/`, `blackheart autonomy --spec`) is the
+  series layer over `drive`: an authorization (program, authorizer, scope), a
+  total budget, and one honest verdict across targets. It refuses a target
+  outside the scope, never runs the drive on a refused/budget-exhausted target,
+  and never upgrades a lead to `CONFIRMED`. Acceptance bar:
+  `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete
