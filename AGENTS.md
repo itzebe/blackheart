@@ -787,10 +787,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   every engine uses — so thinking is free and execution is gated. Acceptance bar:
   `tests/test_adversary.py`. See `docs/ADVERSARY.md`.
 - **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the
-  27-pair differential corpus at stated budgets (9/27 at 1×2, 23/27 at 12×8, 26/27
-  at 60×14, 27/27 at the default budget; 26/27 certifier-only at depth 4, 27/27 at
-  depth 6; the corpus is now 28 pairs after `H29-allowance-reuse`, and that case is
-  not folded into the old figures), the gap analysis against Slither / Echidna /
+  130-pair differential corpus at stated budgets (random-only 88/130 at 1×2,
+  125/130 at 12×8, 130/130 at 60×14; certifier-only 129/130 at depth 4, 130/130 at
+  depth 6; with the default escalation 130/130 at 1×2, 12×8, 60×14 and the default
+  budget, the certifier closing 42/5/0 gaps), the gap analysis against Slither / Echidna /
   Medusa / Halmos / CodeQL / Semgrep, and the ranked gap list with an acceptance
   bar per gap. The
   differential now **escalates to the bounded-exhaustive certifier** when random
@@ -829,7 +829,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `VulnerableLendingMarket` (one finding) against `SafeLendingMarket` (none)
   under the same spot/TWAP attack. The real `harnesses/twyne-aave-wrapper/vendor`
   wrapper deploys behind an `ERC1967Proxy` with minimal EVC/factory/pool/aToken
-  mocks and runs the deposit/redeem property (a negative, not safety). The
+  mocks and runs the deposit/redeem/skim property: one lead on the public
+  `skim` (an unprivileged caller can take a donation), not safety. The
   solvency pair (`tests/fixtures/solvency`) falsifies a bank that pays without
   decrementing; the governance pair (`tests/fixtures/governance`) falsifies a
   governor that reads the current balance instead of the snapshot.
@@ -849,6 +850,11 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   Acceptance bars: `tests/test_harnessgen.py` (including
   `test_recall_over_every_real_pair`), `tests/test_harnessgen_live.py`,
   `tests/test_solidity_engines.py`; see `docs/HARNESS.md`.
+  The real UMA `VotingV2` harness (`harnesses/uma-votingv2`, pinned
+  `f87253a...`) passes its nine pending-stakes tests: the suspected stale
+  `pendingStakes` underflow is not present. It is a hand-written governance
+  negative, not a generated finding; acceptance bar
+  `tests/test_uma_pending_stakes.py` (slow/live).
 - **SVM probing** lives in `blackheart/svm/` and is driven by
   `blackheart svm {study,probe,alt}`. Reading an account proves nothing about behaviour, so this
   builds Solana instructions by hand (legacy wire format, ALT resolution by exact fit, CPI context

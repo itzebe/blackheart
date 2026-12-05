@@ -1,6 +1,6 @@
 # BLACKHEART self-evaluation — what it is missing, and the bugs it actually missed
 
-Date: 2026-11-21 · Repo: `itzebe/blackheart` · Branch: `feat/blackheart-self-evaluation`
+Date: 2026-12-05 (re-measured) · Repo: `itzebe/blackheart` · Branch: `main`
 Method: run the engine's own evaluators at stated budgets, then check every number
 against an independent oracle (the bounded-exhaustive certifier, the guarded twin,
 or execution). Every command below was run in this workspace; nothing here is
@@ -10,7 +10,7 @@ recalled from memory or estimated.
 
 ## 1. Does it actually miss bugs? Yes — and the misses were measurable
 
-### 1.1 The differential corpus (28 pairs; the table below is the 27-pair measurement)
+### 1.1 The differential corpus (130 pairs; the table below is the 130-pair measurement)
 
 `blackheart differential` asserts, for each pair, that the vulnerable model yields
 an attacker-reachable violation **and** the guarded twin yields none. That is a
@@ -18,22 +18,25 @@ recall-and-precision check with ground truth built in.
 
 | Budget (runs × steps) | Strategy | Pairs detected |
 |---|---|---|
-| 1 × 2 | random `StatefulFuzzer` | **9 / 27** |
-| 12 × 8 | random `StatefulFuzzer` | **23 / 27** |
-| 60 × 14 | random `StatefulFuzzer` | **26 / 27** |
-| 400 × 10 (default) | random `StatefulFuzzer` | 27 / 27 |
-| 0 (no random runs) | certifier, depth 4 | **26 / 27** |
-| 0 (no random runs) | certifier, depth 6 | **27 / 27** |
+| 1 × 2 | random `StatefulFuzzer`, no escalation | **88 / 130** |
+| 12 × 8 | random `StatefulFuzzer`, no escalation | **125 / 130** |
+| 60 × 14 | random `StatefulFuzzer`, no escalation | **130 / 130** |
+| 400 × 10 (default) | random `StatefulFuzzer`, no escalation | 130 / 130 |
+| 0 (no random runs) | certifier, depth 4 | **129 / 130** |
+| 0 (no random runs) | certifier, depth 6 | **130 / 130** |
+| 1 × 2, 12 × 8, 60 × 14, default | random + certifier escalation (depth 6) | **130 / 130** |
 
-`H29-allowance-reuse` was added after these measurements. It is certified at
-depth 1 and reached by the default enhanced budget (`tests/test_corpus_allowance.py`),
-but the table above is **not** re-asserted for it: re-measure, do not re-assert.
+The certifier found 42 pairs the 1 × 2 random search missed, 5 at 12 × 8, and 0
+at 60 × 14 and the default budget. The 130-pair corpus now includes the
+`H29-allowance-reuse` holdout; the table above is the current measurement, not a
+carry-over of the old 27-pair figures.
 
-The miss at 60 × 14 was `hl-pm-liquidation`: the planted bug fires only when debt
-is pushed **past the borrow LTV but kept under the liquidation threshold**, then
-liquidated. The shortest witness is four steps (`borrow, borrow, borrow,
-liquidate`) and sits inside a narrow numeric window, so a uniform random walk over
-a 14-symbol alphabet samples it rarely.
+The historical miss at 60 × 14 was `hl-pm-liquidation`: the planted bug fires
+only when debt is pushed **past the borrow LTV but kept under the liquidation
+threshold**, then liquidated. The shortest witness is four steps (`borrow,
+borrow, borrow, liquidate`) and sits inside a narrow numeric window. On the
+current 130-pair corpus the 60 × 14 random-only run detects all 130, so that
+specific miss is no longer observable; the escalation remains for unseen pairs.
 
 **Diagnosis: the model was right and the search was wrong.** The certifier found
 it immediately, which is only possible if the target and invariant were correct.
@@ -41,9 +44,9 @@ it immediately, which is only possible if the target and invariant were correct.
 **Fix shipped** (`cmd_differential`, `--depth`, default 6): when the random search
 finds nothing on the vulnerable twin, the pair escalates to the bounded-exhaustive
 certifier; the escalation is accepted only if the **same** exhaustive search
-leaves the guarded twin clean. Result: 26/27 at depth 4, 27/27 at depth 6, 27/27
-at the default budget with zero escalations (so the safety net costs nothing when
-the sampler succeeds). Regression bar: `tests/test_differential_escalation.py`.
+leaves the guarded twin clean. Result: 129/130 certifier-only at depth 4, 130/130
+at depth 6; with the default escalation, 130/130 at 1 × 2, 12 × 8, 60 × 14 and
+the default budget. Regression bar: `tests/test_differential_escalation.py`.
 
 ### 1.2 The attack-class evaluation suite
 
@@ -211,7 +214,7 @@ authorization gate is upstream of every stage.
 - Recall figures above are from **modelled targets with planted bugs**, not from
   live protocols. They prove the pipeline finds what it models; they do not prove
   it finds what it does not model.
-- The differential corpus is 27 pairs; a class with no pair is invisible to every
+- The differential corpus is 130 pairs; a class with no pair is invisible to every
   strategy, including the certifier (`blackheart coverage` names those gaps).
 - Depth 6 is a real bound. A bug needing 7 ordered steps is missed by the
   escalation, and the record must say so rather than imply otherwise.

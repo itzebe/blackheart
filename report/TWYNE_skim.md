@@ -1,0 +1,40 @@
+# Twyne Aave wrapper — public `skim` sweeps a donation to an arbitrary receiver
+
+**Target:** `AaveV3ATokenWrapper` in `harnesses/twyne-aave-wrapper/vendor` at commit `797be33`.
+**Severity:** Low/Medium (the program's own policy decides).
+**Status:** LEAD, not a confirmed finding.
+
+## Summary
+
+`skim(address receiver)` is external and unrestricted. It takes the wrapper's
+entire underlying balance, supplies it to Aave, and mints the shares to
+`receiver`. Any caller can pass their own address and claim underlying held by
+the wrapper — a donation or a misdirected transfer. The donor loses the
+deposit; the caller gains it.
+
+## Evidence
+
+- `src/AaveV3ATokenWrapper.sol:174` (`skim`).
+- The generated `aave:stata-wrapper` harness deploys the real wrapper behind an
+  `ERC1967Proxy` with mocks and runs `action_donate` -> `action_skim` ->
+  `action_withdraw` as an unprivileged actor.
+- `blackheart engines stage` returns `COMPLETED`, one finding:
+  `echidna_no_attacker_profit` (`attackerOut > attackerIn`).
+
+## Impact
+
+The victim's donation (or misdirected underlying) is taken by the caller. The
+protocol's own assets are not lost; the loss is the underlying held by the
+wrapper.
+
+## Fix
+
+Restrict `skim` to the owner, or mint the shares to `msg.sender`/the donor
+rather than an arbitrary `receiver`.
+
+## Limitations
+
+- The harness models a 1:1 pool, a non-rebasing aToken and an empty EVC.
+- The guarded twin is the patched `skim`; not yet built.
+- A lead, not a confirmed finding; confirmation needs evidence and an
+  independent verification.
