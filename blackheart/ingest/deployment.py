@@ -168,7 +168,13 @@ def bind_deployment(
     smoke = smoke_test
     smoke_detail = ""
     if smoke == "auto":
-        compiled = compile_sources(files, compiler=compiler, timeout=timeout)
+        bundle = att.bundle
+        compiled = compile_sources(
+            files, compiler=compiler, timeout=timeout,
+            include_paths=include_paths, remappings=remappings,
+            optimizer=(bundle.optimizer if bundle is not None else None),
+            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
+            evm_version=(bundle.evm_version if bundle is not None else ""))
         smoke = "passed" if compiled.ok else "failed"
         smoke_detail = compiled.reason
     if smoke not in ("passed", "failed", "not-run"):

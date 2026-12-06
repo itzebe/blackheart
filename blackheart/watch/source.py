@@ -73,6 +73,11 @@ class SourceBundle:
     verified_at: str = ""
     error: str = ""
     error_kind: str = ErrorKind.OK
+    # Compiler settings the deployment was built with. A recompile that ignores
+    # them produces a different runtime even when the source is identical.
+    optimizer: Optional[bool] = None
+    optimizer_runs: Optional[int] = None
+    evm_version: str = ""
 
     def manifest(self) -> dict[str, str]:
         """Per-file SHA-256, the stable identity of a verified source bundle."""
@@ -199,6 +204,20 @@ class SourceClient:
         bundle.compiler = str(compilation.get("compiler", ""))
         bundle.compiler_version = str(compilation.get("compilerVersion", ""))
         bundle.verified_at = str(payload.get("verifiedAt", ""))
+        settings = compilation.get("compilerSettings") or {}
+        if isinstance(settings, dict):
+            optimizer = settings.get("optimizer")
+            if isinstance(optimizer, dict):
+                if "enabled" in optimizer:
+                    bundle.optimizer = bool(optimizer["enabled"])
+                if "runs" in optimizer:
+                    try:
+                        bundle.optimizer_runs = int(optimizer["runs"])
+                    except (TypeError, ValueError):
+                        pass
+            evm_version = settings.get("evmVersion")
+            if isinstance(evm_version, str):
+                bundle.evm_version = evm_version
         return bundle
 
 
