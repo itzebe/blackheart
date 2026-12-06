@@ -48,6 +48,9 @@ _AUTH_PATTERNS = (
     r"require\s*\(\s*_?msg\.?sender\(?\)?\s*==",
     r"if\s*\(\s*_?msg\.?sender\(?\)?\s*!=",
     r"_checkrole|hasrole|_checkowner|requiresauth|authority\.cancall|isauthorized",
+    # a named guard helper that takes the sender, e.g. _validateDelegatee(_msgSender(), ...).
+    # Same rule as the Rust `ensure_<name>` guard: a name list must not miss it.
+    r"_\w*(?:validate|authoriz|ensure|only|require)\w*\s*\([^;]{0,120}(?:_msgSender|msg\.?sender)",
 )
 
 
@@ -145,6 +148,10 @@ def _solidity_claims(report) -> list[Verdict]:
     for contract in report.contracts:
         for func in contract.functions:
             if not (func.externally_callable and func.state_changing):
+                continue
+            if not func.body.strip():
+                # an interface or abstract declaration reaches no sink; a claim
+                # about it is noise, not a lead
                 continue
             location = f"{contract.path}:{func.line}"
             guarded = _solidity_guard(func)
