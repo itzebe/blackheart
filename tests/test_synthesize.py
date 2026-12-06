@@ -675,3 +675,47 @@ def test_state_exploration_matches_full_enumeration():
     assert fast.method == "state-dedup"
     assert {v["invariant_id"] for v in fast.violations} == {
         v["invariant_id"] for v in full.violations}
+
+TERNARY = """
+pragma solidity 0.8.20;
+contract Ternary {
+    uint256 public total;
+    function choose(uint256 x) external {
+        total += x == 0 ? 10 : x;
+    }
+}
+"""
+
+
+def test_a_ternary_is_modelled_instead_of_dropped():
+    target, report = synthesize(_contract(TERNARY))
+    assert report.modelled_ops == ("choose",)
+    assert not report.unmodelled_statements
+    state = target.reset()
+    target.step(state, "choose", "attacker", {"x": 0})
+    assert state["total"] == 10
+    target.step(state, "choose", "attacker", {"x": 3})
+    assert state["total"] == 13
+
+
+TERNARY_NESTED = """
+pragma solidity 0.8.20;
+contract TernaryNested {
+    uint256 public total;
+    function classify(uint256 x) external {
+        total += x == 0 ? 1 : x < 10 ? 2 : 3;
+    }
+}
+"""
+
+
+def test_a_nested_ternary_is_right_associative():
+    target, report = synthesize(_contract(TERNARY_NESTED))
+    assert report.modelled_ops == ("classify",)
+    state = target.reset()
+    target.step(state, "classify", "attacker", {"x": 0})
+    assert state["total"] == 1
+    target.step(state, "classify", "attacker", {"x": 5})
+    assert state["total"] == 3
+    target.step(state, "classify", "attacker", {"x": 20})
+    assert state["total"] == 6
