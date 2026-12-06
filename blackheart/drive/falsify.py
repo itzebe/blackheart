@@ -106,6 +106,95 @@ def settle(*, hypothesis_id: str, claim: str, command: str, expected: str,
                  detail=(observed.strip() or f"probe exited {exit_code}"))
 
 
+def _record_id(probe: Probe) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(
+        f"{probe.hypothesis_id}|{probe.command}|{probe.status}".encode()
+    ).hexdigest()[:16]
+    return f"falsify:{probe.hypothesis_id}:{digest}"
+
+
+def probe_from_run(run, *, hypothesis_id: str, claim: str, command: str,
+                   expected: str) -> Probe:
+    """Map a fork runner's ``ProbeRun`` to a falsification status.
+
+    ``PASS`` is a reproduction of the declared scenario (``CONFIRMED``); ``FAIL``
+    is a refutation (``REFUTED``); ``BLOCKED`` and ``INCOMPLETE`` are never read
+    as a refutation -- they are ``UNTESTABLE`` / ``UNFALSIFIED``.
+    """
+    run_status = str(getattr(run, "status", ""))
+    mapping = {"PASS": CONFIRMED, "FAIL": REFUTED,
+               "BLOCKED": UNTESTABLE, "INCOMPLETE": UNFALSIFIED}
+    status = mapping.get(run_status, UNTESTABLE)
+    detail = str(getattr(run, "detail", "") or "")
+    return Probe(hypothesis_id=hypothesis_id, claim=claim, command=command,
+                 expected=expected, observed=detail, status=status,
+                 detail=f"{run_status}: {detail}" if detail else run_status)
+
+
+def settle_spec(spec: dict, *, compatibility, target_component: str,
+                repository: str, commit: str = "", rpc_url: str = "",
+                block=None, timeout: int = 600, runner=None) -> Probe:
+    """Run a declared probe spec through the gated fork runner and settle it.
+
+    A spec without a ``scenario`` or a ``lead`` is ``UNFALSIFIED`` -- the prober
+    never invents calldata, so there is nothing to run.
+    """
+    from ..manipulation.prober import run_probe
+
+    scenario = spec.get("scenario") or {}
+    lead = str(spec.get("lead") or spec.get("primitive") or "")
+    hypothesis_id = str(spec.get("hypothesis_id") or lead)
+    claim = str(spec.get("claim") or "")
+    command = str(spec.get("command") or "")
+    expected = str(spec.get("expected") or "")
+    if not lead or not scenario.get("calls"):
+        return Probe(hypothesis_id=hypothesis_id, claim=claim, command=command,
+                     expected=expected, status=UNFALSIFIED,
+                     detail="no lead/scenario; a lead is not a finding")
+    run = run_probe(lead, scenario, compatibility=compatibility,
+                    target_component=target_component or lead,
+                    repository=repository, commit=commit, rpc_url=rpc_url,
+                    block=block, timeout=timeout, runner=runner)
+    return probe_from_run(run, hypothesis_id=hypothesis_id, claim=claim,
+                          command=command, expected=expected)
+
+
+def remember_probe(probe: Probe, memory, *, target: str = "",
+                   vulnerability_class: str = "") -> Optional[str]:
+    """Write a settled probe to the research memory; return the record id.
+
+    A ``REFUTED`` probe becomes ``DISPROVEN`` (the hypothesis engine then refuses
+    to re-run it without new evidence). A ``CONFIRMED`` reproduction is
+    ``UNCONFIRMED`` -- a PASS reproduces the declared scenario, it is not a
+    finding. An ``UNFALSIFIED``/``UNTESTABLE`` probe settled nothing and is not
+    written.
+    """
+    from ..models import InvestigationStatus, ResearchRecord
+
+    if probe.status == REFUTED:
+        status = InvestigationStatus.DISPROVEN.value
+    elif probe.status == CONFIRMED:
+        status = InvestigationStatus.UNCONFIRMED.value
+    else:
+        return None
+    record = ResearchRecord(
+        record_id=_record_id(probe),
+        target=target or probe.hypothesis_id,
+        vulnerability_class=vulnerability_class,
+        hypothesis=probe.claim,
+        commands=[probe.command] if probe.command else [],
+        expected_outcome=probe.expected,
+        actual_outcome=probe.observed,
+        false_positive_reason=probe.detail if probe.status == REFUTED else "",
+        lessons=[probe.detail] if probe.detail else [],
+        status=status,
+    )
+    memory.save(record)
+    return record.record_id
+
+
 #: The command that settles an action, by kind. A template, not a run.
 _PROBE_COMMAND = {
     "witness": "blackheart poc run --sequence <steps> --rpc <RPC>",
@@ -141,5 +230,6 @@ def probe_for_action(action) -> Probe:
 
 __all__ = [
     "Probe", "ProbeLedger", "ProbeRefused", "settle", "probe_for_action",
+    "probe_from_run", "settle_spec", "remember_probe",
     "UNFALSIFIED", "REFUTED", "CONFIRMED", "UNTESTABLE", "STATUSES",
 ]
