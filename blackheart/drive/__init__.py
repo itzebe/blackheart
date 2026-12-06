@@ -693,7 +693,7 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             result.steps.extend(steps)
             for step in steps:
                 if step.status in ("LEAD", "BLOCKED") and step.probe is None:
-                    step.probe = probe_for_action(action).as_dict()
+                    step.probe = probe_for_action(action, path=str(path)).as_dict()
                 trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
                              + (f": {step.detail}" if step.detail else ""))
             status = _most_informative([s.status for s in steps])
