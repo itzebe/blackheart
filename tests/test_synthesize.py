@@ -896,3 +896,26 @@ contract Bank {
 """
     _, report = synthesize(_contract(src))
     assert "f" in report.modelled_ops
+
+
+def test_an_external_getter_local_is_a_bounded_input():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    function f(address vault, uint256 amount) external {
+        uint256 shares = IVault(vault).convertToShares(amount);
+        total += shares;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    model = target.op_model("f")
+    assert model is not None and model.modelled
+    assert model.opaques == ("__opaque_value_shares",)
+    assert target.ops()[0].param_domain["__opaque_value_shares"] == [0, 1, 10 ** 18]
+    state = target.reset()
+    assert target.step(state, "f", "attacker",
+                       {"vault": "victim", "amount": 5,
+                        "__opaque_value_shares": 7})
+    assert state["total"] == 7

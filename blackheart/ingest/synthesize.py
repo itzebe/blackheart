@@ -215,6 +215,13 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
     ctx = ctx or {}
     locals_ = ctx.get("locals", {})
     kind = node[0]
+    if kind == "fallback":
+        # A resolvable call is exact; only an unresolvable one falls back to
+        # the bounded input.
+        try:
+            return _eval(node[1], state, actor, params, ctx)
+        except (ValueError, TypeError, KeyError):
+            return _eval(node[2], state, actor, params, ctx)
     if kind == "opaque":
         key = node[1]
         if key in params:
@@ -724,6 +731,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   effects: list[_Effect], calls: list[_Call],
                   ordered: list[_Effect | _Call], unmodelled: list[str],
                   *, allow_guard: bool = True, allow_locals: bool = False,
+                  opaques: Optional[list[str]] = None,
                   internal_names: frozenset[str] = frozenset()) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
@@ -787,6 +795,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
+        value = _opaque_value(value, name, opaques, internal_names)
         effect = _Effect("assign", name, None, value, condition, local=True)
         effects.append(effect)
         ordered.append(effect)
@@ -1001,6 +1010,25 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     return False
 
 
+def _opaque_value(node: tuple, name: str, opaques: Optional[list[str]],
+                  internal_names: frozenset[str]) -> tuple:
+    """An external getter's return is a bounded input, not an assumed value.
+
+    ``uint256 x = vault.convertToShares(y)`` has no callee in the model. A
+    protocol may still resolve it; when nothing does, the value becomes a
+    declared input the certifier explores -- the same over-approximation a
+    branch on an external call already uses. The call's state effects stay
+    unmodelled and are never invented.
+    """
+    if opaques is None or node[0] != "mcall" or node[2] in internal_names:
+        return node
+    key = f"__opaque_value_{name}"
+    while key in opaques:
+        key += "_"
+    opaques.append(key)
+    return ("fallback", node, ("opaque", key))
+
+
 def _opaque_condition(node: tuple, opaques: Optional[list[str]]) -> tuple:
     """Replace an external call inside a condition with a bounded input.
 
@@ -1050,6 +1078,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                              calls, ordered, unmodelled,
                              allow_guard=allow_guards and not wrote,
                              allow_locals=allow_locals,
+                             opaques=opaques,
                              internal_names=internal_names):
                 wrote = True
             continue
@@ -1138,6 +1167,9 @@ def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
     if kind == "ternary":
         return ("ternary", _substitute(node[1], locals_),
                 _substitute(node[2], locals_), _substitute(node[3], locals_))
+    if kind == "fallback":
+        return ("fallback", _substitute(node[1], locals_),
+                _substitute(node[2], locals_))
     if kind in ("not", "neg"):
         return (kind, _substitute(node[1], locals_))
     if kind == "bin":
