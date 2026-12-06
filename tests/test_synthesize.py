@@ -754,3 +754,80 @@ contract Bank {
     _, report = synthesize(_contract(src))
     assert report.modelled_ops == ()
     assert "deposit" in report.unmodelled_ops
+
+
+# --------------------------------------------------------------------------- #
+# Struct-typed locals: fields are flattened scalar slots
+# --------------------------------------------------------------------------- #
+
+STRUCT_VULNERABLE = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    struct Req { uint256 amount; uint256 fee; }
+    function deposit(uint256 x) external {
+        Req memory r;
+        r.amount = x;
+        r.fee = 1;
+        balances[msg.sender] += r.amount;
+    }
+}
+"""
+
+STRUCT_GUARDED = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    struct Req { uint256 amount; uint256 fee; }
+    function deposit(uint256 x) external {
+        Req memory r;
+        r.amount = x;
+        r.fee = 1;
+        balances[msg.sender] += r.amount;
+        totalSupply += r.amount;
+    }
+}
+"""
+
+
+def test_a_struct_local_is_modelled_and_its_field_flows():
+    _, _, cert = _certify(STRUCT_VULNERABLE)
+    assert cert.broke, cert.verdict_line()
+
+
+def test_the_guarded_struct_twin_is_clean():
+    _, _, cert = _certify(STRUCT_GUARDED)
+    assert not cert.broke, cert.verdict_line()
+
+
+def test_a_struct_literal_is_a_modelled_value():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    struct P { uint256 a; uint256 b; }
+    function f() external { P memory p = P({a: 2, b: 3}); total += p.a + p.b; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    state = target.reset()
+    target.step(state, "f", "attacker", {})
+    assert state["total"] == 5
+
+
+def test_an_opaque_struct_initializer_is_not_modelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    struct P { uint256 a; }
+    function f() external { P memory p = _make(); total += p.a; }
+    function _make() internal pure returns (P memory) { return P({a: 1}); }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert report.modelled_ops == ()
+    assert "f" in report.unmodelled_ops

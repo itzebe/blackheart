@@ -298,6 +298,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if field == "length" and isinstance(base, list):
             return len(base)
         raise ValueError(f"cannot read .{field} from {base!r}")
+    if kind == "struct":
+        return {field: _eval(expr, state, actor, params, ctx)
+                for field, expr in node[1]}
     if kind == "not":
         return not _eval(node[1], state, actor, params, ctx)
     if kind == "neg":
@@ -470,10 +473,18 @@ _TUPLE_CALL_ASSIGN_RE = re.compile(
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _LOCAL_DECL_RE = re.compile(
-    r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string)\s+"
+    r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+    r"(?:\s+(?:memory|storage|calldata))?\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
+})
+#: A statement keyword is never a type; ``delete y`` must reach its own rule.
+_KEYWORD_TYPES = frozenset({
+    "delete", "return", "emit", "if", "else", "for", "while", "do", "try",
+    "catch", "assembly", "unchecked", "new", "throw", "break", "continue",
+    "revert", "require", "assert",
 })
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _REQUIRE_CALL_RE = re.compile(
@@ -484,6 +495,27 @@ _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 #: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
 #: unconditionally; the error payload is not modelled, only the abort.
 _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
+_PRIMITIVE_TYPE_RE = re.compile(
+    r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string)$")
+#: A struct literal, e.g. ``Foo({a: 1, b: 2})``.
+_STRUCT_LITERAL_RE = re.compile(
+    r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*\(\s*\{(?P<fields>.*)\}\s*\)$",
+    re.S)
+
+
+def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
+    """``Foo({a: 1, b: 2})`` -> ``(("a", "1"), ("b", "2"))``; else ``None``."""
+    match = _STRUCT_LITERAL_RE.match(text.strip())
+    if not match:
+        return None
+    fields: list[tuple[str, str]] = []
+    for part in _split_args(match.group("fields")):
+        key, sep, value = part.partition(":")
+        key, value = key.strip(), value.strip()
+        if not sep or not value or not re.fullmatch(r"[A-Za-z_]\w*", key):
+            return None
+        fields.append((key, value))
+    return tuple(fields)
 
 
 def _first_arg(text: str) -> str:
@@ -671,13 +703,32 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     m = _LOCAL_DECL_RE.match(stmt)
-    if m:
+    if m and m.group("type") not in _KEYWORD_TYPES:
         # A local in a view function is resolved by the return extractor. In a
         # state-changing function it is a real per-call value, not a contract
         # slot: model it in the call frame so later reads and writes see it.
         if allow_locals:
             return False
         name, value_text = m.group("name"), m.group("value")
+        if not _PRIMITIVE_TYPE_RE.match(m.group("type")):
+            # A struct-typed local: a literal becomes a field dict, an absent
+            # initializer is the zero struct, and anything else is not a no-op
+            # the model can honour -- leave it unmodelled, never skip silently.
+            raw = (_struct_literal_fields(value_text)
+                   if value_text is not None else ())
+            if raw is None:
+                unmodelled.append(stmt)
+                return False
+            try:
+                value = ("struct", tuple(
+                    (field, parse_expression(text)) for field, text in raw))
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            effect = _Effect("assign", name, None, value, condition, local=True)
+            effects.append(effect)
+            ordered.append(effect)
+            return True
         try:
             value = (parse_expression(value_text) if value_text is not None
                      else ("num", 0))
@@ -1020,6 +1071,8 @@ def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
         return ("index", _substitute(node[1], locals_), _substitute(node[2], locals_))
     if kind == "member":
         return ("member", _substitute(node[1], locals_), node[2])
+    if kind == "struct":
+        return ("struct", tuple((f, _substitute(e, locals_)) for f, e in node[1]))
     if kind == "call":
         return ("call", node[1], tuple(_substitute(arg, locals_) for arg in node[2]))
     if kind == "mcall":
@@ -1525,9 +1578,21 @@ class SynthesizedTarget(Target, PureState):
             result = current % value
         else:
             raise ValueError(f"unknown effect kind {effect.kind!r}")
-        if effect.local or (effect.index is None and effect.target in locals_):
+        if effect.local:
             locals_[effect.target] = result
             return
+        if effect.index is None:
+            if effect.target in locals_:
+                locals_[effect.target] = result
+                return
+            # A struct field of a local: write the field into the local's dict.
+            base_name, _, field = effect.target.partition(".")
+            if field and base_name in locals_ and isinstance(
+                    locals_[base_name], dict):
+                entry = dict(locals_[base_name])
+                entry[field] = result
+                locals_[base_name] = entry
+                return
         if effect.index is not None:
             if key2 is not None:
                 inner = dict(state[effect.target].get(key, {}) or {})
