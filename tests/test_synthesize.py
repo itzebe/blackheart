@@ -675,3 +675,82 @@ def test_state_exploration_matches_full_enumeration():
     assert fast.method == "state-dedup"
     assert {v["invariant_id"] for v in fast.violations} == {
         v["invariant_id"] for v in full.violations}
+
+
+# --------------------------------------------------------------------------- #
+# Internal helper calls are inlined, not dropped
+# --------------------------------------------------------------------------- #
+
+DELEGATING_VULNERABLE = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { _credit(msg.sender, amount); }
+    function _credit(address to, uint256 amount) internal { balances[to] += amount; }
+}
+"""
+
+DELEGATING_GUARDED = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { _credit(msg.sender, amount); }
+    function _credit(address to, uint256 amount) internal {
+        balances[to] += amount;
+        totalSupply += amount;
+    }
+}
+"""
+
+
+def test_a_bare_internal_call_is_inlined_into_the_caller():
+    target, report = synthesize(_contract(DELEGATING_GUARDED))
+    assert report.modelled_ops == ("deposit",)
+    assert report.unmodelled_ops == ()
+    # The helper is resolvable as a call, never offered as an operation.
+    assert [op.name for op in target.ops()] == ["deposit"]
+    assert "_credit" in target._helpers
+
+
+def test_a_violation_is_found_through_the_delegation():
+    _, _, cert = _certify(DELEGATING_VULNERABLE)
+    assert cert.broke, cert.verdict_line()
+    assert any(v["invariant_id"].startswith("conservation:")
+               for v in cert.violations)
+
+
+def test_the_guarded_delegating_twin_is_clean():
+    _, _, cert = _certify(DELEGATING_GUARDED)
+    assert not cert.broke, cert.verdict_line()
+
+
+def test_a_bare_call_to_an_unmodelled_helper_keeps_the_caller_unmodelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    function deposit(uint256 amount) external { _credit(msg.sender, amount); }
+    function _credit(address to, uint256 amount) internal {
+        assembly { let x := 1 }
+        balances[to] += amount;
+    }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert report.modelled_ops == ()
+    assert "deposit" in report.unmodelled_ops
+
+
+def test_an_unknown_bare_call_stays_unmodelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { unknownHelper(amount); }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert report.modelled_ops == ()
+    assert "deposit" in report.unmodelled_ops

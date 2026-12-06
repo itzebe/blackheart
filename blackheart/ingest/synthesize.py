@@ -452,6 +452,9 @@ _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
     r"^([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+#: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
+#: Only treated as a call when the name is a known internal helper.
+_BARE_INTERNAL_CALL_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
@@ -642,7 +645,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
                   ordered: list[_Effect | _Call], unmodelled: list[str],
-                  *, allow_guard: bool = True, allow_locals: bool = False) -> bool:
+                  *, allow_guard: bool = True, allow_locals: bool = False,
+                  internal_names: frozenset[str] = frozenset()) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
     A top-level ``require`` before any state write is a precondition and stays a
@@ -850,6 +854,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
+    if internal_names:
+        bare = _BARE_INTERNAL_CALL_RE.match(stmt)
+        if bare is not None and bare.group(1) in internal_names:
+            try:
+                args = tuple(parse_expression(arg)
+                             for arg in _split_args(bare.group(2)))
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            call = _Call("", bare.group(1), args, condition)
+            calls.append(call)
+            ordered.append(call)
+            return True
     m = _ASSIGN_RE.match(stmt)
     if m:
         base, index_text, index2_text, member, op, value_text = m.groups()
@@ -913,7 +930,8 @@ def _parse_block(text: str, condition: Optional[tuple],
                  effects: list[_Effect], calls: list[_Call],
                  ordered: list[_Effect | _Call], unmodelled: list[str],
                  *, allow_guards: bool = True, allow_locals: bool = False,
-                 opaques: Optional[list[str]] = None) -> bool:
+                 opaques: Optional[list[str]] = None,
+                 internal_names: frozenset[str] = frozenset()) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
@@ -921,7 +939,8 @@ def _parse_block(text: str, condition: Optional[tuple],
             if _parse_simple(item[1], condition, guards, guard_text, effects,
                              calls, ordered, unmodelled,
                              allow_guard=allow_guards and not wrote,
-                             allow_locals=allow_locals):
+                             allow_locals=allow_locals,
+                             internal_names=internal_names):
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
@@ -934,12 +953,13 @@ def _parse_block(text: str, condition: Optional[tuple],
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
-                        allow_locals=allow_locals, opaques=opaques):
+                        allow_locals=allow_locals, opaques=opaques,
+                        internal_names=internal_names):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques):
+                                      opaques=opaques, internal_names=internal_names):
             wrote = True
     return wrote
 
@@ -1113,7 +1133,8 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
     return (exprs[0] if exprs else None), text
 
 
-def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
+def interpret(func: FunctionSurface, owner_var: str,
+              internal_names: frozenset[str] = frozenset()) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -1139,7 +1160,8 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
-                 unmodelled, allow_locals=not func.state_changing, opaques=opaques)
+                 unmodelled, allow_locals=not func.state_changing, opaques=opaques,
+                 internal_names=internal_names)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -1204,10 +1226,15 @@ class SynthesizedTarget(Target, PureState):
 
     def __init__(self, contract: ContractSurface, op_models: tuple[OpModel, ...],
                  invariants: tuple[InvariantSpec, ...], owner_var: str,
-                 mappings: tuple[str, ...], scalars: tuple[str, ...]) -> None:
+                 mappings: tuple[str, ...], scalars: tuple[str, ...],
+                 helpers: tuple[OpModel, ...] = ()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
+        #: Internal/private helpers, resolvable as inlined calls but never
+        #: offered to the certifier as operations of their own.
+        self._helpers = {m.name: m for m in helpers}
+        self._callables = {**self._helpers, **self._op_models}
         self._invariants = invariants
         self._owner_var = owner_var
         self._mappings = mappings
@@ -1378,7 +1405,7 @@ class SynthesizedTarget(Target, PureState):
     def _apply_internal(self, state: dict, call: _Call, actor: str,
                         params: dict, ctx: dict, on_call: Optional[Any],
                         on_view: Optional[Any], stack: set[str]) -> bool:
-        model = self._op_models.get(call.op)
+        model = self._callables.get(call.op)
         if model is None or not model.modelled:
             return False
         try:
@@ -1679,19 +1706,30 @@ def synthesize(contract: ContractSurface, *,
     mappings, scalars = _state_shape(contract)
 
     models: list[OpModel] = []
+    helpers: list[OpModel] = []
     declarations: list[str] = []
+    # Internal helpers are interpreted first, so a bare call is modelled only
+    # when the callee itself is modelled. An unmodelled helper leaves its
+    # caller unmodelled, rather than a modelled op that silently applies
+    # nothing.
     for func in contract.functions:
-        if not func.externally_callable:
+        if func.externally_callable or func.declaration_only or not func.body.strip():
             continue
+        helpers.append(interpret(func, owner_var))
+    internal_names = frozenset(m.name for m in helpers if m.modelled)
+    for func in contract.functions:
         if func.declaration_only:
-            declarations.append(func.name)
+            if func.externally_callable:
+                declarations.append(func.name)
             continue
-        models.append(interpret(func, owner_var))
+        if func.externally_callable:
+            models.append(interpret(func, owner_var, internal_names))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
-                               owner_var, mappings, scalars)
+                               owner_var, mappings, scalars,
+                               helpers=tuple(helpers))
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
