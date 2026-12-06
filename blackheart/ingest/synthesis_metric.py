@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .solidity import scan_source
+from .imports import build_index, import_closure
 from .synthesize import synthesize
 
 #: Directory names skipped by default: tests, mocks, vendored libraries, build output.
@@ -90,11 +90,22 @@ class SynthesisMetric:
     categories: dict[str, int]
     worst_files: tuple[tuple[str, int, int], ...] = ()
     errors: int = 0
+    #: Operations declared by the contract itself, excluding inherited ones.
+    #: Resolving imports legitimately grows ``operations`` (a derived contract
+    #: exposes its base's external functions), so this is the stable
+    #: denominator a before/after comparison must use.
+    own_operations: int = 0
+    own_modelled: int = 0
 
     @property
     def rate(self) -> float:
         """Fraction of operations the model can represent (0.0 when empty)."""
         return self.modelled / self.operations if self.operations else 0.0
+
+    @property
+    def own_rate(self) -> float:
+        """The rate over the contract's own operations only (comparable)."""
+        return self.own_modelled / self.own_operations if self.own_operations else 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -106,6 +117,9 @@ class SynthesisMetric:
             "unmodelled_ops": self.unmodelled_ops,
             "unmodelled_statements": self.unmodelled_statements,
             "modelling_rate": round(self.rate, 4),
+            "own_operations": self.own_operations,
+            "own_modelled": self.own_modelled,
+            "own_modelling_rate": round(self.own_rate, 4),
             "categories": dict(
                 sorted(self.categories.items(), key=lambda kv: (-kv[1], kv[0]))
             ),
@@ -124,6 +138,9 @@ class SynthesisMetric:
         lines.append(f"  modelled         {self.modelled}")
         lines.append(f"  unmodelled ops   {self.unmodelled_ops}")
         lines.append(f"  modelling rate   {self.rate * 100:5.1f}%")
+        lines.append(f"  own ops rate     {self.own_rate * 100:5.1f}%"
+                     f"   ({self.own_modelled}/{self.own_operations}, "
+                     "excludes inherited)")
         lines.append(f"  unmodelled stmts {self.unmodelled_statements}")
         if self.errors:
             lines.append(f"  scan errors      {self.errors}")
@@ -175,15 +192,20 @@ def measure_synthesis(
     categories: dict[str, int] = {}
     per_file: list[tuple[str, int, int]] = []
     contracts = operations = modelled = unmodelled_ops = unmodelled_stmts = errors = 0
+    own_operations = own_modelled = 0
 
+    index = build_index(root_path)
+    closure_cache: dict = {}
     for path in files:
         try:
-            source = path.read_text(encoding="utf-8", errors="replace")
-            surfaces = scan_source(source, str(path))
-        except Exception:
+            path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             errors += 1
             continue
-        registry = {surface.name: surface for surface in surfaces}
+        # Resolve inheritance against the file's own import closure, so an
+        # inherited helper from a vendored base is modelled instead of invisible.
+        registry = import_closure(path, index, closure_cache)
+        surfaces = closure_cache[path]
         file_modelled = file_ops = 0
         for surface in surfaces:
             try:
@@ -198,6 +220,11 @@ def measure_synthesis(
             operations += ops
             modelled += len(report.modelled_ops)
             unmodelled_ops += len(report.unmodelled_ops)
+            own_names = {f.name for f in surface.functions if not f.declaration_only}
+            own_modelled += sum(1 for n in report.modelled_ops if n in own_names)
+            own_operations += sum(
+                1 for n in (*report.modelled_ops, *report.unmodelled_ops)
+                if n in own_names)
             for statement in report.unmodelled_statements:
                 unmodelled_stmts += 1
                 key = classify_statement(statement)
@@ -217,4 +244,6 @@ def measure_synthesis(
         categories=categories,
         worst_files=tuple(per_file[:worst]),
         errors=errors,
+        own_operations=own_operations,
+        own_modelled=own_modelled,
     )

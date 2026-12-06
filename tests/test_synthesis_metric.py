@@ -78,6 +78,9 @@ def test_measure_reports_rate_and_histogram(tmp_path: Path):
     # helper and stays an internal-call gap.
     assert metric.categories == {"internal-call": 1, "try-catch": 1}
     assert metric.errors == 0
+    # No inheritance in this tree, so the stable own-operations rate matches.
+    assert metric.own_operations == metric.operations
+    assert metric.own_modelled == metric.modelled
     # Worst file is listed first, with its modelled/total split.
     assert metric.worst_files[0][0].endswith("Messy.sol")
     assert metric.worst_files[0][1:] == (1, 3)
