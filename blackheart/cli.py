@@ -1715,6 +1715,40 @@ def cmd_deployment(args: argparse.Namespace) -> int:
     return 0 if binding.bound else 2
 
 
+def cmd_live_state(args: argparse.Namespace) -> int:
+    """Read a real on-chain event object (read-only) to seed a fork scenario.
+
+    A synthetic probe proves a guard holds on a fabricated input; a real object
+    (a live session, bid, or position) settles it against state the protocol
+    actually created. This is read-only: no transaction is ever sent.
+    """
+    from .live_state import discover_objects
+    from .rpc import resolve_rpc
+
+    resolution = resolve_rpc(str(args.chain), explicit=args.rpc)
+    if not resolution.url:
+        print(f"could not resolve an RPC for chain {args.chain}: {resolution.error}",
+              file=sys.stderr)
+        return 2
+    try:
+        objects = discover_objects(
+            resolution.url, args.address, args.topic,
+            from_block=args.from_block, to_block=args.to_block, max_logs=args.max)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable log is a gap, not a pass
+        print(f"could not read logs: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps([obj.to_dict() for obj in objects], indent=2))
+    else:
+        print(f"objects      {len(objects)}")
+        for index, obj in enumerate(objects):
+            print(f"[{index}] block {obj.block} tx {obj.tx}")
+            for position, topic in enumerate(obj.topics):
+                print(f"    topic{position} {topic}")
+            print(f"    data   {obj.data}")
+    return 0 if objects else 1
+
+
 def cmd_deployed(args: argparse.Namespace) -> int:
     """Verify a deployed contract's real on-chain facts (read-only).
 
@@ -9325,6 +9359,22 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--out", default="")
     db.add_argument("--json", action="store_true")
     db.set_defaults(func=cmd_deployment)
+
+    ls = sub.add_parser(
+        "live-state",
+        help="read a real on-chain event object (read-only) to seed a fork scenario",
+    )
+    ls.add_argument("--address", required=True)
+    ls.add_argument("--topic", required=True, help="event signature hash (topic0)")
+    ls.add_argument("--chain", type=int, default=1)
+    ls.add_argument("--rpc", default="")
+    ls.add_argument("--from-block", default="earliest",
+                    help="start block tag (earliest, latest, or 0x...)")
+    ls.add_argument("--to-block", default="latest",
+                    help="end block tag (earliest, latest, or 0x...)")
+    ls.add_argument("--max", type=int, default=200)
+    ls.add_argument("--json", action="store_true")
+    ls.set_defaults(func=cmd_live_state)
 
     mon = sub.add_parser(
         "monitor",
