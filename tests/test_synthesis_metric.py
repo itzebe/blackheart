@@ -56,6 +56,8 @@ def test_classify_statement_names_the_construct():
     assert classify_statement("while (true) { }") == "unbounded-loop"
     assert classify_statement("for (uint i = 0; i < n; i++) { }") == "dynamic-bound-loop"
     assert classify_statement("x = a ? b : c") == "ternary"
+    assert classify_statement("require(_t != address(0x0), \"bad\")") == "guard-parse"
+    assert classify_statement("if (keccak256(\"x\") == h)") == "condition-parse"
     assert classify_statement("IERC20 t = IERC20(a())") == "call-initializer"
     assert classify_statement("_deposit(a, b, c)") == "internal-call"
     assert classify_statement("something weird") == "other"

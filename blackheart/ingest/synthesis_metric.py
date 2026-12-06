@@ -29,7 +29,8 @@ DEFAULT_EXCLUDES = (
 #: The construct that defeated the model, in roadmap priority order.
 CATEGORIES = (
     "try-catch", "assembly", "unbounded-loop", "dynamic-bound-loop",
-    "ternary", "call-initializer", "internal-call", "other",
+    "ternary", "guard-parse", "condition-parse", "call-initializer",
+    "internal-call", "other",
 )
 
 #: A typed local declaration with an initializer, e.g. ``IERC20 t = IERC20(a())``.
@@ -55,6 +56,13 @@ def classify_statement(text: str) -> str:
         return "try-catch"
     if re.search(r"\bassembly\b", s):
         return "assembly"
+    # A guard or a branch condition is not a call, even though it contains
+    # ``name(``; classifying it as one would point the roadmap at the wrong
+    # fix.
+    if s.startswith(("require", "assert", "revert")):
+        return "guard-parse"
+    if s.startswith("if"):
+        return "condition-parse"
     if s.startswith(("while", "do")):
         return "dynamic-bound-loop" if _LITERAL_BOUND.search(s) else "unbounded-loop"
     if s.startswith("for"):
