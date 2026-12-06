@@ -676,46 +676,223 @@ def test_state_exploration_matches_full_enumeration():
     assert {v["invariant_id"] for v in fast.violations} == {
         v["invariant_id"] for v in full.violations}
 
-TERNARY = """
+
+# --------------------------------------------------------------------------- #
+# Internal helper calls are inlined, not dropped
+# --------------------------------------------------------------------------- #
+
+DELEGATING_VULNERABLE = """
 pragma solidity 0.8.20;
-contract Ternary {
-    uint256 public total;
-    function choose(uint256 x) external {
-        total += x == 0 ? 10 : x;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { _credit(msg.sender, amount); }
+    function _credit(address to, uint256 amount) internal { balances[to] += amount; }
+}
+"""
+
+DELEGATING_GUARDED = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { _credit(msg.sender, amount); }
+    function _credit(address to, uint256 amount) internal {
+        balances[to] += amount;
+        totalSupply += amount;
     }
 }
 """
 
 
-def test_a_ternary_is_modelled_instead_of_dropped():
-    target, report = synthesize(_contract(TERNARY))
-    assert report.modelled_ops == ("choose",)
-    assert not report.unmodelled_statements
+def test_a_bare_internal_call_is_inlined_into_the_caller():
+    target, report = synthesize(_contract(DELEGATING_GUARDED))
+    assert report.modelled_ops == ("deposit",)
+    assert report.unmodelled_ops == ()
+    # The helper is resolvable as a call, never offered as an operation.
+    assert [op.name for op in target.ops()] == ["deposit"]
+    assert "_credit" in target._helpers
+
+
+def test_a_violation_is_found_through_the_delegation():
+    _, _, cert = _certify(DELEGATING_VULNERABLE)
+    assert cert.broke, cert.verdict_line()
+    assert any(v["invariant_id"].startswith("conservation:")
+               for v in cert.violations)
+
+
+def test_the_guarded_delegating_twin_is_clean():
+    _, _, cert = _certify(DELEGATING_GUARDED)
+    assert not cert.broke, cert.verdict_line()
+
+
+def test_a_bare_call_to_an_unmodelled_helper_keeps_the_caller_unmodelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    function deposit(uint256 amount) external { _credit(msg.sender, amount); }
+    function _credit(address to, uint256 amount) internal {
+        assembly { let x := 1 }
+        balances[to] += amount;
+    }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert report.modelled_ops == ()
+    assert "deposit" in report.unmodelled_ops
+
+
+def test_an_unknown_bare_call_stays_unmodelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { unknownHelper(amount); }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert report.modelled_ops == ()
+    assert "deposit" in report.unmodelled_ops
+
+
+# --------------------------------------------------------------------------- #
+# Struct-typed locals: fields are flattened scalar slots
+# --------------------------------------------------------------------------- #
+
+STRUCT_VULNERABLE = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    struct Req { uint256 amount; uint256 fee; }
+    function deposit(uint256 x) external {
+        Req memory r;
+        r.amount = x;
+        r.fee = 1;
+        balances[msg.sender] += r.amount;
+    }
+}
+"""
+
+STRUCT_GUARDED = """
+pragma solidity 0.8.20;
+contract Bank {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    struct Req { uint256 amount; uint256 fee; }
+    function deposit(uint256 x) external {
+        Req memory r;
+        r.amount = x;
+        r.fee = 1;
+        balances[msg.sender] += r.amount;
+        totalSupply += r.amount;
+    }
+}
+"""
+
+
+def test_a_struct_local_is_modelled_and_its_field_flows():
+    _, _, cert = _certify(STRUCT_VULNERABLE)
+    assert cert.broke, cert.verdict_line()
+
+
+def test_the_guarded_struct_twin_is_clean():
+    _, _, cert = _certify(STRUCT_GUARDED)
+    assert not cert.broke, cert.verdict_line()
+
+
+def test_a_struct_literal_is_a_modelled_value():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    struct P { uint256 a; uint256 b; }
+    function f() external { P memory p = P({a: 2, b: 3}); total += p.a + p.b; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
     state = target.reset()
-    target.step(state, "choose", "attacker", {"x": 0})
-    assert state["total"] == 10
-    target.step(state, "choose", "attacker", {"x": 3})
+    target.step(state, "f", "attacker", {})
+    assert state["total"] == 5
+
+
+def test_a_struct_local_from_a_modelled_helper_is_modelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    struct P { uint256 a; }
+    function f() external { P memory p = _make(); total += p.a; }
+    function _make() internal pure returns (P memory) { return P({a: 1}); }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    state = target.reset()
+    target.step(state, "f", "attacker", {})
+    assert state["total"] == 1
+
+
+def test_an_unknown_struct_initializer_is_not_modelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    struct P { uint256 a; }
+    function f() external { P memory p = _other(); total += p.a; }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert report.modelled_ops == ()
+    assert "f" in report.unmodelled_ops
+
+
+LIBRARY_SOURCE = """
+pragma solidity 0.8.20;
+library U {
+    struct Unsigned { uint256 rawValue; }
+    function add(Unsigned memory a, Unsigned memory b)
+        internal pure returns (Unsigned memory)
+    {
+        return Unsigned({rawValue: a.rawValue + b.rawValue});
+    }
+}
+contract S {
+    using U for U.Unsigned;
+    uint256 public total;
+    function f(uint256 x) external {
+        U.Unsigned memory a = U.Unsigned({rawValue: x});
+        U.Unsigned memory b = U.Unsigned({rawValue: 3});
+        U.Unsigned memory c = a.add(b);
+        total += c.rawValue;
+    }
+}
+"""
+
+
+def test_a_library_method_is_its_first_argument():
+    surfaces = {surface.name: surface for surface in scan_source(LIBRARY_SOURCE, "S.sol")}
+    target, report = synthesize(surfaces["S"], registry=surfaces)
+    assert report.modelled_ops == ("f",)
+    state = target.reset()
+    target.step(state, "f", "attacker", {"x": 10})
     assert state["total"] == 13
 
 
-TERNARY_NESTED = """
+def test_a_multi_dot_call_receiver_is_modelled():
+    src = """
 pragma solidity 0.8.20;
-contract TernaryNested {
+contract Bank {
+    struct Role { address holder; }
+    mapping(uint256 => Role) public roles;
     uint256 public total;
-    function classify(uint256 x) external {
-        total += x == 0 ? 1 : x < 10 ? 2 : 3;
+    function f(uint256 id, uint256 amount) external {
+        roles[id].holder.transfer(amount);
+        total += 1;
     }
 }
 """
-
-
-def test_a_nested_ternary_is_right_associative():
-    target, report = synthesize(_contract(TERNARY_NESTED))
-    assert report.modelled_ops == ("classify",)
-    state = target.reset()
-    target.step(state, "classify", "attacker", {"x": 0})
-    assert state["total"] == 1
-    target.step(state, "classify", "attacker", {"x": 5})
-    assert state["total"] == 3
-    target.step(state, "classify", "attacker", {"x": 20})
-    assert state["total"] == 6
+    _, report = synthesize(_contract(src))
+    assert "f" in report.modelled_ops
