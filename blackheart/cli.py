@@ -12286,6 +12286,30 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--json", action="store_true")
     pp.set_defaults(func=cmd_probe)
 
+    eng = sub.add_parser("engage", help="program engagement workflow: plan, read-only run, report")
+    engsub = eng.add_subparsers(dest="engage_command", required=True)
+    ep = engsub.add_parser("plan", help="produce the engagement plan for a program")
+    ep.add_argument("--program", required=True)
+    ep.add_argument("--repo", default="")
+    ep.add_argument("--contact", default="")
+    ep.add_argument("--scope", default="")
+    ep.add_argument("--json", action="store_true")
+    ep.set_defaults(func=cmd_engage)
+    er = engsub.add_parser("run", help="clone a target read-only and run the engines")
+    er.add_argument("--program", required=True)
+    er.add_argument("--repo", required=True)
+    er.add_argument("--workdir", default=".agent_tmp/engage")
+    er.add_argument("--keep", action="store_true")
+    er.add_argument("--json", action="store_true")
+    er.set_defaults(func=cmd_engage)
+    erp = engsub.add_parser("report", help="render a finding to Markdown, email and PDF")
+    erp.add_argument("--finding", required=True)
+    erp.add_argument("--out", default="report")
+    erp.add_argument("--findings-dir", default="research/private/findings")
+    erp.add_argument("--force", action="store_true")
+    erp.add_argument("--json", action="store_true")
+    erp.set_defaults(func=cmd_engage)
+
     return p
 
 
@@ -12321,6 +12345,52 @@ def cmd_probe(args: argparse.Namespace) -> int:
             lead = "LEAD" if r.is_lead else ""
             print(f"{r.selector}  {r.outcome:8} {lead:5} {r.revert_error or ''}")
     return 0
+
+
+def cmd_engage(args: argparse.Namespace) -> int:
+    import sys
+    from .engage import Program, plan, render_plan, render_report, run
+
+    if args.engage_command == "plan":
+        program = Program(name=args.program, repo=args.repo, contact=args.contact, scope=args.scope)
+        result = plan(program)
+        print(json.dumps(result.to_dict(), indent=2) if args.json else render_plan(result))
+        return 0
+
+    if args.engage_command == "run":
+        program = Program(name=args.program, repo=args.repo)
+        result = run(program, args.workdir, keep=args.keep)
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2))
+        else:
+            print(f"status: {result.status}")
+            print(f"tree digest: {result.tree_digest or '(none)'}")
+            print(f"languages: {result.languages or '(none)'}")
+            print(f"flags: {result.flag_count}")
+            for note in result.notes:
+                print(f"note: {note}")
+        return 0 if result.status != "BLOCKED" else 2
+
+    if args.engage_command == "report":
+        from .findings import FindingRepository
+        repo = FindingRepository(args.findings_dir)
+        record = repo.get(args.finding)
+        if record is None:
+            print(f"engage: no finding {args.finding} in {args.findings_dir}", file=sys.stderr)
+            return 2
+        try:
+            paths = render_report(record, args.out, force=args.force)
+        except PermissionError as exc:
+            print(f"engage: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(paths, indent=2))
+        else:
+            for kind, path in paths.items():
+                print(f"{kind}: {path}")
+        return 0
+
+    return 2
 
 
 def main(argv: list[str] | None = None) -> int:

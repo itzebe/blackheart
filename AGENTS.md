@@ -1174,3 +1174,17 @@ Acceptance bar: `tests/test_research_wiring.py`.
   a prompt. Eligibility comes from the program's official policy, and a candidate
   record without a verified policy snapshot is `F_NOT_ASSESSED`, never "probably
   fine". `tests/test_bounty_gate.py` fails if the gate starts reading a score.
+
+## Program engagement (`blackheart engage`)
+
+The **workflow** layer around the existing engines lives in `blackheart/engage/`
+and is driven by `blackheart engage {plan,run,report}`. It names the steps a real
+engagement follows (intake -> recon -> surface -> recall -> question -> candidates
+-> proof -> report -> submit) and **adds no new search engine**: `run` clones a
+target read-only, records a tree digest and runs the existing `scan_tree` and
+`ingest`; `report` renders a `FindingRecord` into a Markdown report, a plain-text
+email and a **stdlib-only PDF** (`blackheart/engage/pdf.py`, no reportlab, because
+the package has no runtime dependencies). Two rules are load-bearing: a candidate
+is a lead, never a finding, and the **disclosure guard** refuses to write a live
+finding into a tracked, non-ignored path (the repository is public). Acceptance
+bar: `tests/test_engage.py`; see `docs/ENGAGE.md`.

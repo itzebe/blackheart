@@ -276,7 +276,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Evidence & findings": (
         "findings", "baseline", "retest", "audit", "report", "verify", "triage",
         "impact", "novelty",
-        "integrity", "engagement", "demonstrate",
+        "integrity", "engagement", "engage", "demonstrate",
     ),
     "Bounty & intelligence": (
         "preflight", "known-issues", "bounty", "watch", "monitor", "intel", "program",
