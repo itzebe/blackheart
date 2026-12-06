@@ -16,7 +16,7 @@ compiler and the source fingerprint, and says so.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from ..deployed import DeployedContract, verify_contract
 from ..verified_source import Attestation, attest
@@ -158,6 +158,8 @@ def deployment_truth(
     source_client: Any = None,
     bind_runtime: bool = True,
     recompile: Any = None,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
 ) -> DeploymentTruth:
     """Read chain facts and verified source, without sending a transaction.
 
@@ -178,7 +180,8 @@ def deployment_truth(
     runtime = _runtime_bytes(deployed.code)
     if bind_runtime and runtime and att.verified:
         runtime_binding = bind_verified_source(
-            att, runtime, recompile=recompile)
+            att, runtime, recompile=recompile,
+            include_paths=include_paths, remappings=remappings)
     impl_binding = None
     if bind_runtime and deployed.proxy and deployed.implementation and impl_att is not None:
         impl_deployed = verify_contract(deployed.implementation, rpc_url,
@@ -186,7 +189,8 @@ def deployment_truth(
         impl_runtime = _runtime_bytes(impl_deployed.code)
         if impl_deployed.verified and impl_runtime:
             impl_binding = bind_verified_source(
-                impl_att, impl_runtime, recompile=recompile)
+                impl_att, impl_runtime, recompile=recompile,
+                include_paths=include_paths, remappings=remappings)
     return truth_for_deployment(
         deployed, attestation=att, implementation_attestation=impl_att,
         runtime_binding=runtime_binding,

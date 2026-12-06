@@ -163,3 +163,29 @@ def test_parse_forge_artifacts_attaches_the_standard_json_source_ast():
     assert set(artifacts) == {"Token"}
     assert artifacts["Token"].abi[0]["name"] == "mint"
     assert artifacts["Token"].ast["nodeType"] == "SourceUnit"
+
+
+def test_recompile_runtime_threads_include_paths_and_remappings(monkeypatch):
+    """A verified bundle with external imports needs its include roots passed on."""
+    from blackheart.ingest import solc as solc_mod
+
+    seen = {}
+
+    class Outcome:
+        ok = False
+        status = "INCOMPLETE"
+        reason = "no artifacts"
+
+    def fake_compile(files, **kwargs):
+        seen.update(kwargs)
+        return Outcome()
+
+    monkeypatch.setattr(solc_mod, "compile_sources", fake_compile)
+    try:
+        solc_mod.recompile_runtime({"A.sol": "contract A {}"}, "solc", b"\x01",
+                                   include_paths=["/tmp/oz/node_modules"],
+                                   remappings=["@openzeppelin/=/tmp/oz/node_modules/@openzeppelin/"])
+    except RuntimeError:
+        pass
+    assert seen["include_paths"] == ["/tmp/oz/node_modules"]
+    assert seen["remappings"] == ["@openzeppelin/=/tmp/oz/node_modules/@openzeppelin/"]

@@ -698,6 +698,8 @@ def recompile_runtime(
     *,
     timeout: int = 180,
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
 ) -> bytes:
     """Compile and return the runtime that best matches ``deployed_runtime``.
 
@@ -705,7 +707,8 @@ def recompile_runtime(
     produced. A mismatch is returned (the largest runtime) so the caller's
     comparison can report it rather than treating the build as clean.
     """
-    outcome = compile_sources(files, compiler=compiler, timeout=timeout, runner=runner)
+    outcome = compile_sources(files, compiler=compiler, timeout=timeout, runner=runner,
+                              include_paths=include_paths, remappings=remappings)
     if not outcome.ok:
         raise RuntimeError(outcome.reason or outcome.status)
     runtimes = outcome.runtimes()
@@ -722,9 +725,19 @@ def default_recompiler(
     *,
     timeout: int = 180,
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
 ) -> Callable[[dict[str, str], str], bytes]:
-    """A recompiler callable suitable for ``build_verified_model``."""
+    """A recompiler callable suitable for ``build_verified_model``.
+
+    ``include_paths``/``remappings`` let a verified bundle whose imports live
+    outside its own files (OpenZeppelin, LayerZero) resolve them.
+    """
+    include_paths = tuple(include_paths)
+    remappings = tuple(remappings)
+
     def _recompile(files: dict[str, str], compiler: str) -> bytes:
         return recompile_runtime(files, compiler, deployed_runtime,
-                                 timeout=timeout, runner=runner)
+                                 timeout=timeout, runner=runner,
+                                 include_paths=include_paths, remappings=remappings)
     return _recompile
