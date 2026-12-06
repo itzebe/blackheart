@@ -896,18 +896,6 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
-    m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
-    if m and m.group(2) in internal_names:
-        assign_to, op, args_text = m.groups()
-        try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
-        except ValueError:
-            unmodelled.append(stmt)
-            return False
-        call = _Call("", op, args, condition, assign_to)
-        calls.append(call)
-        ordered.append(call)
-        return True
     m = _CALL_ASSIGN_RE.match(stmt)
     if m:
         assign_to, receiver, op, args_text = m.groups()
@@ -926,6 +914,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         else:
             call = _Call(receiver, op, args, condition, assign_to,
                          assign_fallback=_opaque_assignment(assign_to, opaques))
+        calls.append(call)
+        ordered.append(call)
+        return True
+    # The dotted form runs first: ``a(b).c(d)`` would otherwise match here.
+    m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
+    if m:
+        assign_to, op, args_text = m.groups()
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call("", op, args, condition, assign_to)
         calls.append(call)
         ordered.append(call)
         return True
