@@ -268,3 +268,24 @@ pub mod pallet {
     assert language == "rust" and not errors
     falsified = [v for v in verdicts if v.status == FALSIFIED]
     assert not falsified, [v.claim.key for v in falsified]
+
+
+def test_solidity_helper_guard_counts_as_authorization(tmp_path):
+    """`_validateDelegatee(_msgSender(), ...)` is a guard; a bare-name list must not miss it."""
+    _write(tmp_path, "Guard.sol", '''
+contract Guard {
+    address public owner;
+    function guarded() external {
+        _validateDelegatee(_msgSender(), owner);
+        owner = address(0);
+    }
+    function _validateDelegatee(address who, address expected) internal view {
+        require(who == expected, "no");
+    }
+}
+''')
+    verdicts, language, errors = interrogate(str(tmp_path), "solidity")
+    assert language == "solidity" and not errors
+    falsified = [v for v in verdicts if v.status == FALSIFIED
+                 and v.claim.key.startswith("authorization:")]
+    assert not falsified, [v.claim.key for v in falsified]
