@@ -265,7 +265,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "coverage",
         "coverage-engine", "graph", "targets", "value", "interrogate", "explore",
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
-        "search", "dedupe", "manipulation", "semantic", "plan",
+        "search", "dedupe", "manipulation", "falsify", "semantic", "plan",
     ),
     "Ingest & model": (
         "ingest", "scan", "dossier", "dataflow", "verified-model", "pipeline", "mission", "autonomy", "cosmos", "pallet", "closure",

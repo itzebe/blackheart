@@ -4603,6 +4603,57 @@ def _cmd_manipulation_probe(args: argparse.Namespace) -> int:
     return 0 if run.status in ("PASS", "FAIL") else 2
 
 
+def cmd_falsify(args: argparse.Namespace) -> int:
+    """Settle a hypothesis with a runnable probe; a refutation is remembered."""
+    from pathlib import Path
+
+    from .drive.falsify import ProbeLedger, remember_probe, settle, settle_spec
+    from .research import ResearchMemory
+
+    action = getattr(args, "falsify_cmd", "run")
+    memory = ResearchMemory(args.memory, engagement=args.engagement)
+    ledger = ProbeLedger()
+
+    if action == "record":
+        probe = settle(hypothesis_id=args.hypothesis_id, claim=args.claim,
+                       command=args.command, expected=args.expected,
+                       ran=args.ran, exit_code=args.exit, observed=args.observed)
+    else:  # run
+        try:
+            spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"cannot read spec: {exc}", file=sys.stderr)
+            return 2
+        record = None
+        if args.compatibility:
+            from .toolchain.enforce import load_record
+
+            try:
+                record = load_record(args.compatibility)
+            except Exception as exc:  # noqa: BLE001
+                print(f"could not load compatibility record: {exc}", file=sys.stderr)
+                return 2
+        probe = settle_spec(
+            spec, compatibility=record,
+            target_component=args.target_component or str(spec.get("lead", "")),
+            repository=args.repository, commit=args.commit, rpc_url=args.rpc,
+            block=args.block, timeout=args.timeout)
+    ledger.record(probe)
+    record_id = remember_probe(
+        probe, memory,
+        target=getattr(args, "repository", "") or probe.hypothesis_id)
+    if args.json:
+        print(json.dumps({"probe": probe.as_dict(),
+                          "summary": ledger.summary(),
+                          "memory_record": record_id}, indent=2))
+    else:
+        print(f"[{probe.status}] {probe.hypothesis_id}: {probe.detail}")
+        print(f"  run: {probe.command}")
+        if record_id:
+            print(f"  remembered: {record_id}")
+    return 0 if probe.status in ("CONFIRMED", "REFUTED") else 2
+
+
 def cmd_manipulation(args: argparse.Namespace) -> int:
     """Manipulation ideation: catalog, surface match, chains, and an honest plan."""
     from pathlib import Path
@@ -9448,6 +9499,39 @@ def build_parser() -> argparse.ArgumentParser:
     mpr.add_argument("--timeout", type=int, default=600)
     mpr.add_argument("--json", action="store_true")
     mpr.set_defaults(func=cmd_manipulation)
+
+    fs = sub.add_parser(
+        "falsify",
+        help="settle a hypothesis with a runnable probe; a refutation is remembered",
+    )
+    fssub = fs.add_subparsers(dest="falsify_cmd", required=True)
+
+    fr = fssub.add_parser("run", help="run a declared probe spec and settle it")
+    fr.add_argument("--spec", required=True, help="JSON probe spec (lead/scenario/claim)")
+    fr.add_argument("--rpc", default="")
+    fr.add_argument("--compatibility")
+    fr.add_argument("--target-component", default="")
+    fr.add_argument("--repository", default="")
+    fr.add_argument("--commit", default="")
+    fr.add_argument("--block", type=int)
+    fr.add_argument("--timeout", type=int, default=600)
+    fr.add_argument("--memory", default="research/private/memory")
+    fr.add_argument("--engagement", default="research")
+    fr.add_argument("--json", action="store_true")
+    fr.set_defaults(func=cmd_falsify)
+
+    frec = fssub.add_parser("record", help="record a probe you ran yourself")
+    frec.add_argument("--id", required=True, dest="hypothesis_id")
+    frec.add_argument("--claim", required=True)
+    frec.add_argument("--command", required=True)
+    frec.add_argument("--expected", default="")
+    frec.add_argument("--exit", type=int, default=None)
+    frec.add_argument("--observed", default="")
+    frec.add_argument("--ran", action="store_true")
+    frec.add_argument("--memory", default="research/private/memory")
+    frec.add_argument("--engagement", default="research")
+    frec.add_argument("--json", action="store_true")
+    frec.set_defaults(func=cmd_falsify)
 
     w = sub.add_parser(
         "watch",
