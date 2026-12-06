@@ -481,7 +481,9 @@ _REQUIRE_CALL_RE = re.compile(
     r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)\s*\)$", re.S)
 _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
-_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\))?$", re.S)
+#: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
+#: unconditionally; the error payload is not modelled, only the abort.
+_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
 
 
 def _first_arg(text: str) -> str:
@@ -1712,11 +1714,19 @@ def synthesize(contract: ContractSurface, *,
     # when the callee itself is modelled. An unmodelled helper leaves its
     # caller unmodelled, rather than a modelled op that silently applies
     # nothing.
-    for func in contract.functions:
-        if func.externally_callable or func.declaration_only or not func.body.strip():
-            continue
-        helpers.append(interpret(func, owner_var))
-    internal_names = frozenset(m.name for m in helpers if m.modelled)
+    # Helpers may call other helpers (OZ's _transfer calls its empty
+    # _beforeTokenTransfer/_afterTokenTransfer hooks), so interpret them to a
+    # fixpoint. Adding a modelled helper can only turn another helper's bare
+    # call into a modelled call, so the set grows monotonically and terminates.
+    helper_funcs = [f for f in contract.functions
+                    if not f.externally_callable and not f.declaration_only]
+    internal_names: frozenset[str] = frozenset()
+    for _ in range(len(helper_funcs) + 1):
+        helpers = [interpret(f, owner_var, internal_names) for f in helper_funcs]
+        names = frozenset(m.name for m in helpers if m.modelled)
+        if names == internal_names:
+            break
+        internal_names = names
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
