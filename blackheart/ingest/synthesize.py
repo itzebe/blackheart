@@ -257,9 +257,10 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             receiver = _eval(receiver_node, state, actor, params, ctx)
         values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         # A library method ``a.add(b)`` is ``add(a, b)``: the receiver is the
-        # first argument. Resolve only an effect-free modelled function, whose
-        # return is the whole of its behaviour.
-        model = (ctx.get("functions") or {}).get(method)
+        # first argument. Only a *helper* resolves this way -- an op is an
+        # external function, and binding it here would apply the contract's
+        # own function to a foreign receiver.
+        model = (ctx.get("helpers") or {}).get(method)
         if (model is not None and model.modelled and not model.effects
                 and not model.calls and len(model.params) == len(values) + 1):
             bound = dict(zip(model.params, (receiver,) + values))
@@ -1421,15 +1422,19 @@ class SynthesizedTarget(Target, PureState):
         return snap
 
     @property
-    def _functions(self) -> dict[str, "OpModel"]:
-        """Models resolvable from an expression: ops plus effect-free helpers.
+    def _pure_helpers(self) -> dict[str, "OpModel"]:
+        """Helpers whose whole behaviour is their return value.
 
-        A helper that moves state must not be resolved this way: only its
-        return value would be evaluated, and its effects silently dropped.
+        A helper that moves state must not resolve from an expression: only its
+        return would be evaluated, and its effects silently dropped.
         """
-        pure = {name: model for name, model in self._helpers.items()
+        return {name: model for name, model in self._helpers.items()
                 if model.modelled and not model.effects and not model.calls}
-        return {**pure, **self._op_models}
+
+    @property
+    def _functions(self) -> dict[str, "OpModel"]:
+        """Models resolvable from an expression: ops plus effect-free helpers."""
+        return {**self._pure_helpers, **self._op_models}
 
     def apply_ordered(self, state: dict, model: Optional[OpModel], actor: str,
                       params: dict[str, Any], *,
@@ -1450,8 +1455,8 @@ class SynthesizedTarget(Target, PureState):
         if model.name in stack:
             return False
         stack.add(model.name)
-        ctx = {"functions": self._functions, "on_view": on_view,
-               "locals": {}}
+        ctx = {"functions": self._functions, "helpers": self._pure_helpers,
+               "on_view": on_view, "locals": {}}
         try:
             for guard_index, guard in enumerate(model.guards):
                 try:
@@ -1566,7 +1571,8 @@ class SynthesizedTarget(Target, PureState):
         model = self._op_models.get(name)
         if model is None or (model.return_expr is None and not model.return_exprs):
             raise ValueError(f"{name!r} has no modelled return")
-        ctx = {"functions": self._functions, "on_view": on_view, "locals": {}}
+        ctx = {"functions": self._functions, "helpers": self._pure_helpers,
+               "on_view": on_view, "locals": {}}
         return _eval_function_values(
             model, state, actor, dict(zip(model.params, args)), ctx)
 
