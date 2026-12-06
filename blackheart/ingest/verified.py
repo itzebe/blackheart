@@ -18,7 +18,7 @@ always name the exact source it reasoned about.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from ..verified_source import Attestation, attest
 from .solidity import ContractSurface, scan_source
@@ -193,6 +193,8 @@ def bind_verified_source(
     *,
     recompile: Optional[Callable[[dict[str, str], str], bytes]] = None,
     auto_recompile: bool = True,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
 ) -> RuntimeBinding:
     """Bind one verified-source attestation to the deployed runtime.
 
@@ -211,7 +213,8 @@ def bind_verified_source(
         return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied")
     if recompile is None and auto_recompile:
         from .solc import default_recompiler
-        recompile = default_recompiler(bytes(runtime_code))
+        recompile = default_recompiler(bytes(runtime_code), include_paths=include_paths,
+                                       remappings=remappings)
     return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
 
 

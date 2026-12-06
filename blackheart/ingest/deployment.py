@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from ..rpc import resolve_rpc
 from ..toolchain import CompatibilityRecord, admit
@@ -89,6 +89,8 @@ def bind_deployment(
     recompile: Any = None,
     smoke_test: str = "auto",
     timeout: int = 300,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
 ) -> DeploymentBinding:
     """Bind a deployment to a component and emit a compatibility record.
 
@@ -118,7 +120,8 @@ def bind_deployment(
         rpc_url = resolution.url
 
     truth = deployment_truth(address, rpc_url, client=client,
-                             source_client=source_client, recompile=recompile)
+                             source_client=source_client, recompile=recompile,
+                             include_paths=include_paths, remappings=remappings)
     truth_dict = truth.to_dict()
     ok, why = validate_deployment_truth(truth_dict)
     if not ok:

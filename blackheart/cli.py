@@ -1695,6 +1695,7 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         repository=args.repository, commit=args.commit,
         rpc_url=args.rpc, component=args.component,
         smoke_test=args.smoke_test, timeout=args.timeout,
+        include_paths=args.include_path, remappings=args.remapping,
     )
     if args.out:
         write_binding(binding, args.out)
@@ -9316,6 +9317,11 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--smoke-test", choices=["auto", "passed", "failed", "not-run"],
                     default="auto")
     db.add_argument("--timeout", type=int, default=300)
+    db.add_argument("--include-path", action="append", default=[], dest="include_path",
+                    help="extra Solidity import root (repeatable), e.g. a node_modules dir")
+    db.add_argument("--remapping", action="append", default=[], dest="remapping",
+                    help="solc remapping (repeatable), e.g. "
+                         "@openzeppelin/=node_modules/@openzeppelin/")
     db.add_argument("--out", default="")
     db.add_argument("--json", action="store_true")
     db.set_defaults(func=cmd_deployment)
