@@ -189,3 +189,29 @@ def test_recompile_runtime_threads_include_paths_and_remappings(monkeypatch):
         pass
     assert seen["include_paths"] == ["/tmp/oz/node_modules"]
     assert seen["remappings"] == ["@openzeppelin/=/tmp/oz/node_modules/@openzeppelin/"]
+
+
+def test_recompile_runtime_threads_optimizer_settings(monkeypatch):
+    """An optimized deployment must be recompiled with the same optimizer settings."""
+    from blackheart.ingest import solc as solc_mod
+
+    seen = {}
+
+    class Outcome:
+        ok = False
+        status = "INCOMPLETE"
+        reason = "no artifacts"
+
+    def fake_compile(files, **kwargs):
+        seen.update(kwargs)
+        return Outcome()
+
+    monkeypatch.setattr(solc_mod, "compile_sources", fake_compile)
+    try:
+        solc_mod.recompile_runtime({"A.sol": "contract A {}"}, "solc", b"\x01",
+                                   optimizer=True, optimizer_runs=200, evm_version="paris")
+    except RuntimeError:
+        pass
+    assert seen["optimizer"] is True
+    assert seen["optimizer_runs"] == 200
+    assert seen["evm_version"] == "paris"

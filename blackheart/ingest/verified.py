@@ -213,8 +213,12 @@ def bind_verified_source(
         return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied")
     if recompile is None and auto_recompile:
         from .solc import default_recompiler
-        recompile = default_recompiler(bytes(runtime_code), include_paths=include_paths,
-                                       remappings=remappings)
+        bundle = attestation.bundle
+        recompile = default_recompiler(
+            bytes(runtime_code), include_paths=include_paths, remappings=remappings,
+            optimizer=(bundle.optimizer if bundle is not None else None),
+            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
+            evm_version=(bundle.evm_version if bundle is not None else ""))
     return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
 
 

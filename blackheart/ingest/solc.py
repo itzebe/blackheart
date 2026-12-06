@@ -556,6 +556,9 @@ def compile_sources(
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
     project_root: str | Path | None = None,
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
 ) -> SourceCompile:
     """Compile ``files`` and return runtime bytecode per contract.
 
@@ -660,6 +663,12 @@ def compile_sources(
                         allowed.append(candidate)
             cmd += ["--allow-paths", ",".join(allowed)]
             cmd += solc_remaps
+            if optimizer is not None:
+                cmd += ["--optimize"] if optimizer else ["--no-optimize"]
+            if optimizer_runs is not None:
+                cmd += ["--optimize-runs", str(optimizer_runs)]
+            if evm_version:
+                cmd += ["--evm-version", evm_version]
             cmd += sol_files
         try:
             proc = invoke(cmd, cwd=str(root), capture_output=True, text=True,
@@ -700,6 +709,9 @@ def recompile_runtime(
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
 ) -> bytes:
     """Compile and return the runtime that best matches ``deployed_runtime``.
 
@@ -708,7 +720,9 @@ def recompile_runtime(
     comparison can report it rather than treating the build as clean.
     """
     outcome = compile_sources(files, compiler=compiler, timeout=timeout, runner=runner,
-                              include_paths=include_paths, remappings=remappings)
+                              include_paths=include_paths, remappings=remappings,
+                              optimizer=optimizer, optimizer_runs=optimizer_runs,
+                              evm_version=evm_version)
     if not outcome.ok:
         raise RuntimeError(outcome.reason or outcome.status)
     runtimes = outcome.runtimes()
@@ -727,11 +741,17 @@ def default_recompiler(
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
 ) -> Callable[[dict[str, str], str], bytes]:
     """A recompiler callable suitable for ``build_verified_model``.
 
     ``include_paths``/``remappings`` let a verified bundle whose imports live
-    outside its own files (OpenZeppelin, LayerZero) resolve them.
+    outside its own files (OpenZeppelin, LayerZero) resolve them; ``optimizer``/
+    ``optimizer_runs``/``evm_version`` reproduce the settings the deployment was
+    built with, so an optimized deployment is not compared against an
+    unoptimized build.
     """
     include_paths = tuple(include_paths)
     remappings = tuple(remappings)
@@ -739,5 +759,7 @@ def default_recompiler(
     def _recompile(files: dict[str, str], compiler: str) -> bytes:
         return recompile_runtime(files, compiler, deployed_runtime,
                                  timeout=timeout, runner=runner,
-                                 include_paths=include_paths, remappings=remappings)
+                                 include_paths=include_paths, remappings=remappings,
+                                 optimizer=optimizer, optimizer_runs=optimizer_runs,
+                                 evm_version=evm_version)
     return _recompile

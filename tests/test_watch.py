@@ -903,3 +903,38 @@ def test_unknown_chain_is_a_gap_not_an_observation_on_mainnet(monkeypatch):
     assert obs.error_kind != "ok"
     assert "no RPC endpoint resolved for chain 999999" in obs.error
     assert obs.fingerprint == ""
+
+
+def test_source_bundle_parses_compiler_settings():
+    """The recompile needs the deployment's optimizer settings, not the defaults."""
+    import json as _json
+
+    from blackheart.watch.source import SourceClient
+
+    class _Result:
+        ok = True
+        status = 200
+        error = ""
+        error_kind = None
+        body = _json.dumps({
+            "status": "full",
+            "match": "exact_match",
+            "sources": {"A.sol": {"content": "contract A {}"}},
+            "compilation": {
+                "compilerVersion": "0.8.24+commit.e11b9ed9",
+                "compilerSettings": {
+                    "optimizer": {"enabled": True, "runs": 200},
+                    "evmVersion": "paris",
+                },
+            },
+        }).encode()
+
+    class _Fetcher:
+        def fetch(self, url, accept=""):
+            return _Result()
+
+    bundle = SourceClient(fetcher=_Fetcher()).fetch(8453, "0xabc")
+    assert bundle.status == "verified"
+    assert bundle.optimizer is True
+    assert bundle.optimizer_runs == 200
+    assert bundle.evm_version == "paris"
