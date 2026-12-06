@@ -45,7 +45,7 @@ _IGNORED = ("emit", "//", "/*")
 # A tiny expression language: tokenise, parse, evaluate
 # --------------------------------------------------------------------------- #
 
-_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.?:])")
+_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.])")
 _CAST_NAMES = frozenset({
     "address", "payable", "uint", "uint8", "uint16", "uint32", "uint64",
     "uint128", "uint256", "int", "int8", "int16", "int32", "int64", "int128",
@@ -87,22 +87,9 @@ class _Parser:
         return tok
 
     def parse(self) -> tuple:
-        node = self._ternary()
+        node = self._or()
         if self.i != len(self.t):
             raise ValueError(f"trailing tokens {self.t[self.i:]}")
-        return node
-
-    def _ternary(self) -> tuple:
-        # Lowest precedence, right-associative: `a ? b : c ? d : e` is
-        # `a ? b : (c ? d : e)`. The evaluator already folds this node with
-        # short-circuit semantics, so both branches are never both evaluated.
-        node = self._or()
-        if self._peek() == "?":
-            self._eat("?")
-            then = self._ternary()
-            self._eat(":")
-            otherwise = self._ternary()
-            return ("ternary", node, then, otherwise)
         return node
 
     def _or(self) -> tuple:
@@ -162,7 +149,7 @@ class _Parser:
             raise ValueError("unexpected end")
         if tok == "(":
             self._eat("(")
-            node = self._ternary()
+            node = self._or()
             self._eat(")")
             return node
         if tok.isdigit():
@@ -177,7 +164,7 @@ class _Parser:
                 # A type cast is an identity in this model: address(this) is
                 # the contract, uint256(x) is x. The cast is not a call.
                 self._eat("(")
-                node = self._ternary()
+                node = self._or()
                 self._eat(")")
                 return node
             else:
@@ -185,7 +172,7 @@ class _Parser:
             while True:
                 if self._peek() == "[":
                     self._eat("[")
-                    idx = self._ternary()
+                    idx = self._or()
                     self._eat("]")
                     node = ("index", node, idx)
                 elif self._peek() == ".":
@@ -212,7 +199,7 @@ class _Parser:
         if self._peek() == ")":
             return ()
         while True:
-            args.append(self._ternary())
+            args.append(self._or())
             if self._peek() != ",":
                 break
             self._eat(",")
@@ -268,10 +255,19 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             receiver = receiver_node[1]
         else:
             receiver = _eval(receiver_node, state, actor, params, ctx)
+        values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
+        # A library method ``a.add(b)`` is ``add(a, b)``: the receiver is the
+        # first argument. Only a *helper* resolves this way -- an op is an
+        # external function, and binding it here would apply the contract's
+        # own function to a foreign receiver.
+        model = (ctx.get("helpers") or {}).get(method)
+        if (model is not None and model.modelled and not model.effects
+                and not model.calls and len(model.params) == len(values) + 1):
+            bound = dict(zip(model.params, (receiver,) + values))
+            return _eval_function(model, state, actor, bound, ctx)
         resolver = ctx.get("on_view")
         if resolver is None:
             raise ValueError(f"no view resolver for {receiver}.{method}")
-        values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         return resolver(receiver, method, values, state)
     if kind == "ternary":
         return (_eval(node[2], state, actor, params, ctx)
@@ -291,6 +287,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 return state[flat]
             if name in locals_:
                 base = locals_[name]
+            elif name in params:
+                base = params[name]
             elif name in state:
                 base = state[name]
             else:
@@ -311,6 +309,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if field == "length" and isinstance(base, list):
             return len(base)
         raise ValueError(f"cannot read .{field} from {base!r}")
+    if kind == "struct":
+        return {field: _eval(expr, state, actor, params, ctx)
+                for field, expr in node[1]}
     if kind == "not":
         return not _eval(node[1], state, actor, params, ctx)
     if kind == "neg":
@@ -463,8 +464,11 @@ _UNARY_RE = re.compile(
 _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
-    r"^([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"^(.+?)\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+#: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
+#: Only treated as a call when the name is a known internal helper.
+_BARE_INTERNAL_CALL_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
@@ -480,10 +484,18 @@ _TUPLE_CALL_ASSIGN_RE = re.compile(
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _LOCAL_DECL_RE = re.compile(
-    r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string)\s+"
+    r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+    r"(?:\s+(?:memory|storage|calldata))?\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
+})
+#: A statement keyword is never a type; ``delete y`` must reach its own rule.
+_KEYWORD_TYPES = frozenset({
+    "delete", "return", "emit", "if", "else", "for", "while", "do", "try",
+    "catch", "assembly", "unchecked", "new", "throw", "break", "continue",
+    "revert", "require", "assert",
 })
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _REQUIRE_CALL_RE = re.compile(
@@ -491,7 +503,63 @@ _REQUIRE_CALL_RE = re.compile(
     r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)\s*\)$", re.S)
 _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
-_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\))?$", re.S)
+#: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
+#: unconditionally; the error payload is not modelled, only the abort.
+_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
+_PRIMITIVE_TYPE_RE = re.compile(
+    r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string)$")
+#: A struct literal, e.g. ``Foo({a: 1, b: 2})``.
+_STRUCT_LITERAL_RE = re.compile(
+    r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*\(\s*\{(?P<fields>.*)\}\s*\)$",
+    re.S)
+
+
+def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
+    """``Foo({a: 1, b: 2})`` -> ``(("a", "1"), ("b", "2"))``; else ``None``."""
+    match = _STRUCT_LITERAL_RE.match(text.strip())
+    if not match:
+        return None
+    fields: list[tuple[str, str]] = []
+    for part in _split_args(match.group("fields")):
+        key, sep, value = part.partition(":")
+        key, value = key.strip(), value.strip()
+        if not sep or not value or not re.fullmatch(r"[A-Za-z_]\w*", key):
+            return None
+        fields.append((key, value))
+    return tuple(fields)
+
+
+def _parse_value(text: str) -> tuple:
+    """A value expression, accepting a struct literal ``Foo({a: 1})``."""
+    fields = _struct_literal_fields(text)
+    if fields is not None:
+        return ("struct", tuple((field, parse_expression(value))
+                                for field, value in fields))
+    return parse_expression(text)
+
+
+def _call_assignment(assign_to: str, text: str, condition,
+                     internal_names: frozenset[str]) -> Optional["_Call"]:
+    """``name = recv.method(args)`` or ``name = helper(args)`` as a call."""
+    text = text.strip()
+    match = re.match(r"^([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\((.*)\)$",
+                     text, re.S)
+    if match:
+        receiver, op, args_text = match.groups()
+    else:
+        match = re.match(r"^([A-Za-z_]\w*)\s*\((.*)\)$", text, re.S)
+        if not match:
+            return None
+        receiver, op, args_text = "", match.group(1), match.group(2)
+    if op not in internal_names:
+        return None
+    try:
+        args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+    except ValueError:
+        return None
+    # ``a.add(b)`` is ``add(a, b)``: the receiver is the first argument.
+    call_args = ((("id", receiver),) + args) if receiver else args
+    return _Call("", op, call_args, condition, assign_to=assign_to)
 
 
 def _first_arg(text: str) -> str:
@@ -655,7 +723,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
                   ordered: list[_Effect | _Call], unmodelled: list[str],
-                  *, allow_guard: bool = True, allow_locals: bool = False) -> bool:
+                  *, allow_guard: bool = True, allow_locals: bool = False,
+                  internal_names: frozenset[str] = frozenset()) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
     A top-level ``require`` before any state write is a precondition and stays a
@@ -678,13 +747,40 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     m = _LOCAL_DECL_RE.match(stmt)
-    if m:
+    if m and m.group("type") not in _KEYWORD_TYPES:
         # A local in a view function is resolved by the return extractor. In a
         # state-changing function it is a real per-call value, not a contract
         # slot: model it in the call frame so later reads and writes see it.
         if allow_locals:
             return False
         name, value_text = m.group("name"), m.group("value")
+        if not _PRIMITIVE_TYPE_RE.match(m.group("type")):
+            # A struct-typed local: a literal becomes a field dict, an absent
+            # initializer is the zero struct, and anything else is not a no-op
+            # the model can honour -- leave it unmodelled, never skip silently.
+            raw = (_struct_literal_fields(value_text)
+                   if value_text is not None else ())
+            if raw is None:
+                # A struct local initialised by a modelled helper is that
+                # helper's return value; anything else stays unmodelled.
+                call = _call_assignment(name, value_text or "", condition,
+                                        internal_names)
+                if call is None:
+                    unmodelled.append(stmt)
+                    return False
+                calls.append(call)
+                ordered.append(call)
+                return True
+            try:
+                value = ("struct", tuple(
+                    (field, parse_expression(text)) for field, text in raw))
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            effect = _Effect("assign", name, None, value, condition, local=True)
+            effects.append(effect)
+            ordered.append(effect)
+            return True
         try:
             value = (parse_expression(value_text) if value_text is not None
                      else ("num", 0))
@@ -787,7 +883,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
-        call = _Call(receiver, op, args, condition, assign_to)
+        if op in internal_names:
+            # ``c = a.add(b)`` is ``add(a, b)``: a library method is its
+            # receiver's first argument.
+            call = _Call("", op, (("id", receiver),) + args, condition, assign_to)
+        else:
+            call = _Call(receiver, op, args, condition, assign_to)
         calls.append(call)
         ordered.append(call)
         return True
@@ -804,7 +905,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     m = _CALL_STMT_RE.match(stmt)
-    if m:
+    if m and "=" not in m.group(1):
         receiver, op, args_text = m.groups()
         if receiver in _IGNORED_CALL_RECEIVERS:
             unmodelled.append(stmt)
@@ -863,6 +964,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
+    if internal_names:
+        bare = _BARE_INTERNAL_CALL_RE.match(stmt)
+        if bare is not None and bare.group(1) in internal_names:
+            try:
+                args = tuple(parse_expression(arg)
+                             for arg in _split_args(bare.group(2)))
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            call = _Call("", bare.group(1), args, condition)
+            calls.append(call)
+            ordered.append(call)
+            return True
     m = _ASSIGN_RE.match(stmt)
     if m:
         base, index_text, index2_text, member, op, value_text = m.groups()
@@ -926,7 +1040,8 @@ def _parse_block(text: str, condition: Optional[tuple],
                  effects: list[_Effect], calls: list[_Call],
                  ordered: list[_Effect | _Call], unmodelled: list[str],
                  *, allow_guards: bool = True, allow_locals: bool = False,
-                 opaques: Optional[list[str]] = None) -> bool:
+                 opaques: Optional[list[str]] = None,
+                 internal_names: frozenset[str] = frozenset()) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
@@ -934,7 +1049,8 @@ def _parse_block(text: str, condition: Optional[tuple],
             if _parse_simple(item[1], condition, guards, guard_text, effects,
                              calls, ordered, unmodelled,
                              allow_guard=allow_guards and not wrote,
-                             allow_locals=allow_locals):
+                             allow_locals=allow_locals,
+                             internal_names=internal_names):
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
@@ -947,12 +1063,13 @@ def _parse_block(text: str, condition: Optional[tuple],
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
-                        allow_locals=allow_locals, opaques=opaques):
+                        allow_locals=allow_locals, opaques=opaques,
+                        internal_names=internal_names):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques):
+                                      opaques=opaques, internal_names=internal_names):
             wrote = True
     return wrote
 
@@ -1011,6 +1128,8 @@ def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
         return ("index", _substitute(node[1], locals_), _substitute(node[2], locals_))
     if kind == "member":
         return ("member", _substitute(node[1], locals_), node[2])
+    if kind == "struct":
+        return ("struct", tuple((f, _substitute(e, locals_)) for f, e in node[1]))
     if kind == "call":
         return ("call", node[1], tuple(_substitute(arg, locals_) for arg in node[2]))
     if kind == "mcall":
@@ -1037,7 +1156,7 @@ def _return_values(text: str) -> tuple[tuple, ...]:
     parts = _split_args(text)
     if not parts:
         return ()
-    return tuple(parse_expression(part) for part in parts)
+    return tuple(_parse_value(part) for part in parts)
 
 
 def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
@@ -1126,7 +1245,8 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
     return (exprs[0] if exprs else None), text
 
 
-def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
+def interpret(func: FunctionSurface, owner_var: str,
+              internal_names: frozenset[str] = frozenset()) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -1152,7 +1272,8 @@ def interpret(func: FunctionSurface, owner_var: str) -> OpModel:
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
-                 unmodelled, allow_locals=not func.state_changing, opaques=opaques)
+                 unmodelled, allow_locals=not func.state_changing, opaques=opaques,
+                 internal_names=internal_names)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -1217,10 +1338,15 @@ class SynthesizedTarget(Target, PureState):
 
     def __init__(self, contract: ContractSurface, op_models: tuple[OpModel, ...],
                  invariants: tuple[InvariantSpec, ...], owner_var: str,
-                 mappings: tuple[str, ...], scalars: tuple[str, ...]) -> None:
+                 mappings: tuple[str, ...], scalars: tuple[str, ...],
+                 helpers: tuple[OpModel, ...] = ()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
+        #: Internal/private helpers, resolvable as inlined calls but never
+        #: offered to the certifier as operations of their own.
+        self._helpers = {m.name: m for m in helpers}
+        self._callables = {**self._helpers, **self._op_models}
         self._invariants = invariants
         self._owner_var = owner_var
         self._mappings = mappings
@@ -1295,6 +1421,21 @@ class SynthesizedTarget(Target, PureState):
             snap[key] = dict(sorted(value.items())) if isinstance(value, dict) else value
         return snap
 
+    @property
+    def _pure_helpers(self) -> dict[str, "OpModel"]:
+        """Helpers whose whole behaviour is their return value.
+
+        A helper that moves state must not resolve from an expression: only its
+        return would be evaluated, and its effects silently dropped.
+        """
+        return {name: model for name, model in self._helpers.items()
+                if model.modelled and not model.effects and not model.calls}
+
+    @property
+    def _functions(self) -> dict[str, "OpModel"]:
+        """Models resolvable from an expression: ops plus effect-free helpers."""
+        return {**self._pure_helpers, **self._op_models}
+
     def apply_ordered(self, state: dict, model: Optional[OpModel], actor: str,
                       params: dict[str, Any], *,
                       on_call: Optional[Any] = None,
@@ -1314,8 +1455,8 @@ class SynthesizedTarget(Target, PureState):
         if model.name in stack:
             return False
         stack.add(model.name)
-        ctx = {"functions": self._op_models, "on_view": on_view,
-               "locals": {}}
+        ctx = {"functions": self._functions, "helpers": self._pure_helpers,
+               "on_view": on_view, "locals": {}}
         try:
             for guard_index, guard in enumerate(model.guards):
                 try:
@@ -1391,7 +1532,7 @@ class SynthesizedTarget(Target, PureState):
     def _apply_internal(self, state: dict, call: _Call, actor: str,
                         params: dict, ctx: dict, on_call: Optional[Any],
                         on_view: Optional[Any], stack: set[str]) -> bool:
-        model = self._op_models.get(call.op)
+        model = self._callables.get(call.op)
         if model is None or not model.modelled:
             return False
         try:
@@ -1430,7 +1571,8 @@ class SynthesizedTarget(Target, PureState):
         model = self._op_models.get(name)
         if model is None or (model.return_expr is None and not model.return_exprs):
             raise ValueError(f"{name!r} has no modelled return")
-        ctx = {"functions": self._op_models, "on_view": on_view, "locals": {}}
+        ctx = {"functions": self._functions, "helpers": self._pure_helpers,
+               "on_view": on_view, "locals": {}}
         return _eval_function_values(
             model, state, actor, dict(zip(model.params, args)), ctx)
 
@@ -1509,9 +1651,21 @@ class SynthesizedTarget(Target, PureState):
             result = current % value
         else:
             raise ValueError(f"unknown effect kind {effect.kind!r}")
-        if effect.local or (effect.index is None and effect.target in locals_):
+        if effect.local:
             locals_[effect.target] = result
             return
+        if effect.index is None:
+            if effect.target in locals_:
+                locals_[effect.target] = result
+                return
+            # A struct field of a local: write the field into the local's dict.
+            base_name, _, field = effect.target.partition(".")
+            if field and base_name in locals_ and isinstance(
+                    locals_[base_name], dict):
+                entry = dict(locals_[base_name])
+                entry[field] = result
+                locals_[base_name] = entry
+                return
         if effect.index is not None:
             if key2 is not None:
                 inner = dict(state[effect.target].get(key, {}) or {})
@@ -1594,6 +1748,32 @@ def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str,
 
 def _mappings(contract: ContractSurface) -> tuple[str, ...]:
     return _state_shape(contract)[0]
+
+
+def _merge_library_helpers(contract: ContractSurface,
+                           registry: dict[str, ContractSurface]) -> ContractSurface:
+    """Make a library's internal functions callable from the contract.
+
+    ``using FixedPoint for FixedPoint.Unsigned`` turns ``a.add(b)`` into
+    ``add(a, b)``, so the library's helpers must resolve. Only internal,
+    non-declaration functions are merged, a name the contract already defines
+    is left alone, and a name two libraries disagree on is refused rather than
+    guessed.
+    """
+    own = {func.name for func in contract.functions}
+    candidates: dict[str, list] = {}
+    for surface in registry.values():
+        if surface.kind != "library" or surface.name == contract.name:
+            continue
+        for func in surface.functions:
+            if (func.name in own or func.declaration_only
+                    or func.externally_callable):
+                continue
+            candidates.setdefault(func.name, []).append(func)
+    merged = [funcs[0] for funcs in candidates.values() if len(funcs) == 1]
+    if not merged:
+        return contract
+    return replace(contract, functions=contract.functions + tuple(merged))
 
 
 def _resolve_inheritance(contract: ContractSurface,
@@ -1688,23 +1868,43 @@ def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
     contract = _resolve_inheritance(contract, registry or {})
+    contract = _merge_library_helpers(contract, registry or {})
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)
 
     models: list[OpModel] = []
+    helpers: list[OpModel] = []
     declarations: list[str] = []
+    # Internal helpers are interpreted first, so a bare call is modelled only
+    # when the callee itself is modelled. An unmodelled helper leaves its
+    # caller unmodelled, rather than a modelled op that silently applies
+    # nothing.
+    # Helpers may call other helpers (OZ's _transfer calls its empty
+    # _beforeTokenTransfer/_afterTokenTransfer hooks), so interpret them to a
+    # fixpoint. Adding a modelled helper can only turn another helper's bare
+    # call into a modelled call, so the set grows monotonically and terminates.
+    helper_funcs = [f for f in contract.functions
+                    if not f.externally_callable and not f.declaration_only]
+    internal_names: frozenset[str] = frozenset()
+    for _ in range(len(helper_funcs) + 1):
+        helpers = [interpret(f, owner_var, internal_names) for f in helper_funcs]
+        names = frozenset(m.name for m in helpers if m.modelled)
+        if names == internal_names:
+            break
+        internal_names = names
     for func in contract.functions:
-        if not func.externally_callable:
-            continue
         if func.declaration_only:
-            declarations.append(func.name)
+            if func.externally_callable:
+                declarations.append(func.name)
             continue
-        models.append(interpret(func, owner_var))
+        if func.externally_callable:
+            models.append(interpret(func, owner_var, internal_names))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
-                               owner_var, mappings, scalars)
+                               owner_var, mappings, scalars,
+                               helpers=tuple(helpers))
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
