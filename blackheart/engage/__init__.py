@@ -161,7 +161,7 @@ def plan(program: Program) -> EngagementPlan:
         EngageStep("proof", "For a surviving candidate, write a local PoC and run it under the compatibility gate.",
                    "blackheart poc run <spec>"),
         EngageStep("report", "Render the finding to Markdown, a plain-text email and a PDF.",
-                   f"blackheart engage report --finding <id> --out report/"),
+                   "blackheart engage report --finding <id> --out report/"),
         EngageStep("submit", "The operator sends the report; submission is never automated.",
                    f"operator action -> {program.contact}"),
     )
@@ -230,6 +230,7 @@ def run(program: Program, workdir: str | Path = ".agent_tmp/engage", *, keep: bo
     languages = {c.language: c.files for c in report.coverage}
     flags = tuple(f.as_dict() for f in report.flags)
     surface: dict[str, int] = {}
+    ingest_error = ""
     if any(k.lower() == "solidity" for k in languages):
         try:
             from ..ingest.solidity import ingest
@@ -237,9 +238,11 @@ def run(program: Program, workdir: str | Path = ".agent_tmp/engage", *, keep: bo
             surface = {"contracts": len(surface_report.contracts),
                        "functions": sum(len(c.functions) for c in surface_report.contracts)}
         except Exception as exc:
-            surface = {"error": str(exc)[:120]}
+            ingest_error = f"ingest failed: {str(exc)[:120]}"
     status = "BLOCKED" if report.blocked else ("EMPTY" if not report.scanned_languages else "SCANNED")
     notes = ["a flag is a lead, never a finding"]
+    if ingest_error:
+        notes.append(ingest_error)
     if report.blocked:
         notes.append("a production language has no rule pack; this is BLOCKED, not clean")
     if not report.scanned_languages:
