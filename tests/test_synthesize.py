@@ -879,3 +879,20 @@ def test_a_library_method_is_its_first_argument():
     state = target.reset()
     target.step(state, "f", "attacker", {"x": 10})
     assert state["total"] == 13
+
+
+def test_a_multi_dot_call_receiver_is_modelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    struct Role { address holder; }
+    mapping(uint256 => Role) public roles;
+    uint256 public total;
+    function f(uint256 id, uint256 amount) external {
+        roles[id].holder.transfer(amount);
+        total += 1;
+    }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert "f" in report.modelled_ops

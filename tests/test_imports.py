@@ -82,3 +82,22 @@ def test_a_contract_inherits_an_imported_base(tmp_path: Path):
     assert metric.modelled == 1
     assert metric.rate == 1.0
     assert "internal-call" not in metric.categories
+
+
+def test_a_remapping_resolves_a_vendored_import(tmp_path: Path):
+    from blackheart.ingest.imports import read_remappings
+
+    lib = tmp_path / "lib" / "forge-std" / "src"
+    lib.mkdir(parents=True)
+    (lib / "Test.sol").write_text(BASE.replace("Base", "Test"))
+    (tmp_path / "remappings.txt").write_text("forge-std/=lib/forge-std/src/\n")
+    importer = tmp_path / "src" / "Child.sol"
+    importer.parent.mkdir()
+    importer.write_text('import "forge-std/Test.sol";\n')
+
+    index = build_index(tmp_path)
+    resolved = resolve_import("forge-std/Test.sol", importer, index,
+                              read_remappings(tmp_path))
+    assert resolved == (lib / "Test.sol")
+    # Without the remapping the same import does not resolve.
+    assert resolve_import("forge-std/Test.sol", importer, index) is None

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .imports import build_index, import_closure
+from .imports import build_index, import_closure, read_remappings
 from .synthesize import synthesize
 
 #: Directory names skipped by default: tests, mocks, vendored libraries, build output.
@@ -195,6 +195,7 @@ def measure_synthesis(
     own_operations = own_modelled = 0
 
     index = build_index(root_path)
+    remappings = read_remappings(root_path)
     closure_cache: dict = {}
     for path in files:
         try:
@@ -204,7 +205,7 @@ def measure_synthesis(
             continue
         # Resolve inheritance against the file's own import closure, so an
         # inherited helper from a vendored base is modelled instead of invisible.
-        registry = import_closure(path, index, closure_cache)
+        registry = import_closure(path, index, closure_cache, remappings)
         surfaces = closure_cache[path]
         file_modelled = file_ops = 0
         for surface in surfaces:

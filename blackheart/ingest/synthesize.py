@@ -463,7 +463,7 @@ _UNARY_RE = re.compile(
 _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
-    r"^([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"^(.+?)\.([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
 #: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
 #: Only treated as a call when the name is a known internal helper.
@@ -882,7 +882,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
-        call = _Call(receiver, op, args, condition, assign_to)
+        if op in internal_names:
+            # ``c = a.add(b)`` is ``add(a, b)``: a library method is its
+            # receiver's first argument.
+            call = _Call("", op, (("id", receiver),) + args, condition, assign_to)
+        else:
+            call = _Call(receiver, op, args, condition, assign_to)
         calls.append(call)
         ordered.append(call)
         return True
@@ -899,7 +904,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     m = _CALL_STMT_RE.match(stmt)
-    if m:
+    if m and "=" not in m.group(1):
         receiver, op, args_text = m.groups()
         if receiver in _IGNORED_CALL_RECEIVERS:
             unmodelled.append(stmt)

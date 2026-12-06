@@ -46,12 +46,51 @@ def build_index(root: str | Path) -> dict[str, list[Path]]:
     return index
 
 
+_REMAPPING_RE = re.compile(r"""["']([^"'=\s]+)=([^"'\s]+)["']""")
+
+
+def read_remappings(root: str | Path) -> dict[str, str]:
+    """Prefix remappings declared by ``remappings.txt`` or ``foundry.toml``."""
+    root = Path(root)
+    remappings: dict[str, str] = {}
+    text_file = root / "remappings.txt"
+    if text_file.is_file():
+        text = text_file.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            prefix, _, target = line.partition("=")
+            remappings.setdefault(prefix.strip(), target.strip())
+    toml = root / "foundry.toml"
+    if toml.is_file():
+        text = toml.read_text(encoding="utf-8", errors="replace")
+        for prefix, target in _REMAPPING_RE.findall(text):
+            remappings.setdefault(prefix, target)
+    return remappings
+
+
+def _remap(import_path: str, remappings: dict[str, str]) -> str:
+    """Apply the longest matching prefix; an unmatched path is unchanged."""
+    best: Optional[tuple[str, str]] = None
+    for prefix, target in remappings.items():
+        if import_path.startswith(prefix) and (
+                best is None or len(prefix) > len(best[0])):
+            best = (prefix, target)
+    if best is None:
+        return import_path
+    return best[1] + import_path[len(best[0]):]
+
+
 def resolve_import(import_path: str, importer: Path,
-                   index: dict[str, list[Path]]) -> Optional[Path]:
+                   index: dict[str, list[Path]],
+                   remappings: Optional[dict[str, str]] = None
+                   ) -> Optional[Path]:
     """Resolve one import; ``None`` when it is missing or genuinely ambiguous."""
     if import_path.startswith((".", "/")):
         candidate = (importer.parent / import_path).resolve()
         return candidate if candidate.is_file() else None
+    import_path = _remap(import_path, remappings or {})
     matches = index.get(import_path)
     if not matches:
         return None
@@ -78,6 +117,7 @@ def resolve_import(import_path: str, importer: Path,
 def import_closure(entry: Path,
                    index: dict[str, list[Path]],
                    cache: Optional[dict[Path, tuple[ContractSurface, ...]]] = None,
+                   remappings: Optional[dict[str, str]] = None,
                    ) -> dict[str, ContractSurface]:
     """Name -> surface for ``entry`` and everything it imports, transitively.
 
@@ -107,7 +147,7 @@ def import_closure(entry: Path,
         except OSError:
             continue
         for imported in parse_imports(source):
-            target = resolve_import(imported, path, index)
+            target = resolve_import(imported, path, index, remappings)
             if target is not None and target not in seen:
                 pending.append(target)
     return registry
