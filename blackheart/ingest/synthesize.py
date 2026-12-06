@@ -255,10 +255,18 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             receiver = receiver_node[1]
         else:
             receiver = _eval(receiver_node, state, actor, params, ctx)
+        values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
+        # A library method ``a.add(b)`` is ``add(a, b)``: the receiver is the
+        # first argument. Resolve only an effect-free modelled function, whose
+        # return is the whole of its behaviour.
+        model = (ctx.get("functions") or {}).get(method)
+        if (model is not None and model.modelled and not model.effects
+                and not model.calls and len(model.params) == len(values) + 1):
+            bound = dict(zip(model.params, (receiver,) + values))
+            return _eval_function(model, state, actor, bound, ctx)
         resolver = ctx.get("on_view")
         if resolver is None:
             raise ValueError(f"no view resolver for {receiver}.{method}")
-        values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         return resolver(receiver, method, values, state)
     if kind == "ternary":
         return (_eval(node[2], state, actor, params, ctx)
@@ -278,6 +286,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 return state[flat]
             if name in locals_:
                 base = locals_[name]
+            elif name in params:
+                base = params[name]
             elif name in state:
                 base = state[name]
             else:
@@ -518,6 +528,39 @@ def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
     return tuple(fields)
 
 
+def _parse_value(text: str) -> tuple:
+    """A value expression, accepting a struct literal ``Foo({a: 1})``."""
+    fields = _struct_literal_fields(text)
+    if fields is not None:
+        return ("struct", tuple((field, parse_expression(value))
+                                for field, value in fields))
+    return parse_expression(text)
+
+
+def _call_assignment(assign_to: str, text: str, condition,
+                     internal_names: frozenset[str]) -> Optional["_Call"]:
+    """``name = recv.method(args)`` or ``name = helper(args)`` as a call."""
+    text = text.strip()
+    match = re.match(r"^([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\((.*)\)$",
+                     text, re.S)
+    if match:
+        receiver, op, args_text = match.groups()
+    else:
+        match = re.match(r"^([A-Za-z_]\w*)\s*\((.*)\)$", text, re.S)
+        if not match:
+            return None
+        receiver, op, args_text = "", match.group(1), match.group(2)
+    if op not in internal_names:
+        return None
+    try:
+        args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+    except ValueError:
+        return None
+    # ``a.add(b)`` is ``add(a, b)``: the receiver is the first argument.
+    call_args = ((("id", receiver),) + args) if receiver else args
+    return _Call("", op, call_args, condition, assign_to=assign_to)
+
+
 def _first_arg(text: str) -> str:
     depth = 0
     for i, c in enumerate(text):
@@ -717,8 +760,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             raw = (_struct_literal_fields(value_text)
                    if value_text is not None else ())
             if raw is None:
-                unmodelled.append(stmt)
-                return False
+                # A struct local initialised by a modelled helper is that
+                # helper's return value; anything else stays unmodelled.
+                call = _call_assignment(name, value_text or "", condition,
+                                        internal_names)
+                if call is None:
+                    unmodelled.append(stmt)
+                    return False
+                calls.append(call)
+                ordered.append(call)
+                return True
             try:
                 value = ("struct", tuple(
                     (field, parse_expression(text)) for field, text in raw))
@@ -1099,7 +1150,7 @@ def _return_values(text: str) -> tuple[tuple, ...]:
     parts = _split_args(text)
     if not parts:
         return ()
-    return tuple(parse_expression(part) for part in parts)
+    return tuple(_parse_value(part) for part in parts)
 
 
 def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
@@ -1364,6 +1415,17 @@ class SynthesizedTarget(Target, PureState):
             snap[key] = dict(sorted(value.items())) if isinstance(value, dict) else value
         return snap
 
+    @property
+    def _functions(self) -> dict[str, "OpModel"]:
+        """Models resolvable from an expression: ops plus effect-free helpers.
+
+        A helper that moves state must not be resolved this way: only its
+        return value would be evaluated, and its effects silently dropped.
+        """
+        pure = {name: model for name, model in self._helpers.items()
+                if model.modelled and not model.effects and not model.calls}
+        return {**pure, **self._op_models}
+
     def apply_ordered(self, state: dict, model: Optional[OpModel], actor: str,
                       params: dict[str, Any], *,
                       on_call: Optional[Any] = None,
@@ -1383,7 +1445,7 @@ class SynthesizedTarget(Target, PureState):
         if model.name in stack:
             return False
         stack.add(model.name)
-        ctx = {"functions": self._op_models, "on_view": on_view,
+        ctx = {"functions": self._functions, "on_view": on_view,
                "locals": {}}
         try:
             for guard_index, guard in enumerate(model.guards):
@@ -1499,7 +1561,7 @@ class SynthesizedTarget(Target, PureState):
         model = self._op_models.get(name)
         if model is None or (model.return_expr is None and not model.return_exprs):
             raise ValueError(f"{name!r} has no modelled return")
-        ctx = {"functions": self._op_models, "on_view": on_view, "locals": {}}
+        ctx = {"functions": self._functions, "on_view": on_view, "locals": {}}
         return _eval_function_values(
             model, state, actor, dict(zip(model.params, args)), ctx)
 
@@ -1677,6 +1739,32 @@ def _mappings(contract: ContractSurface) -> tuple[str, ...]:
     return _state_shape(contract)[0]
 
 
+def _merge_library_helpers(contract: ContractSurface,
+                           registry: dict[str, ContractSurface]) -> ContractSurface:
+    """Make a library's internal functions callable from the contract.
+
+    ``using FixedPoint for FixedPoint.Unsigned`` turns ``a.add(b)`` into
+    ``add(a, b)``, so the library's helpers must resolve. Only internal,
+    non-declaration functions are merged, a name the contract already defines
+    is left alone, and a name two libraries disagree on is refused rather than
+    guessed.
+    """
+    own = {func.name for func in contract.functions}
+    candidates: dict[str, list] = {}
+    for surface in registry.values():
+        if surface.kind != "library" or surface.name == contract.name:
+            continue
+        for func in surface.functions:
+            if (func.name in own or func.declaration_only
+                    or func.externally_callable):
+                continue
+            candidates.setdefault(func.name, []).append(func)
+    merged = [funcs[0] for funcs in candidates.values() if len(funcs) == 1]
+    if not merged:
+        return contract
+    return replace(contract, functions=contract.functions + tuple(merged))
+
+
 def _resolve_inheritance(contract: ContractSurface,
                          registry: dict[str, ContractSurface],
                          seen: tuple[str, ...] = ()) -> ContractSurface:
@@ -1769,6 +1857,7 @@ def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
     contract = _resolve_inheritance(contract, registry or {})
+    contract = _merge_library_helpers(contract, registry or {})
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)
 

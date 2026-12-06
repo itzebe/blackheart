@@ -818,7 +818,7 @@ contract Bank {
     assert state["total"] == 5
 
 
-def test_an_opaque_struct_initializer_is_not_modelled():
+def test_a_struct_local_from_a_modelled_helper_is_modelled():
     src = """
 pragma solidity 0.8.20;
 contract Bank {
@@ -828,6 +828,54 @@ contract Bank {
     function _make() internal pure returns (P memory) { return P({a: 1}); }
 }
 """
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    state = target.reset()
+    target.step(state, "f", "attacker", {})
+    assert state["total"] == 1
+
+
+def test_an_unknown_struct_initializer_is_not_modelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    struct P { uint256 a; }
+    function f() external { P memory p = _other(); total += p.a; }
+}
+"""
     _, report = synthesize(_contract(src))
     assert report.modelled_ops == ()
     assert "f" in report.unmodelled_ops
+
+
+LIBRARY_SOURCE = """
+pragma solidity 0.8.20;
+library U {
+    struct Unsigned { uint256 rawValue; }
+    function add(Unsigned memory a, Unsigned memory b)
+        internal pure returns (Unsigned memory)
+    {
+        return Unsigned({rawValue: a.rawValue + b.rawValue});
+    }
+}
+contract S {
+    using U for U.Unsigned;
+    uint256 public total;
+    function f(uint256 x) external {
+        U.Unsigned memory a = U.Unsigned({rawValue: x});
+        U.Unsigned memory b = U.Unsigned({rawValue: 3});
+        U.Unsigned memory c = a.add(b);
+        total += c.rawValue;
+    }
+}
+"""
+
+
+def test_a_library_method_is_its_first_argument():
+    surfaces = {surface.name: surface for surface in scan_source(LIBRARY_SOURCE, "S.sol")}
+    target, report = synthesize(surfaces["S"], registry=surfaces)
+    assert report.modelled_ops == ("f",)
+    state = target.reset()
+    target.step(state, "f", "attacker", {"x": 10})
+    assert state["total"] == 13
