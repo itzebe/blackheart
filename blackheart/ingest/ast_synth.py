@@ -88,7 +88,7 @@ def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict
 def _walk(node: Any, condition: tuple | None, allow_guard: bool,
           allow_locals: bool, guards: list[tuple], guard_text: list[str],
           effects: list, calls: list, ordered: list, unmodelled: list[str],
-          opaques: list[str], text: str) -> bool:
+          opaques: dict[str, tuple], text: str) -> bool:
     """Lower one AST statement; return whether it can move state."""
     if not isinstance(node, dict):
         return False
@@ -164,7 +164,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
 def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
               allow_locals: bool, guards: list[tuple], guard_text: list[str],
               effects: list, calls: list, ordered: list, unmodelled: list[str],
-              opaques: list[str], text: str) -> bool:
+              opaques: dict[str, tuple], text: str) -> bool:
     """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
     cond_node = node.get("condition")
     if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
@@ -214,7 +214,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     calls: list = []
     ordered: list = []
     unmodelled: list[str] = []
-    opaques: list[str] = []
+    opaques: dict[str, tuple] = {}
 
     for mod in func.modifiers:
         if mod.startswith("only"):
@@ -249,6 +249,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
         opaques=tuple(opaques),
+        opaque_domains=tuple(opaques.items()),
     )
 
 

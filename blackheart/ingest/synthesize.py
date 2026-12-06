@@ -421,6 +421,8 @@ class _Call:
     #: ``require(token.transfer(...))``: the call's boolean return gates the
     #: rest of the function; an unknown outcome aborts the path.
     require_return: bool = False
+    #: An unlinked getter's return: a bounded input, never an assumed value.
+    assign_fallback: Optional[tuple] = None
 
 
 @dataclass
@@ -451,6 +453,9 @@ class OpModel:
     #: input with a small domain, so both branches are explored instead of the
     #: function being refused. A bounded over-approximation, not a proof.
     opaques: tuple[str, ...] = ()
+    #: ``(key, domain)`` per opaque: a narrow declared type must not be
+    #: explored at a value it cannot hold.
+    opaque_domains: tuple[tuple[str, tuple], ...] = ()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -567,6 +572,20 @@ def _call_assignment(assign_to: str, text: str, condition,
     # ``a.add(b)`` is ``add(a, b)``: the receiver is the first argument.
     call_args = ((("id", receiver),) + args) if receiver else args
     return _Call("", op, call_args, condition, assign_to=assign_to)
+
+
+def _external_getter(assign_to: str, text: str,
+                     condition) -> Optional["_Call"]:
+    """``name = recv.method(args)`` on an external receiver, kept linkable."""
+    match = re.match(r"^(.+?)\.([A-Za-z_]\w*)\s*\((.*)\)$", text.strip(), re.S)
+    if not match:
+        return None
+    receiver, op, args_text = match.groups()
+    try:
+        args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+    except ValueError:
+        return None
+    return _Call(receiver, op, args, condition, assign_to=assign_to)
 
 
 def _first_arg(text: str) -> str:
@@ -731,7 +750,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   effects: list[_Effect], calls: list[_Call],
                   ordered: list[_Effect | _Call], unmodelled: list[str],
                   *, allow_guard: bool = True, allow_locals: bool = False,
-                  opaques: Optional[list[str]] = None,
+                  opaques: Optional[dict[str, tuple]] = None,
+                  structs: Optional[dict] = None,
                   internal_names: frozenset[str] = frozenset()) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
@@ -770,12 +790,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                    if value_text is not None else ())
             if raw is None:
                 # A struct local initialised by a modelled helper is that
-                # helper's return value; anything else stays unmodelled.
+                # helper's return value; an external getter's struct is a
+                # bounded input per field when the type is declared here.
                 call = _call_assignment(name, value_text or "", condition,
                                         internal_names)
                 if call is None:
+                    call = _external_getter(name, value_text or "", condition)
+                if call is None:
                     unmodelled.append(stmt)
                     return False
+                fields = (structs or {}).get(m.group("type"))
+                if fields and opaques is not None:
+                    call = replace(call, assign_fallback=_opaque_struct(
+                        name, fields, opaques))
                 calls.append(call)
                 ordered.append(call)
                 return True
@@ -795,7 +822,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
-        value = _opaque_value(value, name, opaques, internal_names)
+        value = _opaque_value(value, name, m.group("type"), opaques, internal_names)
         effect = _Effect("assign", name, None, value, condition, local=True)
         effects.append(effect)
         ordered.append(effect)
@@ -869,18 +896,6 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
-    m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
-    if m:
-        assign_to, op, args_text = m.groups()
-        try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
-        except ValueError:
-            unmodelled.append(stmt)
-            return False
-        call = _Call("", op, args, condition, assign_to)
-        calls.append(call)
-        ordered.append(call)
-        return True
     m = _CALL_ASSIGN_RE.match(stmt)
     if m:
         assign_to, receiver, op, args_text = m.groups()
@@ -897,7 +912,21 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             # receiver's first argument.
             call = _Call("", op, (("id", receiver),) + args, condition, assign_to)
         else:
-            call = _Call(receiver, op, args, condition, assign_to)
+            call = _Call(receiver, op, args, condition, assign_to,
+                         assign_fallback=_opaque_assignment(assign_to, opaques))
+        calls.append(call)
+        ordered.append(call)
+        return True
+    # The dotted form runs first: ``a(b).c(d)`` would otherwise match here.
+    m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
+    if m:
+        assign_to, op, args_text = m.groups()
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call("", op, args, condition, assign_to)
         calls.append(call)
         ordered.append(call)
         return True
@@ -1010,7 +1039,54 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     return False
 
 
-def _opaque_value(node: tuple, name: str, opaques: Optional[list[str]],
+def _opaque_domain(typ: str) -> list[Any]:
+    """The bounded domain for a value opaque, clamped to its declared type.
+
+    A 256-bit value is probed at a large number; a narrow type must not be
+    explored at a value it cannot hold, or the search reports an impossible
+    state as a violation.
+    """
+    head = typ.split()[0] if typ.split() else ""
+    if head.startswith("address"):
+        return list(ADDRESS_DOMAIN)
+    if head.startswith("bool"):
+        return [0, 1]
+    match = re.fullmatch(r"(u?)int(\d*)", head)
+    if match:
+        width = int(match.group(2) or 256)
+        if width < 256:
+            if match.group(1):
+                return [0, 1, 2 ** width - 1]
+            return [-2 ** (width - 1), 0, 2 ** (width - 1) - 1]
+    return [0, 1, 10 ** 18]
+
+
+def _opaque_struct(name: str, fields, opaques: dict[str, tuple]) -> tuple:
+    """A bounded input per field of a struct whose type is declared locally."""
+    entries = []
+    for field_name, field_type in fields:
+        key = f"__opaque_value_{name}_{field_name}"
+        while key in opaques:
+            key += "_"
+        opaques[key] = tuple(_opaque_domain(field_type))
+        entries.append((field_name, ("opaque", key)))
+    return ("struct", tuple(entries))
+
+
+def _opaque_assignment(name: str,
+                       opaques: Optional[dict[str, tuple]]) -> Optional[tuple]:
+    """A bounded input for an unlinked getter's assignment target."""
+    if opaques is None:
+        return None
+    key = f"__opaque_value_{name}"
+    while key in opaques:
+        key += "_"
+    opaques[key] = (0, 1, 10 ** 18)
+    return ("opaque", key)
+
+
+def _opaque_value(node: tuple, name: str, typ: str,
+                  opaques: Optional[dict[str, tuple]],
                   internal_names: frozenset[str]) -> tuple:
     """An external getter's return is a bounded input, not an assumed value.
 
@@ -1025,11 +1101,11 @@ def _opaque_value(node: tuple, name: str, opaques: Optional[list[str]],
     key = f"__opaque_value_{name}"
     while key in opaques:
         key += "_"
-    opaques.append(key)
+    opaques[key] = tuple(_opaque_domain(typ))
     return ("fallback", node, ("opaque", key))
 
 
-def _opaque_condition(node: tuple, opaques: Optional[list[str]]) -> tuple:
+def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     """Replace an external call inside a condition with a bounded input.
 
     A branch on ``vault.maxRedeem(pair)`` cannot be evaluated without the callee,
@@ -1043,8 +1119,7 @@ def _opaque_condition(node: tuple, opaques: Optional[list[str]]) -> tuple:
     if kind == "mcall":
         receiver = node[1][1] if node[1][0] == "id" else "call"
         key = f"__opaque_{receiver}_{node[2]}"
-        if key not in opaques:
-            opaques.append(key)
+        opaques.setdefault(key, (0, 1, 10 ** 18))
         return ("opaque", key)
     if kind == "bin":
         return (kind, node[1], _opaque_condition(node[2], opaques),
@@ -1068,7 +1143,8 @@ def _parse_block(text: str, condition: Optional[tuple],
                  effects: list[_Effect], calls: list[_Call],
                  ordered: list[_Effect | _Call], unmodelled: list[str],
                  *, allow_guards: bool = True, allow_locals: bool = False,
-                 opaques: Optional[list[str]] = None,
+                 opaques: Optional[dict[str, tuple]] = None,
+                 structs: Optional[dict] = None,
                  internal_names: frozenset[str] = frozenset()) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
@@ -1079,6 +1155,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                              allow_guard=allow_guards and not wrote,
                              allow_locals=allow_locals,
                              opaques=opaques,
+                             structs=structs,
                              internal_names=internal_names):
                 wrote = True
             continue
@@ -1093,12 +1170,12 @@ def _parse_block(text: str, condition: Optional[tuple],
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
                         allow_locals=allow_locals, opaques=opaques,
-                        internal_names=internal_names):
+                        structs=structs, internal_names=internal_names):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques, internal_names=internal_names):
+                                      opaques=opaques, structs=structs, internal_names=internal_names):
             wrote = True
     return wrote
 
@@ -1278,7 +1355,8 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
 
 
 def interpret(func: FunctionSurface, owner_var: str,
-              internal_names: frozenset[str] = frozenset()) -> OpModel:
+              internal_names: frozenset[str] = frozenset(),
+              structs: Optional[dict] = None) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -1286,7 +1364,7 @@ def interpret(func: FunctionSurface, owner_var: str,
     calls: list[_Call] = []
     ordered: list[_Effect | _Call] = []
     unmodelled: list[str] = []
-    opaques: list[str] = []
+    opaques: dict[str, tuple] = {}
 
     body = _strip_unchecked(func.body)
     if body != func.body:
@@ -1305,7 +1383,7 @@ def interpret(func: FunctionSurface, owner_var: str,
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
-                 internal_names=internal_names)
+                 structs=structs, internal_names=internal_names)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -1326,6 +1404,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
         opaques=tuple(opaques),
+        opaque_domains=tuple(opaques.items()),
     )
 
 
@@ -1420,8 +1499,9 @@ class SynthesizedTarget(Target, PureState):
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
                 domain[name] = _param_domain(decl)
+            declared = dict(model.opaque_domains)
             for name in model.opaques:
-                domain[name] = [0, 1, 10 ** 18]
+                domain[name] = list(declared.get(name, (0, 1, 10 ** 18)))
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
@@ -1536,6 +1616,10 @@ class SynthesizedTarget(Target, PureState):
                                         candidate[target] = value
                         elif not result:
                             return False
+                    elif item.assign_fallback is not None:
+                        # An unlinked getter's return is a bounded input.
+                        ctx.setdefault("locals", {})[item.assign_to] = _eval(
+                            item.assign_fallback, candidate, actor, params, ctx)
                     elif item.require_return or item.assign_lvalue is not None:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
@@ -1919,7 +2003,8 @@ def synthesize(contract: ContractSurface, *,
                     if not f.externally_callable and not f.declaration_only]
     internal_names: frozenset[str] = frozenset()
     for _ in range(len(helper_funcs) + 1):
-        helpers = [interpret(f, owner_var, internal_names) for f in helper_funcs]
+        helpers = [interpret(f, owner_var, internal_names,
+                             dict(contract.structs)) for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
             break
@@ -1930,7 +2015,8 @@ def synthesize(contract: ContractSurface, *,
                 declarations.append(func.name)
             continue
         if func.externally_callable:
-            models.append(interpret(func, owner_var, internal_names))
+            models.append(interpret(func, owner_var, internal_names,
+                                     dict(contract.structs)))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))

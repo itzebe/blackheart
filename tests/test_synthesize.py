@@ -919,3 +919,54 @@ contract Bank {
                        {"vault": "victim", "amount": 5,
                         "__opaque_value_shares": 7})
     assert state["total"] == 7
+
+
+def test_an_external_struct_getter_is_a_bounded_input_per_field():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    struct Position { address owner; uint256 amount; }
+    uint256 public total;
+    function f(address registry, uint256 id) external {
+        Position memory p = IRegistry(registry).get(id);
+        total += p.amount;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    model = target.op_model("f")
+    assert model is not None and model.modelled
+    assert set(model.opaques) == {"__opaque_value_p_owner",
+                                  "__opaque_value_p_amount"}
+    domains = dict(model.opaque_domains)
+    assert domains["__opaque_value_p_owner"] == ("attacker", "victim", "admin")
+    assert domains["__opaque_value_p_amount"] == (0, 1, 10 ** 18)
+    state = target.reset()
+    assert target.step(state, "f", "attacker",
+                       {"registry": "victim", "id": 1,
+                        "__opaque_value_p_owner": "admin",
+                        "__opaque_value_p_amount": 9})
+    assert state["total"] == 9
+
+
+def test_an_unlinked_getter_assignment_is_a_bounded_input():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    function f(address vault, uint256 amount) external {
+        uint256 shares = 0;
+        shares = IVault(vault).convertToShares(amount);
+        total += shares;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    model = target.op_model("f")
+    assert model is not None and model.modelled
+    assert "__opaque_value_shares" in model.opaques
+    state = target.reset()
+    assert target.step(state, "f", "attacker",
+                       {"vault": "victim", "amount": 5,
+                        "__opaque_value_shares": 4})
+    assert state["total"] == 4
