@@ -1063,12 +1063,12 @@ def _opaque_domain(typ: str) -> list[Any]:
 def _opaque_struct(name: str, fields, opaques: dict[str, tuple]) -> tuple:
     """A bounded input per field of a struct whose type is declared locally."""
     entries = []
-    for field, field_type in fields:
-        key = f"__opaque_value_{name}_{field}"
+    for field_name, field_type in fields:
+        key = f"__opaque_value_{name}_{field_name}"
         while key in opaques:
             key += "_"
         opaques[key] = tuple(_opaque_domain(field_type))
-        entries.append((field, ("opaque", key)))
+        entries.append((field_name, ("opaque", key)))
     return ("struct", tuple(entries))
 
 
