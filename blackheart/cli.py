@@ -3891,6 +3891,31 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
     return 0 if report.verdict in ("FOUND", "NO_FINDING") else 1
 
 
+def cmd_synthesis_metric(args: argparse.Namespace) -> int:
+    """Measure the modelling rate and the unmodelled-construct histogram of a corpus.
+
+    The rate is a model-coverage figure, never a safety claim. A path with no
+    Solidity operations is reported as such and exits non-zero, so a mistyped
+    path cannot read as a clean pass.
+    """
+    from .ingest.synthesis_metric import DEFAULT_EXCLUDES, measure_synthesis
+
+    metric = measure_synthesis(
+        args.path,
+        exclude=tuple(DEFAULT_EXCLUDES) + tuple(args.exclude),
+        max_files=args.max_files,
+        worst=args.worst,
+    )
+    if args.json:
+        print(json.dumps(metric.to_dict(), indent=2))
+    else:
+        print(metric.render())
+    if not metric.operations:
+        print("no Solidity operations were modelled under the path", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -9772,6 +9797,20 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--commit", default="",
                      help="commit the compatibility record is bound to")
     ing.set_defaults(func=cmd_ingest)
+
+    sm = sub.add_parser(
+        "synthesis-metric",
+        help="measure how much of a Solidity corpus the statement synthesiser models",
+    )
+    sm.add_argument("path", help="a .sol file or a directory to measure")
+    sm.add_argument("--exclude", action="append", default=[], metavar="DIR",
+                    help="extra directory name to skip (repeatable)")
+    sm.add_argument("--max-files", type=int, default=None,
+                    help="cap the number of files read")
+    sm.add_argument("--worst", type=int, default=10,
+                    help="how many worst-modelled files to list (default 10)")
+    sm.add_argument("--json", action="store_true")
+    sm.set_defaults(func=cmd_synthesis_metric)
 
     ext = sub.add_parser(
         "external",
