@@ -93,3 +93,9 @@ nohup.out
 research/bounty-monitor/state/state.lock
 .ruff_cache/
 .pytest_cache/
+
+# Per-finding submission packages (report/evidence/PoC) — UNPUBLISHED.
+# The repository is public; committing these is a disclosure.
+report/
+# Agent working tree (target clones, PoCs, node_modules) — never commit.
+.agent_tmp/
