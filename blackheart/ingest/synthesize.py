@@ -45,7 +45,7 @@ _IGNORED = ("emit", "//", "/*")
 # A tiny expression language: tokenise, parse, evaluate
 # --------------------------------------------------------------------------- #
 
-_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.])")
+_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.?:])")
 _CAST_NAMES = frozenset({
     "address", "payable", "uint", "uint8", "uint16", "uint32", "uint64",
     "uint128", "uint256", "int", "int8", "int16", "int32", "int64", "int128",
@@ -87,9 +87,22 @@ class _Parser:
         return tok
 
     def parse(self) -> tuple:
-        node = self._or()
+        node = self._ternary()
         if self.i != len(self.t):
             raise ValueError(f"trailing tokens {self.t[self.i:]}")
+        return node
+
+    def _ternary(self) -> tuple:
+        # Lowest precedence, right-associative: `a ? b : c ? d : e` is
+        # `a ? b : (c ? d : e)`. The evaluator already folds this node with
+        # short-circuit semantics, so both branches are never both evaluated.
+        node = self._or()
+        if self._peek() == "?":
+            self._eat("?")
+            then = self._ternary()
+            self._eat(":")
+            otherwise = self._ternary()
+            return ("ternary", node, then, otherwise)
         return node
 
     def _or(self) -> tuple:
@@ -149,7 +162,7 @@ class _Parser:
             raise ValueError("unexpected end")
         if tok == "(":
             self._eat("(")
-            node = self._or()
+            node = self._ternary()
             self._eat(")")
             return node
         if tok.isdigit():
@@ -164,7 +177,7 @@ class _Parser:
                 # A type cast is an identity in this model: address(this) is
                 # the contract, uint256(x) is x. The cast is not a call.
                 self._eat("(")
-                node = self._or()
+                node = self._ternary()
                 self._eat(")")
                 return node
             else:
@@ -172,7 +185,7 @@ class _Parser:
             while True:
                 if self._peek() == "[":
                     self._eat("[")
-                    idx = self._or()
+                    idx = self._ternary()
                     self._eat("]")
                     node = ("index", node, idx)
                 elif self._peek() == ".":
@@ -199,7 +212,7 @@ class _Parser:
         if self._peek() == ")":
             return ()
         while True:
-            args.append(self._or())
+            args.append(self._ternary())
             if self._peek() != ",":
                 break
             self._eat(",")
