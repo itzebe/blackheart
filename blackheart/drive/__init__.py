@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from .planner import Action, plan
+from .falsify import probe_for_action
 
 if TYPE_CHECKING:
     from ..ingest.solidity import ContractSurface
@@ -35,12 +36,17 @@ class DriveStep:
     evidence: str = ""
     value: Optional[dict] = None
     sequence: Optional[list] = None
+    #: The probe that would settle a LEAD/BLOCKED step. A lead carries the exact
+    #: command that refutes or confirms it; it is never promoted to FOUND by
+    #: reasoning alone (see ``blackheart/drive/probe.py``).
+    probe: Optional[dict] = None
 
     def as_dict(self) -> dict:
         return {"action": self.action.as_dict(), "status": self.status,
                 "detail": self.detail, "evidence": self.evidence,
                 "value": dict(self.value or {}),
-                "sequence": list(self.sequence or [])}
+                "sequence": list(self.sequence or []),
+                "probe": dict(self.probe or {})}
 
 
 @dataclass
@@ -60,6 +66,15 @@ class DriveResult:
     @property
     def findings(self) -> list[dict]:
         return [s.as_dict() for s in self.steps if s.status == "FOUND"]
+
+    @property
+    def probes(self) -> list[dict]:
+        """The probes attached to leads, one per hypothesis (deduped)."""
+        seen: dict = {}
+        for step in self.steps:
+            if step.probe:
+                seen.setdefault(step.probe.get("hypothesis_id", ""), step.probe)
+        return list(seen.values())
 
     @property
     def campaign(self) -> dict:
@@ -129,6 +144,7 @@ class DriveResult:
             "steps": [s.as_dict() for s in self.steps],
             "next_action": self.next_action.as_dict() if self.next_action else None,
             "findings": self.findings,
+            "probes": self.probes,
             "campaign": self.campaign,
             "trace": list(self.trace),
         }
@@ -164,6 +180,14 @@ class DriveResult:
                     lines.append("            value: attacker +"
                                  f"{step.value.get('attacker_profit', 0)}"
                                  f", victim -{step.value.get('victim_loss', 0)}")
+        if self.probes:
+            lines.append("")
+            lines.append("## probes (a lead is never a finding)")
+            for probe in self.probes:
+                lines.append(f"  {probe.get('status', ''):<11} {probe.get('hypothesis_id', '')}")
+                lines.append(f"            run: {probe.get('command', '')}")
+                if probe.get("detail"):
+                    lines.append(f"            {probe['detail']}")
         if self.next_action:
             lines.append("")
             lines.append(f"next: {self.next_action.kind} {self.next_action.target} -- "
@@ -668,6 +692,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
                              model_witness_ids=model_witness_ids)
             result.steps.extend(steps)
             for step in steps:
+                if step.status in ("LEAD", "BLOCKED") and step.probe is None:
+                    step.probe = probe_for_action(action).as_dict()
                 trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
                              + (f": {step.detail}" if step.detail else ""))
             status = _most_informative([s.status for s in steps])
