@@ -152,7 +152,9 @@ def settle_spec(spec: dict, *, compatibility, target_component: str,
     if not lead or not scenario.get("calls"):
         return Probe(hypothesis_id=hypothesis_id, claim=claim, command=command,
                      expected=expected, status=UNFALSIFIED,
-                     detail="no lead/scenario; a lead is not a finding")
+                     detail=("no lead/scenario; write a spec with a 'lead' and a "
+                             "'scenario', or run `blackheart manipulation probe "
+                             "--lead <id> --template` for a skeleton"))
     run = run_probe(lead, scenario, compatibility=compatibility,
                     target_component=target_component or lead,
                     repository=repository, commit=commit, rpc_url=rpc_url,
@@ -195,29 +197,33 @@ def remember_probe(probe: Probe, memory, *, target: str = "",
     return record.record_id
 
 
-#: The command that settles an action, by kind. A template, not a run.
+#: The real command that settles an action, by kind (verified against `--help`).
+#: Only known values are filled; a guessed record/repository/RPC would be fake.
 _PROBE_COMMAND = {
-    "witness": "blackheart poc run --sequence <steps> --rpc <RPC>",
-    "claim": "blackheart interrogate <path> --claim <key>",
-    "flow": "blackheart dataflow <path>",
-    "chain": "blackheart manipulation probe <path> --primitive <id> --rpc <RPC>",
-    "primitive": "blackheart manipulation probe <path> --primitive <id> --rpc <RPC>",
-    "function": "blackheart interrogate <path>",
+    "witness": ("blackheart poc run --compatibility <RECORD> "
+                "--target-component {target} --repository <repository>"),
+    "claim": "blackheart interrogate {path}",
+    "flow": "blackheart dataflow {path}",
+    "chain": ("blackheart falsify run --spec <spec-{target}.json> "
+              "--compatibility <RECORD> --repository <repository> --rpc <RPC>"),
+    "primitive": ("blackheart falsify run --spec <spec-{target}.json> "
+                  "--compatibility <RECORD> --repository <repository> --rpc <RPC>"),
+    "function": "blackheart interrogate {path}",
 }
 
 
-def probe_for_action(action) -> Probe:
-    """An ``UNFALSIFIED`` probe naming the exact command that would settle ``action``.
+def probe_for_action(action, *, path: str = "") -> Probe:
+    """An ``UNFALSIFIED`` probe naming the exact, *real* command that settles ``action``.
 
-    The command is a template: ``<path>``/``<key>``/``<RPC>`` are left for the
-    operator to fill, because a guessed path would be a fake probe. Only the
-    target that is *already known* (a primitive id) is substituted.
+    Every command matches the CLI as shipped (checked against ``--help``). Only
+    values already known are filled -- the drive's ``path`` and the action's
+    target; a compatibility record, repository, scenario file and RPC are left as
+    placeholders, because guessing them would be a fake probe.
     """
     kind = getattr(action, "kind", "")
     target = str(getattr(action, "target", ""))
-    command = _PROBE_COMMAND.get(kind, "blackheart hunt <path> --compatibility <record>")
-    if kind in ("primitive", "chain"):
-        command = command.replace("<id>", target)
+    template = _PROBE_COMMAND.get(kind, "blackheart hunt --target <fixture>")
+    command = template.replace("{target}", target).replace("{path}", path or "<path>")
     return Probe(
         hypothesis_id=str(getattr(action, "id", "")),
         claim=getattr(action, "reason", "") or getattr(action, "detail", ""),

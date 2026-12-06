@@ -61,8 +61,28 @@ def test_probe_for_action_names_the_command_and_is_unfalsified():
 
     probe = probe_for_action(Action())
     assert probe.status == UNFALSIFIED
-    assert "manipulation probe" in probe.command
+    assert "falsify run" in probe.command
     assert "Vault" in probe.command
+
+
+def test_probe_commands_use_only_real_cli_flags():
+    from blackheart.drive.falsify import _PROBE_COMMAND
+
+    for kind, command in _PROBE_COMMAND.items():
+        for invented in ("--primitive", "--claim", "--sequence", "--key"):
+            assert invented not in command, f"{kind} uses a fake flag: {command}"
+
+
+def test_probe_for_action_fills_the_known_path():
+    class Action:
+        id = "flow:Vault.deposit"
+        kind = "flow"
+        target = "Vault.deposit"
+        reason = "unprivileged flow"
+
+    probe = probe_for_action(Action(), path="/src/Vault.sol")
+    assert "/src/Vault.sol" in probe.command
+    assert "{path}" not in probe.command
 
 
 def test_drive_attaches_a_probe_to_a_lead_it_cannot_certify(tmp_path):
