@@ -1480,7 +1480,8 @@ class SynthesizedTarget(Target, PureState):
     def __init__(self, contract: ContractSurface, op_models: tuple[OpModel, ...],
                  invariants: tuple[InvariantSpec, ...], owner_var: str,
                  mappings: tuple[str, ...], scalars: tuple[str, ...],
-                 helpers: tuple[OpModel, ...] = ()) -> None:
+                 helpers: tuple[OpModel, ...] = (),
+                 no_effect: frozenset[str] = frozenset()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -1488,6 +1489,8 @@ class SynthesizedTarget(Target, PureState):
         #: offered to the certifier as operations of their own.
         self._helpers = {m.name: m for m in helpers}
         self._callables = {**self._helpers, **self._op_models}
+        #: Helpers proven to write none of this contract's state: a call is a no-op.
+        self._no_effect = no_effect
         self._invariants = invariants
         self._owner_var = owner_var
         self._mappings = mappings
@@ -1680,7 +1683,7 @@ class SynthesizedTarget(Target, PureState):
                         on_view: Optional[Any], stack: set[str]) -> bool:
         model = self._callables.get(call.op)
         if model is None or not model.modelled:
-            return False
+            return call.op in self._no_effect
         try:
             values = tuple(_eval(arg, state, actor, params, ctx) for arg in call.args)
         except (ValueError, TypeError, KeyError, ZeroDivisionError):
@@ -2033,6 +2036,47 @@ def _make_conservation(mapping: str, total: str):
     return predicate
 
 
+
+_WRITE_SLOT_RE = re.compile(
+    r"^[A-Za-z_]\w*(?:\s*\[[^\]]*\])*(?:\s*\.\s*[A-Za-z_]\w*)?\s*"
+    r"(?:\+=|-=|\*=|/=|%=|=)")
+_UNSAFE_EFFECT_RE = re.compile(r"\b(assembly|delegatecall|callcode)\b|^this\.")
+
+
+def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
+    """Whether a body writes this contract's state, transitively and pessimistically.
+
+    A hook with an empty body writes nothing, so calling it a hole poisons every
+    caller. Anything the scan cannot follow -- an unknown bare callee, inline
+    assembly, ``delegatecall``/``callcode`` or a ``this.`` self-call -- is
+    reported as writing state, so the answer is only ever a no-op when it is
+    provable.
+    """
+    if depth > 12:
+        return True
+    for item in _parse_statements(body):
+        if item[0] != "simple":
+            _kind, _cond, then, otherwise = item
+            if _body_writes_state(then, by_name, depth + 1):
+                return True
+            if otherwise and _body_writes_state(otherwise, by_name, depth + 1):
+                return True
+            continue
+        text = item[1].strip()
+        if _UNSAFE_EFFECT_RE.search(text):
+            return True
+        if _LOCAL_DECL_RE.match(text):
+            continue
+        if _WRITE_SLOT_RE.match(text) or ".push(" in text or text.startswith("delete "):
+            return True
+        bare = _BARE_INTERNAL_CALL_RE.match(text)
+        if bare is not None:
+            callee = by_name.get(bare.group(1))
+            if callee is None or _body_writes_state(callee.body, by_name, depth + 1):
+                return True
+    return False
+
+
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
@@ -2065,6 +2109,10 @@ def synthesize(contract: ContractSurface, *,
         if names == internal_names:
             break
         internal_names = names
+    by_name = {g.name: g for g in helper_funcs}
+    no_effect = frozenset(f.name for f in helper_funcs
+                          if not _body_writes_state(f.body, by_name))
+    internal_names = internal_names | no_effect
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
@@ -2078,7 +2126,7 @@ def synthesize(contract: ContractSurface, *,
     invariants.extend(_authorization_invariants(owner_var, scalars))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
-                               helpers=tuple(helpers))
+                               helpers=tuple(helpers), no_effect=no_effect)
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)

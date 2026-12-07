@@ -1034,3 +1034,42 @@ contract Bank {
     model = target.op_model("f")
     assert model is not None and model.modelled
     assert any(e.target.startswith("positions") for e in model.effects)
+
+
+def test_an_empty_hook_is_a_no_op_not_a_hole():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    mapping(address => uint256) public balanceOf;
+    function _hook(address to, uint256 amount) internal {}
+    function _mint(address to, uint256 amount) internal {
+        _hook(to, amount);
+        total += amount;
+        balanceOf[to] += amount;
+    }
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "mint" in report.modelled_ops
+    model = target.op_model("mint")
+    assert model is not None and model.modelled
+
+
+def test_a_hook_that_writes_state_is_not_a_no_op():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    function _hook() internal { assembly { sstore(0, 1) } }
+    function mint() external {
+        _hook();
+        total += 1;
+    }
+}
+"""
+    _target, report = synthesize(_contract(src))
+    assert "mint" not in report.modelled_ops
