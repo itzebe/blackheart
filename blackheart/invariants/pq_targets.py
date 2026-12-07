@@ -13,7 +13,7 @@ for that leaf. That is an invariant, not a heuristic.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .engine import InvariantSpec, OpSpec, Target
