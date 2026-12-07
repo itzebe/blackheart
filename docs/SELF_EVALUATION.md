@@ -82,15 +82,18 @@ uses**. Each class's evidence is named:
 At `--runs 10 --steps 8` (2026-12-05):
 
 ```
-cases=129 detected=125 not_detected=4 control_failed=0
+cases=137 detected=133 not_detected=4 control_failed=0
 [SAMPLED] Asset / accounting invariant violation 38/40 recall=0.95 INDEPENDENT
 [SAMPLED] Authorization bypass                   10/10 recall=1.00 INDEPENDENT
 [SAMPLED] Business logic abuse                   40/41 recall=0.98 INDEPENDENT
 [SAMPLED] Cross-function / multi-operation chain 11/12 recall=0.92 INDEPENDENT
-micro recall 125/129   UNDER-SAMPLED classes: 6 of 10
+[SAMPLED] Input validation / trust boundary      10/10 recall=1.00 INDEPENDENT
+[SAMPLED] Privilege escalation                   10/10 recall=1.00 INDEPENDENT
+[SAMPLED] Signature and replay validation        11/11 recall=1.00 INDEPENDENT
+micro recall 133/137   UNDER-SAMPLED classes: 3 of 10
 ```
 
-**4 of 10 classes are independently sampled; 6 are not.** The four misses at this
+**7 of 10 classes are independently sampled; 3 are not.** The four misses at this
 budget are `CHAIN-01`, `ASSET-01`, `REG-hl-pm-liquidation` and `REG-hl-question` --
 reported as `NOT_DETECTED`, not smoothed into the average. `control_failed=0`
 means every guarded twin held.
@@ -101,11 +104,21 @@ Two defects were found by building this ledger. `TOOL-01` was
 Authorization bypass's pair, so neither class could count that case independently;
 it now has its own `idor-transfer` pair.
 
-The remaining six classes need **new pairs**, not new wiring: IDOR, Authentication
-and Agent/tool have no target family at all, and Signature/replay (6),
-Privilege escalation (6) and Timing (4) are thin. A shape that looks unprivileged
-can turn out to need a role -- `authz-stale-role` was written and rejected for
-exactly that reason -- so these are added one at a time with the fuzzer as judge.
+The three remaining classes are **IDOR / cross-user access** (1 independent case),
+**Authentication / session boundary** (0) and **Agent/tool authorization
+failure** (1). Together they need 28 pairs, and they are the classes where the
+state-machine model is thinnest: Authentication and Agent/tool have no target
+family at all, and IDOR has one operation. A shape that looks unprivileged can
+turn out to need a role -- `authz-stale-role` was written and rejected for exactly
+that reason -- so these are added one at a time with the fuzzer as judge.
+
+**What "independent" does and does not mean.** The ledger counts a case as
+independent when its differential pair is used by no other class. That is
+*corpus* independence. It is not *semantic* independence: nine variants of "the
+caller can act on another principal's object" would each have a unique pair and
+each count, while telling you about one flaw family, not nine. So the bar is a
+floor on evidence, never a claim of breadth -- and it should not be padded with
+variants to make `--require-sampling` pass.
 
 ### 1.3 The known-answer benchmark had no positive case
 
