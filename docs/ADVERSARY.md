@@ -83,9 +83,20 @@ the profile and runs the bounded-exhaustive certifier at that budget.
 python3 -m blackheart adversary search --profile opportunist  --target sandwich-slippage
 python3 -m blackheart adversary search --profile organized    --target sandwich-slippage
 python3 -m blackheart adversary search --profile state-grade  --target sandwich-slippage
-# A model whose unprivileged role is not named "attacker":
-python3 -m blackheart adversary search --profile opportunist --target sandwich-slippage --actor liquidator
+# A historical-corpus case is searched the same way (its vulnerable twin):
+python3 -m blackheart adversary search --profile opportunist --corpus H16-liquidation-threshold
+# The actor is detected (attacker, else the sole actor); name it to override:
+python3 -m blackheart adversary search --profile opportunist --target sandwich-slippage --actor victim
 ```
+
+`--target` and `--corpus` are the two target kinds, and `--actor` is optional: it
+auto-detects the model's adversary (`attacker` if the model has one, else its sole
+actor), and a model that names two non-`attacker` actors must be told which one.
+The same conditioning is wired into the **universal source pipeline**:
+`pipeline --source PATH --profile opportunist` runs the whole loop at the
+profile's bound, applies the one-transaction actor filter, and records the
+conditioning on the result (`result.conditioning`). A caller that never sets a
+profile sees the pre-existing behaviour unchanged.
 
 Capital and patience buy two different things -- *which operations* are available
 and *how long* a sequence may be:

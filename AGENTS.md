@@ -820,9 +820,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   certifier at that budget and replays every witness on a fresh state, so the same
   target yields different, profile-appropriate witness sets and a witness is
   reported only when it reproduces. `--depth` overrides the length bound but not
-  the transaction scope; `--actor NAME` names the model's adversary when it is not
-  the literal `attacker` (a permissionless `liquidator`, a `user`), and the filter
-  and reachability both follow it. Validated on the historical-disclosure corpus
+  the transaction scope; `--target` or `--corpus` picks the model, and `--actor`
+  auto-detects the model's adversary (`attacker`, else its sole actor) or names it
+  explicitly, with the filter and reachability following it. The same conditioning
+  is wired into `pipeline --source --profile` (`PipelineConfig.profile`), so the
+  universal source loop runs at the profile's bound and records it on
+  `result.conditioning`. Validated on the historical-disclosure corpus
   (17 modelled cases; 14/17 found by the one-transaction actor, 17/17 by the
   funded actors, all patched controls clean and all reproducible; the run also
   fixed a model that never broke its invariant) and on the 296-target class

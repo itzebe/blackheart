@@ -105,6 +105,14 @@ class PipelineConfig:
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
     #: the default matches the certifier so a direct caller is unchanged.
     certify_max_sequences: int = 200_000
+    #: Condition the certifier with an adversary profile (``opportunist`` /
+    #: ``organized`` / ``state-grade``). The profile derives the search depth and,
+    #: for a one-transaction actor, restricts the alphabet to that actor's own
+    #: operations. Empty leaves the search unconditioned (the pre-existing path).
+    profile: str = ""
+    #: The actor the profile represents. Empty auto-detects it (``attacker`` if the
+    #: model has one, else its sole actor).
+    actor: str = ""
     #: Falsify the target's claims before believing anything about it. When set,
     #: an UNTESTED belief refuses the run (status UNFALSIFIED, exit 2).
     require_belief: bool = False
@@ -226,6 +234,8 @@ class PipelineResult:
     target: str = ""
     invariant_id: str = ""
     model: Optional[dict] = None
+    #: The adversary conditioning applied to the certifier, when ``profile`` was set.
+    conditioning: dict = field(default_factory=dict)
     deployment: dict = field(default_factory=dict)
     certificate: dict = field(default_factory=dict)
     source_trace: list[dict] = field(default_factory=list)
@@ -607,6 +617,30 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         authorizations=[config.scope_reference] if config.scope_reference else [],
         deployment_truth=_deployment_truth_payload(config, model),
     )
+
+
+def _conditioned_certify_config(config: "PipelineConfig",
+                                target: Any) -> tuple[Any, dict]:
+    """The certifier config for a run, conditioned by ``config.profile`` if set.
+
+    The profile derives the search depth and, for a one-transaction actor, the
+    actor filter -- the same conditioning ``blackheart adversary search`` applies.
+    With no profile the pre-existing budget is returned unchanged, so a caller
+    that never sets one sees exactly the old behaviour.
+    """
+    from .assurance.certify import CertifyConfig
+
+    base = dict(max_sequences=config.certify_max_sequences, price_findings=False)
+    if not config.profile:
+        return CertifyConfig(max_depth=config.max_depth, **base), {}
+    from .adversary import profile as get_profile
+    from .adversary.search import conditioning_for, detect_actor
+
+    actor = config.actor or detect_actor(target)
+    cond = conditioning_for(get_profile(config.profile), actor=actor)
+    return (CertifyConfig(max_depth=cond.max_depth,
+                          actor_filter=cond.actor_filter, **base),
+            cond.to_dict())
 
 
 def run_pipeline(config: PipelineConfig) -> PipelineResult:
@@ -1172,7 +1206,7 @@ def _run_protocol_source_pipeline(
     result is still a model-level reproduction; a Foundry PoC is rendered from
     the same witness when possible.
     """
-    from .assurance.certify import CertifyConfig, certify
+    from .assurance.certify import certify
     from .ingest.protocol import build_protocol
     from .toolchain.enforce import CompatibilityError, self_test_authority
 
@@ -1272,10 +1306,10 @@ def _run_protocol_source_pipeline(
             _stage(result, "manipulation", "ERROR", result.manipulation["detail"])
 
     try:
-        cert = certify(target, CertifyConfig(
-            max_depth=config.max_depth,
-            max_sequences=config.certify_max_sequences,
-            price_findings=False))
+        cert_cfg, conditioning = _conditioned_certify_config(config, target)
+        if conditioning:
+            result.conditioning = conditioning
+        cert = certify(target, cert_cfg)
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -1557,7 +1591,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     Foundry PoC, and records the result. It never claims a deployment binding:
     ``source_bound`` is false and the finding says the model is local.
     """
-    from .assurance.certify import CertifyConfig, certify
+    from .assurance.certify import certify
     from .toolchain.enforce import CompatibilityError, self_test_authority
 
     result = PipelineResult(
@@ -1755,10 +1789,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             _stage(result, "manipulation", "ERROR", result.manipulation["detail"])
 
     try:
-        cert = certify(target, CertifyConfig(
-            max_depth=config.max_depth,
-            max_sequences=config.certify_max_sequences,
-            price_findings=False))
+        cert_cfg, conditioning = _conditioned_certify_config(config, target)
+        if conditioning:
+            result.conditioning = conditioning
+        cert = certify(target, cert_cfg)
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]

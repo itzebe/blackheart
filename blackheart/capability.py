@@ -933,7 +933,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "patient actor may cross transaction boundaries to a longer bound. The "
         "bounded-exhaustive certifier runs at that depth and every witness is "
         "replayed on a fresh state.",
-        "`python3 -m blackheart adversary search`; tests/test_adversary_search.py",
+        "`python3 -m blackheart adversary search` (--target or --corpus) and "
+        "`pipeline --source --profile`; tests/test_adversary_search.py",
         "The target model has no transaction boundaries, so the actor filter is the "
         "modelled boundary: a cross-transaction precondition an operation does not "
         "declare is not inferred, and a negative is only as strong as the "

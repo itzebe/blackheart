@@ -19,9 +19,12 @@ All notable changes to BLACKHEART are recorded here. The format follows
   reproduces. The same target yields different, profile-appropriate witness sets
   (`sandwich-slippage` and `flashloan-governance`; the guarded twins are clean
   under the same conditioning). `--depth` overrides the length bound but not the
-  transaction scope; `--actor NAME` names the model's adversary when it is not the
-  literal `attacker` (a permissionless `liquidator`, a `user`), and the filter and
-  reachability both follow it. Validated on the historical-disclosure corpus (17
+  transaction scope; `--target` or `--corpus` picks the model, and `--actor`
+  auto-detects the model's adversary (`attacker`, else its sole actor) or names it
+  explicitly, with the filter and reachability following it. The same conditioning
+  is wired into `pipeline --source --profile` (`PipelineConfig.profile`), so the
+  universal source loop runs at the profile's bound and records it on
+  `result.conditioning`. Validated on the historical-disclosure corpus (17
   modelled cases): 14/17 rediscovered by the one-transaction actor, 17/17 by the
   funded actors, with 17/17 patched controls clean and 17/17 reproducible, and on
   the 296-target class registry (148/148 vulnerable models found by the funded

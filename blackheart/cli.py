@@ -70,6 +70,12 @@ def _target_choices() -> list[str]:
     return available_targets()
 
 
+def _corpus_choices() -> list[str]:
+    from .discovery.corpus import modelled_cases
+
+    return [case.case_id for case in modelled_cases()]
+
+
 # --------------------------------------------------------------------------- #
 # Commands
 # --------------------------------------------------------------------------- #
@@ -1428,10 +1434,17 @@ def cmd_adversary_search(args: argparse.Namespace) -> int:
     from .adversary import profile, search_for_profile
     from .invariants.registry import make_target
 
+    if getattr(args, "corpus", ""):
+        from .discovery.corpus import corpus
+
+        target = {case.case_id: case for case in corpus()}[args.corpus].vulnerable()
+    else:
+        target = make_target(args.target)
+
     result = search_for_profile(
-        make_target(args.target), profile(args.profile),
+        target, profile(args.profile),
         depth=getattr(args, "depth", None),
-        actor=getattr(args, "actor", "attacker"),
+        actor=getattr(args, "actor", "") or None,
         max_sequences=getattr(args, "max_sequences", 200000),
         price_findings=not getattr(args, "no_price", False),
     )
@@ -8623,6 +8636,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
+        profile=getattr(args, "profile", "") or "",
+        actor=getattr(args, "actor", "") or "",
         repository=args.repository,
         commit=args.commit,
         findings_root=args.findings,
@@ -10540,12 +10555,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     asrch.add_argument("--profile", required=True,
                        choices=sorted(_ADVERSARY_PROFILES))
-    asrch.add_argument("--target", required=True, choices=_target_choices())
+    tgt = asrch.add_mutually_exclusive_group(required=True)
+    tgt.add_argument("--target", choices=_target_choices(),
+                     help="a registry model to search")
+    tgt.add_argument("--corpus", choices=_corpus_choices(),
+                     help="a historical-corpus case (searches its vulnerable twin)")
     asrch.add_argument("--depth", type=int, default=None,
                        help="override the depth derived from the profile")
-    asrch.add_argument("--actor", default="attacker",
-                       help="the target actor the profile represents, for a model "
-                            "whose unprivileged role is not named 'attacker'")
+    asrch.add_argument("--actor", default="",
+                       help="the actor the profile represents; default: detect it "
+                            "('attacker' if the model has one, else its sole actor)")
     asrch.add_argument("--max-sequences", type=int, default=200000,
                        help="hard cap on sequences executed (a truncated bound is "
                             "reported, never read as clean)")
@@ -12123,6 +12142,11 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="certify_budget",
                     help="bounded-exhaustive sequence cap; raise it if a deeper "
                          "bound truncates (default 200,000)")
+    pl.add_argument("--profile", default="", choices=[""] + sorted(_ADVERSARY_PROFILES),
+                    help="condition the certifier with an adversary profile "
+                         "(derives the depth and the one-transaction actor filter)")
+    pl.add_argument("--actor", default="",
+                    help="the actor the profile represents (default: auto-detect)")
     pl.add_argument("--engines", default="",
                     help="with --source, run external engines (Echidna/Medusa/Halmos) "
                          "as a gated lead stage (comma-separated)")

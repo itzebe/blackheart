@@ -39,7 +39,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from ..assurance import CertifyConfig, CoverageCertificate, certify
+from ..assurance import CertifyConfig, CoverageCertificate, build_alphabet, certify
 from ..invariants.engine import evaluate_invariant
 from .profiles import AdversaryProfile, Capability
 
@@ -52,6 +52,25 @@ _LONG_DWELL_BONUS = 2
 
 #: The actor name the engine treats as the adversary (see ``reachable_by_attacker``).
 _ATTACKER = "attacker"
+
+
+def detect_actor(target: Any) -> str:
+    """Name the model's adversary: ``attacker`` if it has one, else its sole actor.
+
+    A model may name its unprivileged role ``liquidator`` or ``user``; assuming
+    the literal ``attacker`` there silently empties the one-transaction alphabet.
+    When the model declares several non-``attacker`` actors the choice is
+    ambiguous, so it raises and the operator names it with ``actor=``/``--actor``
+    rather than having one guessed.
+    """
+    actors = sorted({entry.actor for entry in build_alphabet(target)})
+    if _ATTACKER in actors:
+        return _ATTACKER
+    if len(actors) == 1:
+        return actors[0]
+    raise ValueError(
+        f"the target names {len(actors)} actors ({', '.join(actors)}); "
+        "name the adversary with actor=/--actor")
 
 
 def _holds_across_steps(profile: AdversaryProfile) -> bool:
@@ -267,7 +286,7 @@ class ProfileSearch:
 
 def search_for_profile(target: Any, profile: AdversaryProfile, *,
                        depth: Optional[int] = None,
-                       actor: str = _ATTACKER,
+                       actor: Optional[str] = None,
                        max_sequences: int = 200_000,
                        price_findings: bool = False) -> ProfileSearch:
     """Run the bounded-exhaustive certifier at the profile's conditioned depth.
@@ -277,11 +296,14 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
     fresh state, so ``ProfileSearch.reproducible`` is an observed fact rather than
     an assumption.
 
-    ``actor`` names the adversary in the target (default ``attacker``). A witness
-    is ``reachable_by_attacker`` when any step is taken by that actor, so a model
-    that names its unprivileged role ``liquidator`` is answered correctly instead
-    of being reported as unreachable.
+    ``actor`` names the adversary in the target. When omitted it is
+    :func:`detect_actor`'d -- ``attacker`` if the model has one, else its sole
+    actor -- so a model that names its unprivileged role ``liquidator`` is answered
+    correctly instead of being reported as unreachable. A witness is
+    ``reachable_by_attacker`` when any step is taken by that actor.
     """
+    if not actor:
+        actor = detect_actor(target)
     conditioning = conditioning_for(profile, depth=depth, actor=actor)
     certificate = certify(target, CertifyConfig(
         max_depth=conditioning.max_depth,

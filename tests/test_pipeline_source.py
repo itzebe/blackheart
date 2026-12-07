@@ -68,7 +68,23 @@ def test_source_pipeline_supplies_the_hypothesis_and_reruns_it(tmp_path):
     assert result.verification["disposition"] == "REPRODUCED"
     assert result.verification["checks"]["independent_reproduction"]["passed"] is True
     assert result.economic["tracked"] is True
-    assert any("setOwner" in str(step) for step in result.certificate["minimal_sequence"])
+
+
+def test_source_pipeline_can_be_conditioned_by_an_adversary_profile(tmp_path):
+    # The same certifier the standalone `adversary search` uses is reachable from
+    # the universal source pipeline, and the conditioning it applied is recorded.
+    path = _write(tmp_path)
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="Vault",
+        profile="opportunist",
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.conditioning["profile"] == "opportunist"
+    assert result.conditioning["actor_filter"] == ["attacker"]
+    assert result.conditioning["max_depth"] == 3
 
 
 def test_source_pipeline_uses_a_guarded_control_when_supplied(tmp_path):

@@ -44,6 +44,7 @@ from .search import (
     Witness,
     conditioned_depth,
     conditioning_for,
+    detect_actor,
     replay,
     search_for_profile,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "Witness",
     "conditioned_depth",
     "conditioning_for",
+    "detect_actor",
     "plan_campaign",
     "profile",
     "replay",

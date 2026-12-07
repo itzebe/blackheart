@@ -15,6 +15,7 @@ from blackheart.adversary import (
     PROFILES,
     conditioned_depth,
     conditioning_for,
+    detect_actor,
     profile,
     replay,
     search_for_profile,
@@ -51,6 +52,28 @@ class _LiquidatorTarget:
     def step(self, st: dict, op: str, actor: str, params: dict) -> None:
         if op == "liquidate":
             st["liquidated"] = True
+
+    def snapshot(self, st: dict) -> dict:
+        return dict(st)
+
+
+class _AmbiguousTarget:
+    """Two non-``attacker`` actors: the adversary cannot be guessed safely."""
+
+    name = "ambiguous-target"
+
+    def reset(self) -> dict:
+        return {"flag": False}
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("a", ["liquidator"], {}, weight=1),
+                OpSpec("b", ["keeper"], {}, weight=1)]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("never", "never", lambda st: not st["flag"])]
+
+    def step(self, st: dict, op: str, actor: str, params: dict) -> None:
+        st["flag"] = True
 
     def snapshot(self, st: dict) -> dict:
         return dict(st)
@@ -96,21 +119,43 @@ def test_operator_depth_override_is_recorded_but_not_the_scope():
 
 
 def test_the_actor_name_follows_the_model_not_the_literal_default():
-    # A model whose unprivileged role is ``liquidator`` is not answered by a
-    # search that assumes the literal ``attacker``; naming the actor fixes both
-    # the one-transaction filter and the reachability answer.
+    # A model whose unprivileged role is ``liquidator`` must not be answered by a
+    # search that assumes the literal ``attacker``. The default now detects the
+    # actor; an explicit wrong name is still honoured (and misses).
     target = _LiquidatorTarget()
-    default = search_for_profile(target, profile("opportunist"))
-    assert default.conditioning.actor_filter == ("attacker",)
-    assert [w for w in default.witnesses if w.reachable_by_attacker] == []
-
-    named = search_for_profile(target, profile("opportunist"), actor="liquidator")
-    assert named.conditioning.actor == "liquidator"
-    assert named.conditioning.actor_filter == ("liquidator",)
-    assert named.certificate.alphabet_size == 1
-    hits = [w for w in named.witnesses if w.reachable_by_attacker]
+    auto = search_for_profile(target, profile("opportunist"))
+    assert auto.conditioning.actor == "liquidator"
+    assert auto.conditioning.actor_filter == ("liquidator",)
+    assert auto.certificate.alphabet_size == 1
+    hits = [w for w in auto.witnesses if w.reachable_by_attacker]
     assert any(w.invariant_id == "healthy-not-liquidated" for w in hits)
-    assert any("liquidator" in reason for reason in named.conditioning.reasons)
+
+    wrong = search_for_profile(target, profile("opportunist"), actor="attacker")
+    assert wrong.conditioning.actor_filter == ("attacker",)
+    assert [w for w in wrong.witnesses if w.reachable_by_attacker] == []
+
+
+def test_detect_actor_prefers_attacker_then_the_sole_actor():
+    assert detect_actor(make_target("sandwich-slippage")) == "attacker"
+    assert detect_actor(_LiquidatorTarget()) == "liquidator"
+
+
+def test_detect_actor_refuses_to_guess_between_two_actors():
+    with pytest.raises(ValueError, match="name the adversary"):
+        detect_actor(_AmbiguousTarget())
+
+
+def test_cli_searches_a_corpus_case_and_detects_its_actor(capsys):
+    # The conditioned search is universal over target kinds: a historical-corpus
+    # case is searched the same way a registry model is, and its actor is found
+    # without the operator naming it.
+    rc = main(["adversary", "search", "--profile", "opportunist",
+               "--corpus", "H16-liquidation-threshold", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["conditioning"]["actor"] == "liquidator"
+    assert payload["conditioning"]["actor_filter"] == ["liquidator"]
+    assert any(w["reachable_by_attacker"] for w in payload["witnesses"])
 
 
 def test_actor_is_carried_on_the_result():
