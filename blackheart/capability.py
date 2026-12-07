@@ -924,6 +924,21 @@ CAPABILITIES: tuple[Capability, ...] = (
         "The ledger makes a miss non-silent; it does not close a miss. A clean or "
         "negative result is only as strong as the blind spots it omits.",
     ),
+    Capability(
+        "adversary-conditioned-search",
+        "yes",
+        "A profile's capital and patience condition the search itself: a "
+        "one-transaction actor composes only its own operations (a flash-loan "
+        "bundle) and never another actor's separate transaction, while a funded or "
+        "patient actor may cross transaction boundaries to a longer bound. The "
+        "bounded-exhaustive certifier runs at that depth and every witness is "
+        "replayed on a fresh state.",
+        "`python3 -m blackheart adversary search`; tests/test_adversary_search.py",
+        "The target model has no transaction boundaries, so the actor filter is the "
+        "modelled boundary: a cross-transaction precondition an operation does not "
+        "declare is not inferred, and a negative is only as strong as the "
+        "conditioned bound.",
+    ),
 )
 
 

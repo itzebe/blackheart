@@ -77,6 +77,11 @@ class CertifyConfig:
     price_findings: bool = True
     #: Restrict to these invariant ids (empty = every declared invariant).
     invariant_filter: tuple[str, ...] = ()
+    #: Restrict the alphabet to these actors (empty = every actor). A
+    #: one-transaction actor passes ``("attacker",)``: it can compose only its own
+    #: operations, because another actor's top-level call is a separate
+    #: transaction.
+    actor_filter: tuple[str, ...] = ()
     #: Per-invariant counterexample cap (shortest first).
     max_failures_per_invariant: int = 3
     #: When set, reuse a certificate whose fingerprint matches. Not a search
@@ -90,6 +95,7 @@ class CertifyConfig:
             "max_sequences": self.max_sequences,
             "price_findings": self.price_findings,
             "invariant_filter": list(self.invariant_filter),
+            "actor_filter": list(self.actor_filter),
             "max_failures_per_invariant": self.max_failures_per_invariant,
         }
 
@@ -289,7 +295,8 @@ def _cap_assignments(names: list[str], value_lists: list[list[Any]],
     return out
 
 
-def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS
+def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
+                   *, actor_filter: tuple[str, ...] = ()
                    ) -> list[AlphabetEntry]:
     """The declared attack alphabet: every reachable (actor, op, params) symbol.
 
@@ -299,10 +306,18 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS
     parameter takes its boundary values, and the per-symbol assignments are a
     covering set of the cartesian product, capped. The result is a finite,
     deterministic alphabet.
+
+    ``actor_filter`` (empty = every actor) keeps only symbols whose actor is in
+    the set. It is how a one-transaction adversary is modelled: it can compose
+    only its own operations, so it passes ``("attacker",)`` and never sees another
+    actor's top-level call -- which is a separate transaction.
     """
     alphabet: list[AlphabetEntry] = []
+    keep_actors = set(actor_filter)
     for op in target.ops():
         actors = list(getattr(op, "actors", []) or ["attacker"])
+        if keep_actors:
+            actors = [a for a in actors if a in keep_actors]
         domain = getattr(op, "param_domain", {}) or {}
         names = list(domain.keys())
         value_lists = [_boundary_values(domain[n], max_assignments) for n in names]
@@ -442,7 +457,8 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
                                          "reason": "model coverage could not be read"}],
                                "notes": ["model coverage could not be read"]}
 
-    alphabet = build_alphabet(target, cfg.max_assignments)
+    alphabet = build_alphabet(target, cfg.max_assignments,
+                              actor_filter=cfg.actor_filter)
     cert.alphabet = [e.to_dict() for e in alphabet]
     cert.alphabet_size = len(alphabet)
 

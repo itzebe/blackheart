@@ -260,12 +260,20 @@ increasing order of ambition:
    `trigger` stage and no `persist` stage — the plan says why. Capabilities no
    local engine may exercise (validator control, supply chain, insider, social
    engineering) appear as `MODEL_ONLY` and are never executable.
-3. **Adversary-conditioned search (next).** Feed the profile's dwell and capital
-   into the search itself: an actor that can wait 180 days should be given
-   `trigger`-aware strategies (state-dependent, long-horizon), while a
-   one-transaction actor should be restricted to the atomic alphabet. *Bar:* the
-   same target yields different, profile-appropriate witness sets, and every
-   witness is reproducible.
+3. **Adversary-conditioned search (shipped).** The profile's capital and patience
+   are now fed into the search itself: `adversary search` derives the search
+   budget, runs the bounded-exhaustive certifier at that budget, and replays every
+   witness. The transaction boundary is modelled by the alphabet: a
+   one-transaction actor (flash-only, zero dwell) sees only its own operations and
+   never another actor's separate transaction, while a funded or patient actor may
+   interleave them to a longer bound (depth 3, 3, 5). On `sandwich-slippage` the
+   one-transaction actor misses the cross-transaction sandwich the funded actor
+   finds; on `flashloan-governance` it *does* find the own-operations
+   `borrow -> vote -> execute` bundle, which a depth-1 bound would have missed.
+   *Bar met:* the same target yields different, profile-appropriate witness sets,
+   and every witness reproduces on a fresh state
+   (`tests/test_adversary_search.py`). The model has no transaction boundaries, so
+   the actor filter is the modelled boundary, and every result says so.
 
 What is deliberately **not** built: anything that models a real person, a real
 nation, or a real organisation. The variable that changes a plan is capability and

@@ -1417,6 +1417,32 @@ def cmd_adversary(args: argparse.Namespace) -> int:
 
 
 @_fixture_command
+def cmd_adversary_search(args: argparse.Namespace) -> int:
+    """Search a registry target within the budget a profile's capital and patience buy.
+
+    This adds no search: it runs the bounded-exhaustive certifier at the derived
+    depth over the profile's transaction scope, replays every witness, and reports
+    the profile-appropriate set. A witness is a lead, never a finding; a clean
+    result is only as strong as the conditioned bound.
+    """
+    from .adversary import profile, search_for_profile
+    from .invariants.registry import make_target
+
+    result = search_for_profile(
+        make_target(args.target), profile(args.profile),
+        depth=getattr(args, "depth", None),
+        max_sequences=getattr(args, "max_sequences", 200000),
+        price_findings=not getattr(args, "no_price", False),
+    )
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(result.summary())
+    # A witness that does not reproduce is an engine inconsistency, not a lead.
+    return 0 if result.reproducible else 1
+
+
+@_fixture_command
 def cmd_verify(args: argparse.Namespace) -> int:
     # Malformed input is a user error, not a crash: report it and exit 2.
     try:
@@ -10428,6 +10454,22 @@ def build_parser() -> argparse.ArgumentParser:
                                      "is thinking only and no stage is executable")
     apl.add_argument("--json", action="store_true")
     apl.set_defaults(func=cmd_adversary)
+    asrch = advsub.add_parser(
+        "search",
+        help="search a target within the budget a profile's capital and patience buy",
+    )
+    asrch.add_argument("--profile", required=True,
+                       choices=sorted(_ADVERSARY_PROFILES))
+    asrch.add_argument("--target", required=True, choices=_target_choices())
+    asrch.add_argument("--depth", type=int, default=None,
+                       help="override the depth derived from the profile")
+    asrch.add_argument("--max-sequences", type=int, default=200000,
+                       help="hard cap on sequences executed (a truncated bound is "
+                            "reported, never read as clean)")
+    asrch.add_argument("--no-price", action="store_true",
+                       help="skip value pricing of witnesses")
+    asrch.add_argument("--json", action="store_true")
+    asrch.set_defaults(func=cmd_adversary_search)
 
     cm = sub.add_parser("campaign", help="run the authorization-gated attack loop")
     cm.add_argument("--engagement", required=True)

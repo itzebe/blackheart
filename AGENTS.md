@@ -790,8 +790,8 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   is in `automations/bounty-watch/`. Acceptance bar: `tests/test_watch.py`.
   See `docs/BOUNTY_WATCH.md`.
 - **Adversary emulation** lives in `blackheart/adversary/` and is driven by
-  `blackheart adversary {profiles,plan}`. It is the layer that turns "what is
-  reachable" into "what would this actor actually run": a campaign is planned
+  `blackheart adversary {profiles,plan,search}`. It is the layer that turns "what
+  is reachable" into "what would this actor actually run": a campaign is planned
   objective-first from a profile's **capability, capital, patience and objective**,
   never from a name. Stages are `recon → position → accumulate → trigger →
   extract → persist`; each names the engine that runs it and the evidence it must
@@ -800,8 +800,19 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   capability no local engine may exercise (validator control, supply chain,
   insider access, social engineering) is `MODEL_ONLY` and never executable, and a
   stage is `executable` only when the asset passes the same authorization gate
-  every engine uses — so thinking is free and execution is gated. Acceptance bar:
-  `tests/test_adversary.py`. See `docs/ADVERSARY.md`.
+  every engine uses — so thinking is free and execution is gated. `adversary
+  search` feeds capital and patience into the search itself. The transaction
+  boundary is modelled by the alphabet: a one-transaction actor (flash-only, zero
+  dwell) sees only its own operations and never another actor's separate
+  transaction, so it misses a cross-transaction sandwich but still finds an
+  own-operations flash-loan bundle; a funded or patient actor may interleave other
+  actors to a longer bound (depth 3, 3, 5). It runs the bounded-exhaustive
+  certifier at that budget and replays every witness on a fresh state, so the same
+  target yields different, profile-appropriate witness sets and a witness is
+  reported only when it reproduces. `--depth` overrides the length bound but not
+  the transaction scope, and every result says so. Acceptance bars:
+  `tests/test_adversary.py`, `tests/test_adversary_search.py`. See
+  `docs/ADVERSARY.md`.
 - **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the
   130-pair differential corpus at stated budgets (random-only 88/130 at 1×2,
   125/130 at 12×8, 130/130 at 60×14; certifier-only 129/130 at depth 4, 130/130 at

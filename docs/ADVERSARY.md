@@ -73,6 +73,58 @@ structurally cannot:
 | extract | price the violation, so it cannot separate theft from noise |
 | persist | tell whether the exploited state can be restored and re-exploited |
 
+## Conditioned search: the profile changes what the search can reach
+
+A plan says which stages exist. It does not change what the engine explores. The
+`adversary search` subcommand closes that gap: it derives a **search budget** from
+the profile and runs the bounded-exhaustive certifier at that budget.
+
+```bash
+python3 -m blackheart adversary search --profile opportunist  --target sandwich-slippage
+python3 -m blackheart adversary search --profile organized    --target sandwich-slippage
+python3 -m blackheart adversary search --profile state-grade  --target sandwich-slippage
+```
+
+Capital and patience buy two different things -- *which operations* are available
+and *how long* a sequence may be:
+
+| Profile | Capital | Dwell | Own operations only | Depth | Strategy |
+|---|---|---|---|---|---|
+| `opportunist` | flash only | 0 d | yes | 3 | `atomic-bundle` |
+| `organized` | sustained | 30 d | no | 3 | `state-dependent` |
+| `state-grade` | sustained | 180 d | no | 5 | `long-horizon` |
+
+**A one-transaction actor composes only its own operations.** The target model has
+no transaction boundaries, so the boundary is modelled by the alphabet: a
+flash-only, zero-dwell actor sees only its own (`attacker`) symbols, because
+another actor's top-level call is a separate transaction it cannot include. It may
+still bundle several of its own operations in one transaction -- a flash loan -- so
+its depth is a small bundle bound (3), not 1. A funded or patient actor may
+interleave other actors' calls; long dwell adds a two-step window, taking
+`state-grade` to depth 5. `--depth` overrides the length bound but never the
+transaction scope, and both are recorded in the result's reasons.
+
+The engine is still the certifier (`blackheart.assurance.certify`); this adds no
+search. A hit is a length-optimal counterexample within the conditioned bound, and
+a clean result is exactly as strong as that bound. Every counterexample is then
+**replayed on a fresh state** before it is reported, so "the search printed a
+sequence" becomes "the witness reproduces" -- the only claim a lead may make.
+
+The same target yields different, profile-appropriate witness sets:
+
+- On `sandwich-slippage`, the one-transaction actor finds nothing: a sandwich needs
+  the attacker's front-run *and* the victim's trade, which is another actor's
+  separate transaction. The funded actor finds the length-2
+  `victim-slippage-protected` witness; the long-horizon actor also finds length-4
+  variants. The guarded twin (`sandwich-guarded`) is clean under the same
+  conditioning, so the difference isolates the defect rather than the search
+  budget.
+- On `flashloan-governance`, the one-transaction actor *does* find the
+  `borrow -> vote -> execute` bundle: all three operations are its own, and a flash
+  loan lets it run them in one transaction. That is exactly the case a depth-1
+  bound would have missed, and the actor filter is why the model no longer has to
+  choose between "misses the flash loan" and "can sandwich".
+
 ## Why this is not a persona
 
 No profile models a person, an organisation or a nation. The only inputs are
@@ -88,4 +140,9 @@ the unprivileged stages executable; an out-of-scope asset is refused by the gate
 a capital-less profile cannot plan theft but can plan a restriction bypass;
 `state-grade` gains `trigger`, `persist` and exactly the four `MODEL_ONLY` stages,
 none executable; every executable stage names a registered engine; the plan is
-deterministic.
+deterministic. `tests/test_adversary_search.py`: the derived depth tracks patience;
+a one-transaction actor's alphabet is its own operations only; it misses the
+cross-transaction sandwich the funded actor finds; it still finds the
+own-operations flash-loan bundle; the guarded twin is clean under the same
+conditioning; every witness reproduces on a fresh state; a clean search is never
+rendered as "safe".

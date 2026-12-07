@@ -6,6 +6,22 @@ All notable changes to BLACKHEART are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Adversary-conditioned search (`blackheart adversary search`). A profile's
+  capital and patience now drive the search budget. The transaction boundary is
+  modelled by the alphabet (`CertifyConfig.actor_filter`): a one-transaction actor
+  (flash-only, zero dwell) sees only its own operations and never another actor's
+  separate transaction, so it misses a cross-transaction sandwich but still finds
+  an own-operations flash-loan bundle; a funded or patient actor may interleave
+  other actors to a longer bound (depth 3, 3, 5). It runs the existing
+  bounded-exhaustive certifier at that budget -- no new search engine -- and
+  replays every witness on a fresh state, so a witness is reported only when it
+  reproduces. The same target yields different, profile-appropriate witness sets
+  (`sandwich-slippage` and `flashloan-governance`; the guarded twins are clean
+  under the same conditioning). `--depth` overrides the length bound but not the
+  transaction scope. Added a `capability.py` entry. Acceptance bar:
+  `tests/test_adversary_search.py`.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added

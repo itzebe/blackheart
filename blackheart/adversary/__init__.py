@@ -38,6 +38,15 @@ from .profiles import (
     Tier,
     profile,
 )
+from .search import (
+    ProfileSearch,
+    SearchConditioning,
+    Witness,
+    conditioned_depth,
+    conditioning_for,
+    replay,
+    search_for_profile,
+)
 
 __all__ = [
     "PROFILES",
@@ -45,9 +54,16 @@ __all__ = [
     "AdversaryProfile",
     "CampaignPlan",
     "Capability",
+    "ProfileSearch",
+    "SearchConditioning",
     "Stage",
     "Tier",
+    "Witness",
+    "conditioned_depth",
+    "conditioning_for",
     "plan_campaign",
     "profile",
+    "replay",
     "scanner_contrast",
+    "search_for_profile",
 ]
