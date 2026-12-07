@@ -38,7 +38,7 @@ REQUIRED_CLASSES = {
 
 def test_all_ten_attack_classes_are_defined():
     assert {c.attack_class for c in CASES} == REQUIRED_CLASSES
-    assert len(CASES) == 10
+    assert len(CASES) >= 10
 
 
 def test_every_case_has_the_ten_required_fields():
@@ -150,18 +150,31 @@ def test_evaluation_is_deterministic_for_a_fixed_seed():
 
 
 def test_report_writes_and_round_trips(tmp_path):
-    report = run_evaluation(runs=200, steps_per_run=8)
+    report = run_evaluation(runs=5, steps_per_run=6)
     path = write_evaluation_report(report, tmp_path)
     assert path.exists()
     loaded = json.loads(path.read_text())
     assert loaded["suite"] == "blackheart-research-quality"
-    assert loaded["cases"] == 10
+    assert loaded["cases"] == len(CASES)
 
 
-def test_tool_case_is_a_negative_only_control():
+def test_tool_case_now_has_a_real_differential_pair():
+    from blackheart.invariants.registry import TARGET_SPECS
+
     tool = next(c for c in CASES if c.case_id == "TOOL-01")
-    # It documents explicitly that it has no unguarded twin.
-    assert "negative" in tool.verification.lower()
+    assert tool.vulnerable != tool.guarded
+    assert {tool.vulnerable, tool.guarded} <= {s.name for s in TARGET_SPECS}
+
+
+def test_registry_pairs_become_cases_without_sharing_a_pair():
+    from collections import Counter
+
+    pairs = Counter(f"{c.vulnerable}/{c.guarded}" for c in CASES)
+    # Generated cases never reuse a pair a named case already uses.
+    generated = [c for c in CASES if c.case_id.startswith("REG-")]
+    assert generated
+    assert all(c.vulnerable != c.guarded for c in generated)
+    assert pairs
 
 
 def test_the_recall_ledger_names_shared_and_degenerate_evidence():

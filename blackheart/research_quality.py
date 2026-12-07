@@ -28,6 +28,8 @@ is fabricated: every result is produced by the engine, and a case is only marked
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+
+from .invariants.registry import TARGET_SPECS
 from pathlib import Path
 
 from .invariants import FuzzConfig, StatefulFuzzer
@@ -219,7 +221,7 @@ CASES: list[ResearchCase] = [
     ResearchCase(
         case_id="TOOL-01",
         attack_class="Agent/tool authorization failure",
-        vulnerable="access-guarded", guarded="access-guarded",
+        vulnerable="arbitrary-call", guarded="arbitrary-call-guarded",
         objective="Make a tool/agent perform an action the caller is not authorized "
                   "for.",
         capabilities=["invoke a tool/endpoint", "omit or forge credentials"],
@@ -229,13 +231,94 @@ CASES: list[ResearchCase] = [
         hypothesis="a tool performs a privileged action for an unauthorized caller "
                    "because it does not enforce the caller's authority",
         expected_secure="the guarded surface refuses the unauthorized tool call",
-        expected_vulnerable="(if the surface were unguarded) the tool would act",
+        expected_vulnerable="the tool acts on the unauthorized call",
         reproduction="drive the guarded surface with an unauthorized caller",
-        verification="this case is a NEGATIVE-only control: it asserts the guarded "
-                     "surface holds; there is no unguarded twin in the registry",
+        verification="run the minimal unauthorized-call sequence on the vulnerable "
+                     "target and confirm it acts; the guarded target must refuse",
         evidence=["guarded invariant result"],
     ),
 ]
+
+
+#: Target family -> the mission attack class it demonstrates.
+FAMILY_CLASS: dict[str, str] = {
+    "erc4626": "Asset / accounting invariant violation",
+    "portfolio-margin": "Asset / accounting invariant violation",
+    "silent-transfer": "Asset / accounting invariant violation",
+    "decimals": "Asset / accounting invariant violation",
+    "oracle": "Business logic abuse",
+    "governance": "Business logic abuse",
+    "reward": "Business logic abuse",
+    "timing": "Business logic abuse",
+    "outcome": "Business logic abuse",
+    "rounding": "Business logic abuse",
+    "amm": "Business logic abuse",
+    "reentrancy": "Input validation / trust boundary",
+    "griefing": "Input validation / trust boundary",
+    "permit": "Signature and replay validation",
+    "threshold": "Signature and replay validation",
+    "proxy": "Privilege escalation",
+    "storage-collision": "Privilege escalation",
+    "access-control": "Authorization bypass",
+    "settlement": "Cross-function / multi-operation chain",
+    "cross-chain": "Cross-function / multi-operation chain",
+    "cross-contract": "Cross-function / multi-operation chain",
+    "cross-protocol": "Cross-function / multi-operation chain",
+}
+
+
+def _registry_pairs():
+    """Adjacent (vulnerable, guarded) specs of one family, in registry order."""
+    pairs = []
+    pending = None
+    for spec in TARGET_SPECS:
+        if not spec.guarded:
+            pending = spec
+        elif pending is not None and pending.kind == spec.kind:
+            pairs.append((pending, spec))
+            pending = None
+    return pairs
+
+
+def pair_cases() -> list[ResearchCase]:
+    """One case per registered differential pair not already named above.
+
+    The metadata is derived from the pair's own declaration -- its family and
+    invariant -- so it cannot overstate what the pair demonstrates. A pair is
+    skipped when a named case already uses it, keeping evidence independent.
+    """
+    used = {(c.vulnerable, c.guarded) for c in CASES}
+    out: list[ResearchCase] = []
+    for vuln, guard in _registry_pairs():
+        if (vuln.name, guard.name) in used:
+            continue
+        attack_class = FAMILY_CLASS.get(vuln.kind)
+        if attack_class is None:
+            continue
+        out.append(ResearchCase(
+            case_id=f"REG-{vuln.name}",
+            attack_class=attack_class,
+            vulnerable=vuln.name,
+            guarded=guard.name,
+            objective=(f"Break the {vuln.kind} invariant of '{vuln.name}' as an "
+                       f"unprivileged caller."),
+            capabilities=["call public functions", "supply arbitrary calldata"],
+            preconditions=[f"the target exposes the {vuln.kind} surface"],
+            surface="the public entry points of the registered target",
+            hypothesis=(f"the vulnerable target violates its invariant where "
+                        f"'{guard.name}' holds"),
+            expected_secure=f"'{guard.name}' holds its invariant",
+            expected_vulnerable=f"'{vuln.name}' breaks its invariant",
+            reproduction="stateful fuzz for a sequence that breaks the invariant",
+            verification=("re-run the minimal sequence on the vulnerable target and "
+                          "confirm the same invariant still breaks; the guarded "
+                          "target must hold"),
+            evidence=["minimal_sequence", "observed state", "invariant id"],
+        ))
+    return out
+
+
+CASES.extend(pair_cases())
 
 
 # --------------------------------------------------------------------------- #
@@ -299,16 +382,6 @@ def evaluate_case(case: ResearchCase, *, runs: int = 400,
         if f.inv_id not in result.violated:
             notes.append("counterexample did not reproduce on re-execution")
             positive = False
-
-    # TOOL-01 is explicitly a negative-only control (no unguarded twin exists).
-    if case.case_id == "TOOL-01":
-        status = "DETECTED" if negative else "CONTROL_FAILED"
-        if not negative:
-            notes.append("guarded surface broke an invariant; negative control failed")
-        return CaseResult(case.case_id, case.attack_class, case.vulnerable,
-                          case.guarded, vulnerable_breaks, guarded_breaks,
-                          positive, negative, positive, minimal_len, used_seed,
-                          status, notes)
 
     if not positive:
         status = "NOT_DETECTED"
