@@ -34,6 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
+from .policy import TargetNotAllowed, TargetPolicy
+
 
 class ChromeError(RuntimeError):
     """The browser could not be located, launched, or driven."""
@@ -294,6 +296,13 @@ class ProbeRun:
     stderr: str
     duration_ms: int
     result: dict  # parsed from the page's <pre id="result"> JSON
+    # Evidence binding: these tie a captured run to the exact browser build,
+    # launch flags, and target-policy decision that produced it, so a result
+    # cannot be silently re-attributed to a different build or policy.
+    binary: str = ""
+    browser_version: str = ""
+    flags_sha256: str = ""
+    policy: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -303,6 +312,10 @@ class ProbeRun:
             "result": self.result,
             "dom_sha256": hashlib.sha256(self.dom.encode("utf-8")).hexdigest(),
             "stderr_tail": self.stderr[-2000:],
+            "binary": self.binary,
+            "browser_version": self.browser_version,
+            "flags_sha256": self.flags_sha256,
+            "target_policy": self.policy,
         }
 
 
@@ -315,10 +328,18 @@ class Chromium:
     over-claimed).
     """
 
-    def __init__(self, binary: Optional[str] = None, *, timeout: int = 90) -> None:
+    def __init__(
+        self,
+        binary: Optional[str] = None,
+        *,
+        timeout: int = 90,
+        policy: Optional[TargetPolicy] = None,
+    ) -> None:
         self.binary = find_browser(binary)
         self.version = browser_version(self.binary)
         self.timeout = timeout
+        # Fail-closed: with no explicit policy, only loopback origins are allowed.
+        self.policy = policy if policy is not None else TargetPolicy.from_env()
 
     def _base_flags(self, profile: str) -> list[str]:
         return [
@@ -333,8 +354,20 @@ class Chromium:
             "--user-data-dir=" + profile,
         ]
 
+    def _flags_digest(self) -> str:
+        """A stable SHA-256 over the fixed launch flags (profile path excluded)."""
+        stable = self._base_flags("<profile>")
+        return hashlib.sha256("\n".join(stable).encode("utf-8")).hexdigest()
+
     def run_probe(self, url: str, *, virtual_time_ms: int = 6000) -> ProbeRun:
-        """Load ``url`` headlessly, dump the DOM, parse ``#result`` JSON."""
+        """Load ``url`` headlessly, dump the DOM, parse ``#result`` JSON.
+
+        The target is checked against :attr:`policy` *before* the browser is
+        launched: a disallowed URL raises :class:`TargetNotAllowed` and nothing
+        is fetched.
+        """
+        decision = self.policy.check(url)
+        flags_sha256 = self._flags_digest()
         with tempfile.TemporaryDirectory(prefix="bh-chrome-") as profile:
             flags = self._base_flags(profile) + [
                 f"--virtual-time-budget={virtual_time_ms}",
@@ -354,6 +387,8 @@ class Chromium:
             url=url, dom=dom, returncode=proc.returncode,
             stderr=proc.stderr or "", duration_ms=duration,
             result=_parse_result(dom),
+            binary=self.binary, browser_version=self.version,
+            flags_sha256=flags_sha256, policy=decision.to_dict(),
         )
 
     # -- CDP-backed facts --------------------------------------------------- #
@@ -403,6 +438,8 @@ class Chromium:
         separate renderer processes; a violation of the invariant would show two
         distinct sites sharing a renderer pid.
         """
+        for url in urls:
+            self.policy.check(url)
         with self._debug_browser() as (_proc, port):
             ws = self._cdp(port)
             try:
@@ -463,6 +500,8 @@ __all__ = [
     "Chromium",
     "OriginPair",
     "ProbeRun",
+    "TargetNotAllowed",
+    "TargetPolicy",
     "browser_version",
     "find_browser",
     "serve_origins",
