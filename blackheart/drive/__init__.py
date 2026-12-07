@@ -279,17 +279,39 @@ def _is_anchor(path: str) -> bool:
     return False
 
 
-def _certify_models(targets: dict[str, Any], depth: int) -> list[dict]:
+def _conditioned_certify_config(target, depth: int, profile: str, actor: str,
+                                **extra):
+    """The certifier config, conditioned by an adversary profile when one is set.
+
+    The profile's capital and patience restrict the alphabet to a one-transaction
+    actor's own operations (``actor_filter``) and name the actor reachability is
+    computed against. ``depth`` is honoured as given so the drive loop can still
+    deepen with ``--iterate``; only the actor scope comes from the profile.
+    """
+    from ..assurance.certify import CertifyConfig
+
+    if not profile:
+        return CertifyConfig(max_depth=depth, actor=actor or "attacker", **extra)
+    from ..adversary import profile as get_profile
+    from ..adversary.search import conditioning_for, detect_actor
+
+    cond = conditioning_for(get_profile(profile), actor=actor or detect_actor(target))
+    return CertifyConfig(max_depth=depth, actor=cond.actor,
+                         actor_filter=cond.actor_filter, **extra)
+
+
+def _certify_models(targets: dict[str, Any], depth: int,
+                    profile: str = "", actor: str = "") -> list[dict]:
     """Certify each whole model and return its witnesses."""
-    from ..assurance.certify import CertifyConfig, certify
+    from ..assurance.certify import certify
     from ..toolchain.enforce import self_test_authority
 
     witnesses: list[dict] = []
     for name, target in targets.items():
         try:
             with self_test_authority("drive"):
-                cert = certify(target, CertifyConfig(
-                    max_depth=depth, price_findings=True))
+                cert = certify(target, _conditioned_certify_config(
+                    target, depth, profile, actor, price_findings=True))
         except Exception:  # noqa: BLE001
             continue
         for violation in cert.violations:
@@ -408,29 +430,32 @@ def _save_witnesses(result: DriveResult, evidence_root: str) -> None:
 _MISSING = object()
 
 
-def _certify_target(target, hint: str, depth: int):
+def _certify_target(target, hint: str, depth: int,
+                    profile: str = "", actor: str = ""):
     """Certify a Target's ``hint``-family invariants.
 
     Returns every violation (possibly empty), or ``_MISSING`` when the model
     declares no invariant in that family. Every violation is priced, so the
     whole attack sequence is reported, not only the first.
     """
-    from ..assurance.certify import CertifyConfig, certify
+    from ..assurance.certify import certify
     from ..toolchain.enforce import self_test_authority
 
     invs = [i for i in target.invariants() if i.inv_id.startswith(hint)]
     if not invs:
         return _MISSING
     with self_test_authority("drive"):
-        cert = certify(target, CertifyConfig(
-            max_depth=depth, invariant_filter=tuple(i.inv_id for i in invs),
+        cert = certify(target, _conditioned_certify_config(
+            target, depth, profile, actor,
+            invariant_filter=tuple(i.inv_id for i in invs),
             max_sequences=50_000, price_findings=True))
     return list(cert.violations)
 
 
 def _certify_action(action: Action, contracts: tuple, depth: int,
                     cache: Optional[dict] = None,
-                    targets: Optional[dict] = None) -> list[DriveStep]:
+                    targets: Optional[dict] = None,
+                    profile: str = "", actor: str = "") -> list[DriveStep]:
     """Run the bounded-exhaustive certifier on the action's own invariant family.
 
     This is the difference between a scanner and an operator: a lead is not
@@ -446,7 +471,7 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     if not action.hint:
         return [DriveStep(action, "BLOCKED",
                           "no executable invariant for this lead; a fork probe is needed")]
-    key = (name, action.hint, depth)
+    key = (name, action.hint, depth, profile, actor)
     violations: Any = cache.get(key, _MISSING) if cache is not None else _MISSING
     if violations is _MISSING:
         target = (targets or {}).get(name)
@@ -464,7 +489,7 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
             except Exception as exc:  # noqa: BLE001 -- reported, never hidden
                 return [DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")]
         try:
-            violations = _certify_target(target, action.hint, depth)
+            violations = _certify_target(target, action.hint, depth, profile, actor)
         except Exception as exc:  # noqa: BLE001
             return [DriveStep(action, "BLOCKED", f"certifier error: {exc}")]
         if cache is not None:
@@ -501,7 +526,8 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
              contracts: tuple = (), depth: int = 4,
              cache: Optional[dict] = None,
              targets: Optional[dict] = None,
-             model_witness_ids: Optional[dict] = None) -> list[DriveStep]:
+             model_witness_ids: Optional[dict] = None,
+             profile: str = "", actor: str = "") -> list[DriveStep]:
     if action.kind == "witness":
         if model_witness_ids and action.id in model_witness_ids:
             witness = model_witness_ids[action.id]
@@ -519,7 +545,7 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
                               certification.get("verdict", "certified lead"))]
         return [DriveStep(action, "LEAD", action.detail or "model witness recorded")]
     if action.kind in ("claim", "flow", "function"):
-        return _certify_action(action, contracts, depth, cache, targets)
+        return _certify_action(action, contracts, depth, cache, targets, profile, actor)
     if action.kind in ("chain", "primitive"):
         return [DriveStep(action, "BLOCKED",
                           "a fork probe is needed to test this lead; supply an RPC")]
@@ -533,13 +559,26 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
           protocol: bool = False, max_depth: int = 4, iterate: int = 1,
           findings_root: str = "research/private/findings",
           evidence_root: str = "research/private/evidence",
-          compatibility: Any = None) -> DriveResult:
+          compatibility: Any = None,
+          profile: str = "", actor: str = "") -> DriveResult:
     """Run the self-directed loop over ``path`` and return the operator log."""
     from ..ingest import detect_language
     from ..interrogate import interrogate
 
     result = DriveResult(path=str(path))
     trace = result.trace
+
+    # A profile sets the starting certifier depth; ``iterate`` still deepens from
+    # there, and the actor scope is applied by every certify call.
+    profile_depth = max_depth
+    if profile:
+        from ..adversary import profile as get_profile
+        from ..adversary.search import conditioning_for
+
+        profile_depth = conditioning_for(get_profile(profile),
+                                         actor=actor or "attacker").max_depth
+        trace.append(f"condition: profile={profile} depth={profile_depth}"
+                     + (f" actor={actor}" if actor else " actor=auto"))
 
     language = detect_language(str(path))
     result.language = language
@@ -587,7 +626,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             from ..pipeline import PipelineConfig, run_source_pipeline
 
             pipeline = run_source_pipeline(PipelineConfig(
-                source_path=str(path), protocol=protocol, max_depth=max_depth,
+                source_path=str(path), protocol=protocol, max_depth=profile_depth,
+                profile=profile, actor=actor,
                 run_poc=run_poc, write_finding=False,
                 findings_root=findings_root, evidence_root=evidence_root,
                 dataflow=True, manipulation=True, compatibility=compatibility))
@@ -657,7 +697,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             "invariant_id": certification.get("invariant_id", ""),
             "steps": cert.get("minimal_sequence") or [],
         })
-    model_witnesses = _certify_models(model_targets, max_depth) if model_targets else []
+    model_witnesses = (_certify_models(model_targets, profile_depth, profile, actor)
+                       if model_targets else [])
     if model_witnesses:
         witnesses.extend(model_witnesses)
         trace.append(f"model: {len(model_witnesses)} witness(es) on "
@@ -676,7 +717,7 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     cert_cache: dict = {}
     settled: set[str] = set()    # FOUND or UNRELATED
     terminal: set[str] = set()   # never re-run: FOUND, UNRELATED or BLOCKED
-    current_depth = max_depth
+    current_depth = profile_depth
     for iteration in range(max(1, iterate)):
         open_actions = [a for a in actions if a.id not in terminal]
         if not open_actions:
@@ -689,7 +730,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
                              pipeline_status=pipeline_status,
                              contracts=tuple(contracts), depth=current_depth,
                              cache=cert_cache, targets=model_targets,
-                             model_witness_ids=model_witness_ids)
+                             model_witness_ids=model_witness_ids,
+                             profile=profile, actor=actor)
             result.steps.extend(steps)
             for step in steps:
                 if step.status in ("LEAD", "BLOCKED") and step.probe is None:

@@ -55,6 +55,43 @@ from .oracles import OracleAudit, OracleAuditConfig, audit_oracles
 STRATEGIES: tuple[str, ...] = ("oracles", "exhaustive", "adaptive", "guided", "corpus", "random")
 
 
+class _ActorScopedTarget:
+    """A target view that exposes only the operations of the allowed actors.
+
+    The one-transaction conditioning is an alphabet restriction: the actor may
+    compose only its own operations. Wrapping the target means *every* strategy
+    (exhaustive, adaptive, guided, corpus, random) inherits the restriction
+    without each one growing its own filter -- and without a strategy that
+    ignores the filter quietly finding a cross-actor sequence the profile says
+    the actor cannot run.
+    """
+
+    def __init__(self, target: Any, actors: tuple[str, ...]) -> None:
+        self._target = target
+        self._actors = frozenset(actors)
+        self.name = getattr(target, "name", "target")
+
+    def ops(self) -> list[Any]:
+        from dataclasses import replace
+
+        scoped = []
+        for op in self._target.ops():
+            # An operation with no declared actor is the attacker's (the same
+            # default ``build_alphabet`` applies).
+            declared = list(op.actors or ["attacker"])
+            kept = [a for a in declared if a in self._actors]
+            if kept:
+                scoped.append(replace(op, actors=kept) if kept != declared else op)
+        return scoped
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "model":
+            # A strategy must derive its model from the scoped surface, not
+            # inherit an unscoped one that still lists the other actors' ops.
+            raise AttributeError(name)
+        return getattr(self._target, name)
+
+
 @dataclass
 class PortfolioConfig:
     """Budgets for every stage. Deterministic; no wall-clock dependence."""
@@ -81,6 +118,13 @@ class PortfolioConfig:
     #: an isolated state; otherwise the portfolio stays sequential (see
     #: :func:`_target_thread_safe`). Threads are GIL-bound for pure-Python work.
     workers: int = 1
+    #: The adversary the ``reachable_by_attacker`` flag is computed against.
+    actor: str = "attacker"
+    #: Restrict every strategy's alphabet to these actors (empty = every actor).
+    #: A one-transaction actor passes ``("attacker",)``; this is the same
+    #: conditioning ``adversary search`` applies, made universal by scoping the
+    #: target once instead of teaching each strategy to filter.
+    actor_filter: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -97,6 +141,8 @@ class PortfolioConfig:
             "random_depth": self.random_depth,
             "price_findings": self.price_findings,
             "workers": self.workers,
+            "actor": self.actor,
+            "actor_filter": list(self.actor_filter),
         }
 
 
@@ -305,6 +351,8 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
                 max_depth=cfg.certify_depth,
                 max_sequences=cfg.certify_max_sequences,
                 price_findings=False,
+                actor=cfg.actor,
+                actor_filter=cfg.actor_filter,
             ))
             extras["certificate"] = cert
             stage.ran = True
@@ -391,11 +439,20 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                                            "reason": "model coverage could not be read"}]}
 
     union: dict[tuple, dict] = {}
+    # Every strategy runs against the scoped view, so the alphabet restriction is
+    # applied uniformly; pricing and coverage still use the full target.
+    search_target = (_ActorScopedTarget(target, cfg.actor_filter)
+                     if cfg.actor_filter else target)
 
     def add(violations: list[dict], strategy: str) -> list[str]:
         found: list[str] = []
         for v in violations:
             norm = _normalise(v, strategy)
+            # The individual strategies hardcode "attacker"; recompute against the
+            # conditioned actor so a model that names its unprivileged role
+            # differently is labelled correctly.
+            norm["reachable_by_attacker"] = any(
+                s.get("actor") == cfg.actor for s in norm["minimal_sequence"])
             _price_once(target, norm, cfg.price_findings)
             key = _dedup_key(norm)
             found.append(norm["invariant_id"])
@@ -422,7 +479,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
 
         outcomes = map_parallel(
             list(cfg.strategies),
-            lambda s: _execute_strategy(target, cfg, s),
+            lambda s: _execute_strategy(search_target, cfg, s),
             workers=cfg.workers,
         )
         for outcome in outcomes:
@@ -433,7 +490,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                                                  error=outcome.error))
     else:
         for strategy in cfg.strategies:
-            merge(_execute_strategy(target, cfg, strategy))
+            merge(_execute_strategy(search_target, cfg, strategy))
 
     # A stable, useful order: shortest first, then by invariant id.
     result.violations = sorted(

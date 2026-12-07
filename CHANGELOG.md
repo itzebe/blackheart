@@ -22,9 +22,12 @@ All notable changes to BLACKHEART are recorded here. The format follows
   transaction scope; `--target` or `--corpus` picks the model, and `--actor`
   auto-detects the model's adversary (`attacker`, else its sole actor) or names it
   explicitly, with the filter and reachability following it. The same conditioning
-  is wired into `pipeline --source --profile` (`PipelineConfig.profile`), so the
-  universal source loop runs at the profile's bound and records it on
-  `result.conditioning`. Validated on the historical-disclosure corpus (17
+  is wired into every composition, not only the subcommand: `pipeline --source
+  --profile` (`PipelineConfig.profile`), `hunt --profile` (every search strategy
+  gets the actor-scoped view, not only the certifier) and `drive --profile` (the
+  model certifier and the pipeline it invokes). `reachable_by_attacker` is
+  computed against the resolved actor, never hardcoded; an ambiguous model fails
+  closed. Validated on the historical-disclosure corpus (17
   modelled cases): 14/17 rediscovered by the one-transaction actor, 17/17 by the
   funded actors, with 17/17 patched controls clean and 17/17 reproducible, and on
   the 296-target class registry (148/148 vulnerable models found by the funded
@@ -32,7 +35,8 @@ All notable changes to BLACKHEART are recorded here. The format follows
   also fixed `H07-fee-base`, whose model never broke its invariant; a fast test now
   asserts every modelled case is falsifiable and every patched control clean. Added
   a `capability.py` entry. Acceptance bars: `tests/test_adversary_search.py`,
-  `tests/test_discovery.py`.
+  `tests/test_discovery.py`, `tests/test_assurance.py`, `tests/test_hunt.py`,
+  `tests/test_drive.py`.
 
 ## [1.1.0] - 2026-11-22
 

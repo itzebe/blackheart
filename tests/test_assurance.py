@@ -27,6 +27,7 @@ from blackheart.assurance import (
     run_portfolio,
 )
 from blackheart.discovery.corpus import corpus as historical_corpus
+from blackheart.invariants.engine import InvariantSpec, OpSpec
 from blackheart.invariants.registry import make_target
 from blackheart.statespace.hard import make_hard
 
@@ -231,6 +232,77 @@ def test_portfolio_subset_of_strategies_is_respected():
         strategies=("exhaustive",), certify_depth=2,
     ))
     assert [s.strategy for s in res.stages] == ["exhaustive"]
+
+
+def test_portfolio_conditions_every_strategy_to_the_actors_operations():
+    # The bug needs the attacker's `arm` and the victim's `fire` -- two actors,
+    # two transactions. A one-transaction actor may not compose it, and EVERY
+    # strategy must respect that, not only the bounded-exhaustive one.
+    class _CrossActorTarget:
+        name = "cross-actor"
+
+        def reset(self):
+            return {"armed": False, "broken": False}
+
+        def ops(self):
+            return [OpSpec("arm", ["attacker"], {}, weight=1),
+                    OpSpec("fire", ["victim"], {}, weight=1)]
+
+        def invariants(self):
+            return [InvariantSpec("safe", "safe", lambda st: not st["broken"])]
+
+        def step(self, st, op, actor, params):
+            if op == "arm":
+                st["armed"] = True
+            elif op == "fire" and st["armed"]:
+                st["broken"] = True
+
+        def snapshot(self, st):
+            return dict(st)
+
+    full = run_portfolio(_CrossActorTarget(), PortfolioConfig(
+        strategies=("exhaustive",), certify_depth=2))
+    assert "safe" in full.invariants_found
+
+    scoped = run_portfolio(_CrossActorTarget(), PortfolioConfig(
+        certify_depth=3, corpus_sequences=400, random_runs=200,
+        adaptive_sequences=200, guided_depth=3,
+        actor="attacker", actor_filter=("attacker",)))
+    assert scoped.invariants_found == []
+
+
+def test_portfolio_labels_reachability_against_the_conditioned_actor():
+    # A model whose unprivileged role is `liquidator` must be labelled reachable
+    # when the conditioning names that actor, and not when it assumes `attacker`.
+    class _LiquidatorTarget:
+        name = "liquidator"
+
+        def reset(self):
+            return {"liquidated": False}
+
+        def ops(self):
+            return [OpSpec("liquidate", ["liquidator"], {}, weight=1)]
+
+        def invariants(self):
+            return [InvariantSpec("healthy-not-liquidated", "h",
+                                  lambda st: not st["liquidated"])]
+
+        def step(self, st, op, actor, params):
+            st["liquidated"] = True
+
+        def snapshot(self, st):
+            return dict(st)
+
+    named = run_portfolio(_LiquidatorTarget(), PortfolioConfig(
+        strategies=("exhaustive",), certify_depth=1,
+        actor="liquidator", actor_filter=("liquidator",)))
+    assert named.violations
+    assert all(v["reachable_by_attacker"] for v in named.violations)
+
+    literal = run_portfolio(_LiquidatorTarget(), PortfolioConfig(
+        strategies=("exhaustive",), certify_depth=1, actor="attacker"))
+    assert literal.violations
+    assert not any(v["reachable_by_attacker"] for v in literal.violations)
 
 
 # --------------------------------------------------------------------------- #

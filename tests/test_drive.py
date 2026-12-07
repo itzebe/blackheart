@@ -85,6 +85,18 @@ def test_drive_reproduces_a_witness_and_names_the_next_step(tmp_path):
     assert result.next_action.reason
 
 
+def test_drive_applies_an_adversary_profile(tmp_path):
+    # The profile reaches the certifier through the same conditioning the
+    # standalone search and the pipeline use; the one-transaction actor still
+    # reproduces this single-actor takeover.
+    path = tmp_path / "Vault.sol"
+    path.write_text(VULNERABLE, encoding="utf-8")
+    result = drive(str(path), max_depth=4, profile="opportunist",
+                   evidence_root=str(tmp_path / "evidence"))
+    assert result.status == "FOUND", result.as_dict()
+    assert any("condition: profile=opportunist" in line for line in result.trace)
+
+
 def test_drive_reports_a_bounded_negative_honestly(tmp_path):
     path = tmp_path / "Safe.sol"
     path.write_text(SAFE, encoding="utf-8")

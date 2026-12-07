@@ -826,17 +826,23 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   the transaction scope; `--target` or `--corpus` picks the model, and `--actor`
   auto-detects the model's adversary (`attacker`, else its sole actor) or names it
   explicitly, with the filter and reachability following it. The same conditioning
-  is wired into `pipeline --source --profile` (`PipelineConfig.profile`), so the
-  universal source loop runs at the profile's bound and records it on
-  `result.conditioning`. Validated on the historical-disclosure corpus
+  is wired into every composition, not only the subcommand: `pipeline --source
+  --profile` (`PipelineConfig.profile`), `hunt --profile` (every search strategy
+  gets the actor-scoped view, not only the certifier) and `drive --profile` (the
+  model certifier and the pipeline it invokes). `reachable_by_attacker` is
+  computed against the resolved actor, never hardcoded; an ambiguous model fails
+  closed. Validated on the historical-disclosure corpus
   (17 modelled cases; 14/17 found by the one-transaction actor, 17/17 by the
   funded actors, all patched controls clean and all reproducible; the run also
   fixed a model that never broke its invariant) and on the 296-target class
   registry (148/148 vulnerable models found by the funded bound, 138 by the
   one-transaction actor, no guarded twin fires). Every result says so. Acceptance
   bars:
-  `tests/test_adversary.py`, `tests/test_adversary_search.py`. See
-  `docs/ADVERSARY.md`.
+  `tests/test_adversary.py`, `tests/test_adversary_search.py`,
+  `tests/test_assurance.py` (the scope reaches every portfolio strategy and
+  reachability follows the conditioned actor), `tests/test_hunt.py` (the whole
+  hunt search is conditioned) and `tests/test_drive.py` (the driver's certifier is
+  conditioned). See `docs/ADVERSARY.md`.
 - **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the
   130-pair differential corpus at stated budgets (random-only 88/130 at 1×2,
   125/130 at 12×8, 130/130 at 60×14; certifier-only 129/130 at depth 4, 130/130 at

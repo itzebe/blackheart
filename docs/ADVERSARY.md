@@ -92,11 +92,24 @@ python3 -m blackheart adversary search --profile opportunist --target sandwich-s
 `--target` and `--corpus` are the two target kinds, and `--actor` is optional: it
 auto-detects the model's adversary (`attacker` if the model has one, else its sole
 actor), and a model that names two non-`attacker` actors must be told which one.
-The same conditioning is wired into the **universal source pipeline**:
-`pipeline --source PATH --profile opportunist` runs the whole loop at the
-profile's bound, applies the one-transaction actor filter, and records the
-conditioning on the result (`result.conditioning`). A caller that never sets a
-profile sees the pre-existing behaviour unchanged.
+The same conditioning is wired into every composition, not only the standalone
+search:
+
+* `pipeline --source PATH --profile opportunist` runs the whole loop at the
+  profile's bound, applies the one-transaction actor filter, and records the
+  conditioning on the result (`result.conditioning`).
+* `hunt TARGET --profile opportunist` conditions the whole search portfolio --
+  every strategy (exhaustive, corpus, random, adaptive, guided) receives the
+  actor-scoped view, not only the certifier -- and records the conditioning on the
+  search stage.
+* `drive PATH --profile opportunist` applies the same scope to the model
+  certifier and the pipeline it invokes.
+
+The `reachable_by_attacker` flag is computed against the resolved actor
+(`detect_actor`), never hardcoded: a certified witness on a `liquidator`-only
+model is reachable, and an ambiguous model fails closed rather than being
+labelled reachable. A caller that never sets a profile sees the pre-existing
+behaviour unchanged.
 
 Capital and patience buy two different things -- *which operations* are available
 and *how long* a sequence may be:
@@ -194,3 +207,10 @@ own-operations flash-loan bundle; the guarded twin is clean under the same
 conditioning; the adversary's actor name is honoured (a `liquidator`-only model is
 found with `--actor liquidator` and unreachable without it); every witness
 reproduces on a fresh state; a clean search is never rendered as "safe".
+
+`tests/test_assurance.py` proves the scope reaches **every** portfolio strategy:
+a bug that needs the attacker's `arm` and the victim's `fire` is invisible to all
+of them under the one-transaction filter, and reachability is labelled against the
+conditioned actor (`liquidator` reachable, a literal `attacker` not).
+`tests/test_hunt.py` proves the whole hunt search is conditioned by the profile,
+and `tests/test_drive.py` proves the profile reaches the driver's certifier.

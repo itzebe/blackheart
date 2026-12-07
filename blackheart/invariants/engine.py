@@ -349,6 +349,21 @@ def _reachable_by_attacker(seq: Sequence[AttackStep]) -> bool:
     return any(s.actor in attacker_roles for s in seq)
 
 
+def attacker_reachable(target: Any, steps: Sequence[AttackStep], actor: str) -> bool:
+    """True when the adversary could have taken part in the sequence.
+
+    A step counts when it is the actor's own, or when its operation also permits
+    the actor: a certified witness may label a step with another permitted actor,
+    but the operation is still open to the adversary. A sequence with no such step
+    is not attacker-reachable, and an unresolvable/ambiguous actor fails closed
+    rather than being guessed.
+    """
+    if not actor:
+        return False
+    ops = {op.name: set(op.actors or ["attacker"]) for op in target.ops()}
+    return any(s.actor == actor or actor in ops.get(s.action, set()) for s in steps)
+
+
 class StatefulFuzzer:
     def __init__(self, target: Target, config: Optional[FuzzConfig] = None) -> None:
         self.target = target

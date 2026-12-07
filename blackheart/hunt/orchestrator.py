@@ -44,6 +44,12 @@ class HuntConfig:
     corpus_sequences: int = 4000
     random_runs: int = 400
     strategies: tuple[str, ...] = ()
+    #: Condition the whole portfolio with an adversary profile (empty = off). The
+    #: profile's capital and patience set the depth and, for a one-transaction
+    #: actor, restrict every strategy to that actor's own operations.
+    profile: str = ""
+    #: The adversary's name; empty auto-detects (``attacker``, else the sole actor).
+    actor: str = ""
     #: Certification: how hard to try to turn a candidate into a proof.
     concolic_rounds: int = 3
     #: Ordering search: the named mempool scenario, or "" to skip unless the
@@ -83,6 +89,8 @@ class HuntConfig:
             "corpus_sequences": self.corpus_sequences,
             "random_runs": self.random_runs,
             "strategies": list(self.strategies),
+            "profile": self.profile,
+            "actor": self.actor,
             "concolic_rounds": self.concolic_rounds,
             "scenario": self.scenario,
             "max_attacker_steps": self.max_attacker_steps,
@@ -345,11 +353,24 @@ def _search(target: Any, cfg: HuntConfig) -> tuple[StageOutcome, dict]:
         certify_max_sequences=cfg.certify_max_sequences,
         corpus_sequences=cfg.corpus_sequences,
         random_runs=cfg.random_runs,
+        actor=cfg.actor or "attacker",
     )
     if cfg.strategies:
         kwargs["strategies"] = cfg.strategies
+    conditioning = None
+    if cfg.profile:
+        from ..adversary import profile as get_profile
+        from ..adversary.search import conditioning_for, detect_actor
+
+        actor = cfg.actor or detect_actor(target)
+        conditioning = conditioning_for(get_profile(cfg.profile), actor=actor)
+        kwargs.update(certify_depth=conditioning.max_depth,
+                      actor=conditioning.actor,
+                      actor_filter=conditioning.actor_filter)
     res = run_portfolio(target, PortfolioConfig(**kwargs))
     payload = res.to_dict()
+    if conditioning is not None:
+        payload["conditioning"] = conditioning.to_dict()
     found = res.invariants_found
     summary = (f"{len(res.violations)} counterexample(s) across "
                f"{sum(1 for s in res.stages if s.ran)} strateg(ies); "
@@ -401,9 +422,13 @@ def _certify(target: Any, cfg: HuntConfig,
 
 def _verify(target: Any, target_factory: Callable[[], Any], cfg: HuntConfig,
             certified: list[dict]) -> tuple[StageOutcome, list[dict]]:
+    from ..adversary.search import resolve_actor
+    from ..invariants.engine import attacker_reachable
     from ..statespace.explore import Violation
     from ..statespace.verify import IndependentSequenceVerifier, VerifyConfig
 
+    # Reachability is computed against the model's real adversary, not assumed.
+    actor = resolve_actor(target, cfg.actor)
     vcfg = VerifyConfig(
         control_factory=cfg.control_factory,
         in_scope=cfg.in_scope,
@@ -417,7 +442,8 @@ def _verify(target: Any, target_factory: Callable[[], Any], cfg: HuntConfig,
         viol = Violation(
             invariant_id=c["invariant_id"], sequence=steps, minimal_sequence=steps,
             seed=cfg.seed, actor_roles=sorted({s.actor for s in steps}),
-            observed={}, reachable_by_attacker=True,
+            observed={},
+            reachable_by_attacker=attacker_reachable(target, steps, actor),
         )
         try:
             # A certified witness uses only parameters the operation declares it

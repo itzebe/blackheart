@@ -632,14 +632,15 @@ def _conditioned_certify_config(config: "PipelineConfig",
 
     base = dict(max_sequences=config.certify_max_sequences, price_findings=False)
     if not config.profile:
-        return CertifyConfig(max_depth=config.max_depth, **base), {}
+        return CertifyConfig(max_depth=config.max_depth,
+                             actor=config.actor or "attacker", **base), {}
     from .adversary import profile as get_profile
     from .adversary.search import conditioning_for, detect_actor
 
     actor = config.actor or detect_actor(target)
     cond = conditioning_for(get_profile(config.profile), actor=actor)
     return (CertifyConfig(max_depth=cond.max_depth,
-                          actor_filter=cond.actor_filter, **base),
+                          actor_filter=cond.actor_filter, actor=cond.actor, **base),
             cond.to_dict())
 
 
@@ -839,11 +840,15 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             require_distinct_engine=config.require_independent_engine,
         ),
     )
+    from .adversary.search import resolve_actor
+    from .invariants.engine import attacker_reachable
+
+    actor = resolve_actor(model.target, config.actor)
     violation = Violation(
         invariant_id=invariant_id, sequence=steps, minimal_sequence=steps,
         seed=0, actor_roles=sorted({s.actor for s in steps}),
         observed=(certificate.get("trace") or [{}])[-1].get("state", {}),
-        reachable_by_attacker=True,
+        reachable_by_attacker=attacker_reachable(model.target, steps, actor),
     )
     try:
         verified = verifier.verify(violation, preconditions_satisfiable=True)
@@ -1474,7 +1479,7 @@ def _run_protocol_source_pipeline(
         invariant_id=invariant_id, sequence=steps, minimal_sequence=steps,
         seed=0, actor_roles=sorted({s.actor for s in steps}),
         observed=(violation.get("trace") or [{}])[-1].get("state", {}),
-        reachable_by_attacker=bool(violation.get("reachable_by_attacker", True)),
+        reachable_by_attacker=bool(violation.get("reachable_by_attacker", False)),
     )
     try:
         if config.compatibility is not None:
@@ -1938,7 +1943,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         invariant_id=invariant_id, sequence=steps, minimal_sequence=steps,
         seed=0, actor_roles=sorted({s.actor for s in steps}),
         observed=(violation.get("trace") or [{}])[-1].get("state", {}),
-        reachable_by_attacker=bool(violation.get("reachable_by_attacker", True)),
+        reachable_by_attacker=bool(violation.get("reachable_by_attacker", False)),
     )
     try:
         if config.compatibility is not None:

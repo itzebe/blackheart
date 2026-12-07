@@ -836,6 +836,8 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         corpus_sequences=args.runs,
         random_runs=args.random_runs,
         strategies=strategies,
+        profile=args.profile,
+        actor=args.actor,
         concolic_rounds=args.concolic_rounds,
         scenario=args.scenario or "",
         max_attacker_steps=args.max_attacker_steps,
@@ -3984,7 +3986,8 @@ def cmd_drive(args: argparse.Namespace) -> int:
     result = drive(args.path, budget=args.budget, run_poc=args.poc,
                    protocol=args.protocol, max_depth=args.depth,
                    iterate=args.iterate,
-                   findings_root=args.findings, evidence_root=args.evidence)
+                   findings_root=args.findings, evidence_root=args.evidence,
+                   profile=args.profile, actor=args.actor)
     if args.json:
         print(json.dumps(result.as_dict(), indent=2))
     else:
@@ -10213,6 +10216,11 @@ def build_parser() -> argparse.ArgumentParser:
     drv.add_argument("--depth", type=int, default=4, help="certifier depth")
     drv.add_argument("--iterate", type=int, default=1,
                      help="keep going deeper on open leads, up to N rounds")
+    drv.add_argument("--profile", choices=("", "opportunist", "organized", "state-grade"),
+                     default="",
+                     help="condition the certifier with an adversary profile")
+    drv.add_argument("--actor", default="",
+                     help="the adversary's name (default: detect attacker, else the sole actor)")
     drv.add_argument("--findings", default="research/private/findings")
     drv.add_argument("--evidence", default="research/private/evidence")
     drv.add_argument("--tx", default="",
@@ -10485,6 +10493,11 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--random-runs", type=int, default=400)
     hn.add_argument("--strategies", default="",
                     help="comma-separated search subset (default: all)")
+    hn.add_argument("--profile", choices=("", "opportunist", "organized", "state-grade"),
+                    default="",
+                    help="condition the whole search with an adversary profile")
+    hn.add_argument("--actor", default="",
+                    help="the adversary's name (default: detect attacker, else the sole actor)")
     hn.add_argument("--concolic-rounds", type=int, default=3,
                     help="in-domain mutation rounds to turn a near-miss into a proof")
     hn.add_argument("--scenario", default="",

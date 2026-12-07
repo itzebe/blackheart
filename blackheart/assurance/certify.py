@@ -53,7 +53,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
-from ..invariants.engine import partition
+from ..invariants.engine import attacker_reachable, partition
 from ..models import AttackStep
 from ..value import analyse
 
@@ -82,6 +82,10 @@ class CertifyConfig:
     #: operations, because another actor's top-level call is a separate
     #: transaction.
     actor_filter: tuple[str, ...] = ()
+    #: The adversary ``reachable_by_attacker`` is computed against. The filter
+    #: above restricts the alphabet; this names the actor the restriction is for,
+    #: so a model whose unprivileged role is ``liquidator`` is labelled reachable.
+    actor: str = "attacker"
     #: Per-invariant counterexample cap (shortest first).
     max_failures_per_invariant: int = 3
     #: When set, reuse a certificate whose fingerprint matches. Not a search
@@ -96,6 +100,7 @@ class CertifyConfig:
             "price_findings": self.price_findings,
             "invariant_filter": list(self.invariant_filter),
             "actor_filter": list(self.actor_filter),
+            "actor": self.actor,
             "max_failures_per_invariant": self.max_failures_per_invariant,
         }
 
@@ -519,7 +524,7 @@ def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any
         "minimal_sequence": [s.to_dict() for s in steps],
         "length": len(steps),
         "observed": target.snapshot(state),
-        "reachable_by_attacker": any(s.actor == "attacker" for s in steps),
+        "reachable_by_attacker": attacker_reachable(target, steps, cfg.actor),
     }
     if cfg.price_findings:
         acct = analyse(target, steps, inv_id, name)

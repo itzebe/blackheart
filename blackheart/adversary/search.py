@@ -73,6 +73,21 @@ def detect_actor(target: Any) -> str:
         "name the adversary with actor=/--actor")
 
 
+def resolve_actor(target: Any, actor: str = "") -> str:
+    """The adversary name, or ``""`` when it cannot be resolved unambiguously.
+
+    ``detect_actor`` raises on an ambiguous model so the operator names the
+    actor; here, where the answer only labels reachability, an ambiguous model is
+    not guessed -- it resolves to ``""`` and the caller fails closed.
+    """
+    if actor:
+        return actor
+    try:
+        return detect_actor(target)
+    except Exception:  # noqa: BLE001 -- an unresolvable actor is not "attacker"
+        return ""
+
+
 def _holds_across_steps(profile: AdversaryProfile) -> bool:
     """True when the actor can hold a position while another actor acts.
 
@@ -310,6 +325,7 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
         max_sequences=max_sequences,
         price_findings=price_findings,
         actor_filter=conditioning.actor_filter,
+        actor=conditioning.actor,
     ))
     witnesses: list[Witness] = []
     for violation in certificate.violations:
