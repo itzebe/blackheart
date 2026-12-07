@@ -146,6 +146,25 @@ decision and the policy it was made under stay in the ledger
 evidence is attached, and the finding is submission-ready by the existing report
 gate. **BLACKHEART never submits a report**; the owner reviews and sends it.
 
+## The honest scoreboard
+
+`blackheart scoreboard` reads two real ledgers and reports the funnel
+**candidates → submitted → accepted → paid**. Candidate counts come from the
+bounty evaluation ledger (the latest evaluation per finding); the external facts
+come from an append-only, hash-chained outcome ledger the operator writes:
+
+```bash
+blackheart scoreboard
+blackheart scoreboard record --finding F-1 --program Acme --event SUBMITTED
+blackheart scoreboard record --finding F-1 --program Acme --event PAID --amount 2000
+blackheart scoreboard verify
+```
+
+Two rules keep it honest. A rate whose denominator is zero is `None` and renders
+as `—`, never `0%`: 0 of 0 is not a failure rate. An empty outcome ledger says
+"no external outcomes recorded" instead of inventing a conversion. The ledger is
+append-only and verifiable, so a hand-edited score cannot pass as real.
+
 ## Before a bounty mission: the language gate
 
 A bounty mission runs the same pre-execution gate as any other investigation. The
@@ -181,6 +200,11 @@ blackheart bounty show --finding F-1
 blackheart bounty prepare-submission --policy policy.json --finding finding.json
 blackheart bounty gate --record candidate.json
 blackheart bounty verify
+
+# The honest funnel; external facts are recorded, never inferred
+blackheart scoreboard
+blackheart scoreboard record --finding F-1 --program Acme --event SUBMITTED
+blackheart scoreboard verify
 ```
 
 ## Limits (honest)
@@ -194,3 +218,6 @@ blackheart bounty verify
   is "payable under the published policy", not a promise of payment.
 - Duplicate detection is against the *program's documented known issues*, not a
   live duplicate search across other reporters.
+- The scoreboard reports what the operator records. It cannot observe a program's
+  private triage: a submission nobody recorded is invisible, and the tool says so
+  rather than guessing a conversion.

@@ -177,6 +177,27 @@ eligibility 15, evidence quality 10, reproducibility 10, research-effort
 efficiency 5. The threshold for active investigation is **80**. The score is
 explained component by component in every lead; it is never inflated.
 
+## From change to action
+
+A cycle's leads are ranked into next actions with `blackheart watch cycle
+--actions` (`blackheart/watch/actions.py`). The ranking is by **payoff class**,
+not a second score:
+
+| action | when | next engine |
+| --- | --- | --- |
+| `REVERIFY` | a deployed contract changed | `blackheart pipeline --source` |
+| `RESCAN` | a security-relevant repository change | `blackheart scan` |
+| `REASSESS` | the official policy changed | `blackheart preflight` |
+| `NOTE` | a change that is not security-relevant, or an inaccessible source | — |
+| `BLOCKED` | the target's participation gates are closed | — |
+
+Order is `REVERIFY` → `RESCAN` → `REASSESS` → `NOTE` → `BLOCKED`, then by the
+program's declared value class (`high` before `medium` before `low`), then by
+slug. A policy change never outranks a deployment change: a policy is a
+permission, a deployment is a fact. `eligible` is decided by the participation
+gates, never by the action or the score. An inaccessible source is a `NOTE` with
+the reason "a blind spot, never a clean check".
+
 ## Eligibility gates (fail closed)
 
 A target is actionable only when **all** of these are recorded true:
@@ -318,6 +339,7 @@ first observations, not changes.
 | 9 | state survives a restart | `test_second_cycle_deduplicates_and_survives_restart` reloads from disk; cache restore/save in the workflow |
 | 10 | a failed source is reported honestly | Open Bug Bounty 403 recorded as `SOURCE INACCESSIBLE`; `test_failed_source_is_reported_honestly` |
 | 11 | no paid services or unauthorized actions | stdlib only, public endpoints, read-only RPC; `test_hourly_workflow...` asserts no `pip install` and no `eth_sendRawTransaction` |
+| 12 | a cycle's leads become ranked actions | `tests/test_watch_actions.py`; `blackheart watch cycle --actions` (no score; gates decide `eligible`) |
 
 ## What was actually observed (2026-11-21)
 

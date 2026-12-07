@@ -771,7 +771,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   six dispositions mapped to the four payment determinations `PAYABLE` /
   `POTENTIALLY PAYABLE` / `NOT PAYABLE` / `UNRESOLVED`); the gate never reads
   `research_score`, and no candidate needs a minimum score to be submitted.
-  Acceptance bars: `tests/test_bounty.py`, `tests/test_bounty_gate.py`.
+  The **honest scoreboard** (`blackheart/scoreboard.py`, `blackheart scoreboard`)
+  joins the evaluation ledger with an append-only, hash-chained outcome ledger for
+  the external facts (submitted / accepted / paid). A zero denominator is `None`,
+  rendered `—`, never `0%`, and an empty ledger says so rather than inventing a
+  conversion. Acceptance bars: `tests/test_bounty.py`, `tests/test_bounty_gate.py`,
+  `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
   `blackheart watch`. It keeps 43 independent target records (policy URLs,
@@ -784,10 +789,15 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   actually moves, `blackheart/watch/source.py` fetches the old and new verified
   source from Sourcify (free, no key) and attaches a bounded per-file diff with
   the changed function names; an unchanged address is never re-fetched. A
-  100-point score needs 80 for active investigation. The primary scheduler is
+  100-point score needs 80 for active investigation. `--actions` ranks the
+  cycle's leads into `REVERIFY` / `RESCAN` / `REASSESS` / `NOTE` / `BLOCKED` by
+  payoff class, then by the program's declared value class, never by a second
+  score; an inaccessible source is a `NOTE`, not a clean check
+  (`blackheart/watch/actions.py`). The primary scheduler is
   `.github/workflows/bounty-watch.yml` (cron `7 * * * *`, cached state,
   deduplicated rolling issues, total-outage-only failure); the OpenHands wrapper
-  is in `automations/bounty-watch/`. Acceptance bar: `tests/test_watch.py`.
+  is in `automations/bounty-watch/`. Acceptance bars: `tests/test_watch.py`,
+  `tests/test_watch_actions.py`.
   See `docs/BOUNTY_WATCH.md`.
 - **Adversary emulation** lives in `blackheart/adversary/` and is driven by
   `blackheart adversary {profiles,plan,search}`. It is the layer that turns "what

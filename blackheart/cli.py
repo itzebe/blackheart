@@ -2104,8 +2104,16 @@ def cmd_watch_cycle(args: argparse.Namespace) -> int:
         dedupe=bool(getattr(args, "dedupe", False)),
     )
     report = run_cycle(cfg)
+    actions = None
+    if getattr(args, "actions", False):
+        from .watch.actions import rank_actions
+
+        actions = rank_actions(report)
     if args.json:
-        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        payload = report.to_dict()
+        if actions is not None:
+            payload["actions"] = [a.to_dict() for a in actions]
+        print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(render_status(report))
         print()
@@ -2122,6 +2130,11 @@ def cmd_watch_cycle(args: argparse.Namespace) -> int:
             print()
             for warning in report.warnings:
                 print(f"warning: {warning}")
+        if actions is not None:
+            from .watch.actions import render_actions
+
+            print()
+            print(render_actions(actions))
         print()
         print(f"report -> {args.out}/reports/{report.cycle_id}.md")
     if getattr(args, "issue", False):
@@ -2148,6 +2161,45 @@ def cmd_watch_status(args: argparse.Namespace) -> int:
         print(f"{key:20} {summary.get(key)}")
     if summary.get("warning"):
         print(f"warning             {summary['warning']}")
+    return 0
+
+
+def cmd_scoreboard(args: argparse.Namespace) -> int:
+    """The honest funnel: candidates -> submitted -> accepted -> paid.
+
+    Candidate counts come from the bounty evaluation ledger; the external facts
+    come from an append-only outcome ledger. A zero denominator renders as ``—``,
+    never ``0%``. Nothing here submits or decides eligibility.
+    """
+    from .scoreboard import Scoreboard, render_scoreboard
+
+    board = Scoreboard(args.root)
+    sub = getattr(args, "scoreboard_command", None)
+    if sub == "record":
+        try:
+            event = board.record(args.finding, args.program, args.event,
+                                 amount=args.amount, currency=args.currency,
+                                 note=args.note)
+        except ValueError as exc:
+            print(f"scoreboard: {exc}", file=sys.stderr)
+            return 2
+        print(f"recorded {event.event} for {event.finding_id} ({event.program})")
+        return 0
+    if sub == "verify":
+        result = board.verify()
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"integrity  {result.get('status')}  "
+                  f"checked={result.get('checked')} ok={result.get('ok')}")
+            for reason in result.get("reasons") or []:
+                print(f"  reason   {reason}")
+        return 0 if result.get("ok") else 1
+    funnel = board.funnel(bounty_dir=args.bounty)
+    if args.json:
+        print(json.dumps(funnel, indent=2))
+    else:
+        print(render_scoreboard(funnel))
     return 0
 
 
@@ -9800,6 +9852,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="send the cycle report if SMTP_* secrets are configured")
     wc.add_argument("--email-to", default="", help="override MAIL_TO")
     wc.add_argument("--issue", action="store_true", help="also print a concise GitHub-issue body")
+    wc.add_argument("--actions", action="store_true",
+                    help="rank this cycle's leads into next actions by payoff class "
+                         "(no score; gates decide eligibility)")
     wc.add_argument("--json", action="store_true")
     wc.set_defaults(func=cmd_watch_cycle)
 
@@ -9825,6 +9880,30 @@ def build_parser() -> argparse.ArgumentParser:
     wst.add_argument("--timeout", type=int, default=25)
     wst.add_argument("--json", action="store_true")
     wst.set_defaults(func=cmd_watch_selftest)
+
+    sb = sub.add_parser(
+        "scoreboard",
+        help="the honest funnel: candidates -> submitted -> accepted -> paid",
+    )
+    sb.add_argument("--root", default="research/private/scoreboard",
+                    help="outcome ledger directory (default: research/private/scoreboard)")
+    sb.add_argument("--bounty", default="research/private/bounty",
+                    help="bounty evaluation ledger directory")
+    sb.add_argument("--json", action="store_true")
+    sb.set_defaults(func=cmd_scoreboard)
+    sbsub = sb.add_subparsers(dest="scoreboard_command")
+    sbr = sbsub.add_parser("record", help="record an external outcome event")
+    sbr.add_argument("--finding", required=True)
+    sbr.add_argument("--program", required=True)
+    sbr.add_argument("--event", required=True,
+                     choices=["SUBMITTED", "ACCEPTED", "REJECTED", "PAID",
+                              "DUPLICATE", "INFORMATIONAL"])
+    sbr.add_argument("--amount", type=float, default=0.0)
+    sbr.add_argument("--currency", default="USD")
+    sbr.add_argument("--note", default="")
+    sbr.set_defaults(func=cmd_scoreboard)
+    sbv = sbsub.add_parser("verify", help="verify the outcome ledger's hash chain")
+    sbv.set_defaults(func=cmd_scoreboard)
 
     o = sub.add_parser("objectives", help="generate attacker objectives")
     o.add_argument("--profile", required=True)
