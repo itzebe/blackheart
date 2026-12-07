@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+from dataclasses import dataclass
+
 from blackheart.invariants import FuzzConfig, StatefulFuzzer
-from blackheart.invariants.engine import run_sequence
+from blackheart.invariants.engine import (
+    InvariantSpec, OpSpec, Target, run_sequence)
 from blackheart.invariants.reference_targets import SafeVault, VulnerableVault
 
 
@@ -53,3 +57,46 @@ def test_seed_reproducibility():
     a = StatefulFuzzer(VulnerableVault(), FuzzConfig(runs=40, steps_per_run=8, seed=7)).run()
     b = StatefulFuzzer(VulnerableVault(), FuzzConfig(runs=40, steps_per_run=8, seed=7)).run()
     assert [(f.inv_id, f.seed) for f in a.failures] == [(f.inv_id, f.seed) for f in b.failures]
+
+
+@dataclass
+class _BothState:
+    slot: int = 0
+
+
+class _BothActorsBreak(Target):
+    """A flaw either actor can trigger: whichever witness is found first, the
+    attacker's must be the one recorded."""
+
+    name = "both-actors-break"
+    ACTORS = ["owner", "attacker"]
+
+    def reset(self) -> _BothState:
+        return _BothState()
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("write", self.ACTORS, {"v": [0, 1]}, weight=1,
+                       description="write the slot")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("slot-stays-zero", "the slot stays zero",
+                              lambda s: s.slot == 0, severity_if_broken="high")]
+
+    def step(self, state: _BothState, op: str, actor: str,
+             params: dict) -> None:
+        if op == "write":
+            state.slot = int(params["v"])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_attacker_witness_is_recorded_when_the_victim_can_also_trigger(seed):
+    """The cap must not lock in a victim-only witness for a flaw the attacker can
+    also trigger."""
+    report = StatefulFuzzer(
+        _BothActorsBreak(),
+        FuzzConfig(runs=60, steps_per_run=4, seed=seed,
+                   max_failures_per_invariant=1),
+    ).run()
+    assert report.failures, "the flaw must produce a counterexample"
+    assert any(f.reachable_by_attacker for f in report.failures), (
+        f"seed {seed}: no attacker witness recorded")
