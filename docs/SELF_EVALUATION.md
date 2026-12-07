@@ -60,6 +60,53 @@ was again **budget-bound, not model-bound**: the same suite at a larger budget
 detects it. That is the honest reading of a stochastic search — "not found within
 budget" — and it is why the doctrine forbids calling a stochastic negative clean.
 
+#### Per-class recall, with the evidence each figure rests on
+
+An aggregate "10/10 classes detected" hides the denominator. `blackheart evaluate`
+now prints a **recall ledger** (`recall_ledger` in `research_quality.py`), and
+`--require-sampling` exits 2 until every class clears the bar.
+
+The corpus is generated from the differential pairs the registry already holds
+(`pair_cases`), one case per pair, grouped into the attack class its family
+demonstrates -- 129 cases over 10 classes, up from 10 cases over 6 pairs.
+
+A class is `SAMPLED` only when it has **>= 10 cases on a pair no other class
+uses**. Each class's evidence is named:
+
+| evidence | meaning |
+|---|---|
+| `INDEPENDENT` | every case is on a pair unique to that class |
+| `SHARED_PAIR` | a pair is reused, so a detection there is correlated, not a second confirmation |
+| `DEGENERATE` | vulnerable and guarded target are the same, so no recall is measurable |
+
+At `--runs 10 --steps 8` (2026-12-05):
+
+```
+cases=129 detected=125 not_detected=4 control_failed=0
+[SAMPLED] Asset / accounting invariant violation 38/40 recall=0.95 INDEPENDENT
+[SAMPLED] Authorization bypass                   10/10 recall=1.00 INDEPENDENT
+[SAMPLED] Business logic abuse                   40/41 recall=0.98 INDEPENDENT
+[SAMPLED] Cross-function / multi-operation chain 11/12 recall=0.92 INDEPENDENT
+micro recall 125/129   UNDER-SAMPLED classes: 6 of 10
+```
+
+**4 of 10 classes are independently sampled; 6 are not.** The four misses at this
+budget are `CHAIN-01`, `ASSET-01`, `REG-hl-pm-liquidation` and `REG-hl-question` --
+reported as `NOT_DETECTED`, not smoothed into the average. `control_failed=0`
+means every guarded twin held.
+
+Two defects were found by building this ledger. `TOOL-01` was
+`access-guarded/access-guarded` -- a degenerate pair the suite scored as
+`DETECTED`, a **false positive**; it now uses a real pair. And `IDOR-01` borrowed
+Authorization bypass's pair, so neither class could count that case independently;
+it now has its own `idor-transfer` pair.
+
+The remaining six classes need **new pairs**, not new wiring: IDOR, Authentication
+and Agent/tool have no target family at all, and Signature/replay (6),
+Privilege escalation (6) and Timing (4) are thin. A shape that looks unprivileged
+can turn out to need a role -- `authz-stale-role` was written and rejected for
+exactly that reason -- so these are added one at a time with the fuzzer as judge.
+
 ### 1.3 The known-answer benchmark had no positive case
 
 `blackheart testsparker --known-answer` reported **934 tests, 0 defect signals**,

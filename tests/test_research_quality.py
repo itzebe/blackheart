@@ -206,3 +206,18 @@ def test_the_recall_ledger_refuses_a_thin_class():
     ledger = recall_ledger(report, minimum=10)
     assert ledger["classes"][0]["status"] == "UNDER_SAMPLED"
     assert ledger["under_sampled"] == ["A"]
+
+
+def test_no_case_uses_a_degenerate_pair():
+    assert all(c.vulnerable != c.guarded for c in CASES)
+
+
+def test_at_least_one_class_has_ten_independent_cases():
+    from collections import Counter
+
+    pairs = Counter(f"{c.vulnerable}/{c.guarded}" for c in CASES)
+    per_class: dict[str, int] = {}
+    for c in CASES:
+        if pairs[f"{c.vulnerable}/{c.guarded}"] == 1:
+            per_class[c.attack_class] = per_class.get(c.attack_class, 0) + 1
+    assert max(per_class.values()) >= 10
