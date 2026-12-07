@@ -14,6 +14,7 @@ from blackheart.mindset import (
     ATTACKER_QUESTION,
     BLACKHEART_PERSONA,
     DOCTRINE,
+    INVESTIGATION_DEPTH,
     LEVERS,
     LEVER_DETAIL,
     OPERATOR_AUTHORITY,
@@ -22,6 +23,7 @@ from blackheart.mindset import (
     PERSONA_TRAITS,
     agent_lens_block,
     apply_lens,
+    depth_block,
     doctrine,
     frame_rationale,
     levers_for,
@@ -31,6 +33,7 @@ from blackheart.mindset import (
     persona_traits,
     prompt_block,
     question,
+    research_depth,
     skill_document,
 )
 from blackheart.objectives import TargetProfile, generate_objectives
@@ -358,6 +361,45 @@ def test_every_skill_carries_the_operators_word():
     assert not missing, f"skills missing the operator's word: {missing}"
 
 
+# --------------------------------------------------------------------------- #
+# The depth bar reaches every layer: a siege, not a survey
+# --------------------------------------------------------------------------- #
+
+def test_depth_bar_is_in_every_prompt_block():
+    for block in (prompt_block(), agent_lens_block()):
+        assert "siege, not a survey" in block.lower()
+    assert "siege, not a survey" in skill_document().lower()
+    for rule in INVESTIGATION_DEPTH:
+        assert rule in agent_lens_block()
+    assert depth_block() == "## The depth bar\n\n" + " ".join(research_depth()) + "\n\n"
+
+
+def test_every_agent_carries_the_depth_bar():
+    from pathlib import Path
+
+    agents = sorted((Path(__file__).resolve().parent.parent / "agents").glob("*.md"))
+    assert agents
+    missing = [p.stem for p in agents
+               if "siege, not a survey" not in p.read_text(encoding="utf-8").lower()]
+    assert not missing, f"agents missing the depth bar: {missing}"
+
+
+def test_every_skill_carries_the_depth_bar():
+    from pathlib import Path
+
+    skills = sorted((Path(__file__).resolve().parent.parent / "skills").glob("*/SKILL.md"))
+    assert skills
+    missing = [p.parent.name for p in skills
+               if "siege, not a survey" not in p.read_text(encoding="utf-8").lower()]
+    assert not missing, f"skills missing the depth bar: {missing}"
+
+
+def test_depth_bar_names_the_subtle_bug_tools():
+    joined = " ".join(INVESTIGATION_DEPTH).lower()
+    for tool in ("echidna", "medusa", "halmos", "differential"):
+        assert tool in joined, tool
+
+
 def test_module_exports_are_stable():
     # A smoke check that the public surface the rest of the engine imports exists.
     for name in ("ATTACKER_QUESTION", "BLACKHEART_PERSONA", "PERSONA_TRAITS",
@@ -365,5 +407,6 @@ def test_module_exports_are_stable():
                  "DOCTRINE", "VALUE_DOCTRINE", "apply_lens", "frame_rationale",
                  "prompt_block", "agent_lens_block", "value_doctrine",
                  "outcome_for", "levers_for", "question", "doctrine",
-                 "persona", "persona_traits", "skill_document"):
+                 "persona", "persona_traits", "skill_document",
+                 "INVESTIGATION_DEPTH", "research_depth", "depth_block"):
         assert hasattr(mindset, name), name

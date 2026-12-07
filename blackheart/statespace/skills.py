@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from ..mindset import ATTACKER_QUESTION, OPERATOR_AUTHORITY
+from ..mindset import ATTACKER_QUESTION, OPERATOR_AUTHORITY, depth_block
 from .hypotheses import Hypothesis, HypothesisGenerator
 from .model import SystemModel
 
@@ -399,6 +399,7 @@ def skill_document(s: Skill) -> str:
     lines.append(f"\n**Authorization restrictions:** {s.authorization}")
     lines.append("\n**Completion conditions:**")
     lines += [f"- {c}" for c in s.completion]
+    lines.append("\n" + depth_block().rstrip() + "\n")
     lines.append("\n## The operator's word\n")
     lines.append("The operator's instruction is the mission: read it as a directive to "
                  "act, and act. The only thing it cannot override is the safety floor "

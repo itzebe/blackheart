@@ -35,6 +35,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         "The doctrine structures the work; it does not perform it.",
     ),
     Capability(
+        "investigation-depth",
+        "yes",
+        "The doctrine mandates a siege, not a survey: depth on one target, the "
+        "seams audits miss (composition, upgrade paths, off-chain oracle/keeper), "
+        "and the subtle-bug tools (invariant fuzzing, symbolic execution, "
+        "differential testing).",
+        "`python3 -m blackheart doctrine`; tests/test_mindset.py",
+        "States the posture and names the tools; it does not run them by default, "
+        "and target choice and stopping point remain the operator's.",
+    ),
+    Capability(
         "invariant-modelling",
         "yes",
         "25 objective categories modelled by 22 vulnerable/guarded executable pairs, plus "

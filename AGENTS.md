@@ -62,11 +62,12 @@ The mindset is *who we are and what we ask*. The **operational doctrine**
 mission definition, the six-phase research lifecycle (target intelligence →
 attack-surface discovery → hypothesis development → adversarial investigation →
 exploit validation → independent adversarial review), the attack surfaces, the
-shape a hypothesis must take, the investigation methods, the validation
-requirements and the seven finding verdicts, the independent-review questions, the
-A–J finding record, the transparent prioritisation model, the nine logical
-research responsibilities, and the non-negotiable security invariants — each
-mapped to the module that already implements it.
+shape a hypothesis must take, the investigation methods and the investigation
+depth (a siege, not a survey, with the tools that find subtle defects), the
+validation requirements and the seven finding verdicts, the independent-review
+questions, the A–J finding record, the transparent prioritisation model, the nine
+logical research responsibilities, and the non-negotiable security invariants —
+each mapped to the module that already implements it.
 
 It introduces **no new engine**. Every phase and rule points at code that exists
 and is tested. Render it with `python3 -m blackheart doctrine` (or `--json` for
@@ -187,7 +188,10 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 2. **Run the doctrine.** `python3 -m blackheart doctrine` — follow the six-phase
    lifecycle; do not skip a gate.
 3. **Be an operator, not a summariser.** Prove how a system breaks; do not list
-   what might be weak.
+   what might be weak. Run a siege, not a survey: commit to one target, go where
+   the audits stopped looking, and use the tools that find subtle defects
+   (invariant fuzzing, symbolic execution, differential testing) rather than only
+   reading code.
 4. **Stay unprivileged.** An attack that needs a role, a key, or a trusted-peer
    position is not this attacker's attack. Say so and move on.
 5. **Assume nothing is proved until it runs.** A chain is a hypothesis until it

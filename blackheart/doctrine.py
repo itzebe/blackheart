@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from .mindset import (
     ATTACKER_QUESTION,
     BLACKHEART_PERSONA,
+    INVESTIGATION_DEPTH,
     PERSONA_TRAITS,
     TOOLING_DOCTRINE,
 )
@@ -276,10 +277,19 @@ INVESTIGATION_METHODS: tuple[str, ...] = (
     "malicious-input testing",
     "boundary-condition testing",
     "property-based testing",
+    "stateful invariant fuzzing",
+    "symbolic execution",
     "differential testing",
+    "storage-layout and upgrade review",
+    "off-chain oracle and keeper review",
+    "economic game-theoretic analysis",
     "regression testing",
     "reproducible proof-of-concept development",
 )
+
+# The depth rule lives in ``blackheart.mindset`` (``INVESTIGATION_DEPTH``) so it
+# is one value the mindset, the doctrine, every role prompt, every agent and every
+# skill read -- never restated. ``doctrine`` re-exports it for the doctrine surface.
 
 # The operations that are out of bounds, stated so they cannot be quietly added.
 FORBIDDEN_OPERATIONS: tuple[str, ...] = (
@@ -875,6 +885,7 @@ def doctrine_dict() -> dict:
         "hypothesis_required_fields": list(HYPOTHESIS_REQUIRED_FIELDS),
         "hypothesis_prompts": list(HYPOTHESIS_PROMPTS),
         "investigation_methods": list(INVESTIGATION_METHODS),
+        "investigation_depth": list(INVESTIGATION_DEPTH),
         "forbidden_operations": list(FORBIDDEN_OPERATIONS),
         "language_aware_policy": LANGUAGE_AWARE_POLICY,
         "validation_requirements": list(VALIDATION_REQUIREMENTS),
@@ -925,6 +936,11 @@ def doctrine_prompt_block() -> str:
         "documented compatibility with that language and version, and smoke-test "
         "it; a tool is never assumed appropriate because it worked on another "
         "protocol, and an incompatible tool is BLOCKED, never substituted. "
+        "Run a siege, not a survey: commit to one target, go where the audits "
+        "stopped looking (composition, upgrade and storage layout, off-chain "
+        "oracle and keeper logic), and use the tools that find subtle defects "
+        "(stateful invariant fuzzing, symbolic execution, differential testing) "
+        "rather than only reading code. A clean first pass is not a clean target. "
         "Eligibility for submission is decided only by the target program's "
         "official bug bounty policy -- never by an internal score or a generic "
         "threshold; if that policy is not verified the answer is BLOCKED. "
@@ -989,6 +1005,11 @@ def doctrine_document() -> str:
     lines.append("")
     for m in INVESTIGATION_METHODS:
         lines.append(f"- {m}")
+    lines.append("")
+    lines.append("## Investigation depth: a siege, not a survey")
+    lines.append("")
+    for rule in INVESTIGATION_DEPTH:
+        lines.append(f"- {rule}")
     lines.append("")
     lines.append("### Forbidden operations")
     lines.append("")
@@ -1179,6 +1200,7 @@ __all__ = [
     "COMPATIBILITY_GATE_SMOKE_TEST", "EXECUTION_STATUSES",
     "HONEST_EXECUTION_RULES", "RESEARCH_CONTINUITY_RULES",
     "COMPLETION_ACCEPTANCE", "LANGUAGE_AWARE_POLICY",
+    "INVESTIGATION_DEPTH",
     "VALIDATION_REQUIREMENTS", "FINDING_VERDICTS", "NON_CONFIRMED_VERDICTS",
     "REVIEW_QUESTIONS",
     "FindingSection", "FINDING_SECTIONS", "CONFIRMATION_REQUIRED_FIELDS",
