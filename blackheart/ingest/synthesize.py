@@ -752,6 +752,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   *, allow_guard: bool = True, allow_locals: bool = False,
                   opaques: Optional[dict[str, tuple]] = None,
                   structs: Optional[dict] = None,
+                  local_types: Optional[dict[str, str]] = None,
                   internal_names: frozenset[str] = frozenset()) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
@@ -782,6 +783,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         if allow_locals:
             return False
         name, value_text = m.group("name"), m.group("value")
+        if local_types is not None:
+            local_types[name] = m.group("type")
         if not _PRIMITIVE_TYPE_RE.match(m.group("type")):
             # A struct-typed local: a literal becomes a field dict, an absent
             # initializer is the zero struct, and anything else is not a no-op
@@ -913,7 +916,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             call = _Call("", op, (("id", receiver),) + args, condition, assign_to)
         else:
             call = _Call(receiver, op, args, condition, assign_to,
-                         assign_fallback=_opaque_assignment(assign_to, opaques))
+                         assign_fallback=_opaque_assignment(
+                             assign_to, opaques,
+                             (local_types or {}).get(assign_to, "")))
         calls.append(call)
         ordered.append(call)
         return True
@@ -1042,9 +1047,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
 def _opaque_domain(typ: str) -> list[Any]:
     """The bounded domain for a value opaque, clamped to its declared type.
 
-    A 256-bit value is probed at a large number; a narrow type must not be
-    explored at a value it cannot hold, or the search reports an impossible
-    state as a violation.
+    A 256-bit value is probed at a small set -- 0, 1 and a large number --
+    not swept across a range: the model does arithmetic on Python integers
+    without 256-bit wrapping, so probing the maximum uint256 would report a
+    state the EVM cannot reach. A narrow type must not be explored at a
+    value it cannot hold, or the search reports an impossible state as a
+    violation.
     """
     head = typ.split()[0] if typ.split() else ""
     if head.startswith("address"):
@@ -1073,15 +1081,15 @@ def _opaque_struct(name: str, fields, opaques: dict[str, tuple]) -> tuple:
     return ("struct", tuple(entries))
 
 
-def _opaque_assignment(name: str,
-                       opaques: Optional[dict[str, tuple]]) -> Optional[tuple]:
+def _opaque_assignment(name: str, opaques: Optional[dict[str, tuple]],
+                       typ: str = "") -> Optional[tuple]:
     """A bounded input for an unlinked getter's assignment target."""
     if opaques is None:
         return None
     key = f"__opaque_value_{name}"
     while key in opaques:
         key += "_"
-    opaques[key] = (0, 1, 10 ** 18)
+    opaques[key] = tuple(_opaque_domain(typ))
     return ("opaque", key)
 
 
@@ -1145,6 +1153,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                  *, allow_guards: bool = True, allow_locals: bool = False,
                  opaques: Optional[dict[str, tuple]] = None,
                  structs: Optional[dict] = None,
+                 local_types: Optional[dict[str, str]] = None,
                  internal_names: frozenset[str] = frozenset()) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
@@ -1155,7 +1164,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                              allow_guard=allow_guards and not wrote,
                              allow_locals=allow_locals,
                              opaques=opaques,
-                             structs=structs,
+                             structs=structs, local_types=local_types,
                              internal_names=internal_names):
                 wrote = True
             continue
@@ -1170,12 +1179,12 @@ def _parse_block(text: str, condition: Optional[tuple],
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
                         allow_locals=allow_locals, opaques=opaques,
-                        structs=structs, internal_names=internal_names):
+                        structs=structs, local_types=local_types, internal_names=internal_names):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques, structs=structs, internal_names=internal_names):
+                                      opaques=opaques, structs=structs, local_types=local_types, internal_names=internal_names):
             wrote = True
     return wrote
 
@@ -1365,6 +1374,7 @@ def interpret(func: FunctionSurface, owner_var: str,
     ordered: list[_Effect | _Call] = []
     unmodelled: list[str] = []
     opaques: dict[str, tuple] = {}
+    local_types: dict[str, str] = {}
 
     body = _strip_unchecked(func.body)
     if body != func.body:
@@ -1383,7 +1393,7 @@ def interpret(func: FunctionSurface, owner_var: str,
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
-                 structs=structs, internal_names=internal_names)
+                 structs=structs, local_types=local_types, internal_names=internal_names)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -1834,6 +1844,29 @@ def _owner_var(contract: ContractSurface) -> str:
     return "owner"
 
 
+def _struct_index(contract: ContractSurface,
+                  registry: dict[str, ContractSurface]) -> dict[str, tuple]:
+    """Struct fields by local name and by ``Contract.Struct``, never guessing.
+
+    A bare name defined differently by two contracts is ambiguous and is left
+    out; only the qualified ``Contract.Struct`` resolves it.
+    """
+    index = dict(contract.structs)
+    ambiguous: set[str] = set()
+    for surface in registry.values():
+        for name, fields in surface.structs:
+            index.setdefault(f"{surface.name}.{name}", fields)
+            if name in ambiguous:
+                continue
+            known = index.get(name)
+            if known is None:
+                index[name] = fields
+            elif known != fields:
+                ambiguous.add(name)
+                index.pop(name, None)
+    return index
+
+
 def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Flatten struct fields and classify arrays/mappings, without guessing."""
     structs = dict(contract.structs)
@@ -1985,6 +2018,7 @@ def synthesize(contract: ContractSurface, *,
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
     contract = _resolve_inheritance(contract, registry or {})
     contract = _merge_library_helpers(contract, registry or {})
+    structs_index = _struct_index(contract, registry or {})
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)
 
@@ -2004,7 +2038,7 @@ def synthesize(contract: ContractSurface, *,
     internal_names: frozenset[str] = frozenset()
     for _ in range(len(helper_funcs) + 1):
         helpers = [interpret(f, owner_var, internal_names,
-                             dict(contract.structs)) for f in helper_funcs]
+                             structs_index) for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
             break
@@ -2016,7 +2050,7 @@ def synthesize(contract: ContractSurface, *,
             continue
         if func.externally_callable:
             models.append(interpret(func, owner_var, internal_names,
-                                     dict(contract.structs)))
+                                     structs_index))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))

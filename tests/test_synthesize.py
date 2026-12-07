@@ -970,3 +970,49 @@ contract Bank {
                        {"vault": "victim", "amount": 5,
                         "__opaque_value_shares": 4})
     assert state["total"] == 4
+
+
+def test_a_struct_from_another_contract_in_the_registry_is_bound():
+    iface = """
+pragma solidity 0.8.20;
+interface IVault {
+    struct Position { address owner; uint256 amount; }
+    function get(uint256 id) external view returns (Position memory);
+}
+"""
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    function f(address vault, uint256 id) external {
+        IVault.Position memory p = IVault(vault).get(id);
+        total += p.amount;
+    }
+}
+"""
+    iface_surface = scan_source(iface, "IVault.sol")[0]
+    bank = scan_source(src, "Bank.sol")[0]
+    target, report = synthesize(bank, registry={"IVault": iface_surface})
+    model = target.op_model("f")
+    assert model is not None and model.modelled
+    assert "__opaque_value_p_amount" in model.opaques
+    assert dict(model.opaque_domains)["__opaque_value_p_owner"] == (
+        "attacker", "victim", "admin")
+
+
+def test_a_narrow_assignment_target_is_not_explored_out_of_range():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    function f(address vault, uint256 amount) external {
+        uint8 shares = 0;
+        shares = IVault(vault).convertToShares(amount);
+        total += shares;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    model = target.op_model("f")
+    assert model is not None and model.modelled
+    assert dict(model.opaque_domains)["__opaque_value_shares"] == (0, 1, 255)
