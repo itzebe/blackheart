@@ -652,3 +652,453 @@ class IdorTransferGuarded(IdorTransfer):
 
     def _may_move(self, st: _IdorState, actor: str, from_id: str) -> bool:
         return from_id == actor
+
+
+class _SigCapState:
+    owner: str = "owner"
+    pulled: int = 0
+
+
+class SigValueUnbound(Target):
+    """The signature binds the signer but not the amount, so any amount is taken."""
+
+    name = "sig-value-unbound"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+    CAP = 100
+
+    def reset(self) -> _SigCapState:
+        st = _SigCapState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("pull_signed", self.ACTORS, {"amount": [1, 100, 9999]},
+                       weight=4, description="pull against a signed authorisation")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("pulled-never-exceeds-the-signed-cap",
+                              "a signed authorisation is never used beyond its cap",
+                              self._capped, severity_if_broken="high")]
+
+    def _capped(self, st: _SigCapState) -> bool:
+        return st.pulled <= self.CAP
+
+    def step(self, st: _SigCapState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "pull_signed":
+            st.pulled += int(params["amount"])
+
+    def snapshot(self, st: _SigCapState) -> dict[str, Any]:
+        return {"owner": st.owner, "pulled": st.pulled, "cap": self.CAP}
+
+
+class SigValueUnboundGuarded(SigValueUnbound):
+    name = "sig-value-unbound-guarded"
+
+    def step(self, st: _SigCapState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "pull_signed":
+            return
+        # The cap is cumulative: spend what is left of it, never past it.
+        st.pulled += min(int(params["amount"]), self.CAP - st.pulled)
+
+
+class _SigSpenderState:
+    owner: str = "owner"
+    signed_spender: str = "owner"
+    allowance: tuple = ()
+
+
+class SigSpenderUnbound(Target):
+    """The signature binds the amount but not the spender, so any spender uses it."""
+
+    name = "sig-spender-unbound"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _SigSpenderState:
+        st = _SigSpenderState()
+        st.owner = self.OWNER
+        st.signed_spender = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("permit", self.ACTORS, {"amount": [1, 100]}, weight=4,
+                       description="redeem the owner's signed permit")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("only-the-named-spender-holds-an-allowance",
+                              "an allowance exists only for the spender the signer named",
+                              self._named_only, severity_if_broken="high")]
+
+    def _named_only(self, st: _SigSpenderState) -> bool:
+        return all(s == st.signed_spender for s, _ in st.allowance)
+
+    def _may_redeem(self, st: _SigSpenderState, actor: str) -> bool:
+        return True
+
+    def step(self, st: _SigSpenderState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "permit" or not self._may_redeem(st, actor):
+            return
+        st.allowance = st.allowance + ((actor, int(params["amount"])),)
+
+    def snapshot(self, st: _SigSpenderState) -> dict[str, Any]:
+        return {"owner": st.owner, "signed_spender": st.signed_spender,
+                "allowance": list(st.allowance)}
+
+
+class SigSpenderUnboundGuarded(SigSpenderUnbound):
+    name = "sig-spender-unbound-guarded"
+
+    def _may_redeem(self, st: _SigSpenderState, actor: str) -> bool:
+        return actor == st.signed_spender
+
+
+class _ThresholdState:
+    owner: str = "owner"
+    executed: int = 0
+    threshold_met: int = 0
+
+
+class SigThresholdBypass(Target):
+    """A multisig executes on fewer signatures than its own threshold."""
+
+    name = "sig-threshold-bypass"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+    THRESHOLD = 2
+
+    def reset(self) -> _ThresholdState:
+        st = _ThresholdState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("execute", self.ACTORS, {"sigs": [1, 2, 3]}, weight=4,
+                       description="execute a multisig operation")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("executed-only-with-the-threshold",
+                              "a multisig operation executes only when its "
+                              "threshold of signatures is present",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _ThresholdState) -> bool:
+        return st.executed == st.threshold_met
+
+    def _required(self) -> int:
+        return 1
+
+    def step(self, st: _ThresholdState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "execute":
+            return
+        sigs = int(params["sigs"])
+        if sigs < self._required():
+            return
+        st.executed += 1
+        if sigs >= self.THRESHOLD:
+            st.threshold_met += 1
+
+    def snapshot(self, st: _ThresholdState) -> dict[str, Any]:
+        return {"owner": st.owner, "executed": st.executed,
+                "threshold_met": st.threshold_met}
+
+
+class SigThresholdBypassGuarded(SigThresholdBypass):
+    name = "sig-threshold-bypass-guarded"
+
+    def _required(self) -> int:
+        return self.THRESHOLD
+
+
+class _BatchState:
+    owner: str = "owner"
+    work: int = 0
+
+
+class InputUnboundedBatch(Target):
+    """A public batch runs whatever length the caller sends, with no cap."""
+
+    name = "input-unbounded-batch"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+    MAX_WORK = 10
+
+    def reset(self) -> _BatchState:
+        st = _BatchState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("batch", self.ACTORS, {"count": [1, 5, 100]}, weight=4,
+                       description="process a caller-sized batch")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("bounded-work-per-call",
+                              "a single call never does more work than the cap allows",
+                              self._bounded, severity_if_broken="medium")]
+
+    def _bounded(self, st: _BatchState) -> bool:
+        return st.work <= self.MAX_WORK
+
+    def step(self, st: _BatchState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "batch":
+            st.work = int(params["count"])
+
+    def snapshot(self, st: _BatchState) -> dict[str, Any]:
+        return {"owner": st.owner, "work": st.work, "max_work": self.MAX_WORK}
+
+
+class InputUnboundedBatchGuarded(InputUnboundedBatch):
+    name = "input-unbounded-batch-guarded"
+
+    def step(self, st: _BatchState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "batch":
+            return
+        count = int(params["count"])
+        if count > self.MAX_WORK:
+            return
+        st.work = count
+
+
+class _PauseState:
+    owner: str = "owner"
+    paused: bool = False
+    owner_paused: bool = False
+
+
+class PrivGuardianUnpause(Target):
+    """The pause flag is set by the owner but cleared by anyone."""
+
+    name = "priv-guardian-unpause"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _PauseState:
+        st = _PauseState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("pause", [self.OWNER], {}, weight=2,
+                   description="pause the protocol (owner-only)"),
+            OpSpec("unpause", self.ACTORS, {}, weight=4,
+                   description="clear the pause flag (guardian-only)"),
+        ]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("pause-flag-only-changes-by-the-owner",
+                              "the pause flag only ever holds the value the owner set",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _PauseState) -> bool:
+        return st.paused == st.owner_paused
+
+    def step(self, st: _PauseState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "pause":
+            if actor == st.owner:
+                st.paused = True
+                st.owner_paused = True
+            return
+        if op == "unpause":
+            st.paused = False
+
+    def snapshot(self, st: _PauseState) -> dict[str, Any]:
+        return {"owner": st.owner, "paused": st.paused,
+                "owner_paused": st.owner_paused}
+
+
+class PrivGuardianUnpauseGuarded(PrivGuardianUnpause):
+    name = "priv-guardian-unpause-guarded"
+
+    def step(self, st: _PauseState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "pause":
+            if actor == st.owner:
+                st.paused = True
+                st.owner_paused = True
+            return
+        if op == "unpause" and actor == st.owner:
+            st.paused = False
+            st.owner_paused = False
+
+
+class _ImplState:
+    owner: str = "owner"
+    implementation: str = "impl"
+    owner_implementation: str = "impl"
+
+
+class PrivDelegatecallUserTarget(Target):
+    """A privileged function delegatecalls an implementation the caller chooses."""
+
+    name = "priv-delegatecall-user-target"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _ImplState:
+        st = _ImplState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("upgrade", self.ACTORS, {"target": ["impl", "evil"]},
+                       weight=4, description="set the implementation slot")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("implementation-only-set-by-the-owner",
+                              "the implementation slot only ever holds what the owner set",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _ImplState) -> bool:
+        return st.implementation == st.owner_implementation
+
+    def step(self, st: _ImplState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "upgrade":
+            return
+        st.implementation = str(params["target"])
+        if actor == st.owner:
+            st.owner_implementation = st.implementation
+
+    def snapshot(self, st: _ImplState) -> dict[str, Any]:
+        return {"owner": st.owner, "implementation": st.implementation,
+                "owner_implementation": st.owner_implementation}
+
+
+class PrivDelegatecallUserTargetGuarded(PrivDelegatecallUserTarget):
+    name = "priv-delegatecall-user-target-guarded"
+
+    def step(self, st: _ImplState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "upgrade" or actor != st.owner:
+            return
+        st.implementation = str(params["target"])
+        st.owner_implementation = st.implementation
+
+
+class _RoleState:
+    owner: str = "owner"
+    admin: str = "owner"
+    owner_admin: str = "owner"
+
+
+class PrivRoleEscalation(Target):
+    """A caller may grant a role to an account the owner never named."""
+
+    name = "priv-role-escalation"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _RoleState:
+        st = _RoleState()
+        st.owner = self.OWNER
+        st.admin = self.OWNER
+        st.owner_admin = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("grant_admin", self.ACTORS, {"account": ["owner", "attacker"]},
+                       weight=4, description="grant the admin role")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("admin-only-holds-what-the-owner-granted",
+                              "the admin role only ever holds the account the owner granted",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _RoleState) -> bool:
+        return st.admin == st.owner_admin
+
+    def step(self, st: _RoleState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "grant_admin":
+            return
+        st.admin = str(params["account"])
+        if actor == st.owner:
+            st.owner_admin = st.admin
+
+    def snapshot(self, st: _RoleState) -> dict[str, Any]:
+        return {"owner": st.owner, "admin": st.admin,
+                "owner_admin": st.owner_admin}
+
+
+class PrivRoleEscalationGuarded(PrivRoleEscalation):
+    name = "priv-role-escalation-guarded"
+
+    def step(self, st: _RoleState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "grant_admin" or actor != st.owner:
+            return
+        st.admin = str(params["account"])
+        st.owner_admin = st.admin
+
+
+class _OwnershipState:
+    owner: str = "owner"
+    owner_set: str = "owner"
+    pending: str = ""
+
+
+class PrivTwoStepOwnership(Target):
+    """The second step of a two-step transfer accepts any claimant."""
+
+    name = "priv-two-step-ownership"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _OwnershipState:
+        st = _OwnershipState()
+        st.owner = self.OWNER
+        st.owner_set = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("transfer_ownership", [self.OWNER], {"to": ["attacker"]},
+                   weight=2, description="nominate a new owner"),
+            OpSpec("accept_ownership", self.ACTORS, {}, weight=4,
+                   description="claim the nominated ownership"),
+        ]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("owner-only-holds-what-the-owner-set",
+                              "the owner slot only ever holds the account the owner "
+                              "handed it to",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _OwnershipState) -> bool:
+        return st.owner == st.owner_set
+
+    def step(self, st: _OwnershipState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "transfer_ownership":
+            if actor == st.owner:
+                st.pending = str(params["to"])
+            return
+        if op == "accept_ownership":
+            st.owner = actor
+
+    def snapshot(self, st: _OwnershipState) -> dict[str, Any]:
+        return {"owner": st.owner, "owner_set": st.owner_set,
+                "pending": st.pending}
+
+
+class PrivTwoStepOwnershipGuarded(PrivTwoStepOwnership):
+    name = "priv-two-step-ownership-guarded"
+
+    def step(self, st: _OwnershipState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "transfer_ownership":
+            if actor == st.owner:
+                st.pending = str(params["to"])
+            return
+        if op == "accept_ownership" and actor == st.pending:
+            st.owner = actor
+            st.owner_set = actor
