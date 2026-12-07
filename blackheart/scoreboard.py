@@ -92,9 +92,9 @@ def _candidate_counts(bounty_dir: str) -> dict[str, int]:
     path = Path(bounty_dir) / "evaluations.jsonl"
     if not path.exists():
         return {}
-    from .bounty import BountyLedger
+    from .bounty import BountyLedger, Evaluation
 
-    latest: dict[tuple[str, str], object] = {}
+    latest: dict[tuple[str, str], Evaluation] = {}
     for evaluation in sorted(BountyLedger(bounty_dir).all(),
                              key=lambda e: e.evaluated_at):
         latest[(evaluation.program, evaluation.finding_id)] = evaluation
