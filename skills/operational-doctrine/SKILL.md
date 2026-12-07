@@ -83,6 +83,26 @@ Run every investigation through these phases, in order. Do not skip a gate.
    conclusion, not approve it. **An unverified finding is never promoted to
    confirmed, however many agents agree.**
 
+## Investigation depth: a siege, not a survey
+
+A payable defect in audited code is found by going deep on one target, not by
+reading many targets shallowly. Commit to the target: read the whole in-scope
+surface, stand up a fork or test harness, and keep going until the money path is
+either broken or proven sound.
+
+- **Go where the audits stopped looking:** cross-contract composition, upgrade and
+  storage layout, deployment scripts, the off-chain oracle and keeper logic, and
+  the economic game theory. Reentrancy, access control and rounding are the first
+  thing an auditor checks and the first thing a fix removes.
+- **Use the tools that find subtle defects,** not just the ones that read code:
+  stateful invariant fuzzing (Echidna, Medusa), symbolic execution (Halmos),
+  differential testing against a patched control, property-based and boundary
+  fuzzing, and an executable fork that reproduces the witness. A manual read
+  confirms; these tools discover.
+- **A clean first pass is not a clean target.** Absence of a finding after a
+  survey is "not found within the effort spent", never "secure". Report the depth
+  actually reached and what remains unread.
+
 ## The language gate (mandatory, phase 4)
 
 The wrong tool is a silent miss: a parser that cannot read the target's language
