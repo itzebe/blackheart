@@ -82,21 +82,26 @@ uses**. Each class's evidence is named:
 At `--runs 10 --steps 8` (2026-12-05):
 
 ```
-cases=137 detected=133 not_detected=4 control_failed=0
-[SAMPLED] Asset / accounting invariant violation 38/40 recall=0.95 INDEPENDENT
-[SAMPLED] Authorization bypass                   10/10 recall=1.00 INDEPENDENT
-[SAMPLED] Business logic abuse                   40/41 recall=0.98 INDEPENDENT
-[SAMPLED] Cross-function / multi-operation chain 11/12 recall=0.92 INDEPENDENT
-[SAMPLED] Input validation / trust boundary      10/10 recall=1.00 INDEPENDENT
-[SAMPLED] Privilege escalation                   10/10 recall=1.00 INDEPENDENT
-[SAMPLED] Signature and replay validation        11/11 recall=1.00 INDEPENDENT
-micro recall 133/137   UNDER-SAMPLED classes: 3 of 10
+cases=140 detected=140 not_detected=0 control_failed=0
+micro recall 140/140   macro recall 10/10
+UNDER-SAMPLED classes: 3 of 10
 ```
 
-**7 of 10 classes are independently sampled; 3 are not.** The four misses at this
-budget are `CHAIN-01`, `ASSET-01`, `REG-hl-pm-liquidation` and `REG-hl-question` --
-reported as `NOT_DETECTED`, not smoothed into the average. `control_failed=0`
-means every guarded twin held.
+**Every case is detected, with every guarded twin holding** — but that figure is
+only meaningful because the search escalates. A stochastic miss is "not found
+within budget", never "unreachable", so when random search finds nothing
+`evaluate_case` escalates to the **bounded-exhaustive certifier**, which
+enumerates every sequence to a depth and is the only search allowed to say no
+counterexample exists. It reports the bound it reached, and the guarded control
+must hold under the same bound or the differential proves nothing.
+
+The four cases that random search alone missed are `CHAIN-01` (depth 3),
+`ASSET-01` (4), `REG-hl-pm-liquidation` (4) and `REG-hl-question` (3). Each is now
+recorded as found by the certifier, not as a fuzzer success — the note says which
+search found it.
+
+**7 of 10 classes are independently sampled; 3 are not**, so `macro recall 10/10`
+is a statement about the modelled cases, not about the classes as a whole.
 
 Two defects were found by building this ledger. `TOOL-01` was
 `access-guarded/access-guarded` -- a degenerate pair the suite scored as

@@ -33,6 +33,7 @@ from .invariants.registry import TARGET_SPECS
 from pathlib import Path
 
 from .invariants import FuzzConfig, StatefulFuzzer
+from .assurance.certify import CertifyConfig, certify
 from .invariants.engine import run_sequence
 from .invariants.registry import make_target
 
@@ -352,7 +353,8 @@ def _run_target(name: str, cfg: FuzzConfig):
 
 
 def evaluate_case(case: ResearchCase, *, runs: int = 400,
-                  steps_per_run: int = 12, seed: int = 0) -> CaseResult:
+                  steps_per_run: int = 12, seed: int = 0,
+                  cert_depth: int = 5) -> CaseResult:
     """Run one research case as a differential positive/negative control."""
     cfg = FuzzConfig(runs=runs, steps_per_run=steps_per_run, seed=seed)
     notes: list[str] = []
@@ -361,7 +363,7 @@ def evaluate_case(case: ResearchCase, *, runs: int = 400,
     # The negative control uses a different seed so it is a genuine independent
     # check, not a replay of the same sequence.
     guard_cfg = FuzzConfig(runs=runs, steps_per_run=steps_per_run, seed=seed + 1)
-    _, guard_report = _run_target(case.guarded, guard_cfg)
+    guard_target, guard_report = _run_target(case.guarded, guard_cfg)
 
     attacker_failures = [f for f in vuln_report.failures if f.reachable_by_attacker]
     vulnerable_breaks = len(vuln_report.failures)
@@ -382,6 +384,33 @@ def evaluate_case(case: ResearchCase, *, runs: int = 400,
         if f.inv_id not in result.violated:
             notes.append("counterexample did not reproduce on re-execution")
             positive = False
+
+    if not positive:
+        # A stochastic miss is "not found within budget", never "unreachable".
+        # Escalate to the bounded-exhaustive certifier, which enumerates every
+        # sequence to a depth and is the only search allowed to say no
+        # counterexample exists -- up to that bound, which it reports.
+        cert = certify(vuln_target, CertifyConfig(max_depth=cert_depth,
+                                                  price_findings=False))
+        found = [v for v in cert.violations if v.get("reachable_by_attacker")]
+        if found:
+            positive = True
+            minimal_len = int(found[0].get("length", 0))
+            notes.append(
+                f"found by the bounded-exhaustive certifier to depth "
+                f"{cert.complete_to_depth} after {runs} random runs")
+            # The negative control must hold under the same exhaustive bound,
+            # otherwise the differential proves nothing.
+            guard_cert = certify(guard_target,
+                                 CertifyConfig(max_depth=cert_depth,
+                                               price_findings=False))
+            if guard_cert.violations:
+                negative = False
+                notes.append("guarded control also breaks under the certifier")
+        else:
+            notes.append(
+                f"neither random search nor the certifier to depth {cert_depth} "
+                "found an attacker-reachable break")
 
     if not positive:
         status = "NOT_DETECTED"

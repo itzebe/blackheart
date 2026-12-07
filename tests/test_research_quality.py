@@ -221,3 +221,11 @@ def test_at_least_one_class_has_ten_independent_cases():
         if pairs[f"{c.vulnerable}/{c.guarded}"] == 1:
             per_class[c.attack_class] = per_class.get(c.attack_class, 0) + 1
     assert max(per_class.values()) >= 10
+
+
+def test_a_sampling_miss_escalates_to_the_certifier():
+    """A stochastic miss is "not found within budget", never "unreachable"."""
+    case = next(c for c in CASES if c.case_id == "CHAIN-01")
+    result = evaluate_case(case, runs=1, steps_per_run=2)
+    assert result.status == "DETECTED"
+    assert any("certifier" in note for note in result.notes), result.notes
