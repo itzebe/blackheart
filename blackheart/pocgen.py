@@ -274,6 +274,67 @@ def _split_protocol_invariant(invariant_id: str,
     return "", invariant_id
 
 
+def _plan_protocol_deploys(
+    concrete: dict[str, Any],
+    files: dict[str, str],
+    args_by_contract: dict[str, list[Any]],
+) -> tuple[list[str], dict[str, list[str]], str]:
+    """Order deployments by constructor dependency and fill what can be filled.
+
+    A constructor parameter that names another deployed contract is satisfied
+    with that contract's variable. Any other missing argument is refused rather
+    than rendered as ``new X()``, which would not compile -- a PoC that cannot
+    build is not a PoC.
+    """
+    from .ingest.deploy import constructor_params
+
+    source = "\n".join(files.values())
+    types: dict[str, list[str]] = {}
+    for name in concrete:
+        types[name] = [p.split()[0].rstrip("[]")
+                       for p in constructor_params(source, name) if p.split()]
+    deps = {name: [t for t in ts if t in concrete and t != name]
+            for name, ts in types.items()}
+
+    order: list[str] = []
+    remaining = {name: list(d) for name, d in deps.items()}
+    while remaining:
+        ready = sorted(name for name, d in remaining.items() if not d)
+        if not ready:
+            return [], {}, "constructor dependency cycle: " + ", ".join(sorted(remaining))
+        for name in ready:
+            order.append(name)
+            del remaining[name]
+        for d in remaining.values():
+            d[:] = [x for x in d if x not in order]
+
+    var_of = {name: _protocol_var(name) for name in concrete}
+    rendered_args: dict[str, list[str]] = {}
+    for name in order:
+        params = constructor_params(source, name)
+        supplied = list(args_by_contract.get(name, []))
+        if len(supplied) > len(params):
+            return [], {}, (f"{name} constructor takes {len(params)} argument(s), "
+                            f"{len(supplied)} supplied")
+        args: list[str] = []
+        for index, decl in enumerate(params):
+            ptype = decl.split()[0].rstrip("[]")
+            if index < len(supplied):
+                rendered_arg = _literal(supplied[index])
+                value = supplied[index]
+                if (ptype in var_of and isinstance(value, str)
+                        and value.startswith("0x") and len(value) == 42):
+                    rendered_arg = f"{ptype}({rendered_arg})"
+                args.append(rendered_arg)
+                continue
+            if ptype in var_of:
+                args.append(var_of[ptype])
+            else:
+                return [], {}, f"{name} constructor needs argument {decl!r}"
+        rendered_args[name] = args
+    return order, rendered_args, ""
+
+
 def render_protocol_poc(
     files: dict[str, str],
     contracts: dict[str, Any],
@@ -316,6 +377,27 @@ def render_protocol_poc(
             prefix = step.action.split(".", 1)[0]
             if prefix in contracts:
                 needed.add(prefix)
+    if solvency and solvency.group(2) in contracts:
+        # cross-contract solvency: the second name is the asset contract whose
+        # balance backs the target's claims, so it must be deployed too.
+        needed.add(solvency.group(2))
+
+    # Close over constructor dependencies: a needed contract's constructor may
+    # name another concrete contract, which must then be deployed first.
+    from .ingest.deploy import constructor_params as _constructor_params
+
+    source_all = "\n".join(files.values())
+    changed = True
+    while changed:
+        changed = False
+        for name in list(needed):
+            if name not in contracts:
+                continue
+            for decl in _constructor_params(source_all, name):
+                ptype = decl.split()[0].rstrip("[]")
+                if ptype in contracts and ptype not in needed:
+                    needed.add(ptype)
+                    changed = True
     needed.discard("")
 
     concrete: dict[str, Any] = {}
@@ -341,14 +423,19 @@ def render_protocol_poc(
         target_name = next(iter(concrete))
 
     args_by_contract = constructor_args or {}
+    order, rendered_args, deploy_error = _plan_protocol_deploys(
+        concrete, files, args_by_contract)
+    if deploy_error:
+        return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                            reason=deploy_error)
     imports: dict[str, list[str]] = {}
     deploy_lines: list[str] = []
-    for name, surface in concrete.items():
+    for name in order:
+        surface = concrete[name]
         imports.setdefault(_protocol_import_path(surface.path), []).append(name)
-        args = args_by_contract.get(name, [])
         deploy_lines.append(
             f"        {name} {_protocol_var(name)} = new {name}"
-            f"({', '.join(_literal(value) for value in args)});"
+            f"({', '.join(rendered_args[name])});"
         )
 
     body: list[str] = []
@@ -396,8 +483,27 @@ def render_protocol_poc(
     elif solvency:
         asset, liability = solvency.groups()
         snapshot = ""
-        assertion = (f"        require({var}.{asset}() < {var}.{liability}(), "
-                     f"\"solvency held: assets cover liabilities\");")
+        if liability in concrete and liability != target_name:
+            token = concrete[liability]
+            target = concrete[target_name]
+            if not ("balanceOf" in getattr(token, "state_vars", ())
+                    or any(fn.name == "balanceOf" for fn in getattr(token, "functions", ()))):
+                return PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason=f"cross-contract solvency needs {liability}.balanceOf(address)")
+            if not (asset in getattr(target, "state_vars", ())
+                    or any(fn.name == asset for fn in getattr(target, "functions", ()))):
+                return PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason=f"cross-contract solvency needs {target_name}.{asset}(address)")
+            token_var = _protocol_var(liability)
+            assertion = (
+                f"        require({token_var}.balanceOf(address({var})) >= "
+                f"{var}.{asset}(attacker), "
+                f"\"solvency held: assets cover liabilities\");")
+        else:
+            assertion = (f"        require({var}.{asset}() < {var}.{liability}(), "
+                         f"\"solvency held: assets cover liabilities\");")
     else:
         field, bound = bounded.groups()
         snapshot = ""

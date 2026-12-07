@@ -43,6 +43,9 @@ __all__ = [
     "KnownIssue",
     "KnownMatch",
     "KnownIssueCorpus",
+    "RootCauseSignature",
+    "root_cause_signature",
+    "invariant_family",
     "extract_known_issues",
     "tokens",
     "phrase_in",
@@ -306,6 +309,72 @@ class KnownMatch:
         }
 
 
+#: Invariant families a root cause can be keyed by. Derived from an invariant id
+#: (``Vault:solvency:balanceOf-Token``) or from a root-cause sentence.
+_INVARIANT_FAMILIES = frozenset({"conservation", "solvency", "authorization", "bounded"})
+
+
+def invariant_family(text: str) -> str:
+    """The invariant family named in ``text``, if any."""
+    for part in re.split(r"[^a-z]+", str(text or "").lower()):
+        if part in _INVARIANT_FAMILIES:
+            return part
+    return ""
+
+
+def _normalise_component(value: str) -> str:
+    text = str(value or "").strip().lower()
+    text = text.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
+    text = re.sub(r"\.(sol|vy|rs|go|ts|js)$", "", text)
+    return text[2:] if text.startswith("0x") else text
+
+
+@dataclass(frozen=True)
+class RootCauseSignature:
+    """A structured key for *what* a candidate is, not how it is worded.
+
+    ``category`` is the vulnerability class, ``component`` the contract /
+    function / asset, and ``invariant`` the property it breaks. Two findings with
+    the same words but different components are different root causes; two with
+    different words but the same component and invariant are the same one.
+    """
+
+    category: str = ""
+    component: str = ""
+    invariant: str = ""
+
+    @property
+    def empty(self) -> bool:
+        return not (self.category or self.component or self.invariant)
+
+    def to_dict(self) -> dict:
+        return {"category": self.category, "component": self.component,
+                "invariant": self.invariant}
+
+
+def root_cause_signature(text: str = "", *, category: str = "",
+                         component: str = "", invariant: str = "") -> RootCauseSignature:
+    """Derive a root-cause signature from structured fields or free text."""
+    if category:
+        raw = category.strip().lower()
+        resolved = _classify(raw) or raw
+    else:
+        resolved = _classify(text)
+    return RootCauseSignature(
+        category=resolved,
+        component=_normalise_component(component),
+        invariant=invariant_family(invariant or text),
+    )
+
+
+_VERDICT_RANK = {
+    Verdict.UNVERIFIED: 0,
+    Verdict.NOVEL: 1,
+    Verdict.POSSIBLY_KNOWN: 2,
+    Verdict.KNOWN: 3,
+}
+
+
 def extract_known_issues(
     text: str,
     *,
@@ -489,6 +558,73 @@ class KnownIssueCorpus:
                     f"below the {POSSIBLY_THRESHOLD:.2f} review threshold"),
             issue=best_issue,
         )
+
+    def match_root_cause(self, signature: RootCauseSignature) -> KnownMatch:
+        """Screen a candidate by structured root cause, not shared wording.
+
+        Conservative by design: ``KNOWN`` needs the same class plus the same
+        component or invariant (or the same component and invariant); a shared
+        class alone is ``POSSIBLY_KNOWN``; no overlap is ``NOVEL``. An empty
+        corpus or an empty signature is ``UNVERIFIED`` -- never ``NOVEL``.
+        """
+        if not self.issues:
+            return KnownMatch(
+                verdict=Verdict.UNVERIFIED,
+                reason=("the corpus is empty: the program published no known issues, "
+                        "or its documents were never read"),
+            )
+        if signature.empty:
+            return KnownMatch(
+                verdict=Verdict.UNVERIFIED,
+                reason="the candidate has no category, component or invariant to compare",
+            )
+        best_issue: Optional[KnownIssue] = None
+        best_verdict = Verdict.NOVEL
+        best_reason = ""
+        for issue in self.issues:
+            issue_category = issue.category or _classify(issue.text)
+            category_ok = bool(signature.category and issue_category
+                               and signature.category == issue_category)
+            component_ok = bool(signature.component
+                                and self._names_component(issue, signature.component))
+            invariant_ok = bool(signature.invariant
+                                and invariant_family(issue.text) == signature.invariant)
+            if category_ok and (component_ok or invariant_ok):
+                verdict, why = Verdict.KNOWN, (
+                    "same class and " + ("component" if component_ok else "invariant"))
+            elif component_ok and invariant_ok:
+                verdict, why = Verdict.KNOWN, "same component and invariant"
+            elif category_ok and signature.category in _NARROW_CLASSES:
+                verdict, why = Verdict.KNOWN, "class is excluded wholesale"
+            elif category_ok or component_ok:
+                verdict, why = Verdict.POSSIBLY_KNOWN, (
+                    "same class" if category_ok else "same component")
+            else:
+                continue
+            if _VERDICT_RANK[verdict] > _VERDICT_RANK[best_verdict]:
+                best_issue, best_verdict, best_reason = issue, verdict, why
+        if best_issue is None:
+            return KnownMatch(
+                verdict=Verdict.NOVEL,
+                reason=(f"no documented issue shares this root cause "
+                        f"({len(self.issues)} issue(s) checked)"),
+            )
+        return KnownMatch(
+            verdict=best_verdict,
+            score=1.0 if best_verdict is Verdict.KNOWN else 0.5,
+            reason=(f"root cause matches documented issue {best_issue.issue_id} "
+                    f"({best_reason}): {best_issue.text[:140]}"),
+            issue=best_issue,
+        )
+
+    @staticmethod
+    def _names_component(issue: KnownIssue, component: str) -> bool:
+        if any(_normalise_component(asset) == component for asset in issue.assets):
+            return True
+        if component in set(tokens(issue.text)):
+            return True
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(component)}(?![a-z0-9])",
+                              issue.text.lower()))
 
     def _score(self, issue: KnownIssue, hay: tuple[str, ...], category: str,
                asset: str) -> float:

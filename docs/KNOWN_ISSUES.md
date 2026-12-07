@@ -82,6 +82,23 @@ Matching is deterministic and token-based, never a model call:
 - status words ("fixed in v2.3", "reported 2024", "by design") are stripped before
   matching, so provenance prose cannot decide a duplicate.
 
+### Root-cause screening
+
+When a candidate carries structured fields — a vulnerability class, a component,
+an invariant family — `known-issues check --root-cause` and the bounty gate's
+`apply_known_issues` screen by **root cause**, not shared wording:
+
+- `KNOWN` needs the same class plus the same component or invariant (or the same
+  component and invariant); a class excluded wholesale is `KNOWN` on its own;
+- a shared class or component alone is `POSSIBLY_KNOWN` — a reason to read, not an
+  exclusion;
+- no overlap is `NOVEL`; an empty corpus or an empty signature is `UNVERIFIED`,
+  never `NOVEL`.
+
+The structured screen is preferred when the fields exist; the token matcher is the
+fallback for a candidate with no structured fields. Neither layer is a model call,
+and neither decides payability — the bounty gate does.
+
 ## States
 
 `preflight` reports exactly one:
@@ -101,7 +118,7 @@ existing corpus rather than replacing it.
 
 | Point | Call |
 |---|---|
-| before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines |
+| before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines; `… check --root-cause --category … --component …` for one structured candidate |
 | at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` |
 | in code | `apply_known_issues(record, corpus)` from `blackheart.bounty.known_gate` |
 

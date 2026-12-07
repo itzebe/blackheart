@@ -101,6 +101,10 @@ class PipelineConfig:
     control_source: str = ""
     control_contract: str = ""
     max_depth: int = 4
+    #: Hard cap on sequences the bounded-exhaustive certifier may execute. A
+    #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
+    #: the default matches the certifier so a direct caller is unchanged.
+    certify_max_sequences: int = 200_000
     #: Falsify the target's claims before believing anything about it. When set,
     #: an UNTESTED belief refuses the run (status UNFALSIFIED, exit 2).
     require_belief: bool = False
@@ -1176,17 +1180,20 @@ def _run_protocol_source_pipeline(
     protocol_name = config.contract_name or "protocol"
     identity = _source_identity_component(
         files, f"ingest:{protocol_name}", config.source_path)
+    # A named target is composed with its link closure, not every sibling in the
+    # tree, so an unrelated contract cannot inflate the search or the alphabet.
+    roots = (config.contract_name,) if config.contract_name in surfaces else ()
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
-                    name=protocol_name)
+                    name=protocol_name, roots=roots)
         else:
             with self_test_authority("source-pipeline-protocol"):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
-                    name=protocol_name)
+                    name=protocol_name, roots=roots)
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -1265,8 +1272,10 @@ def _run_protocol_source_pipeline(
             _stage(result, "manipulation", "ERROR", result.manipulation["detail"])
 
     try:
-        cert = certify(target, CertifyConfig(max_depth=config.max_depth,
-                                             price_findings=False))
+        cert = certify(target, CertifyConfig(
+            max_depth=config.max_depth,
+            max_sequences=config.certify_max_sequences,
+            price_findings=False))
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -1343,10 +1352,26 @@ def _run_protocol_source_pipeline(
         if not control_surfaces:
             control_reason = "the control source has no contract surface"
         else:
+            control_roots: tuple[str, ...] = ()
+            if (config.control_contract and config.contract_name
+                    and config.control_contract != config.contract_name
+                    and config.control_contract in control_surfaces):
+                # A differently-named guarded twin (e.g. SafeBank for
+                # VulnerableBank) is still a valid control. Rename it to the
+                # target's name and drop the original vulnerable contract, so the
+                # witness steps and the invariant id replay on the patched body.
+                control_surfaces.pop(config.contract_name, None)
+                fixed = _replace(control_surfaces.pop(config.control_contract),
+                                 name=config.contract_name)
+                control_surfaces[config.contract_name] = fixed
+                control_roots = (config.contract_name,)
+            elif config.contract_name in control_surfaces:
+                control_roots = (config.contract_name,)
             try:
                 control_target, _control_report = build_protocol(
                     control_surfaces, infer_links=config.protocol_infer_links,
-                    name=config.control_contract or "protocol-control")
+                    name=config.control_contract or "protocol-control",
+                    roots=control_roots)
                 control_target.name = identity.name
             except Exception as exc:  # noqa: BLE001
                 control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
@@ -1730,8 +1755,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             _stage(result, "manipulation", "ERROR", result.manipulation["detail"])
 
     try:
-        cert = certify(target, CertifyConfig(max_depth=config.max_depth,
-                                             price_findings=False))
+        cert = certify(target, CertifyConfig(
+            max_depth=config.max_depth,
+            max_sequences=config.certify_max_sequences,
+            price_findings=False))
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]

@@ -17,7 +17,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from ..program_intel.known import KnownIssueCorpus, KnownMatch, Verdict
+from ..program_intel.known import (KnownIssueCorpus, KnownMatch, Verdict,
+                                   root_cause_signature)
 
 __all__ = ["candidate_text", "apply_known_issues"]
 
@@ -49,11 +50,34 @@ def apply_known_issues(record: Any, corpus: Optional[KnownIssueCorpus]) -> Known
             reason="no known-issue corpus supplied; the program's documents were not read",
         )
 
-    match = corpus.match(
-        candidate_text(record),
-        category=str(getattr(record, "vulnerability_class", "") or ""),
-        asset=str(getattr(record, "component", "") or getattr(record, "target", "") or ""),
-    )
+    text = candidate_text(record)
+    category = str(getattr(record, "vulnerability_class", "") or "")
+    component = str(getattr(record, "component", "")
+                    or getattr(record, "target", "") or "")
+    invariant = str(getattr(record, "invariant_id", "")
+                    or getattr(record, "root_cause", "") or "")
+
+    # Prefer the structured root-cause screen: it needs the same class plus the
+    # same component or invariant, so a shared generic word cannot exclude a
+    # candidate. Fall back to token matching only when no structured field exists.
+    signature = root_cause_signature(text, category=category,
+                                     component=component, invariant=invariant)
+    token_match = corpus.match(text, category=category, asset=component)
+    if signature.empty:
+        match = token_match
+    else:
+        root_match = corpus.match_root_cause(signature)
+        issue = root_match.issue
+        same_class = bool(issue and signature.category
+                          and issue.category == signature.category)
+        if (root_match.verdict is Verdict.POSSIBLY_KNOWN
+                and token_match.verdict is Verdict.KNOWN and same_class):
+            # The structured key names the host, not the endpoint. A real phrase
+            # match inside the same class is the endpoint the issue names, so the
+            # token verdict is the more precise one here.
+            match = token_match
+        else:
+            match = root_match
 
     if match.verdict is Verdict.KNOWN:
         record.known_or_fixed = True

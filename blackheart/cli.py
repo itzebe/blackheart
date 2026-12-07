@@ -1715,6 +1715,44 @@ def cmd_deployment(args: argparse.Namespace) -> int:
     return 0 if binding.bound else 2
 
 
+def cmd_feasibility(args: argparse.Namespace) -> int:
+    """Bind a certified witness to a live deployment at one pinned block.
+
+    Read-only. FEASIBLE means the code path is present, the source is bound (when
+    required) and the target holds the declared assets; INFEASIBLE means a
+    precondition provably fails; UNKNOWN means a required read was unavailable.
+    """
+    from .feasibility import FeasibilitySpec, assess
+
+    assets: list[tuple[str, str]] = []
+    for raw in args.assets:
+        name, _, address = raw.partition(":")
+        if not name or not address:
+            print(f"--asset must be NAME:0xADDRESS, got {raw!r}", file=sys.stderr)
+            return 2
+        assets.append((name, address))
+    spec = FeasibilitySpec(
+        chain=str(args.chain), at_block=args.at_block,
+        target_name=args.name or args.address, target_address=args.address,
+        chain_id=args.chain_id, assets=tuple(assets),
+        required_selectors=tuple(args.selectors),
+        require_verified_source=args.require_source)
+    report = assess(spec, rpc_url=args.rpc or None)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(f"status       {report.status}")
+        print(f"target       {spec.target_address} at block {spec.at_block}")
+        for check in report.checks:
+            print(f"  [{check.status}] {check.name}: {check.detail}")
+        for asset in report.value_at_risk:
+            print(f"  value      {asset.amount} {asset.name} ({asset.address})")
+        for reason in report.reasons:
+            print(f"  reason     {reason}")
+    return (0 if report.status == "FEASIBLE"
+            else 1 if report.status == "INFEASIBLE" else 2)
+
+
 def cmd_live_state(args: argparse.Namespace) -> int:
     """Read a real on-chain event object (read-only) to seed a fork scenario.
 
@@ -7240,7 +7278,18 @@ def cmd_known_issues(args: argparse.Namespace) -> int:
         if not text.strip():
             print("known-issues: pass --text or --finding", file=sys.stderr)
             return 2
-        match = corpus.match(text)
+        if getattr(args, "root_cause", False):
+            from .program_intel.known import root_cause_signature
+
+            signature = root_cause_signature(
+                text,
+                category=getattr(args, "category", "") or "",
+                component=getattr(args, "component", "") or "",
+                invariant=getattr(args, "invariant", "") or "",
+            )
+            match = corpus.match_root_cause(signature)
+        else:
+            match = corpus.match(text)
         if args.json:
             print(json.dumps(match.to_dict(), indent=2))
         else:
@@ -8419,6 +8468,8 @@ def cmd_mission(args: argparse.Namespace) -> int:
         compiler_ast=getattr(args, "compiler_ast", False),
         project_root=getattr(args, "project_root", "") or "",
         max_depth=args.depth,
+        certify_max_sequences=getattr(args, "certify_budget", 1_000_000),
+        protocol=getattr(args, "protocol", True),
         control_source=args.control_source or "",
         control_contract=args.control_contract or "",
         write_finding=not args.no_finding,
@@ -8492,6 +8543,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_contract=getattr(args, "control_contract", "") or "",
         control_address=args.control_address or "",
         max_depth=args.max_depth,
+        certify_max_sequences=getattr(args, "certify_budget", 200_000),
         repository=args.repository,
         commit=args.commit,
         findings_root=args.findings,
@@ -9409,6 +9461,28 @@ def build_parser() -> argparse.ArgumentParser:
                      help="semicolon-separated function signatures to fingerprint in the bytecode")
     dep.add_argument("--json", action="store_true")
     dep.set_defaults(func=cmd_deployed)
+
+    fe = sub.add_parser(
+        "feasibility",
+        help="bind a certified witness to a live deployment at a pinned block "
+             "(FEASIBLE / INFEASIBLE / UNKNOWN + value at risk; read-only)",
+    )
+    fe.add_argument("--chain", default="mainnet")
+    fe.add_argument("--chain-id", type=int, default=None, dest="chain_id")
+    fe.add_argument("--address", required=True, help="target contract address")
+    fe.add_argument("--name", default="", help="target model name (for the report)")
+    fe.add_argument("--at-block", type=int, required=True, dest="at_block",
+                    help="pinned block number the reads are taken at")
+    fe.add_argument("--asset", action="append", default=[], dest="assets",
+                    help="NAME:0xADDRESS of an asset the target holds (repeatable)")
+    fe.add_argument("--selector", action="append", default=[], dest="selectors",
+                    help="required selector (0x........) or signature (repeatable)")
+    fe.add_argument("--no-require-source", dest="require_source",
+                    action="store_false", default=True,
+                    help="do not require a verified source binding")
+    fe.add_argument("--rpc", default="")
+    fe.add_argument("--json", action="store_true")
+    fe.set_defaults(func=cmd_feasibility)
 
     dp = sub.add_parser(
         "deployment",
@@ -11853,6 +11927,13 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--project-root", default="",
                     help="project root for foundry.toml/remappings/libs")
     ms.add_argument("--depth", type=int, default=4)
+    ms.add_argument("--protocol", dest="protocol", action="store_true", default=True,
+                    help="compose the named target's link closure (default)")
+    ms.add_argument("--no-protocol", dest="protocol", action="store_false",
+                    help="model only the named contract, not its callees")
+    ms.add_argument("--certify-budget", type=int, default=1_000_000,
+                    dest="certify_budget",
+                    help="bounded-exhaustive sequence cap (default 1,000,000)")
     ms.add_argument("--control-source", default="")
     ms.add_argument("--control-contract", default="")
     ms.add_argument("--in-scope", action="store_true")
@@ -11913,6 +11994,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "STRONGLY_SUPPORTED, never CONFIRMED")
     pl.add_argument("--max-depth", type=int, default=4,
                     help="bounded-exhaustive certifier depth over the source model")
+    pl.add_argument("--certify-budget", type=int, default=200_000,
+                    dest="certify_budget",
+                    help="bounded-exhaustive sequence cap; raise it if a deeper "
+                         "bound truncates (default 200,000)")
     pl.add_argument("--engines", default="",
                     help="with --source, run external engines (Echidna/Medusa/Halmos) "
                          "as a gated lead stage (comma-separated)")
@@ -12505,6 +12590,13 @@ def build_parser() -> argparse.ArgumentParser:
     kic.add_argument("--text", default="", help="the candidate as free text")
     kic.add_argument("--finding", default="", help="a finding id in the findings repository")
     kic.add_argument("--dir", default="research/private/findings")
+    kic.add_argument("--root-cause", action="store_true",
+                     help="match by structured root cause (class + component/invariant)")
+    kic.add_argument("--category", default="", help="vulnerability class for --root-cause")
+    kic.add_argument("--component", default="",
+                     help="contract/function/asset for --root-cause")
+    kic.add_argument("--invariant", default="",
+                     help="invariant family for --root-cause")
     kic.add_argument("--json", action="store_true")
     kic.set_defaults(func=cmd_known_issues)
     kisr = kisub.add_parser("screen",

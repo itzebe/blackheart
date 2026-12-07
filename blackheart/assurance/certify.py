@@ -262,6 +262,33 @@ def _boundary_values(domain: list[Any], cap: int) -> list[Any]:
     return out[:cap]
 
 
+def _cap_assignments(names: list[str], value_lists: list[list[Any]],
+                     cap: int) -> list[dict[str, Any]]:
+    """At most ``cap`` assignments that still cover every value of every parameter.
+
+    Taking a lexicographic prefix of the cartesian product silently drops later
+    values -- and an address-typed domain puts the contract names first, so the
+    ``attacker`` value (the one that matters) never appeared in the alphabet and
+    an attacker-funded sequence was unreachable. A round-robin over the values
+    keeps a covering set: every declared value appears at least once while the
+    alphabet stays finite.
+    """
+    if not names:
+        return [{}]
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    width = max(len(values) for values in value_lists)
+    step = 0
+    while len(out) < cap and step < cap * width:
+        combo = tuple(values[step % len(values)]
+                      for values in value_lists)
+        if combo not in seen:
+            seen.add(combo)
+            out.append(dict(zip(names, combo)))
+        step += 1
+    return out
+
+
 def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS
                    ) -> list[AlphabetEntry]:
     """The declared attack alphabet: every reachable (actor, op, params) symbol.
@@ -269,8 +296,9 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS
     A symbol is an operation invoked by an actor *allowed* to invoke it (per the
     op's declared ``actors``; an op with no declared actors is assumed invokable
     by the unprivileged ``attacker``, matching the rest of the engine). Each
-    parameter takes its boundary values, and the per-symbol assignments are the
-    cartesian product, capped. The result is a finite, deterministic alphabet.
+    parameter takes its boundary values, and the per-symbol assignments are a
+    covering set of the cartesian product, capped. The result is a finite,
+    deterministic alphabet.
     """
     alphabet: list[AlphabetEntry] = []
     for op in target.ops():
@@ -278,11 +306,7 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS
         domain = getattr(op, "param_domain", {}) or {}
         names = list(domain.keys())
         value_lists = [_boundary_values(domain[n], max_assignments) for n in names]
-        if not names:
-            combos: list[dict[str, Any]] = [{}]
-        else:
-            combos = [dict(zip(names, vals)) for vals in itertools.product(*value_lists)]
-            combos = combos[:max_assignments]
+        combos = _cap_assignments(names, value_lists, max_assignments)
         for actor in actors:
             for params in combos:
                 alphabet.append(AlphabetEntry(actor=actor, op=op.name, params=params))

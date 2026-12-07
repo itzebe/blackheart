@@ -30,6 +30,25 @@ from .solidity import ContractSurface
 from .synthesize import SynthesisReport, SynthesizedTarget, _eval, synthesize
 
 
+#: Per-actor state mappings that can represent a claim on a token the contract
+#: holds. ``share`` is deliberately excluded: a share balance is denominated in
+#: shares, not assets, so it must not be compared to a token balance.
+_CLAIM_MAPPING_HINTS = (
+    "balance", "deposit", "credit", "principal", "collateral", "locked", "stake",
+)
+#: Scalar state variables that record how many assets the contract believes it
+#: holds. A contract with one of these and a linked token keeps a claim ledger.
+_ASSET_TOTAL_HINTS = (
+    "totalassets", "totaldeposits", "totalsupplied", "totalstaked",
+    "totallocked", "totalcollateral", "totalprincipal",
+)
+
+
+def _is_erc20_state(reset: dict) -> bool:
+    """A token-shaped sub-state: a per-account balance mapping and a supply."""
+    return isinstance(reset.get("balanceOf"), dict) and "totalSupply" in reset
+
+
 @dataclass(frozen=True)
 class Link:
     caller: str
@@ -129,7 +148,56 @@ class ProtocolTarget(Target, PureState):
                     self._nonzero_shares(contract),
                     severity_if_broken="high",
                 ))
+        out.extend(self._solvency_invariants())
         return out
+
+    def _solvency_invariants(self) -> list[InvariantSpec]:
+        """A contract that holds a linked token must cover every claim it records.
+
+        A token's own ``sum(balanceOf) == totalSupply`` still holds when a bank
+        pays a withdrawal twice: the bank merely drains its own token balance.
+        The invariant the token cannot see is cross-contract -- the token balance
+        the contract holds must cover the sum of the per-actor claims it keeps.
+        It is derived only when a real ``transfer``/``transferFrom`` link to an
+        ERC20-shaped callee exists and the caller records an asset-denominated
+        total, so a share vault whose ``balanceOf`` counts shares is not misread
+        as an asset claim.
+        """
+        out: list[InvariantSpec] = []
+        for contract, target in self.targets.items():
+            reset = target.reset()
+            claims = [name for name, value in reset.items()
+                      if isinstance(value, dict)
+                      and any(hint in name.lower() for hint in _CLAIM_MAPPING_HINTS)]
+            if not claims:
+                continue
+            if not any(isinstance(value, int) and name.lower() in _ASSET_TOTAL_HINTS
+                       for name, value in reset.items()):
+                continue
+            tokens = {link.callee for link in self.links
+                      if link.caller == contract
+                      and link.callee_op in ("transfer", "transferFrom")
+                      and link.callee in self.targets
+                      and _is_erc20_state(self.targets[link.callee].reset())}
+            for token in sorted(tokens):
+                for mapping in sorted(claims):
+                    out.append(InvariantSpec(
+                        f"{contract}:solvency:{mapping}-{token}",
+                        (f"{contract}: {token}.balanceOf({contract}) covers "
+                         f"sum({mapping})"),
+                        self._solvency(contract, token, mapping),
+                        severity_if_broken="high",
+                    ))
+        return out
+
+    def _solvency(self, contract: str, token: str, mapping: str):
+        def predicate(state: dict) -> bool:
+            sub = state.get(contract) or {}
+            held = int((state.get(token) or {}).get("balanceOf", {}).get(contract, 0) or 0)
+            owed = sum(value for value in (sub.get(mapping) or {}).values()
+                       if isinstance(value, int))
+            return held >= owed
+        return predicate
 
     def _nonzero_shares(self, contract: str):
         def predicate(state: dict) -> bool:
@@ -647,6 +715,40 @@ class ProtocolTarget(Target, PureState):
 
 
 
+def _link_closure(roots: tuple[str, ...], graph: CallGraph,
+                  explicit: tuple[Link, ...],
+                  contracts: dict[str, ContractSurface]) -> set[str]:
+    """The roots, every contract they reach through a link, and their bases.
+
+    Composing a whole tree when one contract is named inflates the search with
+    unrelated siblings. The closure keeps the target, the contracts it actually
+    calls, and the base contracts it inherits from (dropping a base would break
+    synthesis), and nothing else.
+    """
+    pairs = [(edge.caller, edge.callee) for edge in graph.edges]
+    pairs += [(link.caller, link.callee) for link in explicit]
+    closure = {root for root in roots if root}
+    changed = True
+    while changed:
+        changed = False
+        for caller, callee in pairs:
+            if caller in closure and callee not in closure:
+                closure.add(callee)
+                changed = True
+    # A base contract is part of the target even though it is not a callee.
+    frontier = list(closure)
+    while frontier:
+        name = frontier.pop()
+        surface = contracts.get(name)
+        if surface is None:
+            continue
+        for base in surface.bases:
+            if base in contracts and base not in closure:
+                closure.add(base)
+                frontier.append(base)
+    return closure
+
+
 def build_protocol(
     contracts: dict[str, ContractSurface],
     *,
@@ -654,8 +756,22 @@ def build_protocol(
     name: str = "protocol",
     infer_links: bool = False,
     graph: CallGraph | None = None,
+    roots: tuple[str, ...] = (),
 ) -> tuple[ProtocolTarget, ProtocolReport]:
-    """Synthesize each contract and compose them with explicit and/or inferred links."""
+    """Synthesize each contract and compose them with explicit and/or inferred links.
+
+    ``roots`` restricts the composition to those contracts' link closure. It is
+    how a named target is investigated without every unrelated sibling in the
+    tree inflating the search; empty composes every supplied contract.
+    """
+    graph_supplied = graph is not None
+    if graph is None:
+        graph = infer_calls(contracts) if infer_links else CallGraph()
+    if roots:
+        closure = _link_closure(tuple(roots), graph, tuple(links), contracts)
+        contracts = {n: s for n, s in contracts.items() if n in closure}
+        if infer_links and not graph_supplied:
+            graph = infer_calls(contracts)
     targets: dict[str, SynthesizedTarget] = {}
     reports: dict[str, SynthesisReport] = {}
     unmodelled: dict[str, tuple[str, ...]] = {}
@@ -665,8 +781,6 @@ def build_protocol(
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
     known = set(targets)
-    if graph is None:
-        graph = infer_calls(contracts) if infer_links else CallGraph()
     selected: list[Link] = list(links)
     seen = {(l.caller, l.caller_op, l.callee, l.callee_op) for l in selected}
     for edge in graph.edges:
