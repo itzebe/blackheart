@@ -153,7 +153,12 @@ It does **not** prove:
   renders a multi-contract test that deploys each called contract. With
   `--rpc`, the test targets the deployed address on a fork. It accepts
   `--constructor-args` and `--proxy` for single-contract runs. `INCOMPLETE` is
-  not a failed reproduction.
+  not a failed reproduction. A rendered test is not a reproduction until it
+  runs: `PASS` requires forge, a compiled test and a held assertion. The
+  `poc-live` CI job installs Foundry and runs `tests/test_poc_live.py`
+  (`-m live`) on every push; that test also runs the same witness against the
+  guarded twin and requires `FAIL`, so the PoC is proven to discriminate, not
+  merely to compile.
 - `--require-independent-engine` makes a distinct verifier engine mandatory for
   `INDEPENDENTLY_VERIFIED`; a same-engine re-run is `REPRODUCED`.
 - `--mutation-audit` asks whether the invariant set would catch a mutation;
@@ -197,3 +202,8 @@ record can be written from it.
 - a protocol PoC that compiles and runs can be the distinct engine that confirms;
 - a fresh model instance is not a distinct engine, and strict mode reports
   `REPRODUCED` with the reason instead of confirming.
+
+`tests/test_poc_live.py` (`-m live`, run by the `poc-live` CI job with Foundry
+installed) pins the real reproduction: a source witness becomes a Foundry test
+that compiles and passes, the verifier is the distinct `foundry` engine, and the
+same witness fails on the guarded twin.

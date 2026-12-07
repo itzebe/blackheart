@@ -507,13 +507,16 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   declarations. Acceptance bars: `tests/test_pipeline.py`,
   `tests/test_pipeline_source.py`, `tests/test_protocol_pipeline.py`,
   `tests/test_verification_independence.py`.
+  The `poc-live` CI job installs Foundry and runs `tests/test_poc_live.py`
+  (`-m live`): a source witness must compile and pass, the verifier must be the
+  distinct `foundry` engine, and the same witness must fail on the guarded twin.
+  Without `--poc` the reproduction is model-level, and the result says so.
   It composes the verified-source attestation, source
   synthesis, bounded-exhaustive certifier, value engine, independent verifier,
   evidence store and findings repository into one operation. A finding is
   `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
   **and** the caller established scope/authorization; otherwise it is
-  `STRONGLY_SUPPORTED`. The reproduction is model-level, not a Foundry PoC, and
-  the result says so. Acceptance bar: `tests/test_pipeline.py`.
+  `STRONGLY_SUPPORTED`.
 - **Automatic deployment binding** lives in `blackheart/ingest/deployment.py` and
   is driven by `blackheart deployment bind`. One command resolves a live RPC,
   fetches the verified source, proves it is bound to the deployed runtime, recovers
