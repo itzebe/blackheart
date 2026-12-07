@@ -20,7 +20,40 @@ from blackheart.adversary import (
     search_for_profile,
 )
 from blackheart.cli import main
+from blackheart.invariants.engine import InvariantSpec, OpSpec
 from blackheart.invariants.registry import make_target
+
+
+class _LiquidatorTarget:
+    """A model whose unprivileged role is named ``liquidator``, not ``attacker``.
+
+    Permissionless liquidation is exactly such a case: anyone may call it, but the
+    model names the caller after the role. The conditioned search must answer for
+    that actor, not silently assume the literal ``attacker``.
+    """
+
+    name = "liquidator-target"
+
+    def reset(self) -> dict:
+        return {"liquidated": False}
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("liquidate", ["liquidator"], {}, weight=1)]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec(
+            "healthy-not-liquidated",
+            "a healthy position is never liquidated",
+            lambda st: not st["liquidated"],
+            severity_if_broken="high",
+        )]
+
+    def step(self, st: dict, op: str, actor: str, params: dict) -> None:
+        if op == "liquidate":
+            st["liquidated"] = True
+
+    def snapshot(self, st: dict) -> dict:
+        return dict(st)
 
 
 # --------------------------------------------------------------------------- #
@@ -60,6 +93,30 @@ def test_operator_depth_override_is_recorded_but_not_the_scope():
     assert cond.actor_filter == ("attacker",)
     assert cond.cross_actor is False
     assert any("overrode" in reason for reason in cond.reasons)
+
+
+def test_the_actor_name_follows_the_model_not_the_literal_default():
+    # A model whose unprivileged role is ``liquidator`` is not answered by a
+    # search that assumes the literal ``attacker``; naming the actor fixes both
+    # the one-transaction filter and the reachability answer.
+    target = _LiquidatorTarget()
+    default = search_for_profile(target, profile("opportunist"))
+    assert default.conditioning.actor_filter == ("attacker",)
+    assert [w for w in default.witnesses if w.reachable_by_attacker] == []
+
+    named = search_for_profile(target, profile("opportunist"), actor="liquidator")
+    assert named.conditioning.actor == "liquidator"
+    assert named.conditioning.actor_filter == ("liquidator",)
+    assert named.certificate.alphabet_size == 1
+    hits = [w for w in named.witnesses if w.reachable_by_attacker]
+    assert any(w.invariant_id == "healthy-not-liquidated" for w in hits)
+    assert any("liquidator" in reason for reason in named.conditioning.reasons)
+
+
+def test_actor_is_carried_on_the_result():
+    result = search_for_profile(make_target("sandwich-slippage"),
+                                profile("organized"), actor="attacker")
+    assert result.to_dict()["conditioning"]["actor"] == "attacker"
 
 
 def test_the_transaction_boundary_is_documented():
@@ -198,6 +255,14 @@ def test_cli_search_json(capsys):
     assert payload["reproducible"] is True
     assert any(w["invariant_id"] == "victim-slippage-protected"
                for w in payload["witnesses"])
+
+
+def test_cli_actor_flag_is_recorded(capsys):
+    assert main(["adversary", "search", "--profile", "organized",
+                 "--target", "sandwich-slippage", "--actor", "attacker",
+                 "--no-price", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["conditioning"]["actor"] == "attacker"
 
 
 def test_cli_search_rejects_an_unknown_target():

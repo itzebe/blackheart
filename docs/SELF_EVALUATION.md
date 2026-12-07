@@ -272,7 +272,11 @@ increasing order of ambition:
    `borrow -> vote -> execute` bundle, which a depth-1 bound would have missed.
    *Bar met:* the same target yields different, profile-appropriate witness sets,
    and every witness reproduces on a fresh state
-   (`tests/test_adversary_search.py`). The model has no transaction boundaries, so
+   (`tests/test_adversary_search.py`). On the 17 modelled historical-disclosure
+   cases it rediscovers 13/17 (one-transaction actor) and 16/17 (funded actors),
+   with every patched control clean; the single miss is a corpus model that is
+   exhaustively clean to depth 8, and `--actor` names a model whose unprivileged
+   role is not the literal `attacker`. The model has no transaction boundaries, so
    the actor filter is the modelled boundary, and every result says so.
 
 What is deliberately **not** built: anything that models a real person, a real

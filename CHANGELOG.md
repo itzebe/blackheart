@@ -19,8 +19,12 @@ All notable changes to BLACKHEART are recorded here. The format follows
   reproduces. The same target yields different, profile-appropriate witness sets
   (`sandwich-slippage` and `flashloan-governance`; the guarded twins are clean
   under the same conditioning). `--depth` overrides the length bound but not the
-  transaction scope. Added a `capability.py` entry. Acceptance bar:
-  `tests/test_adversary_search.py`.
+  transaction scope; `--actor NAME` names the model's adversary when it is not the
+  literal `attacker` (a permissionless `liquidator`, a `user`), and the filter and
+  reachability both follow it. Validated on the historical-disclosure corpus (17
+  modelled cases): 13/17 rediscovered by the one-transaction actor, 16/17 by the
+  funded actors, with 17/17 patched controls clean and 17/17 reproducible. Added a
+  `capability.py` entry. Acceptance bar: `tests/test_adversary_search.py`.
 
 ## [1.1.0] - 2026-11-22
 

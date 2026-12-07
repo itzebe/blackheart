@@ -1431,6 +1431,7 @@ def cmd_adversary_search(args: argparse.Namespace) -> int:
     result = search_for_profile(
         make_target(args.target), profile(args.profile),
         depth=getattr(args, "depth", None),
+        actor=getattr(args, "actor", "attacker"),
         max_sequences=getattr(args, "max_sequences", 200000),
         price_findings=not getattr(args, "no_price", False),
     )
@@ -10542,6 +10543,9 @@ def build_parser() -> argparse.ArgumentParser:
     asrch.add_argument("--target", required=True, choices=_target_choices())
     asrch.add_argument("--depth", type=int, default=None,
                        help="override the depth derived from the profile")
+    asrch.add_argument("--actor", default="attacker",
+                       help="the target actor the profile represents, for a model "
+                            "whose unprivileged role is not named 'attacker'")
     asrch.add_argument("--max-sequences", type=int, default=200000,
                        help="hard cap on sequences executed (a truncated bound is "
                             "reported, never read as clean)")

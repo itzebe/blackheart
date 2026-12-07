@@ -83,6 +83,8 @@ the profile and runs the bounded-exhaustive certifier at that budget.
 python3 -m blackheart adversary search --profile opportunist  --target sandwich-slippage
 python3 -m blackheart adversary search --profile organized    --target sandwich-slippage
 python3 -m blackheart adversary search --profile state-grade  --target sandwich-slippage
+# A model whose unprivileged role is not named "attacker":
+python3 -m blackheart adversary search --profile opportunist --target sandwich-slippage --actor liquidator
 ```
 
 Capital and patience buy two different things -- *which operations* are available
@@ -125,6 +127,32 @@ The same target yields different, profile-appropriate witness sets:
   bound would have missed, and the actor filter is why the model no longer has to
   choose between "misses the flash loan" and "can sandwich".
 
+### Tested against the historical-disclosure corpus
+
+The repository carries 22 publicly-disclosed cases (`blackheart/discovery/corpus.py`),
+17 with executable vulnerable/patched models. Running the conditioned search on
+every modelled case, with each model's own adversary actor:
+
+| Profile | Rediscovered | Patched clean | Reproducible |
+|---|---|---|---|
+| `opportunist` | 13/17 | 17/17 | 17/17 |
+| `organized` | 16/17 | 17/17 | 17/17 |
+| `state-grade` | 16/17 | 17/17 | 17/17 |
+
+The one case no profile finds (`H07-fee-base`) is a corpus gap: its model is
+exhaustively clean to depth 8, so the disclosed bug is not represented there. The
+three the one-transaction actor misses and the funded actors find (`H08` share
+inflation, `H10` insolvent withdrawal, `H19` stale cache) are cross-transaction
+bugs -- a victim or user must act in a separate transaction -- so the conditioning
+is working, not failing.
+
+A model may name its unprivileged role something other than `attacker` (a
+permissionless `liquidator`, a `user`). `--actor NAME` (or
+`search_for_profile(..., actor=...)`) names it; the one-transaction filter and the
+reachability answer both follow that name. Without it a `liquidator`-only model is
+searched with an empty alphabet and reported unreachable -- the corpus run caught
+exactly that for `H16-liquidation-threshold`, and naming the actor fixes it.
+
 ## Why this is not a persona
 
 No profile models a person, an organisation or a nation. The only inputs are
@@ -144,5 +172,6 @@ deterministic. `tests/test_adversary_search.py`: the derived depth tracks patien
 a one-transaction actor's alphabet is its own operations only; it misses the
 cross-transaction sandwich the funded actor finds; it still finds the
 own-operations flash-loan bundle; the guarded twin is clean under the same
-conditioning; every witness reproduces on a fresh state; a clean search is never
-rendered as "safe".
+conditioning; the adversary's actor name is honoured (a `liquidator`-only model is
+found with `--actor liquidator` and unreachable without it); every witness
+reproduces on a fresh state; a clean search is never rendered as "safe".

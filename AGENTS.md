@@ -820,7 +820,12 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   certifier at that budget and replays every witness on a fresh state, so the same
   target yields different, profile-appropriate witness sets and a witness is
   reported only when it reproduces. `--depth` overrides the length bound but not
-  the transaction scope, and every result says so. Acceptance bars:
+  the transaction scope; `--actor NAME` names the model's adversary when it is not
+  the literal `attacker` (a permissionless `liquidator`, a `user`), and the filter
+  and reachability both follow it. Validated on the historical-disclosure corpus
+  (17 modelled cases; 13/17 found by the one-transaction actor, 16/17 by the
+  funded actors, all patched controls clean and all reproducible). Every result
+  says so. Acceptance bars:
   `tests/test_adversary.py`, `tests/test_adversary_search.py`. See
   `docs/ADVERSARY.md`.
 - **Self-evaluation** is `docs/SELF_EVALUATION.md`: the measured recall of the

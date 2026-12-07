@@ -10,7 +10,9 @@ The conditioning is deliberately narrow and honest:
 
 * **A one-transaction actor composes only its own operations.** A flash-only,
   zero-dwell actor cannot hold a position while another actor acts, so its
-  alphabet is restricted to its own (``attacker``) symbols. It may still bundle
+  alphabet is restricted to its own symbols -- the profile's actor, named
+  ``attacker`` by default but overridable with ``actor=``/``--actor`` for a model
+  whose unprivileged role is called something else. It may still bundle
   several of those operations in one transaction -- a flash loan -- so its depth
   is a small bundle bound (3), not 1. An actor that can hold capital across blocks
   or wait (``organized``, ``state-grade``) may interleave other actors' top-level
@@ -94,6 +96,7 @@ class SearchConditioning:
     max_depth: int
     trigger_aware: bool
     cross_actor: bool
+    actor: str = "attacker"
     actor_filter: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
 
@@ -105,24 +108,31 @@ class SearchConditioning:
             "max_depth": self.max_depth,
             "trigger_aware": self.trigger_aware,
             "cross_actor": self.cross_actor,
+            "actor": self.actor,
             "actor_filter": list(self.actor_filter),
             "reasons": list(self.reasons),
         }
 
 
 def conditioning_for(profile: AdversaryProfile, *,
-                     depth: Optional[int] = None) -> SearchConditioning:
+                     depth: Optional[int] = None,
+                     actor: str = _ATTACKER) -> SearchConditioning:
     """Derive a :class:`SearchConditioning` from a profile.
 
     ``depth`` overrides the derived length bound; the override is recorded in the
     reasons so a reader can tell an operator decision from a profile decision. It
     does not change the transaction scope: a flash-only actor stays limited to its
     own operations even at a deeper bound.
+
+    ``actor`` is the name the target gives the adversary. It defaults to
+    ``attacker`` (the engine's convention) but a model may name its unprivileged
+    role ``liquidator``, ``user`` or anything else; the one-transaction filter and
+    the reachability answer both follow the name the operator supplies.
     """
     derived = conditioned_depth(profile)
     chosen = derived if depth is None else max(1, int(depth))
     cross_actor = _holds_across_steps(profile)
-    actor_filter = () if cross_actor else (_ATTACKER,)
+    actor_filter = () if cross_actor else (actor,)
     capital = "sustained" if profile.can(Capability.SUSTAINED_CAPITAL) else "flash-only"
     reasons = [
         f"capital={capital}, dwell={profile.dwell_days}d -> depth {chosen}, "
@@ -146,6 +156,11 @@ def conditioning_for(profile: AdversaryProfile, *,
         "modelled boundary, and a flash-loan bundle is several own-operations in one "
         "transaction"
     )
+    if actor != _ATTACKER:
+        reasons.append(
+            f"the adversary is the model's '{actor}' actor (not the default "
+            f"'{_ATTACKER}'); the filter and reachability follow that name"
+        )
     return SearchConditioning(
         profile=profile.name,
         tier=profile.tier.value,
@@ -153,6 +168,7 @@ def conditioning_for(profile: AdversaryProfile, *,
         max_depth=chosen,
         trigger_aware=cross_actor,
         cross_actor=cross_actor,
+        actor=actor,
         actor_filter=actor_filter,
         reasons=tuple(reasons),
     )
@@ -251,6 +267,7 @@ class ProfileSearch:
 
 def search_for_profile(target: Any, profile: AdversaryProfile, *,
                        depth: Optional[int] = None,
+                       actor: str = _ATTACKER,
                        max_sequences: int = 200_000,
                        price_findings: bool = False) -> ProfileSearch:
     """Run the bounded-exhaustive certifier at the profile's conditioned depth.
@@ -259,8 +276,13 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
     search it; only the depth differs. Every counterexample is then replayed on a
     fresh state, so ``ProfileSearch.reproducible`` is an observed fact rather than
     an assumption.
+
+    ``actor`` names the adversary in the target (default ``attacker``). A witness
+    is ``reachable_by_attacker`` when any step is taken by that actor, so a model
+    that names its unprivileged role ``liquidator`` is answered correctly instead
+    of being reported as unreachable.
     """
-    conditioning = conditioning_for(profile, depth=depth)
+    conditioning = conditioning_for(profile, depth=depth, actor=actor)
     certificate = certify(target, CertifyConfig(
         max_depth=conditioning.max_depth,
         max_sequences=max_sequences,
@@ -275,7 +297,7 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
             invariant_id=violation["invariant_id"],
             sequence=sequence,
             length=int(violation.get("length", len(sequence))),
-            reachable_by_attacker=bool(violation.get("reachable_by_attacker")),
+            reachable_by_attacker=any(s["actor"] == actor for s in sequence),
             reproducible=broke,
             replay_error=error,
         ))
