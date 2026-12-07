@@ -243,6 +243,7 @@ def candidate_from_finding(finding: dict, target: Target, policy: dict) -> Any:
                      if target.component in (_policy("in_scope_assets", []) or [])
                      else ""),
         vulnerability_class=str(finding.get("invariant_id", "") or ""),
+        duplicate_check=str(_policy("duplicate_check", "") or ""),
     )
 
 

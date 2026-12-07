@@ -248,21 +248,12 @@ def _model_targets(path: str, language: str) -> dict[str, Any]:
     targets: dict[str, Any] = {}
     if language == "rust":
         try:
-            from ..ingest.rust import ingest_rust
-            from ..ingest.rust_synth import synthesize_pallet
+            from ..ingest.source_model import derive_model_target
 
-            report = ingest_rust(str(path))
-            synthesis = synthesize_pallet(report)
+            derived = derive_model_target(str(path))
         except Exception:  # noqa: BLE001 -- reported, never hidden
             return targets
-        if synthesis.target is not None:
-            targets[synthesis.target.name] = synthesis.target
-        else:
-            from ..ingest.anchor_target import build_solana_target
-
-            anchor = build_solana_target(report)
-            if anchor is not None:
-                targets[anchor.name] = anchor
+        targets[derived.name] = derived.target
     return targets
 
 

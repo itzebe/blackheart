@@ -12,7 +12,34 @@ blackheart hunt --target vulnerable --control safe --in-scope --authorized \
 blackheart hunt --target vulnerable --memory            # recall + write back proven attacks
 blackheart hunt --target vulnerable --scenario sandwich # search the ordering space too
 blackheart hunt --target safe                            # a clean bounded negative
+
+# A source tree's own derived model: an Anchor program or a Substrate pallet.
+# The derived model is BLACKHEART's, so it runs under the repository-bound
+# self-test record; the guarded twin is the control.
+blackheart hunt --source ./anchor-program --control-source ./fixed \
+  --stages search,certify,verify --in-scope --authorized
+blackheart hunt --source ./pallets/bank --control-source ./pallets/bank-fixed
 ```
+
+## Source-derived targets
+
+`--source` runs the same stages on a model derived from the tree, so a Rust
+target no longer stops at `drive`. Two shapes have a model today
+(`blackheart/ingest/source_model.py`, the single derivation both `drive` and
+`hunt` use):
+
+| Shape | Model | Invariants |
+|---|---|---|
+| Anchor program (`#[program]` + `#[derive(Accounts)]`) | account-authorization model | `authorization` (a bare `mut` account is writable by anyone), `cpi-program-id` (unchecked CPI) |
+| Substrate pallet (`Total` + `Balances`) | balance-accounting model | `conservation`, `non-negative` |
+
+A tree that yields neither is refused with a message naming what was looked for
+(`ModelNotDerivable`) -- it is never guessed at or reported as clean. The derived
+model declares `repository = blackheart`, so it runs under the repository-bound
+self-test record rather than borrowing a third-party grant, exactly as a
+TON-derived model does. A `VERIFIED` result here is a **model-level** result, not
+a claim about a deployed program; the `--control-source` twin is what makes the
+witness discriminating.
 
 ## Compatibility: the record must cover the comparison
 
@@ -58,9 +85,11 @@ not silently omitted.
 1. **VERIFIED** — at least one candidate was independently reproduced, found
    attacker-reachable, and held under a discriminating control. This is the only
    disposition that is a finding.
-2. **REPRODUCED, NOT YET CONTROLLED** — reproduced and attacker-reachable, but the
-   guarded twin was not established. Supply `--control` to reach VERIFIED. This is
-   *not* a finding.
+2. **REPRODUCED, NOT YET CONTROLLED** — reproduced and attacker-reachable, but
+   verification is not complete. The line names the check that actually failed
+   (`control_integrity`, `scope_and_authorization`, `independent_engine`), so an
+   operator fixes the real gap: supply `--control` for a missing twin, or
+   `--in-scope --authorized` for an unestablished scope. This is *not* a finding.
 3. **CERTIFIED LEAD** — proven to break an invariant with a reproducible witness,
    but not yet independently verified.
 4. **CANDIDATE LEADS ONLY** — counterexamples found, none certified. Leads, not

@@ -54,12 +54,40 @@ __all__ = [
     "assert_submission_ready",
     "disposition_for",
     "SUBMISSION_READY_REQUIRES",
+    "duplicate_check_established",
 ]
 
 
 #: The exact string required when the official policy is unavailable. Defined
 #: once in :mod:`blackheart.doctrine` so the doctrine and the gate cannot drift.
 POLICY_UNVERIFIED_BLOCKER = BOUNTY_POLICY_UNVERIFIED
+
+
+#: ``duplicate_check`` values that mean "no search happened" or "the answer is
+#: unknown". A search result is a lead, not a verdict, and ``UNKNOWN`` is never
+#: ``NO_MATCH``; neither may stand in for a completed check.
+_DUPLICATE_UNCHECKED = (
+    "not searched", "unknown", "unverified", "not checked", "possible known issue",
+)
+
+
+def duplicate_check_established(value: str) -> tuple[bool, str]:
+    """Whether ``duplicate_check`` records a completed, non-duplicate search.
+
+    The gate reads this field only as *evidence that a check ran*. A missing
+    value, a check that did not search, or an ``UNKNOWN`` answer is not
+    ``NO_MATCH`` and cannot support ``A_SUBMISSION_READY``. A strong match is
+    handled earlier by ``known_or_fixed``; this helper clears only the remaining
+    states, so the novelty gate is satisfied on its own evidence.
+    """
+    text = (value or "").strip()
+    if not text:
+        return False, "no duplicate check recorded"
+    lowered = text.lower()
+    for marker in _DUPLICATE_UNCHECKED:
+        if marker in lowered:
+            return False, f"the duplicate check is {text!r}, not NO_MATCH"
+    return True, text
 
 
 class Disposition:
@@ -134,7 +162,8 @@ def classification_for(disposition: str) -> str:
 SUBMISSION_READY_REQUIRES = (
     "a verified official policy snapshot (URL, retrieval date, matching SHA-256)",
     "the affected asset verified in scope",
-    "no applicable exclusion, known issue or duplicate",
+    "no applicable exclusion, known issue or duplicate (a recorded search, "
+    "not an UNKNOWN answer)",
     "a reproduced technical finding with attached evidence",
     "a demonstrated impact inside a published severity definition",
     "the affected deployment verified (or the policy covers undeployed source)",
@@ -523,6 +552,20 @@ def gate(record: CandidateRecord) -> GateOutcome:
     out.reasons.append(
         f"cites {len(record.policy_sections)} official policy section(s)"
     )
+
+    # A missing or unknown duplicate check is not "no duplicate": the novelty
+    # gate is independent and non-compensating, so it must be satisfied on its
+    # own evidence before anything is called submission-ready.
+    dup_ok, dup_reason = duplicate_check_established(record.duplicate_check)
+    if not dup_ok:
+        out.disposition = Disposition.POTENTIALLY_PAYABLE
+        out.blockers.append(
+            f"duplicate check not established: {dup_reason}; run "
+            "`blackheart dedupe --finding ID` (or `bounty gate --dedupe`) and "
+            "attach the result"
+        )
+        return out
+    out.reasons.append(f"duplicate check recorded: {dup_reason}")
 
     # -- Gate D: every requirement met. --------------------------------------
     out.disposition = Disposition.SUBMISSION_READY

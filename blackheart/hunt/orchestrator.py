@@ -198,6 +198,27 @@ class HuntResult:
         return [f["inv_id"] for f in audit.get("findings", [])
                 if not f.get("trustworthy", True)]
 
+    def _unverified_reason(self) -> str:
+        """Why a reproduced candidate is not yet an independent verification.
+
+        The verdict must name the check that actually failed. A missing control
+        and an unestablished scope are both blockers, and reporting the wrong one
+        sends the operator to fix the wrong thing.
+        """
+        missing: list[str] = []
+        for v in self.reproduced:
+            for name, check in (v.get("checks") or {}).items():
+                if isinstance(check, dict) and check.get("passed") is not True:
+                    detail = " ".join(str(check.get("detail") or "").split())
+                    missing.append(f"{name}: {detail}" if detail else name)
+        unique = list(dict.fromkeys(missing))
+        if not unique:
+            return "verification is incomplete"
+        if unique == ["control_integrity"] or all(
+                u.startswith("control_integrity") for u in unique):
+            return "the discriminating control was not established"
+        return "verification is not complete (" + "; ".join(unique) + ")"
+
     def verdict_line(self) -> str:
         """The one honest sentence for the whole hunt."""
         if self.verified:
@@ -210,8 +231,8 @@ class HuntResult:
             invs = sorted({v["invariant_id"] for v in self.reproduced})
             line = (f"REPRODUCED, NOT YET CONTROLLED: {len(self.reproduced)} "
                     f"candidate(s) reproduced and attacker-reachable "
-                    f"({', '.join(invs)}), but the discriminating control was not "
-                    f"established -- supply the guarded twin before calling it a finding.")
+                    f"({', '.join(invs)}), but {self._unverified_reason()}. "
+                    f"Supply the missing evidence before calling it a finding.")
             return line + self._weak_note()
         if self.certified:
             invs = sorted({c["invariant_id"] for c in self.certified})

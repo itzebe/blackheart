@@ -203,6 +203,40 @@ blackheart closure control --target-source ./src --repo https://github.com/owner
 blackheart closure review --prompt review.md
 ```
 
+## The mission stops at a bounty determination
+
+`blackheart mission` is the one command from a local tree to the official
+program's own answer. With `--policy program.json` it carries the certified
+witness through the bounty gate and stops at the determination:
+
+```bash
+blackheart mission --source ./src --contract Vault --depth 4 --poc \
+  --policy program.json --dedupe --known-issues Acme --no-finding
+# payable: POTENTIALLY PAYABLE (B_POTENTIALLY_PAYABLE)
+#   blocker: reproduction status 'MODEL' is not CONFIRMED
+#   blocker: affected deployment is not verified
+```
+
+The program file is the same shape `bounty evaluate` accepts -- `policy_text`
+(the official text), `policy_url`, `retrieved_at`, `policy_revision`, plus the
+operator's `component`, `severity`, `reward_available`, `policy_sections` and,
+after a search, `duplicate_check`. The record is built only from what the run
+produced: the witness status, the verification's own `review_independence`, a
+deployment truth only when `result.deployment` is bound and validates, and the
+policy text as written. Everything else stays empty and is treated as unverified.
+
+Honesty rules:
+
+- A source-level witness with no bound deployment is `POTENTIALLY PAYABLE`. It
+  cannot reach `PAYABLE` (`A_SUBMISSION_READY`) without a verified deployment.
+- A missing or `UNKNOWN` duplicate check is not `NO_MATCH`; the gate blocks it
+  with a blocker naming the check (`duplicate_check_established`).
+- `--known-issues PROGRAM` applies the program's corpus first; a `KNOWN` verdict
+  makes the candidate `VALID_NOT_PAYABLE` whatever the reproduction status.
+- The mission writes `mission.json` and `MISSION.md` and stops. It does not
+  render a submission package; `engage report --gate-record` does that, and only
+  after the gate clears it.
+
 ## The model-coverage contract
 
 A clean search used to mean "the alphabet the engine chose had no

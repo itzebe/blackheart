@@ -825,8 +825,37 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     stages = tuple(s.strip() for s in args.stages.split(",") if s.strip()) if args.stages else None
     strategies = tuple(s.strip() for s in args.strategies.split(",") if s.strip()) if args.strategies else ()
 
-    def control_factory() -> object:
-        return _make_target(args.control)
+    source = getattr(args, "source", "")
+    control_source = getattr(args, "control_source", "")
+    if source:
+        from .ingest.source_model import ModelNotDerivable, derive_model_target
+        from .toolchain.enforce import self_test_record
+
+        try:
+            derived = derive_model_target(source)
+            derived_control = derive_model_target(control_source) if control_source else None
+        except ModelNotDerivable as exc:
+            print(f"hunt: {exc}", file=sys.stderr)
+            return 2
+        target: object = derived.target
+        cfg_target = lambda: derive_model_target(source).target  # noqa: E731
+        cfg_control = (
+            (lambda: derive_model_target(control_source).target)
+            if derived_control else None)
+        control_name = derived_control.name if derived_control else ""
+        # The model is BLACKHEART's own derivation of the tree, not a third-party
+        # component, so it runs under the repository-bound self-test record.
+        compatibility = self_test_record()
+    else:
+        target = args.target
+        cfg_target = None
+
+        def control_factory() -> object:
+            return _make_target(args.control)
+
+        cfg_control = control_factory if args.control else None
+        control_name = args.control or ""
+        compatibility = args.compatibility
 
     cfg = HuntConfig(
         **({"stages": stages} if stages else {}),
@@ -844,8 +873,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         max_orderings=args.max_orderings,
         memory=args.memory,
         memory_path=args.memory_path,
-        control_factory=control_factory if args.control else None,
-        control_name=(args.control or ""),
+        target_factory=cfg_target,
+        control_factory=cfg_control,
+        control_name=control_name,
         in_scope=(True if args.in_scope else None),
         scope_reference=args.scope_reference or "",
         authorization_gate_passed=(True if args.authorized else None),
@@ -853,7 +883,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     from .toolchain.enforce import CompatibilityError
 
     try:
-        result = hunt(args.target, cfg, compatibility=args.compatibility)
+        result = hunt(target, cfg, compatibility=compatibility)
     except CompatibilityError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -866,6 +896,10 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         return 0
 
     print(f"hunt target={result.target} stages={len(result.stages)}")
+    if getattr(args, "source", ""):
+        print(f"  source-derived model: {args.source} "
+              f"({'control: ' + args.control_source if args.control_source else 'no control'})"
+              " -- a model claim, not a deployed-program confirmation")
     for s in result.stages:
         mark = "ran " if s.ran else "skip"
         err = f" ERROR={s.error}" if s.error else ""
@@ -879,7 +913,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         print(f"  + VERIFIED {v['invariant_id']} profit={acct.get('attacker_profit', '?')} "
               f"victim_loss={acct.get('victim_loss', '?')}")
     for v in result.reproduced:
-        print(f"  ~ REPRODUCED {v['invariant_id']} (supply --control to establish the twin)")
+        why = (v.get("reasons") or [""])[0]
+        print(f"  ~ REPRODUCED {v['invariant_id']}"
+              + (f" -- {why}" if why else " (supply --control to establish the twin)"))
     for c in result.certified:
         print(f"  - CERTIFIED {c['invariant_id']} witness_len={len(c['witness'])}")
     if result.ordering:
@@ -2192,13 +2228,37 @@ def cmd_scoreboard(args: argparse.Namespace) -> int:
     board = Scoreboard(args.root)
     sub = getattr(args, "scoreboard_command", None)
     if sub == "record":
+        outcome = None
+        record_ref = getattr(args, "record", "")
+        if record_ref:
+            from .bounty import CandidateRecord, gate_candidate
+
+            try:
+                record = CandidateRecord.from_dict(
+                    json.loads(Path(record_ref).read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                print(f"scoreboard: cannot read candidate record: {exc}", file=sys.stderr)
+                return 2
+            if getattr(args, "dedupe", False):
+                from .bounty.dedupe import dedupe_candidate
+                from .intelligence import QueryCache, SearchRouter, default_cache_dir
+
+                cache = None if getattr(args, "no_cache", False) else QueryCache(
+                    getattr(args, "cache", "") or default_cache_dir(),
+                    ttl=getattr(args, "ttl", 86400))
+                dedupe_candidate(record, searcher=SearchRouter(), cache=cache,
+                                 allow_fallback=getattr(args, "allow_fallback", False),
+                                 assume_known=getattr(args, "assume_known", False))
+            outcome = gate_candidate(record)
         try:
             event = board.record(args.finding, args.program, args.event,
                                  amount=args.amount, currency=args.currency,
-                                 note=args.note)
+                                 note=args.note, gate_outcome=outcome)
         except ValueError as exc:
             print(f"scoreboard: {exc}", file=sys.stderr)
             return 2
+        if outcome is not None:
+            print(f"gate {outcome.disposition} ({outcome.determination})")
         print(f"recorded {event.event} for {event.finding_id} ({event.program})")
         return 0
     if sub == "verify":
@@ -8577,7 +8637,37 @@ def cmd_mission(args: argparse.Namespace) -> int:
         dataflow=args.dataflow,
     )
     try:
-        artifacts = run_mission(config, directory=args.out or None)
+        program = None
+        policy_ref = getattr(args, "policy", "")
+        if policy_ref:
+            program = json.loads(Path(policy_ref).read_text(encoding="utf-8"))
+            if not isinstance(program, dict):
+                raise ValueError("the policy file must be a JSON object")
+        corpus = None
+        known_ref = getattr(args, "known_issues", "")
+        if known_ref:
+            corpus = _load_known_corpus(
+                known_ref, getattr(args, "known_issues_root", DEFAULT_KNOWN_ROOT))
+            if corpus is None:
+                print(f"mission: no known-issue corpus for {known_ref!r}; run "
+                      f"`blackheart preflight` first", file=sys.stderr)
+                return 2
+        cache = None
+        if getattr(args, "dedupe", False) and not getattr(args, "no_cache", False):
+            from .intelligence import QueryCache, default_cache_dir
+
+            cache = QueryCache(getattr(args, "cache", "") or default_cache_dir(),
+                               ttl=getattr(args, "ttl", 86400))
+        searcher = None
+        if getattr(args, "dedupe", False):
+            from .intelligence import SearchRouter
+
+            searcher = SearchRouter()
+        artifacts = run_mission(
+            config, directory=args.out or None, program=program, corpus=corpus,
+            dedupe=getattr(args, "dedupe", False), searcher=searcher, cache=cache,
+            allow_fallback=getattr(args, "allow_fallback", False),
+            assume_known=getattr(args, "assume_known", False))
     except (OSError, ValueError, TypeError) as exc:
         print(f"mission failed: {exc}", file=sys.stderr)
         return 2
@@ -8586,7 +8676,14 @@ def cmd_mission(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(artifacts.result.verdict_line())
+        if artifacts.payable is not None:
+            payable = artifacts.payable
+            print(f"payable: {payable.determination} ({payable.disposition})")
+            for blocker in payable.blockers:
+                print(f"  blocker: {blocker}")
         print(f"artifacts: {artifacts.directory}")
+    if artifacts.payable is not None and not artifacts.payable.stops_here:
+        return 1
     return 1 if artifacts.result.status in {"BLOCKED", "ERROR", "UNMODELLED"} else 0
 
 
@@ -9920,6 +10017,16 @@ def build_parser() -> argparse.ArgumentParser:
     sbr.add_argument("--amount", type=float, default=0.0)
     sbr.add_argument("--currency", default="USD")
     sbr.add_argument("--note", default="")
+    sbr.add_argument("--record", default="",
+                     help="candidate record (JSON): gate it before counting a "
+                          "SUBMITTED event")
+    sbr.add_argument("--dedupe", action="store_true",
+                     help="with --record, run the live duplicate check first")
+    sbr.add_argument("--no-cache", action="store_true")
+    sbr.add_argument("--cache", default="")
+    sbr.add_argument("--ttl", type=int, default=86400)
+    sbr.add_argument("--allow-fallback", action="store_true")
+    sbr.add_argument("--assume-known", action="store_true")
     sbr.set_defaults(func=cmd_scoreboard)
     sbv = sbsub.add_parser("verify", help="verify the outcome ledger's hash chain")
     sbv.set_defaults(func=cmd_scoreboard)
@@ -10484,6 +10591,12 @@ def build_parser() -> argparse.ArgumentParser:
              "-> verify -> order -> remember) with one honest verdict",
     )
     hn.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    hn.add_argument("--source", default="",
+                    help="run the hunt on a source tree's own derived model "
+                         "(Rust: an Anchor account model or a Substrate pallet)")
+    hn.add_argument("--control-source", default="",
+                    help="with --source, a guarded twin tree that establishes the "
+                         "discriminating control for verification")
     hn.add_argument("--stages", default="",
                     help="comma-separated subset of "
                          "recall,search,certify,verify,order,remember (default: all)")
@@ -12101,6 +12214,19 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--no-finding", action="store_true")
     ms.add_argument("--findings", default="research/private/findings")
     ms.add_argument("--evidence", default="research/private/evidence")
+    ms.add_argument("--policy", default="",
+                    help="official program policy (JSON): gate the witness and "
+                         "stop at the bounty determination")
+    ms.add_argument("--dedupe", action="store_true",
+                    help="with --policy, run the live duplicate check first")
+    ms.add_argument("--known-issues", default="",
+                    help="with --policy, a known-issue corpus path or program name")
+    ms.add_argument("--known-issues-root", default=DEFAULT_KNOWN_ROOT)
+    ms.add_argument("--no-cache", action="store_true")
+    ms.add_argument("--cache", default="")
+    ms.add_argument("--ttl", type=int, default=86400)
+    ms.add_argument("--allow-fallback", action="store_true")
+    ms.add_argument("--assume-known", action="store_true")
     ms.add_argument("--out", default="")
     ms.add_argument("--json", action="store_true")
     ms.set_defaults(func=cmd_mission)
@@ -12795,6 +12921,16 @@ def build_parser() -> argparse.ArgumentParser:
     erp.add_argument("--out", default="report")
     erp.add_argument("--findings-dir", default="research/private/findings")
     erp.add_argument("--force", action="store_true")
+    erp.add_argument("--gate-record", default="",
+                     help="candidate record (JSON): refuse to render unless the "
+                          "official gate says A_SUBMISSION_READY")
+    erp.add_argument("--dedupe", action="store_true",
+                     help="with --gate-record, run the live duplicate check first")
+    erp.add_argument("--no-cache", action="store_true")
+    erp.add_argument("--cache", default="")
+    erp.add_argument("--ttl", type=int, default=86400)
+    erp.add_argument("--allow-fallback", action="store_true")
+    erp.add_argument("--assume-known", action="store_true")
     erp.add_argument("--json", action="store_true")
     erp.set_defaults(func=cmd_engage)
 
@@ -12861,6 +12997,32 @@ def cmd_engage(args: argparse.Namespace) -> int:
 
     if args.engage_command == "report":
         from .findings import FindingRepository
+        gate_ref = getattr(args, "gate_record", "")
+        if gate_ref:
+            from .bounty import CandidateRecord, gate_candidate
+
+            try:
+                candidate = CandidateRecord.from_dict(
+                    json.loads(Path(gate_ref).read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                print(f"engage: cannot read candidate record: {exc}", file=sys.stderr)
+                return 2
+            if getattr(args, "dedupe", False):
+                from .bounty.dedupe import dedupe_candidate
+                from .intelligence import QueryCache, SearchRouter, default_cache_dir
+
+                cache = None if getattr(args, "no_cache", False) else QueryCache(
+                    getattr(args, "cache", "") or default_cache_dir(),
+                    ttl=getattr(args, "ttl", 86400))
+                dedupe_candidate(candidate, searcher=SearchRouter(), cache=cache,
+                                 allow_fallback=getattr(args, "allow_fallback", False),
+                                 assume_known=getattr(args, "assume_known", False))
+            outcome = gate_candidate(candidate)
+            if not outcome.submission_ready:
+                print(f"engage: not submission-ready ({outcome.disposition}): "
+                      + "; ".join(outcome.blockers), file=sys.stderr)
+                return 1
+            print(f"gate {outcome.disposition} ({outcome.determination})")
         repo = FindingRepository(args.findings_dir)
         record = repo.get(args.finding)
         if record is None:

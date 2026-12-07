@@ -116,13 +116,30 @@ class Scoreboard:
 
     def record(self, finding_id: str, program: str, event: str, *,
                amount: float = 0.0, currency: str = "USD",
-               note: str = "") -> OutcomeEvent:
+               note: str = "", gate_outcome: object = None) -> OutcomeEvent:
+        """Append one external fact. A SUBMITTED fact may carry its gate outcome.
+
+        Recording a submission is an operator attestation, so it is allowed
+        without a gate -- but when a gate outcome is supplied and it is not
+        ``A_SUBMISSION_READY``, the submission is refused: the scoreboard must
+        never count a candidate the official gate rejected. The most common
+        rejection is a missing or unknown duplicate check, which the gate names.
+        """
         name = str(event or "").upper()
         if name not in EVENTS:
             raise ValueError(
                 f"unknown outcome event {event!r}; choose one of {', '.join(EVENTS)}")
         if not finding_id or not program:
             raise ValueError("finding_id and program are required")
+        if name == "SUBMITTED" and gate_outcome is not None:
+            if not getattr(gate_outcome, "submission_ready", False):
+                blockers = "; ".join(getattr(gate_outcome, "blockers", []) or [])
+                disposition = getattr(gate_outcome, "disposition", "unassessed")
+                raise ValueError(
+                    f"the gate says {disposition}, not A_SUBMISSION_READY"
+                    + (f": {blockers}" if blockers else "")
+                    + "; do not count an unready candidate as submitted")
+            note = (note + f" [gate: {getattr(gate_outcome, 'disposition', '')}]").strip()
         record = OutcomeEvent(
             finding_id=str(finding_id), program=str(program), event=name,
             amount=float(amount or 0.0), currency=str(currency or "USD"),

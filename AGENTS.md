@@ -180,6 +180,27 @@ Acceptance bar: `tests/test_policy_temporal.py`. The rule lives in
 `BOUNTY_DISPOSITIONS`, `BOUNTY_POLICY_UNVERIFIED`) and is rendered into every role
 prompt. Acceptance bar: `tests/test_bounty_gate.py`.
 
+**A duplicate check must actually have searched.** `A_SUBMISSION_READY` also
+requires a recorded novelty check, and the gate decides that on its own evidence:
+an absent `duplicate_check`, `not searched`, `UNKNOWN`, `unverified` or a
+`possible known issue` band is `B_POTENTIALLY_PAYABLE` with a blocker naming the
+missing check (`blackheart.bounty.gate.duplicate_check_established`). `UNKNOWN`
+is never `NO_MATCH`. The check is run in one place and enforced everywhere it
+counts: `bounty gate --dedupe`, `scoreboard record --event SUBMITTED --record
+cand.json [--dedupe]` (an unready candidate is refused, so the funnel cannot
+count it) and `engage report --gate-record cand.json [--dedupe]` (no submission
+package renders unless the gate cleared it).
+
+**One command stops at a bounty determination.** `blackheart mission --policy
+program.json [--dedupe] [--known-issues PROGRAM]` runs the source pipeline, turns
+the certified witness into a `CandidateRecord` from what the run actually
+produced (witness status, verification independence, a bound deployment truth,
+the official policy text), applies the known-issue corpus and the live duplicate
+check, and writes the gate's determination into `mission.json` and `MISSION.md`.
+It stops there: it does not render a submission package, and a source-level
+witness without a bound deployment is `POTENTIALLY PAYABLE`, never `PAYABLE`.
+Acceptance bar: `tests/test_mission.py`.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything
@@ -559,6 +580,20 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   own verdict. It never upgrades a lead: only a fully verified attack
   (`INDEPENDENTLY_VERIFIED`) is written back to the cross-target memory. Acceptance
   bar: `tests/test_hunt.py`. See `docs/HUNT.md`.
+- **The hunt runs on a source tree's own model.** `blackheart hunt --source
+  PATH --control-source PATH` derives one of the two Rust models (`blackheart
+  /ingest/source_model.py`, shared with `drive`): an Anchor account-authorization
+  model or a Substrate pallet balance-accounting model. A tree that yields
+  neither is refused (`ModelNotDerivable`) with the shapes it looked for; it is
+  never guessed at or reported clean. The derived model declares
+  `repository = blackheart`, so it runs under the repository-bound self-test
+  record, exactly as a TON-derived model does. An `anchor:`/pallet `VERIFIED`
+  means the model and its guarded twin -- not a deployed program. Acceptance bar:
+  `tests/test_hunt_source.py`.
+- **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
+  cites the actual failed verifier check (`control_integrity`,
+  `scope_and_authorization`, `independent_engine`) instead of assuming a missing
+  control, so an operator fixes the real gap.
 - **Durable autonomous execution** lives in `blackheart/scheduler/` and is driven
   by `blackheart schedule`. It is the *dispatcher* the research engine lacked
   (`docs/RESEARCH_ENGINE.md` §8): an append-only, hash-chained job log rebuilt by

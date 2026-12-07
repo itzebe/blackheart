@@ -105,3 +105,30 @@ def test_cli_show_and_record(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["submitted"] == 1
 
     assert main(["scoreboard", "--root", root, "verify"]) == 0
+
+
+def test_a_submission_rejected_by_the_gate_is_not_counted(tmp_path):
+    from blackheart.bounty.gate import Disposition, GateOutcome
+
+    board = Scoreboard(tmp_path / "score")
+    rejected = GateOutcome(
+        candidate_id="F1", disposition=Disposition.POTENTIALLY_PAYABLE,
+        blockers=["duplicate check not established: no duplicate check recorded"])
+    try:
+        board.record("F1", "Acme", "SUBMITTED", gate_outcome=rejected)
+    except ValueError as exc:
+        assert "not A_SUBMISSION_READY" in str(exc)
+        assert "duplicate check" in str(exc)
+    else:
+        raise AssertionError("an unready candidate must not count as submitted")
+    assert board.funnel()["submitted"] == 0
+
+
+def test_a_submission_cleared_by_the_gate_records_its_disposition(tmp_path):
+    from blackheart.bounty.gate import Disposition, GateOutcome
+
+    board = Scoreboard(tmp_path / "score")
+    ready = GateOutcome(candidate_id="F1", disposition=Disposition.SUBMISSION_READY)
+    event = board.record("F1", "Acme", "SUBMITTED", gate_outcome=ready)
+    assert "A_SUBMISSION_READY" in event.note
+    assert board.funnel()["submitted"] == 1

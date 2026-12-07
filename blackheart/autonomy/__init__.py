@@ -258,6 +258,7 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
             program_severity=str(finding.get("severity") or ""),
             asset_scope="in_scope",
             known_or_fixed=False,
+            duplicate_check=str(program.get("duplicate_check") or ""),
             reward_available=True,
         )
         outcome = gate(record)
