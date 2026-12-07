@@ -245,3 +245,145 @@ class GuardedAccessRegistry(AccessRegistry):
 
     def _authorized(self, st: AccessState, actor: str) -> bool:
         return actor == st.owner
+
+
+class _AuthzFeeState:
+    """Shared state for the authorization shapes: only the owner may set ``fee``."""
+
+    owner: str = "owner"
+    fee: int = 0
+    owner_fee: int = 0
+    admins: tuple[str, ...] = ()
+
+
+class AuthzWrongActor(Target):
+    """The guard checks the wrong dimension: that a caller exists, not who it is."""
+
+    name = "authz-wrong-actor"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _AuthzFeeState:
+        st = _AuthzFeeState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("set_fee", self.ACTORS, {"value": [1, 100, 9999]}, weight=4,
+                       description="set the protocol fee (owner-only)")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("privileged-state-only-by-owner",
+                              "privileged state only ever takes a value the owner set",
+                              self._only_owner, severity_if_broken="high")]
+
+    def _only_owner(self, st: _AuthzFeeState) -> bool:
+        return st.fee == st.owner_fee
+
+    def _authorized(self, st: _AuthzFeeState, actor: str) -> bool:
+        return actor in self.ACTORS
+
+    def step(self, st: _AuthzFeeState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "set_fee" or not self._authorized(st, actor):
+            return
+        st.fee = int(params["value"])
+        if actor == st.owner:
+            st.owner_fee = st.fee
+
+    def snapshot(self, st: _AuthzFeeState) -> dict[str, Any]:
+        return {"owner": st.owner, "fee": st.fee, "owner_fee": st.owner_fee}
+
+
+class AuthzWrongActorGuarded(AuthzWrongActor):
+    name = "authz-wrong-actor-guarded"
+
+    def _authorized(self, st: _AuthzFeeState, actor: str) -> bool:
+        return actor == st.owner
+
+
+class AuthzSelfCall(AuthzWrongActor):
+    """A public wrapper re-enters as ``self``, and the guard trusts that identity."""
+
+    name = "authz-self-call"
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("set_fee_via_wrapper", self.ACTORS,
+                       {"value": [1, 100, 9999]}, weight=4,
+                       description="set the fee through the public wrapper")]
+
+    def _authorized(self, st: _AuthzFeeState, actor: str) -> bool:
+        return actor in ("self", st.owner)
+
+    def step(self, st: _AuthzFeeState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "set_fee_via_wrapper" or not self._authorized(st, "self"):
+            return
+        st.fee = int(params["value"])
+        if actor == st.owner:
+            st.owner_fee = st.fee
+
+
+class AuthzSelfCallGuarded(AuthzSelfCall):
+    name = "authz-self-call-guarded"
+
+    def _authorized(self, st: _AuthzFeeState, actor: str) -> bool:
+        return actor == st.owner
+
+    def step(self, st: _AuthzFeeState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "set_fee_via_wrapper" or not self._authorized(st, actor):
+            return
+        st.fee = int(params["value"])
+        if actor == st.owner:
+            st.owner_fee = st.fee
+
+
+class AuthzRoleConfusion(AuthzWrongActor):
+    """A public ``grant_role`` lets any caller make themselves an admin."""
+
+    name = "authz-role-confusion"
+
+    def reset(self) -> _AuthzFeeState:
+        st = super().reset()
+        st.admins = (self.OWNER,)
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("grant_role", self.ACTORS, {}, weight=2,
+                   description="grant admin to the caller (intended: admin-only)"),
+            OpSpec("set_fee", self.ACTORS, {"value": [1, 100, 9999]}, weight=4,
+                   description="set the protocol fee (admin-only)"),
+        ]
+
+    def _authorized(self, st: _AuthzFeeState, actor: str) -> bool:
+        return actor in st.admins
+
+    def step(self, st: _AuthzFeeState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "grant_role":
+            st.admins = tuple(sorted(set(st.admins) | {actor}))
+            return
+        super().step(st, op, actor, params)
+
+    def snapshot(self, st: _AuthzFeeState) -> dict[str, Any]:
+        snap = super().snapshot(st)
+        snap["admins"] = list(st.admins)
+        return snap
+
+
+class AuthzRoleConfusionGuarded(AuthzRoleConfusion):
+    name = "authz-role-confusion-guarded"
+
+    def step(self, st: _AuthzFeeState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "grant_role":
+            if actor == st.owner:
+                st.admins = tuple(sorted(set(st.admins) | {actor}))
+            return
+        if op != "set_fee" or not self._authorized(st, actor):
+            return
+        st.fee = int(params["value"])
+        if actor == st.owner:
+            st.owner_fee = st.fee
