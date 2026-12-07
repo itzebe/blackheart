@@ -455,8 +455,8 @@ def recall_ledger(report: dict, *, minimum: int = 10) -> dict:
     A class whose cases share a differential pair with another class is
     correlated evidence, not an independent detection. A class whose vulnerable
     and guarded target are the same cannot be detected at all. A class below
-    ``minimum`` cases has not been sampled enough to claim a recall figure.
-    All three are named; none is averaged in.
+    ``minimum`` *independent* cases has not been sampled enough to claim a
+    recall figure. All three are named; none is averaged in.
     """
     results = report.get("results", [])
     pair_counts: dict[str, int] = {}
@@ -469,18 +469,22 @@ def recall_ledger(report: dict, *, minimum: int = 10) -> dict:
 
     rows: list[dict] = []
     for attack_class, items in sorted(classes.items()):
-        pair = f"{items[0]['vulnerable']}/{items[0]['guarded']}"
         detected = sum(1 for r in items if r["status"] == "DETECTED")
-        if items[0]["vulnerable"] == items[0]["guarded"]:
+        # Only a case on a pair no other class uses is independent evidence.
+        independent = sum(
+            1 for r in items
+            if pair_counts[f"{r['vulnerable']}/{r['guarded']}"] == 1)
+        if any(r["vulnerable"] == r["guarded"] for r in items):
             evidence = "DEGENERATE"
-        elif pair_counts.get(pair, 0) > 1:
+        elif independent < len(items):
             evidence = "SHARED_PAIR"
         else:
             evidence = "INDEPENDENT"
-        sampled = len(items) >= minimum and evidence == "INDEPENDENT"
+        sampled = independent >= minimum and evidence != "DEGENERATE"
         rows.append({
             "attack_class": attack_class,
             "cases": len(items),
+            "independent": independent,
             "detected": detected,
             "recall": (None if evidence == "DEGENERATE"
                        else ((detected / len(items)) if items else None)),
@@ -508,11 +512,11 @@ def recall_ledger(report: dict, *, minimum: int = 10) -> dict:
         },
         "note": (
             "A class is SAMPLED only when it has at least minimum_cases_per_class "
-            "cases and its differential pair is not shared with another class. A "
-            "shared pair is correlated evidence; a degenerate pair (same vulnerable "
-            "and guarded target) cannot be detected at all. Neither is averaged in, "
-            "so recall is reported with the evidence it rests on. micro/macro "
-            "recall exclude DEGENERATE classes, which have no measurable recall."
+            "cases on pairs no other class uses. A shared pair is correlated "
+            "evidence; a degenerate pair (same vulnerable and guarded target) "
+            "cannot be detected at all. Neither is averaged in, so recall is "
+            "reported with the evidence it rests on. micro/macro recall exclude "
+            "DEGENERATE classes, which have no measurable recall."
         ),
     }
 
