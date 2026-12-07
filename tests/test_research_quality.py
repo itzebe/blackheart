@@ -162,3 +162,34 @@ def test_tool_case_is_a_negative_only_control():
     tool = next(c for c in CASES if c.case_id == "TOOL-01")
     # It documents explicitly that it has no unguarded twin.
     assert "negative" in tool.verification.lower()
+
+
+def test_the_recall_ledger_names_shared_and_degenerate_evidence():
+    from blackheart.research_quality import recall_ledger
+
+    report = {"results": [
+        {"attack_class": "A", "vulnerable": "x", "guarded": "y", "status": "DETECTED"},
+        {"attack_class": "B", "vulnerable": "x", "guarded": "y", "status": "DETECTED"},
+        {"attack_class": "C", "vulnerable": "z", "guarded": "z", "status": "NOT_DETECTED"},
+        {"attack_class": "D", "vulnerable": "q", "guarded": "r", "status": "DETECTED"},
+    ]}
+    ledger = recall_ledger(report, minimum=1)
+    rows = {row["attack_class"]: row for row in ledger["classes"]}
+    assert rows["A"]["evidence"] == "SHARED_PAIR"
+    assert rows["C"]["evidence"] == "DEGENERATE"
+    assert rows["D"]["evidence"] == "INDEPENDENT"
+    assert rows["D"]["status"] == "SAMPLED"
+    assert set(ledger["under_sampled"]) == {"A", "B", "C"}
+    assert ledger["micro_recall"] == {"numerator": 3, "denominator": 3, "value": 1.0}
+    assert rows["C"]["recall"] is None
+
+
+def test_the_recall_ledger_refuses_a_thin_class():
+    from blackheart.research_quality import recall_ledger
+
+    report = {"results": [
+        {"attack_class": "A", "vulnerable": "x", "guarded": "y", "status": "DETECTED"},
+    ]}
+    ledger = recall_ledger(report, minimum=10)
+    assert ledger["classes"][0]["status"] == "UNDER_SAMPLED"
+    assert ledger["under_sampled"] == ["A"]

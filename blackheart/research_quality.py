@@ -349,7 +349,7 @@ def run_evaluation(*, runs: int = 400, steps_per_run: int = 12, seed: int = 0,
             pair_counts.get(f"{r.vulnerable}/{r.guarded}", 0) + 1
     shared = {p: n for p, n in pair_counts.items() if n > 1}
 
-    return {
+    report = {
         "suite": "blackheart-research-quality",
         "scope": "local intentionally-vulnerable targets only; no network, no funds",
         "runs_per_case": runs,
@@ -370,6 +370,76 @@ def run_evaluation(*, runs: int = 400, steps_per_run: int = 12, seed: int = 0,
             "output. Cases sharing a differential pair (see "
             "pairs_shared_across_classes) are correlated, not independent "
             "confirmations."
+        ),
+    }
+    report["recall"] = recall_ledger(report)
+    return report
+
+
+def recall_ledger(report: dict, *, minimum: int = 10) -> dict:
+    """Per-class recall with its evidence, never averaged away.
+
+    A class whose cases share a differential pair with another class is
+    correlated evidence, not an independent detection. A class whose vulnerable
+    and guarded target are the same cannot be detected at all. A class below
+    ``minimum`` cases has not been sampled enough to claim a recall figure.
+    All three are named; none is averaged in.
+    """
+    results = report.get("results", [])
+    pair_counts: dict[str, int] = {}
+    for r in results:
+        pair = f"{r['vulnerable']}/{r['guarded']}"
+        pair_counts[pair] = pair_counts.get(pair, 0) + 1
+    classes: dict[str, list[dict]] = {}
+    for r in results:
+        classes.setdefault(r["attack_class"], []).append(r)
+
+    rows: list[dict] = []
+    for attack_class, items in sorted(classes.items()):
+        pair = f"{items[0]['vulnerable']}/{items[0]['guarded']}"
+        detected = sum(1 for r in items if r["status"] == "DETECTED")
+        if items[0]["vulnerable"] == items[0]["guarded"]:
+            evidence = "DEGENERATE"
+        elif pair_counts.get(pair, 0) > 1:
+            evidence = "SHARED_PAIR"
+        else:
+            evidence = "INDEPENDENT"
+        sampled = len(items) >= minimum and evidence == "INDEPENDENT"
+        rows.append({
+            "attack_class": attack_class,
+            "cases": len(items),
+            "detected": detected,
+            "recall": (None if evidence == "DEGENERATE"
+                       else ((detected / len(items)) if items else None)),
+            "evidence": evidence,
+            "status": "SAMPLED" if sampled else "UNDER_SAMPLED",
+        })
+
+    measurable = [r for r in rows if r["recall"] is not None]
+    total_cases = sum(r["cases"] for r in measurable)
+    total_detected = sum(r["detected"] for r in measurable)
+    fully_detected = sum(1 for r in measurable if r["detected"] == r["cases"])
+    return {
+        "minimum_cases_per_class": minimum,
+        "classes": rows,
+        "under_sampled": [r["attack_class"] for r in rows if r["status"] != "SAMPLED"],
+        "micro_recall": {
+            "numerator": total_detected,
+            "denominator": total_cases,
+            "value": (total_detected / total_cases) if total_cases else None,
+        },
+        "macro_recall": {
+            "numerator": fully_detected,
+            "denominator": len(measurable),
+            "value": (fully_detected / len(measurable)) if measurable else None,
+        },
+        "note": (
+            "A class is SAMPLED only when it has at least minimum_cases_per_class "
+            "cases and its differential pair is not shared with another class. A "
+            "shared pair is correlated evidence; a degenerate pair (same vulnerable "
+            "and guarded target) cannot be detected at all. Neither is averaged in, "
+            "so recall is reported with the evidence it rests on. micro/macro "
+            "recall exclude DEGENERATE classes, which have no measurable recall."
         ),
     }
 

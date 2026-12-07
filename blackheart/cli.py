@@ -4967,6 +4967,24 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         mark = "PASS" if r["status"] == "DETECTED" else r["status"]
         print(f"  [{mark:14}] {r['case_id']:10} {r['attack_class']:38} "
               f"seqlen={r['minimal_sequence_len']}")
+    recall = report["recall"]
+    print(f"\nrecall ledger (a class is SAMPLED only with >= "
+          f"{recall['minimum_cases_per_class']} cases on an independent pair):")
+    for row in recall["classes"]:
+        value = "n/a" if row["recall"] is None else f"{row['recall']:.2f}"
+        print(f"  [{row['status']:13}] {row['attack_class']:38} "
+              f"{row['detected']}/{row['cases']} recall={value} "
+              f"evidence={row['evidence']}")
+    micro, macro = recall["micro_recall"], recall["macro_recall"]
+    print(f"  micro recall {micro['numerator']}/{micro['denominator']} "
+          f"macro recall {macro['numerator']}/{macro['denominator']}")
+    if recall["under_sampled"]:
+        print(f"  UNDER-SAMPLED classes: {len(recall['under_sampled'])} of "
+              f"{len(recall['classes'])} -- a recall figure for these is not "
+              f"evidence of what the engine can find")
+    if getattr(args, "require_sampling", False) and recall["under_sampled"]:
+        print("REFUSED: every class must be independently sampled", file=sys.stderr)
+        return 2
     return 0 if report["all_controls_pass"] else 1
 
 
@@ -10440,6 +10458,8 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--steps", type=int, default=12, help="steps per fuzz run")
     ev.add_argument("--seed", type=int, default=0)
     ev.add_argument("--workdir", default="", help="write the JSON report here")
+    ev.add_argument("--require-sampling", action="store_true",
+                    help="exit 2 unless every attack class is independently sampled")
     ev.set_defaults(func=cmd_evaluate)
 
     eb = sub.add_parser(
