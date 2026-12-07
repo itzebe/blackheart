@@ -930,6 +930,73 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                  or result.ordering) else 1
 
 
+def cmd_crew(args: argparse.Namespace) -> int:
+    """One supervisor, many bounded units: plan the DAG or run it.
+
+    The crew composes existing engines; it adds ordering, a shared budget and a
+    separate verifier unit, not a new search engine. A unit's result is carried
+    verbatim and the aggregate verdict is never stronger than the weakest unit.
+    """
+    from .crew import CrewConfig, CrewError, plan_mission, run_crew
+    from .toolchain.enforce import CompatibilityError
+
+    strategies = tuple(s.strip() for s in args.strategies.split(",") if s.strip())
+    in_scope = True if args.in_scope else False if args.out_of_scope else None
+    authorized = (True if args.authorized
+                  else False if args.not_authorized else None)
+    try:
+        config = CrewConfig(
+            mission=args.mission or "",
+            target=args.target or "",
+            source=args.source or "",
+            strategies=strategies or ("exhaustive",),
+            depth=args.depth,
+            max_sequences=args.max_sequences,
+            corpus_sequences=args.corpus_sequences,
+            random_runs=args.random_runs,
+            profile=args.profile,
+            actor=args.actor,
+            control=args.control or "",
+            workers=args.workers,
+            budget_turns=args.budget_turns,
+            in_scope=in_scope,
+            authorization_gate_passed=authorized,
+            scope_reference=args.scope_reference or "",
+            compatibility=args.compatibility,
+            audit_path=args.audit or "",
+        )
+        if args.crew_cmd == "plan":
+            plan = plan_mission(config)
+            if args.json:
+                print(json.dumps(plan.to_dict(), indent=2))
+            else:
+                print(f"crew plan ({plan.kind}): {len(plan.units)} unit(s)")
+                for unit in plan.units:
+                    deps = (f" <- {', '.join(unit.depends_on)}"
+                            if unit.depends_on else "")
+                    print(f"  {unit.name:22} {unit.role.value:8} "
+                          f"{unit.engine}{deps}")
+            return 0
+        result = run_crew(config)
+    except CompatibilityError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (ValueError, CrewError) as exc:
+        print(f"crew: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"crew {result.verdict}: {result.target}")
+        for outcome in result.outcomes:
+            print(f"  {outcome.unit:22} {outcome.status:8} "
+                  f"{outcome.verdict:12} {outcome.summary}")
+        for note in result.notes:
+            print(f"  note: {note}")
+    return 0 if result.verdict not in ("BLOCKED", "INCOMPLETE") else 2
+
+
 @_fixture_command
 def cmd_differential(args: argparse.Namespace) -> int:
     """Run each vulnerable/guarded pair and assert the expected contrast.
@@ -10635,6 +10702,51 @@ def build_parser() -> argparse.ArgumentParser:
                     help="language-aware compatibility record (JSON) for this target; "
                          "required unless an enclosing run already authorised it")
     hn.set_defaults(func=cmd_hunt)
+
+    crew_parser = sub.add_parser(
+        "crew",
+        help="one supervisor, many bounded units: plan the DAG or run it",
+    )
+    crew_sub = crew_parser.add_subparsers(dest="crew_cmd", required=True)
+    for crew_name, crew_help in (
+        ("plan", "print the deterministic unit DAG"),
+        ("run", "run the crew and report one verdict"),
+    ):
+        cp = crew_sub.add_parser(crew_name, help=crew_help)
+        source_group = cp.add_mutually_exclusive_group(required=True)
+        source_group.add_argument("--target", choices=_target_choices(),
+                                  help="invariant-engine registry target")
+        source_group.add_argument("--source",
+                                  help="local source tree to intake, model and search")
+        cp.add_argument("--mission", default="")
+        cp.add_argument("--strategies", default="exhaustive,corpus,random",
+                        help="comma-separated search strategies (one unit each)")
+        cp.add_argument("--depth", type=int, default=3)
+        cp.add_argument("--max-sequences", type=int, default=100000)
+        cp.add_argument("--corpus-sequences", type=int, default=4000)
+        cp.add_argument("--random-runs", type=int, default=400)
+        cp.add_argument("--profile", choices=("", "opportunist", "organized",
+                                              "state-grade"), default="")
+        cp.add_argument("--actor", default="")
+        cp.add_argument("--control", default="",
+                        help="guarded-twin registry target")
+        cp.add_argument("--workers", type=int, default=4,
+                        help="units that may run at the same time")
+        cp.add_argument("--budget-turns", type=int, default=None,
+                        help="maximum units the whole crew may start")
+        scope_group = cp.add_mutually_exclusive_group()
+        scope_group.add_argument("--in-scope", action="store_true")
+        scope_group.add_argument("--out-of-scope", action="store_true")
+        auth_group = cp.add_mutually_exclusive_group()
+        auth_group.add_argument("--authorized", action="store_true")
+        auth_group.add_argument("--not-authorized", action="store_true")
+        cp.add_argument("--scope-reference", default="")
+        cp.add_argument("--compatibility", metavar="RECORD",
+                        help="compatibility record (JSON or path) for this target")
+        cp.add_argument("--audit", default="",
+                        help="append every unit outcome to a hash-chained log")
+        cp.add_argument("--json", action="store_true")
+        cp.set_defaults(func=cmd_crew)
 
     df = sub.add_parser(
         "differential",

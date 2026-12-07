@@ -139,6 +139,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         "is the root-cause fingerprint, so a moved line is a new identity.",
     ),
     Capability(
+        "mission-crew",
+        "partial",
+        "One supervisor and many bounded units: a deterministic job DAG, every ready "
+        "unit run concurrently through `map_parallel` with the caller's context, a "
+        "shared budget charged before each unit starts, a hash-chained audit log, and "
+        "a verifier that is always a separate unit from the producer.",
+        "`blackheart crew plan|run`; tests/test_crew.py",
+        "The crew composes existing engines; it adds ordering, budget and separation, "
+        "not new search. Durable/leased execution remains the scheduler's job. It runs "
+        "no distinct engine, so a reproduced witness is `REPRODUCED`, never `VERIFIED`; "
+        "it writes no FindingRecord, and a crew verdict is not a payable finding.",
+    ),
+    Capability(
         "candidate-weakness-flags",
         "yes",
         "Twelve rules map source shapes to objective categories with the exact line as evidence.",

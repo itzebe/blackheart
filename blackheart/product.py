@@ -258,7 +258,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "Research": (
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
-        "investigate", "adversary", "campaign", "hunt", "autohunt", "agent", "drive", "ton",
+        "investigate", "adversary", "campaign", "hunt", "autohunt", "agent", "drive", "crew", "ton",
         "statespace", "discovery",
         "fuzz", "fuzz-bench", "reproduce", "fork-repro", "cargo-repro", "assure",
         "differential",

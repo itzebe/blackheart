@@ -7,6 +7,26 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Mission crew (`blackheart/crew/`, `blackheart crew {plan,run}`). One
+  supervisor and many bounded units: the supervisor turns a mission into a
+  deterministic job DAG and runs every ready unit concurrently through
+  `map_parallel`, which copies the caller's context so a unit inherits the
+  compatibility authority and never reads as blocked by accident. A unit is a
+  closed contract -- role, one tested engine, dependencies, one dedupe key, a
+  result returned verbatim -- and adds no search engine. A registry target fans
+  out one search unit per strategy and joins on a single verifier; a source tree
+  runs intake and scan in parallel, models the surface, searches every modelled
+  contract, verifies and reports. The verifier is always a separate unit from
+  the producer and runs with `require_distinct_engine=True`, recording both
+  engines as `statespace`: a fresh instance of the same engine is a re-run, so
+  the honest ceiling is `REPRODUCED`, never `VERIFIED`. The crew budget is
+  charged before a unit starts (an unstartable unit is `SKIPPED` and the run is
+  `INCOMPLETE`), `--audit` writes every unit outcome to a hash-chained log, and
+  the aggregate verdict is `BLOCKED` / `INCOMPLETE` / `VERIFIED` / `REPRODUCED`
+  / `UNVERIFIED` / `LEADS_ONLY` / `NO_FINDINGS`, where `NO_FINDINGS` is "not
+  found within budget", never clean. A crew verdict is not a payable finding and
+  the crew never writes a `FindingRecord`. Added a `capability.py` entry.
+  Acceptance bar: `tests/test_crew.py`; see `docs/CREW.md`.
 - Adversary-conditioned search (`blackheart adversary search`). A profile's
   capital and patience now drive the search budget. The transaction boundary is
   modelled by the alphabet (`CertifyConfig.actor_filter`): a one-transaction actor

@@ -293,6 +293,26 @@ Acceptance bar: `tests/test_mission.py`.
   Rust job. A lead is never a finding and a bounded negative is never safety.
   Acceptance bars: `tests/test_drive.py`, `tests/test_anchor_target.py`; see
   `docs/DRIVE.md`.
+- **The mission crew** lives in `blackheart/crew/` and is driven by
+  `blackheart crew {plan,run}`. It is the composition layer for "one supervisor,
+  many bounded units": the supervisor turns a mission into a deterministic DAG
+  and runs every ready unit concurrently through `map_parallel` (which copies
+  the caller's context, so a unit inherits the compatibility authority and never
+  reads as blocked by accident). A unit is a closed contract -- role, one
+  engine, dependencies, one dedupe key, a result returned verbatim -- and adds
+  no search engine. A registry target fans out one search unit per strategy and
+  joins on a single verifier; a source tree runs intake and scan in parallel,
+  models the surface, searches every modelled contract, verifies and reports.
+  The verifier is always a separate unit from the producer and runs with
+  `require_distinct_engine=True`, recording both engines as `statespace`: a
+  fresh instance of the same engine is a re-run, so the honest ceiling is
+  `REPRODUCED`, never `VERIFIED`. The crew budget is charged before a unit
+  starts; an unstartable unit is `SKIPPED` and the run is `INCOMPLETE`. The
+  aggregate verdict is `BLOCKED` / `INCOMPLETE` / `VERIFIED` / `REPRODUCED` /
+  `UNVERIFIED` / `LEADS_ONLY` / `NO_FINDINGS`, and `NO_FINDINGS` is "not found
+  within budget", never clean. A crew verdict is not a payable finding, and the
+  crew never writes a `FindingRecord`. Acceptance bar: `tests/test_crew.py`;
+  see `docs/CREW.md`.
 - **Universal rule scan** lives in `blackheart/scan/` and is driven by
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,
