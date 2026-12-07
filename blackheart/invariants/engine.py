@@ -152,10 +152,16 @@ class RunResult:
     #: by this sequence. Reported, never folded into "held" or "violated": a
     #: negative result is only sound when this list is empty.
     unevaluable: list[str] = field(default_factory=list)
+    #: invariant id -> the actor of the step that first broke it. Used only to
+    #: steer the search toward an attacker witness; the recorded verdict still
+    #: comes from the minimised sequence, whose minimality is what makes a step
+    #: necessary.
+    violated_by: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"violated": list(self.violated), "actor_roles": list(self.actor_roles),
-                "unevaluable": list(self.unevaluable)}
+                "unevaluable": list(self.unevaluable),
+                "violated_by": dict(self.violated_by)}
 
 
 def run_sequence(
@@ -183,6 +189,7 @@ def _run_sequence(target: Target, sequence: Sequence[AttackStep]) -> RunResult:
     actors: list[str] = []
     violated: list[str] = []
     unevaluable: list[str] = []
+    violated_by: dict[str, str] = {}
     for step in sequence:
         actors.append(step.actor)
         target.step(state, step.action, step.actor, dict(step.params))
@@ -190,10 +197,11 @@ def _run_sequence(target: Target, sequence: Sequence[AttackStep]) -> RunResult:
             outcome = inv.evaluate(state)
             if outcome is False:
                 violated.append(inv.inv_id)
+                violated_by.setdefault(inv.inv_id, step.actor)
             elif outcome is None:
                 unevaluable.append(inv.inv_id)
     return RunResult(state=state, violated=sorted(set(violated)), actor_roles=actors,
-                     unevaluable=sorted(set(unevaluable)))
+                     unevaluable=sorted(set(unevaluable)), violated_by=violated_by)
 
 
 # --------------------------------------------------------------------------- #
@@ -351,6 +359,7 @@ class StatefulFuzzer:
         report = FuzzReport(runs=cfg.runs, steps_per_run=cfg.steps_per_run, base_seed=cfg.seed)
         seen: set[tuple[str, tuple]] = set()
         per_invariant: dict[str, int] = {}
+        attacker_seen: set[str] = set()
         for i in range(cfg.runs):
             seed = cfg.seed + i
             rng = random.Random(seed)
@@ -361,7 +370,14 @@ class StatefulFuzzer:
                 if inv_id not in report.unevaluable:
                     report.unevaluable.append(inv_id)
             for inv_id in result.violated:
-                if per_invariant.get(inv_id, 0) >= cfg.max_failures_per_invariant:
+                at_cap = (per_invariant.get(inv_id, 0)
+                          >= cfg.max_failures_per_invariant)
+                # Once the cap is reached, keep searching only for an attacker
+                # witness while none has been recorded. The first minimal witness
+                # found can be a victim-only path for a flaw the attacker can
+                # also trigger, and recording only that understates reachability.
+                if at_cap and (inv_id in attacker_seen
+                               or result.violated_by.get(inv_id) != "attacker"):
                     continue
                 key = (inv_id, tuple((s.actor, s.action) for s in seq))
                 if key in seen:
@@ -372,7 +388,6 @@ class StatefulFuzzer:
                 if cfg.shrink_values:
                     minimal = _minimize_values(self.target, minimal, inv_id, budget)
                 reproducible = _violates(self.target, minimal, inv_id)
-                per_invariant[inv_id] = per_invariant.get(inv_id, 0) + 1
                 failure = InvariantFailure(
                     inv_id=inv_id,
                     seed=seed,
@@ -388,5 +403,15 @@ class StatefulFuzzer:
                     reproducible=reproducible,
                     reachable_by_attacker=_reachable_by_attacker(minimal),
                 )
-                report.failures.append(failure)
+                if at_cap:
+                    # Replace a victim-only witness with the attacker witness.
+                    idx = next((i for i, f in enumerate(report.failures)
+                                if f.inv_id == inv_id), None)
+                    if idx is not None:
+                        report.failures[idx] = failure
+                else:
+                    per_invariant[inv_id] = per_invariant.get(inv_id, 0) + 1
+                    report.failures.append(failure)
+                if failure.reachable_by_attacker:
+                    attacker_seen.add(inv_id)
         return report
