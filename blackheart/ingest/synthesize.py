@@ -498,7 +498,7 @@ _INTERNAL_CALL_ASSIGN_RE = re.compile(
 _LOCAL_DECL_RE = re.compile(
     r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
     r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
-    r"(?:\s+(?:memory|storage|calldata))?\s+"
+    r"(?:\s+(?P<loc>memory|storage|calldata))?\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
@@ -753,6 +753,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   opaques: Optional[dict[str, tuple]] = None,
                   structs: Optional[dict] = None,
                   local_types: Optional[dict[str, str]] = None,
+                  aliases: Optional[dict[str, str]] = None,
+                  state_names: Optional[frozenset] = None,
                   internal_names: frozenset[str] = frozenset()) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
@@ -785,6 +787,14 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         name, value_text = m.group("name"), m.group("value")
         if local_types is not None:
             local_types[name] = m.group("type")
+        if m.group("loc") == "storage" and value_text is not None:
+            # A storage pointer aliases the state slot it names: a write through
+            # it is a write to that slot, so resolve it rather than drop it.
+            base = re.match(r"[A-Za-z_]\w*", value_text.strip())
+            if base is not None and state_names and base.group(0) in state_names:
+                if aliases is not None:
+                    aliases[name] = value_text.strip()
+                return True
         if not _PRIMITIVE_TYPE_RE.match(m.group("type")):
             # A struct-typed local: a literal becomes a field dict, an absent
             # initializer is the zero struct, and anything else is not a no-op
@@ -1154,17 +1164,25 @@ def _parse_block(text: str, condition: Optional[tuple],
                  opaques: Optional[dict[str, tuple]] = None,
                  structs: Optional[dict] = None,
                  local_types: Optional[dict[str, str]] = None,
+                 aliases: Optional[dict[str, str]] = None,
+                 state_names: Optional[frozenset] = None,
                  internal_names: frozenset[str] = frozenset()) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
         if item[0] == "simple":
-            if _parse_simple(item[1], condition, guards, guard_text, effects,
+            stmt = item[1]
+            if aliases:
+                for alias, target in aliases.items():
+                    if stmt.startswith(alias + ".") or stmt.startswith(alias + "["):
+                        stmt = target + stmt[len(alias):]
+                        break
+            if _parse_simple(stmt, condition, guards, guard_text, effects,
                              calls, ordered, unmodelled,
                              allow_guard=allow_guards and not wrote,
                              allow_locals=allow_locals,
                              opaques=opaques,
-                             structs=structs, local_types=local_types,
+                             structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
                              internal_names=internal_names):
                 wrote = True
             continue
@@ -1179,12 +1197,12 @@ def _parse_block(text: str, condition: Optional[tuple],
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
                         allow_locals=allow_locals, opaques=opaques,
-                        structs=structs, local_types=local_types, internal_names=internal_names):
+                        structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques, structs=structs, local_types=local_types, internal_names=internal_names):
+                                      opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names):
             wrote = True
     return wrote
 
@@ -1365,7 +1383,8 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
 
 def interpret(func: FunctionSurface, owner_var: str,
               internal_names: frozenset[str] = frozenset(),
-              structs: Optional[dict] = None) -> OpModel:
+              structs: Optional[dict] = None,
+              state_names: Optional[frozenset] = None) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -1375,6 +1394,7 @@ def interpret(func: FunctionSurface, owner_var: str,
     unmodelled: list[str] = []
     opaques: dict[str, tuple] = {}
     local_types: dict[str, str] = {}
+    aliases: dict[str, str] = {}
 
     body = _strip_unchecked(func.body)
     if body != func.body:
@@ -1393,7 +1413,7 @@ def interpret(func: FunctionSurface, owner_var: str,
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
-                 structs=structs, local_types=local_types, internal_names=internal_names)
+                 structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -2021,6 +2041,7 @@ def synthesize(contract: ContractSurface, *,
     structs_index = _struct_index(contract, registry or {})
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)
+    state_names = frozenset(mappings) | frozenset(scalars)
 
     models: list[OpModel] = []
     helpers: list[OpModel] = []
@@ -2038,7 +2059,8 @@ def synthesize(contract: ContractSurface, *,
     internal_names: frozenset[str] = frozenset()
     for _ in range(len(helper_funcs) + 1):
         helpers = [interpret(f, owner_var, internal_names,
-                             structs_index) for f in helper_funcs]
+                             structs_index, state_names)
+                   for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
             break
@@ -2050,7 +2072,7 @@ def synthesize(contract: ContractSurface, *,
             continue
         if func.externally_callable:
             models.append(interpret(func, owner_var, internal_names,
-                                     structs_index))
+                                     structs_index, state_names))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))

@@ -1016,3 +1016,21 @@ contract Bank {
     model = target.op_model("f")
     assert model is not None and model.modelled
     assert dict(model.opaque_domains)["__opaque_value_shares"] == (0, 1, 255)
+
+
+def test_a_storage_pointer_local_writes_through_to_its_slot():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    struct Position { uint256 amount; }
+    mapping(address => Position) public positions;
+    function f() external {
+        Position storage p = positions[msg.sender];
+        p.amount += 1;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    model = target.op_model("f")
+    assert model is not None and model.modelled
+    assert any(e.target.startswith("positions") for e in model.effects)
