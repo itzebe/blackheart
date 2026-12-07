@@ -882,6 +882,20 @@ prompt. Acceptance bar: `tests/test_bounty_gate.py`.
   `pendingStakes` underflow is not present. It is a hand-written governance
   negative, not a generated finding; acceptance bar
   `tests/test_uma_pending_stakes.py` (slow/live).
+- **Post-quantum signature misuse** lives in `blackheart/invariants/pq_targets.py`
+  and `blackheart/pqc/`, driven by the ordinary invariant engine. The primitive is
+  not the subject; the state around it is. XMSS and LMS are hash-only, so their one
+  failure mode is executable with `hashlib` alone: `pqc/wots.py` signs, and
+  `forge_from_reuse` takes two signatures over one one-time key and produces a
+  valid signature for a **third** message inside the disclosed window. Three
+  modelled pairs -- `xmss-ots-reuse` (counter never advanced),
+  `xmss-restart-reuse` (counter never persisted) and `pq-hybrid-downgrade` (the
+  PQ share is not required) -- each detect at `--runs 10` with the guarded twin
+  clean. A correct signer refuses once its leaves are spent rather than wrapping
+  onto a used one; that is what makes the guarded twin hold. Honest limits: no
+  lattice fault or timing model, no primitive analysis. Acceptance bar:
+  `tests/test_pqc.py`; see `docs/PQC.md`.
+
 - **SVM probing** lives in `blackheart/svm/` and is driven by
   `blackheart svm {study,probe,alt}`. Reading an account proves nothing about behaviour, so this
   builds Solana instructions by hand (legacy wire format, ALT resolution by exact fit, CPI context
