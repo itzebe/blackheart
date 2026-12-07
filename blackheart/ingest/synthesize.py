@@ -491,8 +491,10 @@ _CALL_ASSIGN_LVALUE_RE = re.compile(
     r"(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
 _TUPLE_CALL_ASSIGN_RE = re.compile(
-    r"^\(([^()]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
-    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+    r"^\(([^()]*)\)\s*=\s*(?:([A-Za-z_]\w*)(?:\([^()]*\))?\.)?"
+    r"([A-Za-z_]\w*)\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+_NEW_ARRAY_ASSIGN_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _LOCAL_DECL_RE = re.compile(
@@ -895,9 +897,11 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     m = _TUPLE_CALL_ASSIGN_RE.match(stmt)
     if m:
         targets_text, receiver, op, args_text = m.groups()
+        receiver = receiver or ""
         targets = tuple(part.strip() for part in _split_args(targets_text))
-        if (not targets or receiver in _IGNORED_CALL_RECEIVERS
-                or any(not re.fullmatch(r"[A-Za-z_]\w*", target) for target in targets)):
+        if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
+                or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
+                       for target in targets)):
             unmodelled.append(stmt)
             return False
         try:
@@ -908,6 +912,20 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         call = _Call(receiver, op, args, condition, assign_targets=targets)
         calls.append(call)
         ordered.append(call)
+        return True
+    m = _NEW_ARRAY_ASSIGN_RE.match(stmt)
+    if m:
+        if opaques is None:
+            unmodelled.append(stmt)
+            return False
+        name = m.group(1)
+        key = f"__opaque_value_{name}"
+        while key in opaques:
+            key += "_"
+        opaques[key] = tuple(_opaque_domain(""))
+        effect = _Effect("assign", name, None, ("opaque", key), condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     m = _CALL_ASSIGN_RE.match(stmt)
     if m:
@@ -1639,11 +1657,11 @@ class SynthesizedTarget(Target, PureState):
                             targets = item.assign_targets or (
                                 (item.assign_to,) if item.assign_to else ())
                             if targets:
-                                if len(result.values) < len(targets):
+                                if any(targets[len(result.values):]):
                                     return False
                                 locals_ = ctx.setdefault("locals", {})
                                 for target, value in zip(targets, result.values):
-                                    if target in locals_:
+                                    if target and target in locals_:
                                         locals_[target] = value
                                     else:
                                         candidate[target] = value
@@ -1694,6 +1712,18 @@ class SynthesizedTarget(Target, PureState):
                                       on_call=on_call, on_view=on_view,
                                       _stack=stack):
                 return False
+        if call.assign_targets:
+            try:
+                values = _eval_function_values(model, state, actor, bound, ctx)
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                return False
+            if any(call.assign_targets[len(values):]):
+                return False
+            locals_ = ctx.setdefault("locals", {})
+            for target, value in zip(call.assign_targets, values):
+                if target and target in locals_:
+                    locals_[target] = value
+            return True
         if call.assign_to:
             try:
                 ctx.setdefault("locals", {})[call.assign_to] = _eval_function(

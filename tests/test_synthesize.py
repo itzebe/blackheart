@@ -1073,3 +1073,23 @@ contract Bank {
 """
     _target, report = synthesize(_contract(src))
     assert "mint" not in report.modelled_ops
+
+
+def test_a_tuple_assignment_with_a_skipped_slot_is_modelled():
+    src = """
+pragma solidity 0.8.20;
+contract Bank {
+    uint256 public total;
+    function split(uint256 a) internal pure returns (uint256, uint256) {
+        return (a / 2, a - a / 2);
+    }
+    function f(uint256 a) external {
+        uint256 x = 0;
+        (x,,) = split(a);
+        total = x;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "f" in report.modelled_ops
+    assert target.op_model("f") is not None
