@@ -89,7 +89,7 @@ CASES: list[ResearchCase] = [
     ResearchCase(
         case_id="IDOR-01",
         attack_class="IDOR / cross-user access",
-        vulnerable="access-control", guarded="access-guarded",
+        vulnerable="idor-transfer", guarded="idor-transfer-guarded",
         objective="Obtain unauthorized access: act on another principal's object.",
         capabilities=["enumerate identifiers", "call object-scoped operations"],
         preconditions=["object-level authorization is missing"],

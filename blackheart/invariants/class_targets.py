@@ -387,3 +387,268 @@ class AuthzRoleConfusionGuarded(AuthzRoleConfusion):
         st.fee = int(params["value"])
         if actor == st.owner:
             st.owner_fee = st.fee
+
+
+class _InitState:
+    owner: str = "owner"
+    fee: int = 0
+    owner_fee: int = 0
+
+
+class AuthzUnprotectedInit(Target):
+    """The initializer is callable by anyone, so any caller can take ownership."""
+
+    name = "authz-unprotected-init"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+
+    def reset(self) -> _InitState:
+        st = _InitState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("initialize", self.ACTORS, {}, weight=2,
+                   description="set the owner (intended: deployer only, once)"),
+            OpSpec("set_fee", self.ACTORS, {"value": [1, 100, 9999]}, weight=4,
+                   description="set the protocol fee (owner-only)"),
+        ]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("owner-is-the-deployer",
+                              "the owner slot only ever holds the deploying account",
+                              self._owner_is_deployer, severity_if_broken="high")]
+
+    def _owner_is_deployer(self, st: _InitState) -> bool:
+        return st.owner == self.OWNER
+
+    def step(self, st: _InitState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "initialize":
+            st.owner = actor
+            return
+        if op != "set_fee" or actor != st.owner:
+            return
+        st.fee = int(params["value"])
+        st.owner_fee = st.fee
+
+    def snapshot(self, st: _InitState) -> dict[str, Any]:
+        return {"owner": st.owner, "fee": st.fee, "owner_fee": st.owner_fee}
+
+
+class AuthzUnprotectedInitGuarded(AuthzUnprotectedInit):
+    name = "authz-unprotected-init-guarded"
+
+    def step(self, st: _InitState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "initialize":
+            if st.owner == "":
+                st.owner = actor
+            return
+        if op != "set_fee" or actor != st.owner:
+            return
+        st.fee = int(params["value"])
+        st.owner_fee = st.fee
+
+
+class _AllowanceState:
+    owner: str = "owner"
+    balance: int = 1000
+    owner_moved: int = 0
+    allowance: tuple = ()
+
+
+class AuthzAllowanceForgery(Target):
+    """Anyone may grant themselves an allowance over another account's balance."""
+
+    name = "authz-allowance-forgery"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+    INITIAL = 1000
+
+    def reset(self) -> _AllowanceState:
+        st = _AllowanceState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("set_allowance", self.ACTORS, {"amount": [1, 100, 9999]},
+                   weight=2, description="set an allowance over the owner's balance"),
+            OpSpec("pull", self.ACTORS, {"amount": [1, 100, 9999]}, weight=4,
+                   description="move the owner's balance using an allowance"),
+        ]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("owner-balance-only-moves-for-owner",
+                              "the owner's balance only falls by what the owner moved",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _AllowanceState) -> bool:
+        return st.balance == self.INITIAL - st.owner_moved
+
+    def _allowance(self, st: _AllowanceState, spender: str) -> int:
+        return next((a for s, a in st.allowance if s == spender), 0)
+
+    def _may_grant(self, st: _AllowanceState, actor: str) -> bool:
+        return True
+
+    def step(self, st: _AllowanceState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op == "set_allowance":
+            if not self._may_grant(st, actor):
+                return
+            rest = tuple((s, a) for s, a in st.allowance if s != actor)
+            st.allowance = rest + ((actor, int(params["amount"])),)
+            return
+        if op != "pull":
+            return
+        amount = int(params["amount"])
+        if self._allowance(st, actor) < amount or st.balance < amount:
+            return
+        st.balance -= amount
+        if actor == st.owner:
+            st.owner_moved += amount
+
+    def snapshot(self, st: _AllowanceState) -> dict[str, Any]:
+        return {"owner": st.owner, "balance": st.balance,
+                "owner_moved": st.owner_moved, "allowance": list(st.allowance)}
+
+
+class AuthzAllowanceForgeryGuarded(AuthzAllowanceForgery):
+    name = "authz-allowance-forgery-guarded"
+
+    def _may_grant(self, st: _AllowanceState, actor: str) -> bool:
+        return actor == st.owner
+
+
+class _SignerState:
+    owner: str = "owner"
+    balance: int = 1000
+    owner_withdrawn: int = 0
+
+
+class AuthzUncheckedSigner(Target):
+    """A withdrawal checks that a signer was named, never whose signature it is."""
+
+    name = "authz-unchecked-signer"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+    INITIAL = 1000
+
+    def reset(self) -> _SignerState:
+        st = _SignerState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("withdraw", self.ACTORS,
+                       {"amount": [1, 100, 500], "signer": [self.OWNER, self.ATTACKER]},
+                       weight=4, description="withdraw against a signature")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("withdrawals-are-the-owners",
+                              "the vault only ever pays out what the owner withdrew",
+                              self._conserved, severity_if_broken="high")]
+
+    def _conserved(self, st: _SignerState) -> bool:
+        return st.balance == self.INITIAL - st.owner_withdrawn
+
+    def _accepts(self, st: _SignerState, actor: str, signer: str) -> bool:
+        return bool(signer)
+
+    def step(self, st: _SignerState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "withdraw":
+            return
+        signer = str(params["signer"])
+        if not self._accepts(st, actor, signer):
+            return
+        amount = int(params["amount"])
+        if st.balance < amount:
+            return
+        st.balance -= amount
+        if actor == st.owner and signer == st.owner:
+            st.owner_withdrawn += amount
+
+    def snapshot(self, st: _SignerState) -> dict[str, Any]:
+        return {"owner": st.owner, "balance": st.balance,
+                "owner_withdrawn": st.owner_withdrawn}
+
+
+class AuthzUncheckedSignerGuarded(AuthzUncheckedSigner):
+    name = "authz-unchecked-signer-guarded"
+
+    def _accepts(self, st: _SignerState, actor: str, signer: str) -> bool:
+        return signer == actor == st.owner
+
+
+class _IdorState:
+    owner: str = "owner"
+    owner_balance: int = 1000
+    owner_moved: int = 0
+    attacker_balance: int = 0
+
+
+class IdorTransfer(Target):
+    """A transfer keys on a caller-supplied account id, never on the caller."""
+
+    name = "idor-transfer"
+    OWNER, ATTACKER = "owner", "attacker"
+    ACTORS = [OWNER, ATTACKER]
+    INITIAL = 1000
+
+    def reset(self) -> _IdorState:
+        st = _IdorState()
+        st.owner = self.OWNER
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [OpSpec("transfer", self.ACTORS,
+                       {"from_id": [self.OWNER, self.ATTACKER],
+                        "amount": [1, 100, 500]}, weight=4,
+                       description="move funds from the account named in the call")]
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [InvariantSpec("an-account-only-moves-its-own-balance",
+                              "an account's balance never falls except by what that "
+                              "account moved",
+                              self._no_unauthorized_debit, severity_if_broken="high")]
+
+    def _no_unauthorized_debit(self, st: _IdorState) -> bool:
+        return st.owner_balance >= self.INITIAL - st.owner_moved
+
+    def _may_move(self, st: _IdorState, actor: str, from_id: str) -> bool:
+        return True
+
+    def step(self, st: _IdorState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op != "transfer":
+            return
+        from_id = str(params["from_id"])
+        if not self._may_move(st, actor, from_id):
+            return
+        amount = int(params["amount"])
+        if from_id == self.OWNER:
+            if st.owner_balance < amount:
+                return
+            st.owner_balance -= amount
+            st.attacker_balance += amount
+            if actor == self.OWNER:
+                st.owner_moved += amount
+        elif st.attacker_balance >= amount:
+            st.attacker_balance -= amount
+            st.owner_balance += amount
+
+    def snapshot(self, st: _IdorState) -> dict[str, Any]:
+        return {"owner_balance": st.owner_balance,
+                "attacker_balance": st.attacker_balance,
+                "owner_moved": st.owner_moved}
+
+
+class IdorTransferGuarded(IdorTransfer):
+    name = "idor-transfer-guarded"
+
+    def _may_move(self, st: _IdorState, actor: str, from_id: str) -> bool:
+        return from_id == actor
