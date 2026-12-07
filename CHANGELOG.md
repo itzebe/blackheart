@@ -22,9 +22,14 @@ All notable changes to BLACKHEART are recorded here. The format follows
   transaction scope; `--actor NAME` names the model's adversary when it is not the
   literal `attacker` (a permissionless `liquidator`, a `user`), and the filter and
   reachability both follow it. Validated on the historical-disclosure corpus (17
-  modelled cases): 13/17 rediscovered by the one-transaction actor, 16/17 by the
-  funded actors, with 17/17 patched controls clean and 17/17 reproducible. Added a
-  `capability.py` entry. Acceptance bar: `tests/test_adversary_search.py`.
+  modelled cases): 14/17 rediscovered by the one-transaction actor, 17/17 by the
+  funded actors, with 17/17 patched controls clean and 17/17 reproducible, and on
+  the 296-target class registry (148/148 vulnerable models found by the funded
+  bound, 138 by the one-transaction actor, no guarded twin fires). The corpus run
+  also fixed `H07-fee-base`, whose model never broke its invariant; a fast test now
+  asserts every modelled case is falsifiable and every patched control clean. Added
+  a `capability.py` entry. Acceptance bars: `tests/test_adversary_search.py`,
+  `tests/test_discovery.py`.
 
 ## [1.1.0] - 2026-11-22
 

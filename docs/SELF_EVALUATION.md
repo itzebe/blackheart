@@ -273,11 +273,14 @@ increasing order of ambition:
    *Bar met:* the same target yields different, profile-appropriate witness sets,
    and every witness reproduces on a fresh state
    (`tests/test_adversary_search.py`). On the 17 modelled historical-disclosure
-   cases it rediscovers 13/17 (one-transaction actor) and 16/17 (funded actors),
-   with every patched control clean; the single miss is a corpus model that is
-   exhaustively clean to depth 8, and `--actor` names a model whose unprivileged
-   role is not the literal `attacker`. The model has no transaction boundaries, so
-   the actor filter is the modelled boundary, and every result says so.
+   cases it rediscovers 14/17 (one-transaction actor) and 17/17 (funded actors),
+   with every patched control clean; the three the one-transaction actor misses
+   need a victim's separate transaction, and the corpus run fixed a model (`H07`)
+   that never broke its invariant. `--actor` names a model whose unprivileged role
+   is not the literal `attacker`. On the 296-target class registry the funded bound
+   finds all 148 vulnerable models, the one-transaction actor 138, and no guarded
+   twin fires. The model has no transaction boundaries, so the actor filter is the
+   modelled boundary, and every result says so.
 
 What is deliberately **not** built: anything that models a real person, a real
 nation, or a real organisation. The variable that changes a plan is capability and

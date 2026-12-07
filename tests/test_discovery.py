@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import pytest
 
+from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.discovery import corpus as corpus_mod
 from blackheart.discovery import economic as economic_mod
 from blackheart.discovery import heldout as heldout_mod
@@ -53,6 +54,22 @@ def test_modelled_cases_expose_vulnerable_and_patched_pair():
         assert case.vulnerable is not None and case.patched is not None
         # The patched control must be a different class from the vulnerable one.
         assert case.vulnerable is not case.patched
+
+
+def test_every_modelled_case_is_actually_falsifiable():
+    # The corpus's own contract: the vulnerable model must break its declared
+    # invariant and the patched control must hold. Without this a case can
+    # silently stop testing its bug -- H07 did, because its fee was always below
+    # the transfer amount, so neither model violated the invariant.
+    cfg = CertifyConfig(max_depth=5, max_sequences=200_000, price_findings=False)
+    for case in corpus_mod.modelled_cases():
+        vuln = certify(case.vulnerable(), cfg)
+        assert vuln.violations, (
+            f"{case.case_id}: the vulnerable model never breaks its invariant")
+        patched = certify(case.patched(), cfg)
+        assert not patched.violations, (
+            f"{case.case_id}: the patched control still violates "
+            f"{[v['invariant_id'] for v in patched.violations]}")
 
 
 # --------------------------------------------------------------------------- #

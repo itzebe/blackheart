@@ -135,16 +135,24 @@ every modelled case, with each model's own adversary actor:
 
 | Profile | Rediscovered | Patched clean | Reproducible |
 |---|---|---|---|
-| `opportunist` | 13/17 | 17/17 | 17/17 |
-| `organized` | 16/17 | 17/17 | 17/17 |
-| `state-grade` | 16/17 | 17/17 | 17/17 |
+| `opportunist` | 14/17 | 17/17 | 17/17 |
+| `organized` | 17/17 | 17/17 | 17/17 |
+| `state-grade` | 17/17 | 17/17 | 17/17 |
 
-The one case no profile finds (`H07-fee-base`) is a corpus gap: its model is
-exhaustively clean to depth 8, so the disclosed bug is not represented there. The
+The corpus run caught two model defects and they were fixed. `H07-fee-base` never
+broke its invariant -- its fee was always below the transfer amount -- so it now
+uses a small transfer that exposes the wrong-base fee (`tests/test_discovery.py`
+asserts every modelled case is falsifiable and every patched control clean). The
 three the one-transaction actor misses and the funded actors find (`H08` share
 inflation, `H10` insolvent withdrawal, `H19` stale cache) are cross-transaction
 bugs -- a victim or user must act in a separate transaction -- so the conditioning
 is working, not failing.
+
+The same conditioning was run over the **class registry** (296 targets, 148
+vulnerable/guarded pairs). The funded bound finds all 148 vulnerable models; the
+one-transaction actor finds 138 (the other 10 need a second actor, e.g. the
+sandwich, the approve race and the first-depositor donation), and **no guarded twin
+fires under either profile**.
 
 A model may name its unprivileged role something other than `attacker` (a
 permissionless `liquidator`, a `user`). `--actor NAME` (or

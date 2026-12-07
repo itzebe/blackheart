@@ -506,7 +506,9 @@ class WrongFeeBase(_Snap, Target):
         return FeeState(balance={self.ATTACKER: 10000})
 
     def ops(self) -> list[OpSpec]:
-        return [OpSpec("transfer", [self.ATTACKER], {"amount": [1000, 5000]}, weight=5)]
+        # A small transfer is what exposes a fee charged on the balance instead
+        # of the amount: 1% of 10_000 is 100, which exceeds a 50 transfer.
+        return [OpSpec("transfer", [self.ATTACKER], {"amount": [50, 1000, 5000]}, weight=5)]
 
     def invariants(self) -> list[InvariantSpec]:
         # The fee charged for a transfer must never exceed the transfer amount.
