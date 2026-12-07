@@ -29,6 +29,7 @@ from .attack_targets import (
     ProxyVault,
     SafePermitToken,
 )
+from .pq_targets import PQ_TARGETS
 from .class_targets import (
     AccessRegistry,
     InputUnboundedBatch,
@@ -1130,6 +1131,12 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("oracle-future-timestamp", "oracle-future-timestamp-guarded",
      "an answer is dated in the future"),
 ]
+
+# Post-quantum signature misuse: the flaws that survive a correct primitive.
+TARGET_SPECS.extend(
+    TargetSpec(name, "permit", cls, guarded=name.endswith("-guarded"))
+    for name, cls in PQ_TARGETS
+)
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 
