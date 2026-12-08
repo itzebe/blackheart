@@ -1,0 +1,638 @@
+"""Execute a declarative reproduction in a breadth language's own runtime.
+
+The JS/TS path derives a model and a witness; the other breadth languages get a
+*declarative* reproduction instead (the shape ``fork-repro`` already uses): the
+operator supplies the source, the class and the steps, and this adapter renders
+a harness in the language's own runtime, runs it, and reports whether the
+conservation invariant (``sum(balances) == total``) breaks.
+
+It is honest about every way it can fail:
+
+* ``UNAVAILABLE``  -- the language runtime is not installed on this host.
+* ``UNMODELLED``   -- the source is missing or the spec names no class.
+* ``INCOMPLETE``   -- the runtime ran but produced no verdict.
+* ``REPRODUCED``   -- the real class broke ``sum(balances) == total``.
+* ``FAIL``         -- the real class held the invariant.
+
+A ``REPRODUCED`` here is a reproduction on the source, not a priced finding.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+LANGUAGES = ("python", "ruby", "php", "java", "csharp")
+_RUNTIMES = {"python": ("python3", "python"), "ruby": ("ruby",), "php": ("php",),
+             "java": ("java",), "csharp": ("mono",)}
+_EXT = {"python": ".py", "ruby": ".rb", "php": ".php", "java": ".java",
+        "csharp": ".cs"}
+
+
+@dataclass(frozen=True)
+class LanguageReproSpec:
+    language: str
+    source: str
+    class_name: str
+    steps: tuple[dict[str, Any], ...] = ()
+    accounts: tuple[str, ...] = ("alice", "bob")
+    initial: int = 100
+    balances_field: str = "balances"
+    total_field: str = "total"
+    invariant: str = "conservation"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LanguageReproSpec":
+        steps = tuple({"action": str(s.get("action", "")),
+                       "args": list(s.get("args", []))}
+                      for s in data.get("steps", []))
+        return cls(
+            language=str(data.get("language", "")).lower(),
+            source=str(data.get("source", "")),
+            class_name=str(data.get("class_name") or data.get("class") or ""),
+            steps=steps,
+            accounts=tuple(data.get("accounts") or ("alice", "bob")),
+            initial=int(data.get("initial", 100)),
+            balances_field=str(data.get("balances_field", "balances")),
+            total_field=str(data.get("total_field", "total")),
+            invariant=str(data.get("invariant", "conservation")),
+        )
+
+    def to_dict(self) -> dict:
+        return {"language": self.language, "source": self.source,
+                "class_name": self.class_name, "steps": list(self.steps),
+                "accounts": list(self.accounts), "initial": self.initial,
+                "balances_field": self.balances_field,
+                "total_field": self.total_field, "invariant": self.invariant}
+
+
+@dataclass
+class LangReproOutcome:
+    status: str
+    detail: str = ""
+    observed: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {"status": self.status, "detail": self.detail,
+                "observed": dict(self.observed)}
+
+
+_PY = """\
+import importlib.util, json, sys
+SOURCE = __SOURCE__
+CLASS = __CLASS__
+ACCOUNTS = __ACCOUNTS__
+INITIAL = __INITIAL__
+BAL = __BAL__
+TOT = __TOT__
+STEPS = __STEPS__
+spec = importlib.util.spec_from_file_location("target", SOURCE)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+Cls = getattr(mod, CLASS, None)
+if Cls is None:
+    print("ERROR class " + CLASS + " is not exported"); sys.exit(3)
+inst = Cls()
+b = getattr(inst, BAL, None)
+if not isinstance(b, dict):
+    try:
+        setattr(inst, BAL, {})
+        b = getattr(inst, BAL)
+    except Exception:
+        print("ERROR no reachable balances field"); sys.exit(3)
+b.clear()
+for a in ACCOUNTS:
+    b[a] = INITIAL
+try:
+    setattr(inst, TOT, INITIAL * len(ACCOUNTS))
+except Exception:
+    pass
+before = sum(getattr(inst, BAL).values())
+for op in STEPS:
+    fn = getattr(inst, op["action"], None)
+    if fn is None:
+        print("ERROR method " + op["action"] + " is not defined"); sys.exit(3)
+    try:
+        fn(*op["args"])
+    except Exception:
+        pass
+after = sum(getattr(inst, BAL).values())
+total = getattr(inst, TOT, INITIAL * len(ACCOUNTS))
+payload = json.dumps({"before": before, "after": after, "total": total})
+print(("REPRODUCED " if after != total else "FAIL ") + payload)
+"""
+
+_RB = """\
+require 'json'
+require __SOURCE__
+Cls = Object.const_get(__CLASS__)
+BAL = __BAL__
+TOT = __TOT__
+ACCOUNTS = __ACCOUNTS__
+INITIAL = __INITIAL__
+STEPS = __STEPS__
+inst = Cls.new
+b = inst.instance_variable_get(BAL)
+if b.nil?
+  puts "ERROR no reachable balances field"
+  exit 3
+end
+ACCOUNTS.each { |a| b[a] = INITIAL }
+begin
+  inst.instance_variable_set(TOT, INITIAL * ACCOUNTS.length)
+rescue StandardError
+end
+before = b.values.sum
+STEPS.each do |op|
+  begin
+    inst.send(op["action"], *op["args"])
+  rescue StandardError
+  end
+end
+after = inst.instance_variable_get(BAL).values.sum
+total = inst.instance_variable_get(TOT) || INITIAL * ACCOUNTS.length
+payload = JSON.generate({"before" => before, "after" => after, "total" => total})
+puts((after != total ? "REPRODUCED " : "FAIL ") + payload)
+"""
+
+_PHP = """\
+<?php
+require __SOURCE__;
+$cls = __CLASS__;
+$bal = __BAL__;
+$tot = __TOT__;
+$accounts = __ACCOUNTS__;
+$initial = __INITIAL__;
+$steps = __STEPS__;
+$inst = new $cls();
+if (!property_exists($inst, $bal)) {
+    echo "ERROR no reachable balances field\\n";
+    exit(3);
+}
+$inst->$bal = array();
+foreach ($accounts as $a) {
+    $inst->$bal[$a] = $initial;
+}
+if (property_exists($inst, $tot)) {
+    $inst->$tot = $initial * count($accounts);
+}
+$before = array_sum($inst->$bal);
+foreach ($steps as $op) {
+    try {
+        call_user_func_array(array($inst, $op["action"]), $op["args"]);
+    } catch (Throwable $e) {
+    }
+}
+$after = array_sum($inst->$bal);
+$total = property_exists($inst, $tot) ? $inst->$tot : $initial * count($accounts);
+$payload = json_encode(array("before" => $before, "after" => $after, "total" => $total));
+echo ($after !== $total ? "REPRODUCED " : "FAIL ") . $payload . "\\n";
+"""
+
+
+def _render(template: str, **values: str) -> str:
+    for key, value in values.items():
+        template = template.replace(f"__{key}__", value)
+    return template
+
+
+def _ruby_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    return "nil"
+
+
+def _ruby_steps(steps) -> str:
+    return "[" + ", ".join(
+        '{"action" => ' + json.dumps(op["action"]) + ', "args" => ['
+        + ", ".join(_ruby_value(a) for a in op["args"]) + "]}"
+        for op in steps) + "]"
+
+
+def _php_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    return "null"
+
+
+def _php_array(values) -> str:
+    return "array(" + ", ".join(_php_value(v) for v in values) + ")"
+
+
+def _php_steps(steps) -> str:
+    return "array(" + ", ".join(
+        'array("action" => ' + json.dumps(op["action"]) + ', "args" => '
+        + _php_array(op["args"]) + ")"
+        for op in steps) + ")"
+
+
+def _java_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    return "null"
+
+
+def _java_steps(steps) -> str:
+    return "new Object[][] {" + ", ".join(
+        'new Object[] {' + json.dumps(op["action"]) + ', new Object[] {'
+        + ", ".join(_java_value(a) for a in op["args"]) + "}}"
+        for op in steps) + "}"
+
+
+def render_harness(spec: LanguageReproSpec) -> str:
+    """Render the harness that replays ``spec.steps`` in ``spec.language``."""
+    source = Path(spec.source).expanduser().resolve()
+    if not source.is_file():
+        raise ValueError(f"source file not found: {spec.source!r}")
+    source_lit = json.dumps(str(source))
+    class_lit = json.dumps(spec.class_name)
+    common = dict(SOURCE=source_lit, CLASS=class_lit, INITIAL=str(spec.initial),
+                  BAL=json.dumps(spec.balances_field),
+                  TOT=json.dumps(spec.total_field))
+    if spec.language == "python":
+        return _render(_PY, ACCOUNTS=json.dumps(list(spec.accounts)),
+                       STEPS=json.dumps(list(spec.steps)), **common)
+    if spec.language == "ruby":
+        return _render(_RB, ACCOUNTS=json.dumps(list(spec.accounts)),
+                       STEPS=_ruby_steps(spec.steps), **common)
+    if spec.language == "php":
+        return _render(_PHP, ACCOUNTS=_php_array(spec.accounts),
+                       STEPS=_php_steps(spec.steps), **common)
+    if spec.language == "java":
+        return _render(_JAVA,
+                       ACCOUNTS="new String[] {" + ", ".join(
+                           json.dumps(a) for a in spec.accounts) + "}",
+                       OPS=_java_steps(spec.steps), **common)
+    if spec.language == "csharp":
+        return _render(_CS,
+                       ACCOUNTS="new string[] {" + ", ".join(
+                           json.dumps(a) for a in spec.accounts) + "}",
+                       OPS=_java_steps(spec.steps), **common)
+    raise ValueError(
+        f"unsupported language {spec.language!r}; supported: {list(LANGUAGES)}")
+
+
+def _runtime(language: str) -> str:
+    for name in _RUNTIMES[language]:
+        path = shutil.which(name)
+        if path:
+            return path
+    return ""
+
+
+def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome:
+    """Render and run a declarative reproduction in the language's runtime."""
+    if spec.language not in LANGUAGES:
+        return LangReproOutcome(
+            "UNAVAILABLE",
+            f"no reproduction adapter for {spec.language!r}; "
+            f"supported: {list(LANGUAGES)}")
+    if not spec.source or not spec.class_name:
+        return LangReproOutcome("UNMODELLED", "the spec names no source or class")
+    if spec.language == "java":
+        return _run_java(spec, timeout=timeout)
+    if spec.language == "csharp":
+        return _run_csharp(spec, timeout=timeout)
+    runtime = _runtime(spec.language)
+    if not runtime:
+        return LangReproOutcome(
+            "UNAVAILABLE",
+            f"the {spec.language} runtime is not installed on this host")
+    try:
+        harness = render_harness(spec)
+    except ValueError as exc:
+        return LangReproOutcome("UNMODELLED", str(exc))
+
+    from ..ingest.source_model import source_authority
+
+    with source_authority():
+        with tempfile.TemporaryDirectory(prefix="blackheart-lang-repro-") as tmp:
+            path = Path(tmp) / ("repro" + _EXT[spec.language])
+            path.write_text(harness, encoding="utf-8")
+            try:
+                proc = subprocess.run([runtime, str(path)], capture_output=True,
+                                      text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"{spec.language} timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE",
+                                        f"{spec.language} could not start: {exc}")
+
+    return _outcome(spec.language, proc)
+
+
+def parse_repro_output(label: str, proc: Any) -> LangReproOutcome:
+    """Parse a harness's stdout into an outcome (REPRODUCED/FAIL/ERROR/INCOMPLETE)."""
+    return _outcome(label, proc)
+
+
+def _outcome(language: str, proc: Any) -> LangReproOutcome:
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    first = out.splitlines()[0] if out else ""
+    if first.startswith("REPRODUCED"):
+        return LangReproOutcome("REPRODUCED", first, _observed(first, "REPRODUCED"))
+    if first.startswith("FAIL"):
+        return LangReproOutcome("FAIL", first, _observed(first, "FAIL"))
+    if first.startswith("ERROR"):
+        return LangReproOutcome("UNMODELLED", first)
+    return LangReproOutcome(
+        "INCOMPLETE",
+        f"{language} exited {proc.returncode}: "
+        f"{(err or out or 'no output')[:300]}")
+
+
+def _run_java(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome:
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if not javac or not java:
+        return LangReproOutcome(
+            "UNAVAILABLE", "the JDK (javac/java) is not installed on this host")
+    source = Path(spec.source).expanduser().resolve()
+    if not source.is_file():
+        return LangReproOutcome("UNMODELLED",
+                                f"source file not found: {spec.source!r}")
+    try:
+        harness = render_harness(spec)
+    except ValueError as exc:
+        return LangReproOutcome("UNMODELLED", str(exc))
+
+    from ..ingest.source_model import source_authority
+
+    with source_authority():
+        with tempfile.TemporaryDirectory(prefix="blackheart-java-repro-") as tmp:
+            root = Path(tmp)
+            (root / "Repro.java").write_text(harness, encoding="utf-8")
+            classes = root / "classes"
+            classes.mkdir()
+            try:
+                comp = subprocess.run(
+                    [javac, "-d", str(classes), str(source), str(root / "Repro.java")],
+                    capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"javac timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"javac could not start: {exc}")
+            if comp.returncode != 0:
+                return LangReproOutcome(
+                    "UNMODELLED",
+                    f"javac failed: {(comp.stderr or comp.stdout or '')[:300]}")
+            try:
+                proc = subprocess.run([java, "-cp", str(classes), "Repro"],
+                                      capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"java timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"java could not start: {exc}")
+    return _outcome("java", proc)
+
+
+def _run_csharp(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome:
+    mcs = shutil.which("mcs") or shutil.which("csc")
+    mono = shutil.which("mono")
+    if not mcs or not mono:
+        return LangReproOutcome(
+            "UNAVAILABLE",
+            "the C# toolchain (mcs/csc + mono) is not installed on this host")
+    source = Path(spec.source).expanduser().resolve()
+    if not source.is_file():
+        return LangReproOutcome("UNMODELLED",
+                                f"source file not found: {spec.source!r}")
+    try:
+        harness = render_harness(spec)
+    except ValueError as exc:
+        return LangReproOutcome("UNMODELLED", str(exc))
+
+    from ..ingest.source_model import source_authority
+
+    with source_authority():
+        with tempfile.TemporaryDirectory(prefix="blackheart-csharp-repro-") as tmp:
+            root = Path(tmp)
+            (root / "Repro.cs").write_text(harness, encoding="utf-8")
+            exe = root / "repro.exe"
+            try:
+                comp = subprocess.run(
+                    [mcs, "-out:" + str(exe), str(source), str(root / "Repro.cs")],
+                    capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"mcs timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"mcs could not start: {exc}")
+            if comp.returncode != 0:
+                return LangReproOutcome(
+                    "UNMODELLED",
+                    f"mcs failed: {(comp.stderr or comp.stdout or '')[:300]}")
+            try:
+                proc = subprocess.run([mono, str(exe)], capture_output=True,
+                                      text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"mono timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"mono could not start: {exc}")
+    return _outcome("csharp", proc)
+
+
+def _observed(line: str, prefix: str) -> dict[str, Any]:
+    try:
+        return json.loads(line[len(prefix):].strip())
+    except (ValueError, TypeError):
+        return {}
+
+
+_JAVA = """\
+import java.lang.reflect.*;
+import java.util.*;
+
+public class Repro {
+    static final String[] ACCOUNTS = __ACCOUNTS__;
+    static final long INITIAL = __INITIAL__;
+    static final Object[][] OPS = __OPS__;
+
+    static long sum(Object b) {
+        if (b instanceof Map) {
+            long s = 0;
+            for (Object v : ((Map<?, ?>) b).values()) s += ((Number) v).longValue();
+            return s;
+        }
+        throw new IllegalStateException("balances is not a Map");
+    }
+
+    static Method find(Class<?> cls, String name, int arity) {
+        for (Method m : cls.getMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == arity) return m;
+        }
+        return null;
+    }
+
+    static Object[] coerce(Method m, Object[] args) {
+        Class<?>[] types = m.getParameterTypes();
+        Object[] out = new Object[args.length];
+        for (int i = 0; i < args.length; i++) {
+            Object a = args[i];
+            Class<?> t = types[i];
+            if (a instanceof Number) {
+                if (t == int.class || t == Integer.class) out[i] = ((Number) a).intValue();
+                else if (t == long.class || t == Long.class) out[i] = ((Number) a).longValue();
+                else if (t == double.class || t == Double.class) out[i] = ((Number) a).doubleValue();
+                else out[i] = a;
+            } else {
+                out[i] = a;
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void main(String[] a) throws Exception {
+        Class<?> cls = Class.forName(__CLASS__);
+        Object inst = cls.getDeclaredConstructor().newInstance();
+        Field bf = cls.getDeclaredField(__BAL__);
+        bf.setAccessible(true);
+        Object b = bf.get(inst);
+        if (!(b instanceof Map)) {
+            System.out.println("ERROR no reachable Map balances field");
+            System.exit(3);
+        }
+        Map<Object, Object> m = (Map<Object, Object>) b;
+        for (String acc : ACCOUNTS) m.put(acc, (int) INITIAL);
+        Field tf = null;
+        try {
+            tf = cls.getDeclaredField(__TOT__);
+            tf.setAccessible(true);
+            tf.set(inst, (int) (INITIAL * ACCOUNTS.length));
+        } catch (NoSuchFieldException e) {
+            tf = null;
+        }
+        long before = sum(b);
+        for (Object[] op : OPS) {
+            String name = (String) op[0];
+            Object[] args = (Object[]) op[1];
+            Method mm = find(cls, name, args.length);
+            if (mm == null) {
+                System.out.println("ERROR method " + name + " is not defined");
+                System.exit(3);
+            }
+            try {
+                mm.invoke(inst, coerce(mm, args));
+            } catch (InvocationTargetException e) {
+            }
+        }
+        long after = sum(b);
+        long total = (tf != null) ? ((Number) tf.get(inst)).longValue() : INITIAL * ACCOUNTS.length;
+        String payload = "{\\"before\\":" + before + ",\\"after\\":" + after
+                + ",\\"total\\":" + total + "}";
+        System.out.println((after != total ? "REPRODUCED " : "FAIL ") + payload);
+    }
+}
+"""
+
+_CS = """\
+using System;
+using System.Collections;
+using System.Reflection;
+
+public class Repro {
+    static readonly string[] ACCOUNTS = __ACCOUNTS__;
+    static readonly long INITIAL = __INITIAL__;
+    static readonly object[][] OPS = __OPS__;
+
+    static long Sum(object b) {
+        long s = 0;
+        foreach (object v in ((IDictionary)b).Values) s += Convert.ToInt64(v);
+        return s;
+    }
+
+    static MethodInfo Find(Type t, string name, int arity) {
+        foreach (MethodInfo m in t.GetMethods()) {
+            if (m.Name == name && m.GetParameters().Length == arity) return m;
+        }
+        return null;
+    }
+
+    static object[] Coerce(MethodInfo m, object[] args) {
+        ParameterInfo[] ps = m.GetParameters();
+        object[] outp = new object[args.Length];
+        for (int i = 0; i < args.Length; i++) {
+            object a = args[i];
+            Type t = ps[i].ParameterType;
+            if (a is IConvertible && (t == typeof(int) || t == typeof(long)
+                    || t == typeof(double) || t == typeof(decimal))) {
+                outp[i] = Convert.ChangeType(a, t);
+            } else {
+                outp[i] = a;
+            }
+        }
+        return outp;
+    }
+
+    public static void Main() {
+        Type cls = Type.GetType(__CLASS__);
+        if (cls == null) {
+            Console.WriteLine("ERROR class " + __CLASS__ + " is not exported");
+            Environment.Exit(3);
+        }
+        object inst = Activator.CreateInstance(cls);
+        FieldInfo bf = cls.GetField(__BAL__,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (bf == null) {
+            Console.WriteLine("ERROR no reachable balances field");
+            Environment.Exit(3);
+        }
+        object b = bf.GetValue(inst);
+        if (!(b is IDictionary)) {
+            Console.WriteLine("ERROR no reachable IDictionary balances field");
+            Environment.Exit(3);
+        }
+        IDictionary dict = (IDictionary)b;
+        foreach (string acc in ACCOUNTS) dict[acc] = (int)INITIAL;
+        FieldInfo tf = cls.GetField(__TOT__,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (tf != null) {
+            try { tf.SetValue(inst, (int)(INITIAL * ACCOUNTS.Length)); }
+            catch (Exception) {}
+        }
+        long before = Sum(b);
+        foreach (object[] op in OPS) {
+            string name = (string)op[0];
+            object[] args = (object[])op[1];
+            MethodInfo mm = Find(cls, name, args.Length);
+            if (mm == null) {
+                Console.WriteLine("ERROR method " + name + " is not defined");
+                Environment.Exit(3);
+            }
+            try { mm.Invoke(inst, Coerce(mm, args)); }
+            catch (TargetInvocationException) {}
+        }
+        long after = Sum(b);
+        long total = (tf != null) ? Convert.ToInt64(tf.GetValue(inst))
+                                  : INITIAL * ACCOUNTS.Length;
+        string payload = "{\\"before\\":" + before + ",\\"after\\":" + after
+                + ",\\"total\\":" + total + "}";
+        Console.WriteLine((after != total ? "REPRODUCED " : "FAIL ") + payload);
+    }
+}
+"""

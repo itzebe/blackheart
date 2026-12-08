@@ -22,6 +22,29 @@ invariants** -- so the whole engine is only as strong as those oracles. The orac
 audit runs first and asks whether each declared invariant is *able* to catch
 anything at all.
 
+## The alphabet decides what is reachable
+
+A clean search is only as strong as the symbols it was given. Two rules keep the
+alphabet from silently excluding the attack an operator expects:
+
+- **Every declared value appears.** The assignment set is a covering set, not a
+  lexicographic prefix, so an address-typed domain that lists the contract names
+  first never drops the `attacker` value (`tests/test_assurance.py`).
+- **The actor acts on itself.** A covering set of a two-parameter operation is
+  *diagonal*: index `i` of every parameter. On the canonical re-entrancy target
+  that produced `(to=attacker, value=100)` and `(to=victim, value=1)` but never
+  `(to=attacker, value=1)`, so "deposit to yourself, then exploit" was
+  unreachable and every witness the certifier could report had *another* account
+  doing the withdrawing. `build_alphabet` now adds, per actor, one assignment
+  where every address-typed parameter names that actor and every other parameter
+  takes its smallest positive value. Acceptance bar:
+  `tests/test_protocol_solvency.py::test_the_alphabet_lets_the_actor_fund_itself`
+  and `::test_the_canonical_reentrancy_attack_is_the_reported_witness`.
+
+The second rule is what makes the tool's answer to the canonical Re-entrancy
+exercise the *attacker's* sequence, priced as `attacker +1, victim -1, unbacked 1`
+rather than a true-but-odd witness where the victim drains the bank.
+
 ## Why "can't miss" means "union", not "one magic search"
 
 No single strategy dominates. Each is strong where the others are weak:

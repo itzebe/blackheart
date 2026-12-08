@@ -83,7 +83,7 @@ _ASSET_TOKENS = (
     "balance", "wallet", "cash", "reserve", "collateral", "escrow", "refund",
     "credit", "paid", "share", "deposit", "owed", "seiz", "settl", "suppl",
     "position", "claim", "overpay", "vault", "redeem", "underlying", "fund",
-    "quote", "idle", "asset", "locked",
+    "quote", "idle", "asset", "locked", "ether",
 )
 # Fields that look value-like but are not tracked value: prices, flow counters,
 # aggregate duplicates of per-actor sums, and *derived valuation views*. The last
@@ -247,8 +247,18 @@ class ValueModel:
         return None
 
     def system_total(self) -> int:
-        """Sum of every actor's net capital -- conserved under pure transfers."""
-        return sum(self.net_capital(a) for a in self.actors())
+        """Sum of every tracked holder's net capital, plus the contract's own ether.
+
+        The ether ledger is real held value, not a derived aggregate, so a payout
+        from the contract to an actor is a transfer and must conserve. Aggregate
+        scalars (``total_assets``) are excluded: they duplicate per-actor claims,
+        and counting both would fabricate value creation.
+        """
+        total = sum(self.net_capital(a) for a in self.actors())
+        for name, value in self.scalars.items():
+            if name == _ETHER_FIELD or name.endswith("." + _ETHER_FIELD):
+                total += value
+        return total
 
     def attacker_total(self) -> int:
         """Sum of net capital across every attacker-controlled account."""
@@ -297,6 +307,70 @@ def victim_loss(start: ValueModel, end: ValueModel, attacker: str) -> int:
 _ARITH_BOUND = 2 ** 128
 
 
+#: The model's ether ledger slot (``address(this).balance``).
+_ETHER_FIELD = "__balance__"
+
+
+def _solvency_view(invariant_id: str,
+                   snapshot: dict) -> Optional[tuple[dict[str, int], int]]:
+    """``(claims, held)`` for a solvency invariant, or ``None`` when unreadable.
+
+    ``[Contract:]ether:solvency:<mapping>`` names the claims mapping and the
+    contract's ether ledger. A composed snapshot spells both with the contract
+    prefix; a single-contract snapshot does not, so the prefix is resolved from
+    what the snapshot actually exposes rather than assumed.
+    """
+    if ":solvency:" not in invariant_id:
+        return None
+    head, _, mapping = invariant_id.rpartition(":solvency:")
+    owner = head[:-len(":ether")] if head.endswith(":ether") else ""
+    prefix = f"{owner}." if owner and f"{owner}.{mapping}" in snapshot else ""
+    claims = snapshot.get(f"{prefix}{mapping}")
+    held = snapshot.get(f"{prefix}{_ETHER_FIELD}", 0)
+    if not isinstance(claims, dict) or not _is_int(held):
+        return None
+    return {str(a): v for a, v in claims.items() if _is_int(v)}, held
+
+
+def solvency_shortfall(invariant_id: str, snapshot: dict) -> int:
+    """Unbacked claims when a solvency invariant is broken, else ``0``.
+
+    The shortfall -- claims the contract cannot pay -- is the quantified impact of
+    breaking it, and it exists even when no tracked transfer moved between two
+    actors: a re-entrant withdrawal that leaves the ledger short is a real loss to
+    the claim holders, not a state manipulation.
+    """
+    view = _solvency_view(invariant_id, snapshot)
+    if view is None:
+        return 0
+    claims, held = view
+    return max(0, sum(claims.values()) - held)
+
+
+def unbacked_shares(invariant_id: str, snapshot: dict) -> dict[str, int]:
+    """Distribute a solvency shortfall across the claim holders, pro rata.
+
+    A claim the contract cannot pay is not capital: counting it would report an
+    insolvent bank's creditors as whole. The split is pro rata to each holder's
+    claim, and integer remainders go to the largest claims first so the shares
+    always sum to the shortfall exactly.
+    """
+    view = _solvency_view(invariant_id, snapshot)
+    if view is None:
+        return {}
+    claims, held = view
+    shortfall = max(0, sum(claims.values()) - held)
+    held_claims = {a: v for a, v in claims.items() if v > 0}
+    if not shortfall or not held_claims:
+        return {}
+    owed = sum(claims.values())
+    shares = {a: shortfall * c // owed for a, c in held_claims.items()}
+    remainder = shortfall - sum(shares.values())
+    for actor in sorted(held_claims, key=lambda a: (-held_claims[a], a))[:remainder]:
+        shares[actor] += 1
+    return {a: v for a, v in shares.items() if v}
+
+
 @dataclass
 class ValueAccount:
     """The attacker's profit-and-loss account for one sequence."""
@@ -310,8 +384,18 @@ class ValueAccount:
     attacker_profit: int = 0
     victim_loss: int = 0
     protocol_loss: int = 0
+    #: Claims a broken solvency invariant leaves unbacked: what the contract owes
+    #: beyond the ether it holds. This is realised impact even when no tracked
+    #: transfer moved between two actors (a drain that leaves the ledger short).
+    unbacked_liability: int = 0
+    #: Net capital change per actor, measured from the snapshots. The named
+    #: attacker is not always the actor who ends up ahead -- any unprivileged
+    #: account can play the role -- so the account reports the whole split rather
+    #: than only the actor the fixture happened to call "attacker".
+    actor_profit: dict[str, int] = field(default_factory=dict)
     per_step_profit: list[int] = field(default_factory=list)
-    #: Change in the sum of every actor's net capital. Positive == value created.
+    #: Change in the sum of every tracked holder (actors plus the contract's own
+    #: ether). Positive == value created.
     conservation_residual: int = 0
     #: Positive part of the residual: value created from nothing (unbacked).
     value_created: int = 0
@@ -337,6 +421,8 @@ class ValueAccount:
             "attacker_profit": self.attacker_profit,
             "victim_loss": self.victim_loss,
             "protocol_loss": self.protocol_loss,
+            "unbacked_liability": self.unbacked_liability,
+            "actor_profit": self.actor_profit,
             "per_step_profit": self.per_step_profit,
             "conservation_residual": self.conservation_residual,
             "value_created": self.value_created,
@@ -358,9 +444,15 @@ class ValueAccount:
 # --------------------------------------------------------------------------- #
 
 def _snapshot(target: Any, state: Any) -> Optional[dict]:
-    """Read a target's snapshot, tolerating a non-mapping or a raising target."""
+    """Read a target's snapshot, tolerating a non-mapping or a raising target.
+
+    A composed target reports one sub-snapshot per contract; it exposes
+    ``value_snapshot`` so the accounting sees the real field names
+    (``Bank.balanceOf``) instead of contract names it cannot classify.
+    """
+    reader = getattr(target, "value_snapshot", None) or target.snapshot
     try:
-        snap = target.snapshot(state)
+        snap = reader(state)
     except Exception:  # noqa: BLE001 -- a target that cannot snapshot has no value
         return None
     return snap if isinstance(snap, dict) else None
@@ -442,9 +534,23 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
         acct.per_step_profit.append(now - prev)
         prev = now
 
-    acct.attacker_final_capital = end_model.attacker_total()
+    # A claim the contract cannot pay is not capital: it is written off before the
+    # account is closed, so an insolvent bank's creditors are not reported whole.
+    shares = unbacked_shares(invariant_id, end_snap)
+    writeoff = sum(shares.values())
+    attacker_writeoff = sum(v for a, v in shares.items() if is_attacker_actor(a))
+
+    acct.actor_profit = {
+        actor: (end_model.net_capital(actor) - shares.get(actor, 0)
+                - start_model.net_capital(actor))
+        for actor in sorted(start_model.actors() | end_model.actors())}
+
+    acct.attacker_final_capital = end_model.attacker_total() - attacker_writeoff
+    if attacker_writeoff and acct.per_step_profit:
+        acct.per_step_profit[-1] -= attacker_writeoff
     acct.attacker_profit = acct.attacker_final_capital - acct.attacker_initial_capital
-    acct.victim_loss = victim_loss(start_model, end_model, attacker)
+    acct.victim_loss = (victim_loss(start_model, end_model, attacker)
+                        + writeoff - attacker_writeoff)
 
     # Protocol loss: protocol-held scalar value that decreased (value that left
     # the protocol itself, e.g. a reserve going negative).
@@ -455,19 +561,35 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
             protocol_loss += start_v - end_v
     acct.protocol_loss = protocol_loss
 
+    # A broken solvency invariant is impact in its own right: the claims the
+    # contract records exceed the ether it holds. This is measured on the final
+    # state, so it is the amount that is actually unpayable -- not a guess.
+    acct.unbacked_liability = solvency_shortfall(invariant_id, end_snap)
+    if acct.unbacked_liability:
+        owed, held = _solvency_view(invariant_id, end_snap) or (0, 0)
+        acct.notes.append(
+            f"solvency broken: the contract owes {owed} and holds {held}, "
+            f"leaving {acct.unbacked_liability} unbacked")
+
     # Conservation residual: the change in the sum of every actor's net capital.
     # A pure transfer conserves it; value created from nothing raises it. This is
     # the unit-agnostic signature of unbacked minting, and it is what catches a
     # value-creation bug the attacker's own balance delta may not show.
-    acct.conservation_residual = end_model.system_total() - start_model.system_total()
+    acct.conservation_residual = (end_model.system_total() - writeoff
+                                 - start_model.system_total())
     acct.value_created = max(0, acct.conservation_residual)
+    if writeoff:
+        # Claims written off and external capital entering the model both move the
+        # residual, so it is not evidence of value creation here: the impact is the
+        # shortfall, which is measured, not the residual.
+        acct.value_created = 0
 
     # A wraparound/overflow is an accounting artifact, not spendable value: flag
     # it and refuse to treat it as realised profit.
     tracked = (list(acct.per_step_profit)
                + [acct.attacker_initial_capital, acct.attacker_final_capital,
                   acct.attacker_profit, acct.victim_loss, acct.protocol_loss,
-                  acct.conservation_residual])
+                  acct.unbacked_liability, acct.conservation_residual])
     if _has_unbounded(tracked):
         acct.bounded_values = True
         acct.notes.append("unbounded value present (overflow/wraparound); "
@@ -509,7 +631,8 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
     # flips a flag or doubles a permission is a state manipulation, not a
     # demonstrated financial impact.
     acct.financial_impact_established = bool(
-        acct.attacker_profit > 0 or acct.victim_loss > 0 or acct.protocol_loss > 0)
+        acct.attacker_profit > 0 or acct.victim_loss > 0 or acct.protocol_loss > 0
+        or acct.unbacked_liability > 0)
     if acct.value_created > 0 and not acct.financial_impact_established:
         acct.notes.append("summed value fields grew but no party was shown to gain or "
                           "lose; treat the conservation residual as a lead, not impact")
@@ -517,6 +640,27 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
         acct.notes.append("state changed with no established value movement "
                           "(state manipulation, not a demonstrated financial impact)")
     return acct
+
+
+def impact_line(account: dict) -> str:
+    """One line stating what a priced account actually took.
+
+    The unbacked-liability term is reported beside the transfer accounting, never
+    folded into it: a contract that owes more than it holds has realised impact
+    even when no tracked transfer moved between two actors.
+    """
+    line = (f"attacker {account.get('attacker_profit', 0):+d}, "
+            f"victim {-int(account.get('victim_loss') or 0):+d}, "
+            f"value created {account.get('value_created', 0)}")
+    unbacked = int(account.get("unbacked_liability") or 0)
+    if unbacked:
+        line += f", unbacked {unbacked}"
+    profits = account.get("actor_profit") or {}
+    ahead = [(a, p) for a, p in profits.items() if p > 0 and a != account.get("attacker")]
+    if ahead:
+        earner, gain = max(ahead, key=lambda item: item[1])
+        line += f", earner {earner} {gain:+d}"
+    return line
 
 
 def profit_of(target: Any, sequence: list[Any]) -> int:

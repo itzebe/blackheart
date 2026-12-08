@@ -1122,3 +1122,39 @@ def test_a_discarded_call_keeps_its_effect():
     target, report = synthesize(_contract(src))
     assert "poke" in report.modelled_ops
     assert [call.op for call in target.op_model("poke").calls] == ["transfer"]
+
+
+ETHER_FLOW_SRC = """
+contract Pay {
+    function take() external payable {}
+    function give(uint256 amount) external {
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+    }
+}
+"""
+
+
+def test_the_ether_flow_ledger_attributes_cash_to_the_actor():
+    """A payout leaves the contract *to the actor*, so the account must say so.
+
+    Without the flow slot a drain is only visible as a contract going short: the
+    actor who ended up holding the ether is unattributed, and a deposit looks
+    like free capital instead of money the actor spent.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    contract = next(c for c in scan_source(ETHER_FLOW_SRC, "Pay.sol") if c.name == "Pay")
+    target, _report = synthesize(contract)
+    state = target.reset()
+    assert target.snapshot(state)["__ether__"] == {}
+
+    assert target.step(state, "take", "attacker", {"__value__": 2})
+    assert target.snapshot(state)["__balance__"] == 2
+    assert target.snapshot(state)["__ether__"] == {"attacker": -2}
+
+    assert target.step(state, "give", "attacker", {"amount": 1})
+    snap = target.snapshot(state)
+    assert snap["__balance__"] == 1
+    assert snap["__ether__"] == {"attacker": -1}

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -910,6 +911,27 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                 witness = item
                 break
         repro = run_js_ts_repro(derived, witness, source_path=source)
+    elif (source and getattr(args, "repro", False) and derived
+            and derived.kind == "python"):
+        from .ingest.js_ts_repro import _ops_payload, _steps
+        from .repro.lang import LanguageReproSpec, run_language_repro
+
+        witness = None
+        for item in (*result.certified, *result.reproduced, *result.verified):
+            if item.get("minimal_sequence") or item.get("witness"):
+                witness = item
+                break
+        try:
+            ops = _ops_payload(derived, _steps(witness))
+            repro = run_language_repro(LanguageReproSpec(
+                language="python",
+                source=derived.target.source_path or source,
+                class_name=derived.target.name.split(":")[-1],
+                steps=tuple({"action": o["action"], "args": o["args"]}
+                            for o in ops),
+            ))
+        except (ValueError, TypeError):
+            repro = None
     payload = result.to_dict()
     if repro is not None:
         payload["reproduction"] = repro.to_dict()
@@ -957,6 +979,76 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     # caller can gate on it; a lead still exits 0 (it is a real result).
     return 0 if (result.candidates or result.certified or result.verified
                  or result.ordering) else 1
+
+
+def cmd_lang_repro(args: argparse.Namespace) -> int:
+    """Execute a declarative reproduction in a breadth language's runtime."""
+    from .repro.lang import (LanguageReproSpec, parse_repro_output,
+                             run_language_repro)
+
+    if args.cmd:
+        from .ingest.source_model import source_authority
+        with source_authority():
+            try:
+                proc = subprocess.run(args.cmd, shell=True, capture_output=True,
+                                      text=True, timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                print(f"lang-repro: command timed out after {args.timeout}s",
+                      file=sys.stderr)
+                return 1
+        outcome = parse_repro_output("cmd", proc)
+        if args.json:
+            print(json.dumps(outcome.to_dict(), indent=2))
+        else:
+            print(f"lang-repro cmd: {outcome.status}"
+                  + (f" -- {outcome.detail}" if outcome.detail else ""))
+        return 0 if outcome.status in ("REPRODUCED", "FAIL") else 1
+
+    if args.spec_dir:
+        results = []
+        for path in sorted(Path(args.spec_dir).glob("*.json")):
+            try:
+                spec = LanguageReproSpec.from_dict(
+                    json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                results.append({"spec": str(path), "status": "UNMODELLED",
+                                "detail": str(exc), "observed": {}})
+                continue
+            results.append({"spec": str(path), **run_language_repro(spec).to_dict()})
+        if not results:
+            print(f"lang-repro: no *.json specs in {args.spec_dir}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(results, indent=2))
+        else:
+            for item in results:
+                line = f"{Path(item['spec']).name}: {item['status']}"
+                if item.get("detail"):
+                    line += f" -- {item['detail']}"
+                print(line)
+            counts: dict[str, int] = {}
+            for item in results:
+                counts[item["status"]] = counts.get(item["status"], 0) + 1
+            print("summary: " + ", ".join(
+                f"{k}={v}" for k, v in sorted(counts.items())))
+        return 0
+
+    if not args.spec:
+        print("lang-repro: pass --spec FILE or --spec-dir DIR", file=sys.stderr)
+        return 2
+    try:
+        payload = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        spec = LanguageReproSpec.from_dict(payload)
+    except (OSError, ValueError) as exc:
+        print(f"lang-repro: cannot read spec: {exc}", file=sys.stderr)
+        return 2
+    outcome = run_language_repro(spec)
+    if args.json:
+        print(json.dumps(outcome.to_dict(), indent=2))
+    else:
+        print(f"lang-repro {spec.language}: {outcome.status}"
+              + (f" -- {outcome.detail}" if outcome.detail else ""))
+    return 0 if outcome.status in ("REPRODUCED", "FAIL") else 1
 
 
 def cmd_crew(args: argparse.Namespace) -> int:
@@ -10890,6 +10982,22 @@ def build_parser() -> argparse.ArgumentParser:
                     help="language-aware compatibility record (JSON) for this target; "
                          "required unless an enclosing run already authorised it")
     hn.set_defaults(func=cmd_hunt)
+
+    lrp = sub.add_parser(
+        "lang-repro",
+        help="execute a declarative reproduction in a breadth language's own "
+             "runtime (python/ruby/php/java/csharp)")
+    lrp.add_argument("--spec",
+                     help="JSON spec: language, source, class_name, steps")
+    lrp.add_argument("--spec-dir",
+                     help="run every *.json spec in a directory and summarise")
+    lrp.add_argument("--cmd",
+                     help="run an operator-supplied harness command and parse "
+                          "REPRODUCED/FAIL from its stdout (any language)")
+    lrp.add_argument("--timeout", type=int, default=60,
+                     help="seconds before --cmd is stopped (default 60)")
+    lrp.add_argument("--json", action="store_true")
+    lrp.set_defaults(func=cmd_lang_repro)
 
     crew_parser = sub.add_parser(
         "crew",

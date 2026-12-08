@@ -204,8 +204,10 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
         "derives conservation and owner-authorization invariants, and runs the "
-        "certifier on it.",
-        "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
+        "certifier on it. `hunt --source` also derives a JavaScript/TypeScript or "
+        "Python token model from a class's own methods.",
+        "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py; "
+        "tests/test_py_model.py",
         "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "
         "increment/decrement, `delete`, nested `if/else if/else`, struct-field "
         "flattening, arrays with `push`/`length`, array-of-struct member writes "
@@ -1147,16 +1149,23 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
     ),
     Diagnosis(
         "Execution-level reproduction outside the four deep languages",
-        "The static triage classifies a lead but does not execute it. JS/TS now has "
-        "an adapter; reproducing a Java, PHP, Ruby, C#, Move or Cairo lead as a "
-        "runnable PoC still needs a language runtime and harness the engine does not "
-        "drive.",
+        "The static triage classifies a lead but does not execute it. JS/TS and "
+        "Python have a model-driven adapter (`hunt --source --repro`), and "
+        "Python/Ruby/PHP/Java/C# have a declarative one; reproducing a Move or "
+        "Cairo lead as a runnable PoC still needs a compiler toolchain and harness "
+        "the engine does not drive.",
         "open",
         "`hunt --source --repro` replays a JS/TS witness on the real source through "
-        "Node (`ingest/js_ts_repro.py`), returning REPRODUCED / FAIL / UNAVAILABLE / "
-        "UNMODELLED. Add the same per-language adapter behind the compatibility gate "
-        "for Java, PHP, Ruby, C#, Move and Cairo; until then a triaged lead there is "
-        "still a lead and a human owns the reproduction.",
+        "Node (`ingest/js_ts_repro.py`) and a Python witness through python3 "
+        "(`ingest/py_synth.py` + `repro/lang.py`); `lang-repro --spec` replays a declarative "
+        "spec in python/ruby/php/java/csharp (`repro/lang.py`, compiling Java with "
+        "javac and C# with mcs+mono), `--spec-dir` runs a corpus, and `--cmd` runs "
+        "an operator-supplied harness in any language (Move/Cairo included) and "
+        "parses REPRODUCED/FAIL from its stdout, returning REPRODUCED / FAIL / "
+        "UNAVAILABLE / UNMODELLED. Move and Cairo still lack a built-in adapter "
+        "because their toolchains are absent and installing one needs a "
+        "curl-to-interpreter the policy forbids running unreviewed; the `--cmd` "
+        "path is the honest way to run them where the operator has the toolchain.",
     ),
 )
 

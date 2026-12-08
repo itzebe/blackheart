@@ -720,18 +720,26 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   into one protocol target (`--contract NAME` for a single root's link closure),
   or a JavaScript/TypeScript token balance-accounting model
   (`ingest/js_ts_synth.py`: a class with a `balances` map whose methods move
-  value). Composition is the point: a per-contract model cannot see a call edge,
+  value), or a Python token balance-accounting model (`ingest/py_synth.py`,
+  which reuses the JS/TS statement grammar after an indentation normalisation).
+  Composition is the point: a per-contract model cannot see a call edge,
   so the cross-contract invariant would be missing. A tree that yields no model
   is refused (`ModelNotDerivable`) with the shapes it looked for; it is never
   guessed at or reported clean. A local tree is identified by its path and
   content digest, so the compatibility record says what ran instead of borrowing
   a repository name the target does not own. A `VERIFIED` here means the model
-  and its guarded twin -- not a deployed program. A JS/TS witness can be replayed
-  on the real source with `--repro` (`ingest/js_ts_repro.py`, through Node):
-  `REPRODUCED` means the actual class broke conservation, `FAIL` means the model
-  witness did not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. Acceptance
-  bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
-  `tests/test_js_ts_repro.py`.
+  and its guarded twin -- not a deployed program. A JS/TS or Python witness can
+  be replayed on the real source with `--repro` (`ingest/js_ts_repro.py` through
+  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): `REPRODUCED`
+  means the actual class broke conservation, `FAIL` means the model witness did
+  not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
+  adapter exists declaratively for the other interpreted breadth languages:
+  `blackheart lang-repro --spec FILE` (`repro/lang.py`) replays a spec in
+  python/ruby/php/java/csharp, `--spec-dir` runs a corpus, and `--cmd` runs an
+  operator-supplied harness in any language (Move/Cairo included), all returning
+  REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED.
+  Acceptance bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
+  `tests/test_js_ts_repro.py`, `tests/test_lang_repro.py`.
 - **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
   cites the actual failed verifier check (`control_integrity`,
   `scope_and_authorization`, `independent_engine`) instead of assuming a missing
@@ -823,6 +831,15 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   `chainid.network` registry, then **You.com** discovery
   (`blackheart.intelligence.discover`), then a probed fallback list — and returns
   only an endpoint that *answered* `eth_chainId`. Acceptance bar: `tests/test_rpc.py`.
+- **The certifier's alphabet decides what is reachable**, so it carries two
+  coverage rules: every declared parameter value appears (a covering set, never a
+  lexicographic prefix that drops the `attacker` address), and each actor gets one
+  assignment where it **acts on itself** with the smallest amount. A covering set
+  of a two-parameter op is diagonal, so without the second rule
+  `(recipient=attacker, amount=1)` never existed on the canonical re-entrancy
+  target and the deposit-to-self exploit was unreachable. Acceptance bar:
+  `tests/test_protocol_solvency.py::test_the_alphabet_lets_the_actor_fund_itself`,
+  `::test_the_canonical_reentrancy_attack_is_the_reported_witness`.
 - **Universal value & profitability engine** lives in `blackheart/value/` and is
   driven by `blackheart value`. It is the single accounting layer every other
   engine shares: it classifies any target's snapshot value **by structure, not a
@@ -832,8 +849,15 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   The adaptive explorer prices every candidate when `profit_guided=True` (default),
   re-ranks its pending work toward value-moving `(actor, operation)` pairs, and
   minimises a violation while *keeping* the value movement. Never fabricate an
-  impact: an untracked account, not an assumed zero. Acceptance bar:
-  `tests/test_value.py`, `tests/test_adaptive_discovery.py`. See `docs/VALUE.md`.
+  impact: an untracked account, not an assumed zero. Three rules keep a real drain
+  from pricing as nothing: a broken **solvency** invariant is impact (the shortfall
+  is measured and written off pro rata, `unbacked_liability`), a claim the contract
+  cannot pay is not capital, and cash is attributed to the actor who moved it
+  (`__ether__: {actor: received - sent}` beside the contract's `__balance__`). A
+  composed target is priced through `value_snapshot` (flat `Bank.balanceOf`), so a
+  nested sub-snapshot is never read as "no value". Acceptance bar:
+  `tests/test_value.py`, `tests/test_synthesize.py`, `tests/test_adaptive_discovery.py`.
+  See `docs/VALUE.md`.
 - **Universal research intake** lives in four packages and makes the research
   workflow independent of the environment a target lives in. They add **no new
   search engine**: each plugs into the existing pipeline and keeps its verdicts.

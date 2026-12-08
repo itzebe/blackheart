@@ -381,3 +381,10 @@ def test_the_pipeline_models_an_actor_callback_as_a_reentry(tmp_path):
     assert result.status == "REPRODUCED", result.to_dict()
     assert "ether:solvency" in result.invariant_id
     assert "re-entry" in " ".join(result.model.get("reasons") or []), result.model
+    # A drain is impact, not a state manipulation: the ether the attacker walked
+    # away with is priced, and the claims the bank cannot pay are written off.
+    price = next(stage for stage in result.stages if stage.stage == "price")
+    assert price.status == "PRICED", price.to_dict()
+    assert result.economic["attacker_profit"] > 0
+    assert result.economic["unbacked_liability"] > 0
+    assert result.economic["victim_loss"] > 0

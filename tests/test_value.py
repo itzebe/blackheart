@@ -148,3 +148,105 @@ def test_the_flagship_vault_reports_trackable_value():
     # The plural ``balances`` map is the attacker's capital, not an unknown field.
     assert model.kinds["balances"] is FieldKind.ASSET
 
+
+
+# --------------------------------------------------------------------------- #
+# A composed target: nested sub-snapshots and a solvency break
+# --------------------------------------------------------------------------- #
+
+DAO_BANK = """
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+    function deposit() external payable { balanceOf[msg.sender] += msg.value; }
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0, "nothing to withdraw");
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+        balanceOf[msg.sender] = 0;
+    }
+    receive() external payable {}
+}
+"""
+
+
+def _composed_bank():
+    from blackheart.assurance.certify import CertifyConfig, certify
+    from blackheart.ingest.protocol import build_protocol
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.toolchain.enforce import self_test_authority
+
+    surfaces = {c.name: c for c in scan_source(DAO_BANK, "Bank.sol")}
+    with self_test_authority("value-test"):
+        target, _report = build_protocol(surfaces, infer_links=True, roots=("Bank",))
+        cert = certify(target, CertifyConfig(max_depth=3, price_findings=False))
+    return target, cert
+
+
+def test_a_composed_target_is_priced_through_its_value_view():
+    """The composed snapshot nests one mapping per contract.
+
+    Read raw, ``Bank`` is not a balance and the attacker is never identified, so a
+    drain priced as "no tracked value movement". ``value_snapshot`` flattens it to
+    ``Bank.balanceOf``, and the same witness is priced as a real extraction.
+    """
+    from blackheart.models import AttackStep
+    from blackheart.value import analyse
+
+    target, cert = _composed_bank()
+    violation = cert.violations[0]
+    steps = [AttackStep(**{k: s[k] for k in
+                           ("index", "actor", "action", "params", "target_contract",
+                            "expected_effect")})
+             for s in violation["minimal_sequence"]]
+    account = analyse(target, steps, violation["invariant_id"])
+
+    assert "Bank.balanceOf" in account.field_kinds
+    assert account.field_kinds["Bank.balanceOf"] == "asset"
+    assert account.tracked and account.attacker == "attacker"
+    assert account.financial_impact_established
+    assert account.attacker_profit > 0
+    assert account.unbacked_liability > 0
+    assert account.victim_loss > 0
+    assert account.actor_profit["attacker"] > 0
+
+
+def test_a_solvency_shortfall_is_measured_not_guessed():
+    from blackheart.value import solvency_shortfall
+
+    single = {"balanceOf": {"victim": 2}, "__balance__": 0}
+    assert solvency_shortfall("ether:solvency:balanceOf", single) == 2
+    composed = {"Bank.balanceOf": {"victim": 2}, "Bank.__balance__": 1}
+    assert solvency_shortfall("Bank:ether:solvency:balanceOf", composed) == 1
+    covered = {"Bank.balanceOf": {"victim": 1}, "Bank.__balance__": 3}
+    assert solvency_shortfall("Bank:ether:solvency:balanceOf", covered) == 0
+    # A non-solvency invariant never has a shortfall.
+    assert solvency_shortfall("authorization:owner", {"owner": "x"}) == 0
+
+
+def test_an_unbacked_claim_is_written_off_across_its_holders():
+    from blackheart.value import unbacked_shares
+
+    snapshot = {"Bank.balanceOf": {"attacker": 1, "victim": 2, "keeper": 0},
+                "Bank.__balance__": 0}
+    shares = unbacked_shares("Bank:ether:solvency:balanceOf", snapshot)
+    assert shares == {"attacker": 1, "victim": 2}
+    assert sum(shares.values()) == 3
+
+    # A remainder is handed out exactly: 1 unbacked across two equal claims.
+    odd = {"Bank.balanceOf": {"attacker": 1, "victim": 1}, "Bank.__balance__": 1}
+    shares = unbacked_shares("Bank:ether:solvency:balanceOf", odd)
+    assert sum(shares.values()) == 1
+    assert set(shares) <= {"attacker", "victim"}
+
+
+def test_impact_line_names_the_earner_when_it_is_not_the_named_attacker():
+    """Any unprivileged account can play the attacker; the line must say who gained."""
+    from blackheart.value import impact_line
+
+    line = impact_line({"attacker_profit": -2, "victim_loss": 0, "value_created": 0,
+                        "unbacked_liability": 2,
+                        "actor_profit": {"attacker": -2, "victim": 2}})
+    assert "attacker -2" in line
+    assert "unbacked 2" in line
+    assert "earner victim +2" in line
