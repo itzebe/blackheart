@@ -205,7 +205,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
         "derives conservation and owner-authorization invariants, and runs the "
         "certifier on it. `hunt --source` also derives a JavaScript/TypeScript or "
-        "Python token model from a class's own methods.",
+        "Python token model from a class's own methods, including a "
+        "`supply-authorization` invariant that flags an unauthenticated mint "
+        "(a mint-named method that raises `total` with no guard).",
         "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py; "
         "tests/test_py_model.py",
         "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "

@@ -228,6 +228,13 @@ def _non_negative(state: dict[str, Any]) -> bool:
     return all(value >= 0 for value in state["balances"].values())
 
 
+def _supply_authorized(state: dict[str, Any]) -> bool:
+    return not state.get("supply_inflated", False)
+
+
+_MINT_NAME = re.compile(r"mint|issue", re.IGNORECASE)
+
+
 class TokenTarget(PureState):
     """An executable reference model of a JS/TS class's balance accounting."""
 
@@ -239,11 +246,18 @@ class TokenTarget(PureState):
         self._programs = programs
         self._ops = ops
         self.source_path = ""
+        self._unauth_mint = frozenset(
+            op for op, program in programs.items()
+            if _MINT_NAME.search(op)
+            and any(a[0] == "add_total" for a in program.actions)
+            and not any(a[0] == "guard" for a in program.actions)
+        )
 
     def reset(self) -> dict[str, Any]:
         return {
             "balances": {a: INITIAL_BALANCE for a in ACCOUNTS},
             "total": INITIAL_BALANCE * len(ACCOUNTS),
+            "supply_inflated": False,
         }
 
     def ops(self) -> list[OpSpec]:
@@ -261,10 +275,16 @@ class TokenTarget(PureState):
         return [
             InvariantSpec("conservation", "sum(balances) == total", _conservation),
             InvariantSpec("non-negative", "no balance is negative", _non_negative),
+            InvariantSpec(
+                "supply-authorization",
+                "no unprivileged caller inflates total via an unguarded mint",
+                _supply_authorized,
+            ),
         ]
 
     def snapshot(self, state: Any) -> dict[str, Any]:
-        return {"balances": dict(state["balances"]), "total": state["total"]}
+        return {"balances": dict(state["balances"]), "total": state["total"],
+                "supply_inflated": state.get("supply_inflated", False)}
 
     def step(self, state: Any, op_name: str, actor: str,
              params: dict[str, Any]) -> None:
@@ -282,6 +302,8 @@ class TokenTarget(PureState):
         except (Revert, ValueError):
             return  # a failed guard or checked op rolls the call back
         state["balances"] = new["balances"]
+        if op_name in self._unauth_mint and new["total"] > state["total"]:
+            state["supply_inflated"] = True
         state["total"] = new["total"]
 
     def _apply(self, action: tuple, env: dict[str, Any],
