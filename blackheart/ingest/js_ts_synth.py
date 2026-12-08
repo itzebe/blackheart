@@ -137,7 +137,8 @@ def _resolve_acct(name: str, env: dict[str, Any]) -> str:
 @dataclass(frozen=True)
 class _Program:
     actions: tuple
-    params: tuple[str, ...]
+    params: tuple[str, ...]          # every declared parameter, in order
+    used: frozenset[str]             # the parameters the model reads or writes
     accounts: frozenset[str]
 
 
@@ -168,17 +169,17 @@ def _parse_statement(stmt: str, env: dict[str, Any]) -> Optional[tuple]:
     m = re.match(r"^(?:require|assert)\s*\((?P<cond>[^,]+)(?:,.*)?\)$", stmt)
     if m:
         return ("guard", _parse_condition(m.group("cond"), env))
-    m = re.match(r"^balances\[(?P<a>\w+)\]\s*([-+])= (?P<v>.+)$", stmt)
+    m = re.match(r"^balances\[(?P<a>\w+)\]\s*([-+])\s*=\s*(?P<v>.+)$", stmt)
     if m:
         op = "sub" if m.group(2) == "-" else "add"
         return (op + "_balance", _parse_acct(f"balances[{m.group('a')}]", env),
                 _parse_value(m.group("v"), env))
-    m = re.match(r"^balances\[(?P<a>\w+)\]\s*=\s*balances\[(?P=a)\]\s*([-+]) (?P<v>.+)$", stmt)
+    m = re.match(r"^balances\[(?P<a>\w+)\]\s*=\s*balances\[(?P=a)\]\s*([-+])\s*(?P<v>.+)$", stmt)
     if m:
         op = "sub" if m.group(2) == "-" else "add"
         return (op + "_balance", _parse_acct(f"balances[{m.group('a')}]", env),
                 _parse_value(m.group("v"), env))
-    m = re.match(r"^balances\.set\((?P<a>\w+), balances\.get\((?P=a)\)\s*([-+]) (?P<v>.+)\)$", stmt)
+    m = re.match(r"^balances\.set\((?P<a>\w+), balances\.get\((?P=a)\)\s*([-+])\s*(?P<v>.+)\)$", stmt)
     if m:
         op = "sub" if m.group(2) == "-" else "add"
         return (op + "_balance", _parse_acct(f"balances.get({m.group('a')})", env),
@@ -187,11 +188,11 @@ def _parse_statement(stmt: str, env: dict[str, Any]) -> Optional[tuple]:
     if m:
         return ("set_balance", _parse_acct(f"balances.get({m.group('a')})", env),
                 _parse_value(m.group("v"), env))
-    m = re.match(r"^total\s*([-+])= (?P<v>.+)$", stmt)
+    m = re.match(r"^total\s*([-+])\s*=\s*(?P<v>.+)$", stmt)
     if m:
         op = "sub" if m.group(1) == "-" else "add"
         return (op + "_total", _parse_value(m.group("v"), env))
-    m = re.match(r"^total\s*=\s*total\s*([-+]) (?P<v>.+)$", stmt)
+    m = re.match(r"^total\s*=\s*total\s*([-+])\s*(?P<v>.+)$", stmt)
     if m:
         op = "sub" if m.group(1) == "-" else "add"
         return (op + "_total", _parse_value(m.group("v"), env))
@@ -212,8 +213,7 @@ def _parse_method(name: str, params: list[str], body: str) -> _Program:
     if unknown:
         raise ValueError(f"uses undeclared identifiers: {sorted(unknown)}")
     accounts = frozenset(env["accounts"] - {"who"})
-    declared = tuple(p for p in params if p in used)
-    return _Program(tuple(actions), declared, accounts)
+    return _Program(tuple(actions), tuple(params), frozenset(used), accounts)
 
 
 # --------------------------------------------------------------------------- #
@@ -238,6 +238,7 @@ class TokenTarget(PureState):
         self.name = name
         self._programs = programs
         self._ops = ops
+        self.source_path = ""
 
     def reset(self) -> dict[str, Any]:
         return {
@@ -247,6 +248,14 @@ class TokenTarget(PureState):
 
     def ops(self) -> list[OpSpec]:
         return list(self._ops)
+
+    def param_order(self, op_name: str) -> tuple[str, ...]:
+        program = self._programs.get(op_name)
+        return program.params if program else ()
+
+    def used_params(self, op_name: str) -> frozenset[str]:
+        program = self._programs.get(op_name)
+        return program.used if program else frozenset()
 
     def invariants(self) -> list[InvariantSpec]:
         return [
@@ -408,6 +417,8 @@ def synthesize_js_ts(root: str | Path) -> JsTsSynthesis:
                 continue
             domain: dict[str, list[Any]] = {}
             for param in program.params:
+                if param not in program.used:
+                    continue
                 domain[param] = (list(ACCOUNTS) if param in program.accounts
                                  else list(AMOUNT_DOMAIN))
             programs[name] = program
@@ -417,6 +428,7 @@ def synthesize_js_ts(root: str | Path) -> JsTsSynthesis:
         if not ops:
             continue
         synthesis.target = TokenTarget(f"js-ts:{class_name}", programs, tuple(ops))
+        synthesis.target.source_path = str(path)
         synthesis.modelled = tuple(modelled)
         synthesis.unmodelled = tuple(unmodelled)
         synthesis.notes.append(
