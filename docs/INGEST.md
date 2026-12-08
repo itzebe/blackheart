@@ -183,19 +183,28 @@ how almost every DeFi contract types its token, and a tree rarely ships the
 implementation: the call was `EXTERNAL`, the composition was `INCOMPLETE`, and
 the token movement -- what the contract's invariants are about -- never entered
 the model. `blackheart/ingest/token_interface.py` replaces such an interface with
-a canonical, fee-free, hook-free, mintable standard ERC20 under the interface's
-own name, so `token.transfer` resolves to a modelled operation and the contract's
+a canonical, fee-free, hook-free standard ERC20 under the interface's own name, so
+`token.transfer` resolves to a modelled operation and the contract's
 `token.balanceOf(address(this))` covers `sum(balances)` oracle is derived. The
 assumption is narrow (only the ERC20 core is required, only when no concrete
 implementation exists, and only when the interface is actually used as a declared
 type) and it is **named in the report** and in the pipeline's model line. A
 non-ERC20 interface, or an ERC20 the tree implements, is untouched.
 
-One limitation follows from the assumption: the substituted token is *mintable*,
-which is how an actor holds tokens at all. A witness that reaches a violation
-*through* `IERC20.mint` is therefore a modelling artefact -- the real token may
-not be mintable -- and must be checked against the token's own source before it
-is believed. And a discarded
+The substituted token has no `mint`: the actors hold a **seeded balance** in the
+first state instead, because a real holder arrives with tokens and a mint the
+token may not have would let a witness reach a violation through a function that
+does not exist. The seed is part of `totalSupply`, so the token's own
+conservation invariant holds at reset.
+
+A contract that holds tokens and keeps no per-actor accounting gets an
+`outflow` invariant: nothing it records could owe a payout, so any token it pays
+on a call is a gift to the caller. A step that lowers the contract's token
+balance records a flag in its state (a state predicate cannot see the step), and
+the flag is read from the *token's* balances, so a pull executed inside another
+contract's frame -- a lender collecting its fee from the receiver -- is caught
+too. A vault is not covered by it: its payout settles a claim, and the solvency
+invariant is the one that applies. And a discarded
 expression statement -- `owner_;`, `x + 1;` -- is a no-op in Solidity, so it is
 skipped rather than reported as a statement the parser refused.
 

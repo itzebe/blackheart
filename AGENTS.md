@@ -555,11 +555,37 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   derived. Without it every DeFi contract was `INCOMPLETE` on the call *and* its
   token movement was invisible. The assumption is narrow (ERC20 core only, never
   over a concrete implementation, only when the interface is a declared type) and
-  it is named in the report and in the pipeline's model line. A state-changing
-  call inside an expression -- `require(token.transferFrom(...))`, the most
-  common DeFi idiom -- now *runs* the callee instead of reading a return value
-  from a view, which is what makes the token actually move. Acceptance bar:
+  it is named in the report and in the pipeline's model line. The actors hold a
+  **seeded balance** in an assumed token rather than a `mint` operation: a real
+  holder arrives with tokens, and a mint the token may not have would let a
+  witness reach a violation through a function that does not exist. A
+  state-changing call inside an expression -- `require(token.transferFrom(...))`,
+  the most common DeFi idiom -- now *runs* the callee instead of reading a return
+  value from a view, which is what makes the token actually move. Acceptance bar:
   `tests/test_token_interface.py`.
+- **A token holder with no ledger must not pay tokens out.** A vault's payout
+  settles a claim and the solvency invariant covers it; a contract that holds
+  tokens and records no per-actor claim has nothing that could owe a payout, so
+  any token it pays on a call is a gift to the caller -- the flash-loan receiver
+  that pays a fee to whoever asks. `ProtocolTarget` derives
+  `<Contract>:outflow:<token>` for exactly that shape (no claim mapping, at least
+  one ERC20 link) and a step that lowers the contract's token balance sets a flag
+  in its state, because a state predicate cannot see the step. The flag is set
+  from the *token's* balances, so a pull executed inside another contract's frame
+  (a lender collecting its fee) is caught too. Acceptance bar:
+  `tests/test_protocol_outflow.py`.
+- **A cast receiver runs the typed contract's code.** `IERC20(token).transfer(...)`
+  resolves to `IERC20` whatever the argument is; before, the cast form was
+  unresolvable at execution time while the coverage ledger counted it as
+  modelled, so the search saw a step that never completed.
+- **A contract that calls the target is part of its attack surface.** A rooted
+  composition follows callees *and* adds the direct callers of the roots (one hop,
+  only while the whole stays at most 12 contracts): a flash-loan receiver is
+  drained by anyone calling the *lender*, so a callee-only closure hid the entry
+  point. The alphabet also gives every pointer parameter one probe at the
+  smallest amount (`(receiver=X, amount=0)`), because the covering set otherwise
+  pairs a pointer with an arbitrary amount and the zero-amount probe of the
+  contract that is actually drained was unreachable.
 - **Source forms are read exactly.** `1e18`/`1_000_000e18` are integers (via
   `Decimal`, never a float), `0x` literals are hex, `type(uint8).max` is 255, and a cast
   (`address(uint160(x))`, `IERC20(x)`, `payable(x)`) is identity -- including around a call

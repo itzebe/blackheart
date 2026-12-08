@@ -327,6 +327,37 @@ def _self_directed(names: list[str], value_lists: list[list[Any]],
     return combo if addressed else None
 
 
+def _value_directed(names: list[str], value_lists: list[list[Any]],
+                    actor: str) -> list[dict[str, Any]]:
+    """One assignment per pointer value, every other parameter at its minimum.
+
+    The covering set pairs parameters diagonally, so a pointer parameter's values
+    are paired arbitrarily with the amounts: on a flash-loan target the alphabet
+    held ``(receiver=victim, amount=0)`` and ``(receiver=NaiveReceiver, amount=2)``
+    but never ``(receiver=NaiveReceiver, amount=0)``, so the zero-amount probe of
+    the contract that is actually drained was unreachable and the drain was never
+    found. A pointer parameter is a *target* choice, not a quantity, so each of its
+    values is exercised once with the smallest amount.
+    """
+    out: list[dict[str, Any]] = []
+    for name, values in zip(names, value_lists):
+        if not any(isinstance(v, str) and v != actor for v in values):
+            continue
+        for value in values:
+            if isinstance(value, (int, bool)) or value == actor:
+                continue
+            combo: dict[str, Any] = {}
+            for other_name, other_values in zip(names, value_lists):
+                if other_name == name:
+                    combo[name] = value
+                    continue
+                numeric = [v for v in other_values
+                           if isinstance(v, int) and not isinstance(v, bool)]
+                combo[other_name] = min(numeric) if numeric else other_values[0]
+            out.append(combo)
+    return out
+
+
 def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
                    *, actor_filter: tuple[str, ...] = ()
                    ) -> list[AlphabetEntry]:
@@ -357,7 +388,14 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
         combos = _cap_assignments(names, value_lists, max_assignments)
         for actor in actors:
             directed = _self_directed(names, value_lists, actor)
-            for params in ([directed] if directed else []) + combos:
+            seen: set[tuple] = set()
+            for params in (([directed] if directed else [])
+                           + _value_directed(names, value_lists, actor)
+                           + combos):
+                key = tuple(sorted(params.items()))
+                if key in seen:
+                    continue
+                seen.add(key)
                 alphabet.append(AlphabetEntry(actor=actor, op=op.name, params=params))
     # Deterministic order (stable, so a run is reproducible and diffable).
     alphabet.sort(key=lambda e: (e.actor, e.op, tuple(sorted(e.params.items(), key=str))))

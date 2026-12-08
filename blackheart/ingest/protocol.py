@@ -20,6 +20,7 @@ a revert restores the whole protocol snapshot atomically.
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -28,6 +29,7 @@ from .callgraph import CallGraph, infer_calls
 from .semantics import REVERTED, UNMODELLED, CallResult, returned, reverted, unmodelled
 from .solidity import ContractSurface
 from .synthesize import (
+    ACTORS,
     TOKEN_CLAIM_HINTS,
     SynthesisReport,
     SynthesizedTarget,
@@ -38,8 +40,19 @@ from .synthesize import (
     is_native_transfer,
     synthesize,
 )
-from .token_interface import assume_standard_erc20
+from .token_interface import SEED_BALANCE, assume_standard_erc20
 
+
+#: How many contracts a rooted composition may pull in before the search space
+#: (one op per function per parameter combination) stops being worth it.
+_MAX_COMPOSED = 12
+
+#: ``__outflow_flag__`` marks a step that paid tokens out of a contract with no
+#: per-actor accounting. The name contains ``flag``, so the value model ignores it.
+_OUTFLOW_FLAG = "__outflow_flag__"
+
+#: ``IERC20(token)`` -- a cast names the code that runs; the argument is irrelevant.
+_CAST_RECEIVER_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(")
 
 #: Per-actor state mappings that can represent a claim on a token the contract
 #: holds. ``share`` is deliberately excluded: a share balance is denominated in
@@ -139,8 +152,11 @@ class ProtocolTarget(Target, PureState):
     """A namespaced composition of synthesized contracts with declared links."""
 
     def __init__(self, targets: dict[str, SynthesizedTarget], links: tuple[Link, ...] = (),
-                 name: str = "protocol") -> None:
+                 name: str = "protocol", assumed: tuple[str, ...] = ()) -> None:
         self.targets = dict(targets)
+        #: Interfaces the composition assumed a standard ERC20 for; their actors
+        #: hold a seeded balance instead of minting one.
+        self.assumed = tuple(assumed)
         self.links = tuple(links)
         self.name = name
         #: Calls that could not be modelled or mapped. A path that hits one
@@ -153,9 +169,20 @@ class ProtocolTarget(Target, PureState):
         self.reentrancy_limit = 3
         #: Filled by :func:`build_protocol`; absent means not recorded.
         self.model_coverage: dict = {}
+        #: Contracts the outflow invariant watches; computed once because the
+        #: targets and links never change after construction.
+        self._watchers: Optional[tuple[str, ...]] = None
 
     def reset(self) -> dict[str, Any]:
-        return {name: target.reset() for name, target in self.targets.items()}
+        state = {name: target.reset() for name, target in self.targets.items()}
+        for name in self.assumed:
+            sub = state.get(name)
+            if not isinstance(sub, dict) or not isinstance(sub.get("balanceOf"), dict):
+                continue
+            for actor in ACTORS:
+                sub["balanceOf"][actor] = SEED_BALANCE
+            sub["totalSupply"] = SEED_BALANCE * len(ACTORS)
+        return state
 
     def ops(self) -> list[OpSpec]:
         out: list[OpSpec] = []
@@ -241,6 +268,7 @@ class ProtocolTarget(Target, PureState):
                     severity_if_broken="high",
                 ))
         out.extend(self._solvency_invariants())
+        out.extend(self._outflow_invariants())
         return out
 
     def _solvency_invariants(self) -> list[InvariantSpec]:
@@ -281,6 +309,77 @@ class ProtocolTarget(Target, PureState):
                         severity_if_broken="high",
                     ))
         return out
+
+    def _outflow_invariants(self) -> list[InvariantSpec]:
+        """A token-holding contract with no accounting must never pay tokens out.
+
+        A vault's payout is a claim being settled, and the solvency invariant
+        covers it. A contract that holds tokens and records no per-actor claim
+        has nothing that could owe a payout, so any token it pays on a call is a
+        gift to the caller -- the flash-loan receiver that pays a fee to whoever
+        asks. A state predicate cannot see the step that moved the tokens, so the
+        step records a flag and the invariant reads it.
+        """
+        out: list[InvariantSpec] = []
+        for contract, target in self.targets.items():
+            reset = target.reset()
+            claims = [name for name, value in reset.items()
+                      if isinstance(value, dict)
+                      and any(hint in name.lower() for hint in _CLAIM_MAPPING_HINTS)]
+            if claims:
+                continue
+            # Any ERC20 link is enough: a receiver whose only token call is an
+            # ``approve`` still holds tokens, and the drain happens in another
+            # contract's frame.
+            tokens = {link.callee for link in self.links
+                      if link.caller == contract
+                      and link.callee in self.targets
+                      and _is_erc20_state(self.targets[link.callee].reset())}
+            for token in sorted(tokens):
+                out.append(InvariantSpec(
+                    f"{contract}:outflow:{token}",
+                    (f"{contract}: no call pays {token} out of {contract}, "
+                     f"which records no claim that could owe one"),
+                    self._no_outflow(contract),
+                    severity_if_broken="low",
+                ))
+        return out
+
+    def _no_outflow(self, contract: str):
+        def predicate(state: dict) -> bool:
+            return not (state.get(contract) or {}).get(_OUTFLOW_FLAG)
+        return predicate
+
+    def _outflow_watchers(self) -> tuple[str, ...]:
+        if self._watchers is None:
+            self._watchers = tuple(
+                inv.inv_id.split(":outflow:")[0] for inv in self._outflow_invariants())
+        return self._watchers
+
+    def _record_token_outflow(self, before: dict, after: dict) -> None:
+        """Flag every watched contract whose token balance fell during a step.
+
+        Read from the token's own balances rather than from the call path: a
+        pull executed inside another contract's frame (a lender collecting its
+        fee) still drains the contract the tokens came from, and that contract is
+        the one the invariant is about.
+        """
+        watchers = self._outflow_watchers()
+        if not watchers:
+            return
+        for token in self.targets:
+            was = (before.get(token) or {}).get("balanceOf")
+            now = (after.get(token) or {}).get("balanceOf")
+            if not isinstance(was, dict) or not isinstance(now, dict):
+                continue
+            for holder in watchers:
+                if holder == token:
+                    continue
+                sub = after.get(holder)
+                if not isinstance(sub, dict) or sub.get(_OUTFLOW_FLAG):
+                    continue
+                if int(now.get(holder, 0) or 0) < int(was.get(holder, 0) or 0):
+                    sub[_OUTFLOW_FLAG] = 1
 
     def _solvency(self, contract: str, token: str, mapping: str):
         def predicate(state: dict) -> bool:
@@ -360,7 +459,7 @@ class ProtocolTarget(Target, PureState):
     def fresh_instance(self) -> "ProtocolTarget":
         fresh = ProtocolTarget(
             {name: target.fresh_instance() for name, target in self.targets.items()},
-            self.links, self.name,
+            self.links, self.name, assumed=self.assumed,
         )
         fresh.model_coverage = dict(self.model_coverage)
         return fresh
@@ -386,6 +485,17 @@ class ProtocolTarget(Target, PureState):
         resolution; two or more is ambiguity and stays unresolved. The interface
         itself is not a candidate: a declaration-only surface has no body to run.
         """
+        cast = _CAST_RECEIVER_RE.match(receiver)
+        if cast and cast.group(1) not in ("payable", "address", "bytes", "string"):
+            # ``IERC20(token)`` runs ``IERC20``'s code whatever the argument is.
+            typ = cast.group(1)
+            matches = tuple(
+                name for name, candidate in self.targets.items()
+                if self._concrete(candidate)
+                and (name == typ or typ in candidate.contract.bases)
+            )
+            if matches:
+                return matches
         target = self.targets[caller]
         state_types = dict(target.contract.state_types)
         typ = state_types.get(receiver, "")
@@ -854,6 +964,7 @@ class ProtocolTarget(Target, PureState):
                     state.update(snapshot)
                     self.last_outcome = result.status
                     return
+            self._record_token_outflow(snapshot, state)
             self.last_outcome = "COMPLETED"
         finally:
             self._pop_frame()
@@ -962,6 +1073,13 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
             if caller in closure and callee not in closure:
                 closure.add(callee)
                 changed = True
+    # A contract that calls the target is part of its attack surface: a
+    # flash-loan receiver is drained by anyone calling the *lender*, so a
+    # callee-only closure would hide the entry point. One hop, roots only, and
+    # only while the composition stays small enough to search.
+    callers = {caller for caller, callee in pairs if callee in roots}
+    if len(closure | callers) <= _MAX_COMPOSED:
+        closure |= callers
     # A base contract is part of the target even though it is not a callee.
     frontier = list(closure)
     while frontier:
@@ -992,7 +1110,7 @@ def build_protocol(
     tree inflating the search; empty composes every supplied contract.
     """
     all_contracts = dict(contracts)
-    contracts, assumed_notes = assume_standard_erc20(all_contracts)
+    contracts, assumed_notes, assumed = assume_standard_erc20(all_contracts)
     graph_supplied = graph is not None
     if graph is None:
         graph = infer_calls(contracts) if infer_links else CallGraph()
@@ -1028,7 +1146,8 @@ def build_protocol(
     from .model_coverage import protocol_coverage
 
     coverage = protocol_coverage(targets, selected, graph)
-    protocol = ProtocolTarget(targets, tuple(selected), name)
+    protocol = ProtocolTarget(targets, tuple(selected), name,
+                              assumed=tuple(sorted(assumed)))
     protocol.model_coverage = coverage.to_dict()
     report = ProtocolReport(
         reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict(),

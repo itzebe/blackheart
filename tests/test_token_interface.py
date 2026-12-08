@@ -11,6 +11,7 @@ report names it.
 from blackheart.ingest.protocol import build_protocol
 from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.token_interface import (
+    SEED_BALANCE,
     assume_standard_erc20,
     implemented_by,
     is_erc20_interface,
@@ -101,15 +102,15 @@ def test_an_erc20_interface_is_recognised_by_its_core():
 def test_only_an_unimplemented_interface_is_assumed():
     surfaces = _surfaces(CONCRETE_TOKEN)
     assert implemented_by(surfaces, "IERC20")
-    augmented, notes = assume_standard_erc20(surfaces)
+    augmented, notes, assumed = assume_standard_erc20(surfaces)
     assert augmented["IERC20"] is surfaces["IERC20"], "a real token must not be replaced"
-    assert notes == []
+    assert notes == [] and assumed == ()
 
 
 def test_a_non_token_interface_stays_a_gap():
     surfaces = _surfaces(ORACLE_INTERFACE)
-    augmented, notes = assume_standard_erc20(surfaces)
-    assert "IOracle" in augmented and notes == []
+    augmented, notes, assumed = assume_standard_erc20(surfaces)
+    assert "IOracle" in augmented and notes == [] and assumed == ()
 
 
 def test_the_assumption_is_named_in_the_report():
@@ -118,27 +119,39 @@ def test_the_assumption_is_named_in_the_report():
     assert any("assumed a standard ERC20" in note for note in report.notes), report.notes
 
 
+def test_the_assumed_token_seeds_its_actors_and_has_no_mint():
+    protocol, _ = _protocol(SAFE_VAULT, "Vault")
+    assert "IERC20.mint" not in [op.name for op in protocol.ops()]
+    state = protocol.reset()
+    assert state["IERC20"]["balanceOf"] == {
+        "attacker": SEED_BALANCE, "victim": SEED_BALANCE}
+    assert state["IERC20"]["totalSupply"] == SEED_BALANCE * 2
+    conservation = next(inv for inv in protocol.invariants()
+                        if inv.inv_id == "IERC20:conservation:balanceOf-totalSupply")
+    assert conservation.holds(state), "the seed must be a consistent supply"
+
+
 def test_a_deposit_moves_the_tokens_and_the_claim():
     protocol, _ = _protocol(SAFE_VAULT, "Vault")
     state = protocol.reset()
-    protocol.step(state, "IERC20.mint", "attacker", {"to": "attacker", "amount": 5})
     protocol.step(state, "IERC20.approve", "attacker",
                   {"spender": "Vault", "amount": 5})
     protocol.step(state, "Vault.deposit", "attacker", {"amount": 3})
 
-    assert state["IERC20"]["balanceOf"] == {"attacker": 2, "Vault": 3}
+    assert state["IERC20"]["balanceOf"] == {
+        "attacker": SEED_BALANCE - 3, "victim": SEED_BALANCE, "Vault": 3}
     assert state["Vault"]["balances"] == {"attacker": 3}
     assert state["Vault"]["totalSupply"] == 3
 
     protocol.step(state, "Vault.withdraw", "attacker", {"amount": 3})
-    assert state["IERC20"]["balanceOf"] == {"attacker": 5, "Vault": 0}
+    assert state["IERC20"]["balanceOf"] == {
+        "attacker": SEED_BALANCE, "victim": SEED_BALANCE, "Vault": 0}
     assert state["Vault"]["balances"] == {"attacker": 0}
 
 
 def test_a_withdraw_that_never_decrements_is_insolvent():
     protocol, _ = _protocol(BUGGY_VAULT, "Vault")
     state = protocol.reset()
-    protocol.step(state, "IERC20.mint", "attacker", {"to": "attacker", "amount": 4})
     protocol.step(state, "IERC20.approve", "attacker",
                   {"spender": "Vault", "amount": 4})
     protocol.step(state, "Vault.deposit", "attacker", {"amount": 2})
