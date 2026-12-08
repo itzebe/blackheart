@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
@@ -962,8 +963,6 @@ def _read_source_files(path: str) -> dict[str, str]:
     root = Path(path).expanduser()
     if not root.is_file():
         return load_source_tree(root)
-    import re
-
     import_re = re.compile(
         r"""import\s+(?:[^;"']*?\s+from\s+)?["']([^"']+)["']""")
     files: dict[str, str] = {}
@@ -1087,10 +1086,27 @@ def _ast_contracts(roots: list[dict], files: dict[str, str]):
     return tuple(contracts)
 
 
+_HARNESS_PATH_RE = re.compile(
+    r"(?:^|/)(?:test|tests|snapshots|scripts|mock|mocks|dev)(?:/|$)")
+
+
+def _is_harness_path(path: str) -> bool:
+    """True for a test, script, mock or snapshot tree.
+
+    The source pipeline reads the whole tree, including the harness. A harness
+    with more external functions than the production contract used to win the
+    default selection, so the model was built from test code. The production
+    surface is the target; a harness is only a fallback when nothing else exists.
+    """
+    posix = path.replace("\\", "/")
+    return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith((".t.sol", ".s.sol"))
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
         return next((c for c in contracts if c.name == name), None)
-    return best_contract(contracts)
+    production = tuple(c for c in contracts if not _is_harness_path(c.path))
+    return best_contract(production or contracts)
 
 
 def _source_identity_component(files: dict[str, str], component: str,

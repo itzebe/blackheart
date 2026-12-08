@@ -322,3 +322,27 @@ def test_protocol_pipeline_adds_manipulation_targets(tmp_path):
     assert len(result.manipulation["targets"]) >= 2
     assert result.manipulation["leads"] >= 1
     assert any(stage.stage == "manipulation" for stage in result.stages)
+
+
+def test_source_pipeline_prefers_a_production_contract_over_a_harness(tmp_path):
+    source = tmp_path / "src"
+    tests = tmp_path / "test"
+    source.mkdir()
+    tests.mkdir()
+    (source / "Vault.sol").write_text(
+        "contract Vault { uint256 public x; function set(uint256 v) external { x = v; } }",
+        encoding="utf-8",
+    )
+    (tests / "Harness.t.sol").write_text(
+        "contract Harness { uint256 public x;"
+        " function test_a() external { x = 1; }"
+        " function test_b() external { x = 2; }"
+        " function test_c() external { x = 3; }"
+        " receive() external payable {} }",
+        encoding="utf-8",
+    )
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), max_depth=2, write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.model["contract"] == "Vault", result.to_dict()
