@@ -268,12 +268,26 @@ def load_authorized(path: str | Path) -> list[dict]:
     return [p for p in programs if isinstance(p, dict)] if isinstance(programs, list) else []
 
 
-def match_program(candidate, programs: list[dict]) -> dict | None:
+def load_auto_authorize(path: str | Path) -> dict:
+    """The operator's standing scope for new candidates, if declared."""
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    auto = data.get("auto_authorize") if isinstance(data, dict) else None
+    return auto if isinstance(auto, dict) else {}
+
+
+def match_program(candidate, programs: list[dict], auto: dict | None = None) -> dict | None:
     """The authorized program a candidate belongs to, if any.
 
-    A match requires the operator to have declared the exact repository or
-    address. A name similarity is never a match, because that is how the wrong
-    target gets scanned.
+    An explicit program is an exact repository or address. An ``auto_authorize``
+    scope is the operator's standing authorization for a class of candidates
+    (venue, kind, TVL floor), and it still requires a repository or address
+    before anything is opened. A name similarity is never a match.
     """
     from blackheart.watch.discover import canonical_repo
 
@@ -285,7 +299,31 @@ def match_program(candidate, programs: list[dict]) -> dict | None:
         address = str(program.get("address", "")).lower()
         if address and candidate.address and address == candidate.address.lower():
             return program
-    return None
+    if not auto:
+        return None
+    venues = auto.get("venues") or []
+    kinds = auto.get("kinds") or []
+    if venues and candidate.venue not in venues:
+        return None
+    if kinds and candidate.kind not in kinds:
+        return None
+    try:
+        floor = float(auto.get("min_tvl_usd") or 0.0)
+    except (TypeError, ValueError):
+        floor = 0.0
+    if candidate.tvl_usd < floor:
+        return None
+    if auto.get("require_repo", True) and not (candidate.repo_url or candidate.address):
+        return None
+    return {
+        "name": candidate.name,
+        "repo": candidate.repo_url,
+        "address": candidate.address,
+        "policy_url": candidate.policy_url,
+        "severity_floor": auto.get("severity_floor", "low"),
+        "authorization": f"auto:{candidate.venue or candidate.source}",
+        "auto": True,
+    }
 
 
 def run_engage(program: dict, candidate, *, repo_root: Path, workdir: Path, timeout: int) -> dict:
@@ -480,12 +518,13 @@ def main(argv: list[str] | None = None) -> int:
         report = run_discovery(config, fetch_text=fetcher)
 
         programs = load_authorized(args.authorized)
+        auto = load_auto_authorize(args.authorized)
         runs: list[dict] = []
         if not args.dry_run:
             for record in report.new:
                 if len(runs) >= args.max_runs:
                     break
-                program = match_program(record.candidate, programs)
+                program = match_program(record.candidate, programs, auto)
                 if program is None:
                     continue
                 workdir = work / "engage" / str(program.get("name", "program")).replace(" ", "-")
@@ -498,6 +537,13 @@ def main(argv: list[str] | None = None) -> int:
             write_discovery(report, out_dir)
             digest = render_digest(report, runs, programs)
             (out_dir / "LEADS.md").write_text(digest, encoding="utf-8")
+            leads = out_dir / "LEADS.json"
+            leads.write_text(json.dumps({
+                "cycle_id": report.cycle_id,
+                "finished_at": report.finished_at,
+                "counts": report.counts(),
+                "new": [record.to_dict() for record in report.new],
+            }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             if kv_available():
                 try:
                     kv_set_blob(LEDGER_KEY, ledger_path.read_text(encoding="utf-8"))
@@ -558,6 +604,7 @@ def main(argv: list[str] | None = None) -> int:
                       f"{'OK' if run.get('ok') else 'FAILED'}")
             if not args.dry_run:
                 print(f"digest -> {issue_url or (out_dir / 'LEADS.md')}")
+                print(f"leads -> {out_dir / 'LEADS.json'}")
         fire_callback("COMPLETED")
         return report.exit_code
     except Exception as exc:  # noqa: BLE001 -- always signal the run result

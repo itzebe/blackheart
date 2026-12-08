@@ -45,5 +45,7 @@ jobs:
         if: always()
         with:
           name: leads
-          path: ${{ runner.temp }}/ed/out/LEADS.md
+          path: |
+            ${{ runner.temp }}/ed/out/LEADS.md
+            ${{ runner.temp }}/ed/out/LEADS.json
           if-no-files-found: ignore
