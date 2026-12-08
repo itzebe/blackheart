@@ -408,8 +408,10 @@ def test_write_discovery_writes_json_and_latest_digest(tmp_path):
     assert "A candidate is a lead" in latest
 
 
-def test_default_sources_are_the_two_verified_feeds():
-    assert [s.source for s in DEFAULT_SOURCES] == ["defillama", "github"]
+def test_default_sources_are_the_verified_feeds():
+    assert [s.source for s in DEFAULT_SOURCES] == [
+        "defillama", "github", "sherlock", "bugcrowd",
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -441,3 +443,44 @@ def test_cli_offline_discovers_from_a_local_feed(tmp_path):
     assert data["records"][0]["name"] == "CliFresh"
     assert data["records"][0]["verdict"] == "CANDIDATE"
     assert (out / "NEW-CANDIDATES.md").is_file()
+
+
+def test_feed_accepts_an_engagements_wrapper_and_relative_urls():
+    payload = {"engagements": [{
+        "name": "Acme Bug Bounty",
+        "briefUrl": "/engagements/acme",
+        "endsAt": "2026-12-31",
+    }]}
+    out, rejected = parse_feed(
+        payload, source="bugcrowd", kind="bug_bounty", venue="bugcrowd",
+        authorization="policy_required",
+        mapping={"name": "name", "url": "briefUrl", "deadline": "endsAt"},
+        url_prefix="https://bugcrowd.com",
+    )
+    assert not rejected
+    assert [c.name for c in out] == ["Acme Bug Bounty"]
+    assert out[0].url == "https://bugcrowd.com/engagements/acme"
+    assert out[0].deadline.startswith("2026-12-31")
+
+
+def test_feed_maps_a_sherlock_id_to_a_contest_url():
+    payload = {"items": [{
+        "id": 1140,
+        "title": "Ethereum Fusaka Upgrade",
+        "starts_at": 1757948400,
+    }]}
+    out, rejected = parse_feed(
+        payload, source="sherlock", kind="bug_bounty", venue="sherlock",
+        authorization="policy_required",
+        mapping={"name": "title", "url": "id", "created_at": "starts_at"},
+        url_prefix="https://audits.sherlock.xyz/contests/",
+    )
+    assert not rejected
+    assert out[0].name == "Ethereum Fusaka Upgrade"
+    assert out[0].url == "https://audits.sherlock.xyz/contests/1140"
+    assert out[0].created_at
+
+
+def test_default_sources_include_live_bounty_programs():
+    venues = {spec.venue for spec in DEFAULT_SOURCES}
+    assert {"sherlock", "bugcrowd"} <= venues

@@ -86,7 +86,10 @@ def run_move_repro(spec: LanguageReproSpec) -> LangReproOutcome:
     except ValueError as exc:
         return LangReproOutcome("UNMODELLED", str(exc))
 
-    mod = _MODULE.search(source_text).group(2)
+    match = _MODULE.search(source_text)
+    if match is None:
+        return LangReproOutcome("UNMODELLED", "Move module declaration not found")
+    mod = match.group(2)
     with tempfile.TemporaryDirectory(prefix="blackheart-move-") as tmp:
         root = Path(tmp)
         (root / "Move.toml").write_text(toml, encoding="utf-8")
