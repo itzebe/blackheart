@@ -27,9 +27,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-LANGUAGES = ("python", "ruby", "php")
-_RUNTIMES = {"python": ("python3", "python"), "ruby": ("ruby",), "php": ("php",)}
-_EXT = {"python": ".py", "ruby": ".rb", "php": ".php"}
+LANGUAGES = ("python", "ruby", "php", "java")
+_RUNTIMES = {"python": ("python3", "python"), "ruby": ("ruby",), "php": ("php",),
+             "java": ("java",)}
+_EXT = {"python": ".py", "ruby": ".rb", "php": ".php", "java": ".java"}
 
 
 @dataclass(frozen=True)
@@ -237,6 +238,25 @@ def _php_steps(steps) -> str:
         for op in steps) + ")"
 
 
+def _java_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    return "null"
+
+
+def _java_steps(steps) -> str:
+    return "new Object[][] {" + ", ".join(
+        'new Object[] {' + json.dumps(op["action"]) + ', new Object[] {'
+        + ", ".join(_java_value(a) for a in op["args"]) + "}}"
+        for op in steps) + "}"
+
+
 def render_harness(spec: LanguageReproSpec) -> str:
     """Render the harness that replays ``spec.steps`` in ``spec.language``."""
     source = Path(spec.source).expanduser().resolve()
@@ -256,6 +276,11 @@ def render_harness(spec: LanguageReproSpec) -> str:
     if spec.language == "php":
         return _render(_PHP, ACCOUNTS=_php_array(spec.accounts),
                        STEPS=_php_steps(spec.steps), **common)
+    if spec.language == "java":
+        return _render(_JAVA,
+                       ACCOUNTS="new String[] {" + ", ".join(
+                           json.dumps(a) for a in spec.accounts) + "}",
+                       OPS=_java_steps(spec.steps), **common)
     raise ValueError(
         f"unsupported language {spec.language!r}; supported: {list(LANGUAGES)}")
 
@@ -277,6 +302,8 @@ def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangRep
             f"supported: {list(LANGUAGES)}")
     if not spec.source or not spec.class_name:
         return LangReproOutcome("UNMODELLED", "the spec names no source or class")
+    if spec.language == "java":
+        return _run_java(spec, timeout=timeout)
     runtime = _runtime(spec.language)
     if not runtime:
         return LangReproOutcome(
@@ -303,6 +330,10 @@ def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangRep
                 return LangReproOutcome("UNAVAILABLE",
                                         f"{spec.language} could not start: {exc}")
 
+    return _outcome(spec.language, proc)
+
+
+def _outcome(language: str, proc: Any) -> LangReproOutcome:
     out = (proc.stdout or "").strip()
     err = (proc.stderr or "").strip()
     first = out.splitlines()[0] if out else ""
@@ -314,8 +345,55 @@ def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangRep
         return LangReproOutcome("UNMODELLED", first)
     return LangReproOutcome(
         "INCOMPLETE",
-        f"{spec.language} exited {proc.returncode}: "
+        f"{language} exited {proc.returncode}: "
         f"{(err or out or 'no output')[:300]}")
+
+
+def _run_java(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome:
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if not javac or not java:
+        return LangReproOutcome(
+            "UNAVAILABLE", "the JDK (javac/java) is not installed on this host")
+    source = Path(spec.source).expanduser().resolve()
+    if not source.is_file():
+        return LangReproOutcome("UNMODELLED",
+                                f"source file not found: {spec.source!r}")
+    try:
+        harness = render_harness(spec)
+    except ValueError as exc:
+        return LangReproOutcome("UNMODELLED", str(exc))
+
+    from ..ingest.source_model import source_authority
+
+    with source_authority():
+        with tempfile.TemporaryDirectory(prefix="blackheart-java-repro-") as tmp:
+            root = Path(tmp)
+            (root / "Repro.java").write_text(harness, encoding="utf-8")
+            classes = root / "classes"
+            classes.mkdir()
+            try:
+                comp = subprocess.run(
+                    [javac, "-d", str(classes), str(source), str(root / "Repro.java")],
+                    capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"javac timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"javac could not start: {exc}")
+            if comp.returncode != 0:
+                return LangReproOutcome(
+                    "UNMODELLED",
+                    f"javac failed: {(comp.stderr or comp.stdout or '')[:300]}")
+            try:
+                proc = subprocess.run([java, "-cp", str(classes), "Repro"],
+                                      capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"java timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"java could not start: {exc}")
+    return _outcome("java", proc)
 
 
 def _observed(line: str, prefix: str) -> dict[str, Any]:
@@ -323,3 +401,91 @@ def _observed(line: str, prefix: str) -> dict[str, Any]:
         return json.loads(line[len(prefix):].strip())
     except (ValueError, TypeError):
         return {}
+
+
+_JAVA = """\
+import java.lang.reflect.*;
+import java.util.*;
+
+public class Repro {
+    static final String[] ACCOUNTS = __ACCOUNTS__;
+    static final long INITIAL = __INITIAL__;
+    static final Object[][] OPS = __OPS__;
+
+    static long sum(Object b) {
+        if (b instanceof Map) {
+            long s = 0;
+            for (Object v : ((Map<?, ?>) b).values()) s += ((Number) v).longValue();
+            return s;
+        }
+        throw new IllegalStateException("balances is not a Map");
+    }
+
+    static Method find(Class<?> cls, String name, int arity) {
+        for (Method m : cls.getMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == arity) return m;
+        }
+        return null;
+    }
+
+    static Object[] coerce(Method m, Object[] args) {
+        Class<?>[] types = m.getParameterTypes();
+        Object[] out = new Object[args.length];
+        for (int i = 0; i < args.length; i++) {
+            Object a = args[i];
+            Class<?> t = types[i];
+            if (a instanceof Number) {
+                if (t == int.class || t == Integer.class) out[i] = ((Number) a).intValue();
+                else if (t == long.class || t == Long.class) out[i] = ((Number) a).longValue();
+                else if (t == double.class || t == Double.class) out[i] = ((Number) a).doubleValue();
+                else out[i] = a;
+            } else {
+                out[i] = a;
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void main(String[] a) throws Exception {
+        Class<?> cls = Class.forName(__CLASS__);
+        Object inst = cls.getDeclaredConstructor().newInstance();
+        Field bf = cls.getDeclaredField(__BAL__);
+        bf.setAccessible(true);
+        Object b = bf.get(inst);
+        if (!(b instanceof Map)) {
+            System.out.println("ERROR no reachable Map balances field");
+            System.exit(3);
+        }
+        Map<Object, Object> m = (Map<Object, Object>) b;
+        for (String acc : ACCOUNTS) m.put(acc, (int) INITIAL);
+        Field tf = null;
+        try {
+            tf = cls.getDeclaredField(__TOT__);
+            tf.setAccessible(true);
+            tf.set(inst, (int) (INITIAL * ACCOUNTS.length));
+        } catch (NoSuchFieldException e) {
+            tf = null;
+        }
+        long before = sum(b);
+        for (Object[] op : OPS) {
+            String name = (String) op[0];
+            Object[] args = (Object[]) op[1];
+            Method mm = find(cls, name, args.length);
+            if (mm == null) {
+                System.out.println("ERROR method " + name + " is not defined");
+                System.exit(3);
+            }
+            try {
+                mm.invoke(inst, coerce(mm, args));
+            } catch (InvocationTargetException e) {
+            }
+        }
+        long after = sum(b);
+        long total = (tf != null) ? ((Number) tf.get(inst)).longValue() : INITIAL * ACCOUNTS.length;
+        String payload = "{\\"before\\":" + before + ",\\"after\\":" + after
+                + ",\\"total\\":" + total + "}";
+        System.out.println((after != total ? "REPRODUCED " : "FAIL ") + payload);
+    }
+}
+"""

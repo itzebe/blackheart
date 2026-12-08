@@ -115,3 +115,62 @@ def test_cli_lang_repro_reproduces(tmp_path: Path):
         capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["status"] == "REPRODUCED"
+
+
+VULNERABLE_JAVA = """
+import java.util.HashMap;
+import java.util.Map;
+
+public class Token {
+    public Map<String, Integer> balances = new HashMap<>();
+    public int total = 0;
+
+    public void transfer(String from, String to, int amount) {
+        balances.put(to, balances.getOrDefault(to, 0) + amount);
+    }
+}
+"""
+
+GUARDED_JAVA = """
+import java.util.HashMap;
+import java.util.Map;
+
+public class Token {
+    public Map<String, Integer> balances = new HashMap<>();
+    public int total = 0;
+
+    public void transfer(String from, String to, int amount) {
+        int bal = balances.getOrDefault(from, 0);
+        if (bal < amount) throw new IllegalArgumentException("insufficient");
+        balances.put(from, bal - amount);
+        balances.put(to, balances.getOrDefault(to, 0) + amount);
+    }
+}
+"""
+
+needs_java = pytest.mark.skipif(
+    shutil.which("javac") is None or shutil.which("java") is None,
+    reason="the JDK is not installed")
+
+
+@needs_java
+def test_java_source_is_reproduced(tmp_path: Path):
+    path = _write(tmp_path, "Token.java", VULNERABLE_JAVA)
+    outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="java"))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["after"] != outcome.observed["total"]
+
+
+@needs_java
+def test_java_guarded_twin_does_not_reproduce(tmp_path: Path):
+    path = _write(tmp_path, "Token.java", GUARDED_JAVA)
+    outcome = run_language_repro(_spec(path, ["bob", "alice", 1], language="java"))
+    assert outcome.status == "FAIL", outcome.detail
+
+
+def test_java_missing_jdk_is_unavailable(tmp_path: Path, monkeypatch):
+    path = _write(tmp_path, "Token.java", VULNERABLE_JAVA)
+    monkeypatch.setattr("blackheart.repro.lang.shutil.which", lambda _n: None)
+    outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="java"))
+    assert outcome.status == "UNAVAILABLE"
+
