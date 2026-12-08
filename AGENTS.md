@@ -285,7 +285,10 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   a falsified claim, a claim a flow, a flow a chain). The `act` phase **certifies**
   each planned claim/flow/function against its own invariant family, so every lead
   becomes a witness, a bounded negative, an unrelated-witness verdict, or a blocked
-  probe with its reason -- it never merely prints a lead. Solidity and Vyper
+  probe with its reason -- it never merely prints a lead. A `BLOCKED` action is a
+  routing decision (the model has nothing to certify for that claim), not an
+  investigation, so it does not spend the `--budget`: a handful of unroutable claims
+  cannot starve the actions that can produce a finding. Solidity and Vyper
   both produce the same `ContractSurface`, and a Substrate pallet with a
   `Total`/`Balances` shape is a `PalletTarget`, so all three are certified by
   the same engine; `--iterate N` re-runs a `BOUNDED` lead at depth+1 until it
@@ -533,6 +536,24 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   gap. With a funded ledger, `ether:solvency:<mapping>` asserts the contract's
   ether covers the claims it records, which catches a payout that debits nothing.
   Acceptance bar: `tests/test_value_flow.py`.
+- **Source forms are read exactly.** `1e18`/`1_000_000e18` are integers (via
+  `Decimal`, never a float), `0x` literals are hex, `type(uint8).max` is 255, and a cast
+  (`address(uint160(x))`, `IERC20(x)`, `payable(x)`) is identity -- including around a call
+  receiver, so `payable(msg.sender).transfer(x)` pays the actor. `receive()`/`fallback()`
+  are modelled as the contract's ether intake. Acceptance bar:
+  `tests/test_literals_and_types.py`.
+- **One source-tree hygiene governs every reader.** `control.load_source_tree`
+  (and the drive surface, the dataflow pass and `ingest`) skips build output and
+  vendored trees, and harness trees (`test/`, `tests/`, `script/`, `mock/`,
+  `snapshots/`, `dev/`, `*.t.sol`, `*.s.sol`): a Foundry test that calls a contract
+  is not an unmodelled entry point of that contract, and counting one made every
+  repository with a suite permanently `INCOMPLETE`. Paths are returned relative to
+  the root, so naming a test directory directly still reads it. A statement with no
+  side effect (`owner_;`, `x + 1;`) is a no-op and is skipped, not reported as
+  unparsed; a callback whose receiver the actor chooses (`msg.sender.call{value: v}("")`)
+  is `MODELLED` as a bounded re-entry, while `delegatecall` to an unknown receiver
+  stays a gap. Acceptance bars: `tests/test_control.py`, `tests/test_synthesize.py`,
+  `tests/test_model_coverage.py`.
 - **Language coverage is fail-closed.** `blackheart/ingest/coverage.py` compares
   the production languages detected in a tree against the scanner that actually
   ran. `FULL` means every language carrying production code was opened; a tree

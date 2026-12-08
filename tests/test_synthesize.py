@@ -1093,3 +1093,32 @@ contract Bank {
     target, report = synthesize(_contract(src))
     assert "f" in report.modelled_ops
     assert target.op_model("f") is not None
+
+
+def test_a_discarded_expression_statement_is_a_no_op_not_a_gap():
+    src = """
+    contract Permit {
+        mapping(address => uint256) public allowance;
+        function permit(address owner_, address spender, uint256 amount) external {
+            allowance[spender] += amount;
+            owner_;
+            allowance[spender] + 1;
+        }
+    }
+    """
+    target, report = synthesize(_contract(src))
+    assert "permit" in report.modelled_ops
+    assert report.unmodelled_statements == ()
+
+
+def test_a_discarded_call_keeps_its_effect():
+    src = """
+    contract Holder {
+        function poke(address token) external {
+            IERC20(token).transfer(msg.sender, 1);
+        }
+    }
+    """
+    target, report = synthesize(_contract(src))
+    assert "poke" in report.modelled_ops
+    assert [call.op for call in target.op_model("poke").calls] == ["transfer"]

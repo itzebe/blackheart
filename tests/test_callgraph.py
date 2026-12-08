@@ -115,3 +115,33 @@ def test_an_ambiguous_interface_receiver_is_reported_with_both_candidates():
     assert graph.edges == ()
     assert any("ambiguous interface/base IOracle" in item["reason"]
                and "A, B" in item["reason"] for item in graph.unresolved)
+
+
+def test_environment_members_are_not_receivers():
+    source = """
+    contract Bank {
+        mapping(address => uint256) public owed;
+        function withdraw() external {
+            (bool ok, ) = msg.sender.call{value: owed[msg.sender]}("");
+            require(ok);
+            payable(msg.sender).transfer(1);
+            require(tx.origin != address(0));
+        }
+    }
+    """
+    graph = infer_calls(_contracts(source))
+    assert graph.edges == ()
+    assert graph.unresolved == ()
+
+
+def test_a_state_variable_type_resolves_the_receiver():
+    source = """
+    contract Bank { function withdraw() external {} }
+    contract Attacker {
+        Bank public bank;
+        function attack() external { bank.withdraw(); }
+    }
+    """
+    graph = infer_calls(_contracts(source))
+    assert [(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges] == [
+        ("Attacker", "attack", "Bank", "withdraw")]

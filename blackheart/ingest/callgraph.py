@@ -25,8 +25,13 @@ from typing import Callable, Optional
 
 from .solidity import ContractSurface
 
+#: A call on a receiver. ``msg.sender.call(...)`` is not a call on a known
+#: contract, so the environment prefixes are excluded before the receiver is
+#: read; without that the graph invented a receiver called ``sender``.
 _RECEIVER_CALL = re.compile(
-    r"\b([A-Za-z_]\w*)\s*(?:\([^;{}]*\))?\s*\.\s*([A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*\(")
+    r"(?<!\bmsg\.)(?<!\btx\.)(?<!\bblock\.)"
+    r"\b([A-Za-z_]\w*)\s*(?:\([^;{}]*\))?\s*\.\s*([A-Za-z_]\w*)"
+    r"\s*(?:\{[^}]*\})?\s*\(")
 _NEW = re.compile(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
 _IGNORED_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",

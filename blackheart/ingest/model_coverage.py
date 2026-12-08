@@ -30,7 +30,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
 
@@ -400,7 +400,7 @@ def _coverage_for_contract(
             for call in model.calls:
                 if not getattr(call, "receiver", ""):
                     continue
-                edge_cov.append(CallEdgeCoverage(
+                edge = CallEdgeCoverage(
                     caller=contract.name,
                     caller_op=func.name,
                     callee=getattr(call, "receiver", ""),
@@ -411,7 +411,16 @@ def _coverage_for_contract(
                             "a single-contract model does not move the callee state"),
                     evidence=f"{contract.name}.{func.name} -> {call.receiver}.{call.op}",
                     kind="external",
-                ))
+                )
+                if _is_actor_callback(edge):
+                    # The actor chooses the code at the other end; the model
+                    # explores a bounded re-entry and moves the value, so the
+                    # edge is covered even though no contract is named.
+                    edge = replace(
+                        edge, status=MODELLED, kind="actor-callback",
+                        reason=("actor-controlled callback: modelled as a bounded "
+                                "re-entry and the value transfer"))
+                edge_cov.append(edge)
 
         branches = len([e for e in (model.effects if model is not None else ())
                         if getattr(e, "condition", None) is not None])
@@ -432,6 +441,9 @@ def _coverage_for_contract(
     if any(f.status == UNMODELLED and f.reachable for f in function_cov):
         notes.append("at least one reachable function is outside the model; "
                      "a clean search result is not a clean target result")
+    if any(e.kind == "actor-callback" for e in edge_cov):
+        notes.append("an actor-controlled callback is modelled as a bounded "
+                     "re-entry and a value transfer, not an unresolved external call")
     if any(e.status == EXTERNAL and e.reachable for e in edge_cov):
         notes.append("external calls are unresolved in this single-contract ledger; "
                      "compose the protocol to resolve them")
@@ -450,6 +462,30 @@ def coverage_for_contract(contract: ContractSurface, report: Any,
                           target: Optional[Any] = None) -> ModelCoverage:
     """Build the ledger for one contract's synthesized model."""
     return _coverage_for_contract(contract, report, target)
+
+
+def render_gap(gap: Mapping[str, Any]) -> str:
+    """One line naming a gap and where it is, whatever its shape.
+
+    A function gap names the function, a statement gap quotes the statement, and
+    a call-edge gap names the edge: printing ``path:line`` alone rendered every
+    unresolved call as an anonymous ``- gap: :``.
+    """
+    where = ""
+    if gap.get("path"):
+        where = f"{gap['path']}:{gap.get('line', '')} ".strip() + " "
+    kind = str(gap.get("kind") or "")
+    if kind == "external":
+        subject = (f"{gap.get('caller', '')}.{gap.get('caller_op', '')} -> "
+                   f"{gap.get('callee', '')}.{gap.get('callee_op', '')}")
+    elif kind == "statement":
+        subject = f"{gap.get('function', '')}: {gap.get('statement') or ''}"
+    else:
+        subject = str(gap.get("function") or gap.get("name") or gap.get("contract") or "")
+    detail = str(gap.get("statement") if kind != "statement" and gap.get("statement")
+                 else gap.get("reason") or "")
+    line = f"{where}{subject}".strip()
+    return f"{line} - {detail}" if detail else line
 
 
 def coverage_for_target(target: Any) -> ModelCoverage:
@@ -490,6 +526,18 @@ def coverage_for_target(target: Any) -> ModelCoverage:
         notes=("hand-written target: every declared operation is modelled by "
                "construction; no source-level statement ledger exists",),
     )
+
+
+#: A receiver whose code the actor chooses at call time.
+_ACTOR_RECEIVERS = frozenset({"msg.sender", "tx.origin", "__sender__", "sender"})
+#: Low-level sends whose target the actor picks; a ``delegatecall`` is not one
+#: of them, because it runs the callee's code in this contract's storage.
+_ACTOR_CALL_OPS = frozenset({"call", "transfer", "send"})
+
+
+def _is_actor_callback(edge: Any) -> bool:
+    return (str(getattr(edge, "callee", "")) in _ACTOR_RECEIVERS
+            and str(getattr(edge, "callee_op", "")) in _ACTOR_CALL_OPS)
 
 
 def protocol_coverage(targets: dict[str, Any],
@@ -574,6 +622,19 @@ def protocol_coverage(targets: dict[str, Any],
 
     resolved: list[CallEdgeCoverage] = []
     for edge in edges:
+        if _is_actor_callback(edge):
+            # ``msg.sender.call{value: x}("")`` runs code the actor chose. The
+            # model does not guess which contract that is: it explores a bounded
+            # re-entry into the protocol's own operations and moves the value.
+            resolved.append(CallEdgeCoverage(
+                caller=edge.caller, caller_op=edge.caller_op,
+                callee=edge.callee, callee_op=edge.callee_op,
+                status=MODELLED, reachable=edge.reachable,
+                reason=("actor-controlled callback: modelled as a bounded "
+                        "re-entry and the value transfer"),
+                evidence=edge.evidence, kind="actor-callback",
+            ))
+            continue
         if edge.status == EXTERNAL:
             link = link_by_key.get((edge.caller, edge.caller_op, edge.callee_op))
             if link is not None:

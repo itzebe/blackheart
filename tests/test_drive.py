@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from blackheart.drive import DriveResult, drive
 from blackheart.drive.planner import (
     P_CLAIM_FALSIFIED,
@@ -425,3 +427,13 @@ def test_frame_support_template_infers_config_types():
     assert "Balances: pallet_balances," in out
     assert "type WeightInfo = ();" in out
     assert "TODO: supply `type MaxVotes = ...;`" in out
+
+
+def test_blocked_actions_do_not_spend_the_budget(tmp_path):
+    """A claim the model cannot certify is a routing decision, not an investigation."""
+    corpus = Path(__file__).resolve().parents[1] / "harnesses" / "historical-corpus"
+    result = drive(str(corpus), budget=3, max_depth=3,
+                   evidence_root=str(tmp_path / "e"))
+    blocked = [step for step in result.steps if step.status == "BLOCKED"]
+    assert len(blocked) > 3, "the fixture must present more blocked claims than the budget"
+    assert result.status == "FOUND"

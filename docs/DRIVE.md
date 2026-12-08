@@ -38,8 +38,11 @@ blackheart drive --decompiled file.txt  # surface a closed component (bodies unm
    witness (100) > falsified claim (85) > unguarded flow (75) > chain (65) >
    survived claim (55) > primitive (45) > unguarded value-moving function (35) >
    unguarded arithmetic/external-call function (30) > untested claim (25).
-6. **act** — execute the top `--budget` actions. A claim, flow or function is
-   **certified**: the driver synthesises the contract's model and runs the
+6. **act** — execute the top `--budget` actions. A `BLOCKED` action is a
+   routing decision (the model has nothing to certify for that claim), not an
+   investigation, so it does not spend the budget: a handful of unroutable
+   claims cannot starve the actions that can produce a finding. A claim, flow or
+   function is **certified**: the driver synthesises the contract's model and runs the
    bounded-exhaustive certifier on the action's own invariant family
    (`authorization:` or `conservation:`). A counterexample is `FOUND` with its
    exact step sequence; a clean search is `BOUNDED` (never `CLEAN`); a witness

@@ -4320,7 +4320,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
     if getattr(args, "synthesize", False) or getattr(args, "coverage", False):
         from .assurance.certify import CertifyConfig, certify
-        from .ingest.model_coverage import coverage_for_contract
+        from .ingest.model_coverage import coverage_for_contract, render_gap
         from .ingest.report import render_synthesis, synthesis_as_dict
         from .ingest.synthesize import synthesize
         from .toolchain.enforce import self_test_authority
@@ -4432,10 +4432,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     f"- reachable functions: {summary.get('modelled_functions', 0)}/"
                     f"{summary.get('reachable_functions', 0)} modelled")
                 for gap in (cov.get("gaps") or [])[:10]:
-                    lines.append(
-                        f"- gap: {gap.get('path', '')}:{gap.get('line', '')} "
-                        f"{gap.get('function', '')} - "
-                        f"{gap.get('statement') or gap.get('reason', '')}")
+                    lines.append(f"- gap: {render_gap(gap)}")
                 lines.append("")
             text = text + "\n" + "\n".join(lines)
         if symbolic:

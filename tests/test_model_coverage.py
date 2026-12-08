@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.hunt.orchestrator import HuntConfig, hunt
-from blackheart.ingest.model_coverage import coverage_for_contract
+from blackheart.ingest.model_coverage import EXTERNAL, coverage_for_contract
 from blackheart.ingest.protocol import Link, build_protocol
 from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.synthesize import synthesize
@@ -29,7 +29,7 @@ contract Gap {
         balanceOf[msg.sender] += amount;
         totalSupply += amount;
     }
-    function weird(uint256 x) external { x; }
+    function weird(uint256 x) external { assembly { let y := x } }
 }
 """
 
@@ -41,7 +41,7 @@ contract Quiet {
         balanceOf[msg.sender] += amount;
         totalSupply += amount;
     }
-    function unused(uint256 x) internal { x; }
+    function unused(uint256 x) internal { assembly { let y := x } }
 }
 """
 
@@ -215,3 +215,57 @@ contract Consumer {
         gap.get("contract") == "IOracle" and gap.get("name") == "get"
         for gap in target.model_coverage["gaps"]
     )
+
+
+def test_an_actor_callback_is_modelled_not_an_external_gap():
+    source = """
+    contract Bank {
+        mapping(address => uint256) public owed;
+        uint256 public total;
+        function deposit() external payable { owed[msg.sender] += msg.value; total += msg.value; }
+        function withdraw() external {
+            uint256 amount = owed[msg.sender];
+            (bool ok, ) = msg.sender.call{value: amount}("");
+            require(ok);
+            owed[msg.sender] = 0;
+        }
+    }
+    """
+    contract = _contract(source, "Bank")
+    target, report = synthesize(contract)
+    coverage = coverage_for_contract(contract, report, target)
+    gaps = [gap for gap in coverage.gaps if gap["status"] == EXTERNAL]
+    assert gaps == [], gaps
+    assert [edge.kind for edge in coverage.call_edges] == ["actor-callback"]
+    assert any("actor" in note.lower() for note in coverage.notes)
+
+
+def test_a_delegatecall_to_an_unknown_receiver_stays_a_gap():
+    source = """
+    contract Proxy {
+        function run(address impl) external {
+            (bool ok, ) = impl.delegatecall("");
+            require(ok);
+        }
+    }
+    """
+    contract = _contract(source, "Proxy")
+    target, report = synthesize(contract)
+    coverage = coverage_for_contract(contract, report, target)
+    assert any(gap["status"] == EXTERNAL and gap["callee_op"] == "delegatecall"
+               for gap in coverage.gaps)
+
+
+def test_a_gap_line_names_what_the_gap_is():
+    from blackheart.ingest.model_coverage import render_gap
+
+    edge = render_gap({"kind": "external", "caller": "Bank", "caller_op": "withdraw",
+                       "callee": "token", "callee_op": "transfer",
+                       "reason": "unresolved in a single-contract ledger"})
+    assert edge.startswith("Bank.withdraw -> token.transfer")
+    assert edge.endswith("unresolved in a single-contract ledger")
+
+    statement = render_gap({"kind": "statement", "path": "C.sol", "line": 4,
+                            "function": "b", "statement": "assembly { let y := x }",
+                            "reason": "statement outside the modelled subset"})
+    assert statement.startswith("C.sol:4 b: assembly { let y := x }")

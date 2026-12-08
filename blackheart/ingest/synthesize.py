@@ -28,6 +28,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
@@ -45,6 +46,12 @@ UINT_MOD = 2 ** 256
 #: The contract's own ether, as a state slot. Materialised only for a contract
 #: that handles value, so a contract with no ether keeps its exact state shape.
 _ETHER = "__balance__"
+#: A contract that pays out ``address(this).balance`` without a payable entry
+#: holds ether the model cannot source (donations, a prior deployment). The
+#: balance is real but unknown, so it starts at a nominal value and the model
+#: says so: a drain of it is a true statement about the code, and no solvency is
+#: asserted from a ledger it cannot account for.
+EXOGENOUS_ETHER = 1
 #: ``msg.value`` is an input the actor picks: a small covering set, not a range.
 #: Zero is included so a ``require(msg.value == 0)`` path is reachable rather
 #: than silently unexplored.
@@ -58,15 +65,72 @@ _IGNORED = ("emit", "//", "/*")
 # --------------------------------------------------------------------------- #
 
 _TOKEN_RE = re.compile(
-    r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
+    r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
+    r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|[-+*/%<>!\[\](),.&|^~])")
+#: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
+_NUMBER_RE = re.compile(
+    r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
+#: ``uint128``/``bytes8``/``fixed128x18`` are casts like ``uint256`` is.
+_CAST_FAMILY_RE = re.compile(r"(?:u?int\d*|u?fixed[\d]+x[\d]+|bytes\d*)")
 _CAST_NAMES = frozenset({
     "address", "payable", "uint", "uint8", "uint16", "uint32", "uint64",
     "uint128", "uint256", "int", "int8", "int16", "int32", "int64", "int128",
     "int256", "bool", "bytes", "bytes4", "bytes8", "bytes16", "bytes32",
     "string", "IERC20", "IERC4626",
 })
+
+
+_RECEIVER_CAST_RE = re.compile(r"^(?:payable|address)\s*\((.+)\)$")
+
+
+def _unwrap_receiver(text: str) -> str:
+    """``payable(x)``/``address(x)`` as a call receiver is just ``x``."""
+    text = text.strip()
+    match = _RECEIVER_CAST_RE.fullmatch(text)
+    return match.group(1).strip() if match else text
+
+
+def _is_cast_name(name: str) -> bool:
+    """Whether ``name(expr)`` is a type conversion rather than a call.
+
+    A capitalised name is a type or a contract in Solidity (``IERC20(x)``,
+    ``Vault(x)``); a library call is dotted (``SafeCast.toUint(x)``) and never
+    reaches this test.
+    """
+    if name in _CAST_NAMES or _CAST_FAMILY_RE.fullmatch(name):
+        return True
+    return name[:1].isupper()
+
+
+def _number(text: str) -> int:
+    """An exact integer for a Solidity literal, including ``1e18`` and ``0x``."""
+    text = text.replace("_", "")
+    if text[:2].lower() == "0x":
+        return int(text, 16)
+    if "e" in text.lower():
+        return int(Decimal(text))
+    if "." in text:
+        return int(Decimal(text))
+    return int(text)
+
+
+def _type_bound(type_name: str, member: str) -> int:
+    """``type(uint8).max`` is 255: the width is in the name, so no invention."""
+    if member not in ("max", "min", ""):
+        return 0
+    match = re.fullmatch(r"(u?)int(\d*)", type_name)
+    if match:
+        bits = int(match.group(2)) if match.group(2) else 256
+        if member == "min":
+            return 0 if match.group(1) else -(2 ** (bits - 1))
+        return 2 ** bits - 1
+    match = re.fullmatch(r"bytes(\d*)", type_name)
+    if match:
+        size = int(match.group(1)) if match.group(1) else 32
+        return 2 ** (8 * size) - 1
+    return 0
 
 
 def _tokenize(text: str) -> list[str]:
@@ -207,8 +271,8 @@ class _Parser:
             node = self._or()
             self._eat(")")
             return node
-        if tok.isdigit():
-            return ("num", int(self._eat()))
+        if _NUMBER_RE.fullmatch(tok):
+            return ("num", _number(self._eat()))
         if tok[0] in "\"'":
             return ("str", self._eat())
         if re.fullmatch(r"[A-Za-z_]\w*", tok):
@@ -223,7 +287,17 @@ class _Parser:
                 node = ("num", 1)
             elif name == "false":
                 node = ("num", 0)
-            elif name in _CAST_NAMES and self._peek() == "(":
+            elif name == "type" and self._peek() == "(":
+                # ``type(uint256).max`` is a constant, not a call.
+                self._eat("(")
+                type_name = self._eat()
+                self._eat(")")
+                member = ""
+                if self._peek() == ".":
+                    self._eat(".")
+                    member = self._eat()
+                node = ("num", _type_bound(type_name, member))
+            elif _is_cast_name(name) and self._peek() == "(":
                 # A type cast is an identity in this model: address(this) is
                 # the contract, uint256(x) is x. The cast is not a call, and the
                 # result can still be indexed or read: address(this).balance.
@@ -581,6 +655,11 @@ class _Call:
     #: ether leaves the caller. ``None`` means the call moves no value.
     value: Optional[tuple] = None
 
+    def __post_init__(self) -> None:
+        # ``payable(msg.sender).transfer(x)`` pays the actor: a cast around the
+        # receiver does not change whose code runs.
+        object.__setattr__(self, "receiver", _unwrap_receiver(self.receiver))
+
 
 @dataclass
 class OpModel:
@@ -650,18 +729,20 @@ _CALL_VALUE_RE = re.compile(r"\bvalue\s*:\s*([^,}]+)")
 #: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
 #: Only treated as a call when the name is a known internal helper.
 _BARE_INTERNAL_CALL_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
+#: A receiver: a name, a dotted path, or a cast around one (``payable(x)``).
+_RECEIVER_PAT = r"(?:(?:payable|address)\s*\([^()]*\)|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
 _CALL_ASSIGN_RE = re.compile(
-    r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\."
+    r"^([A-Za-z_]\w*)\s*=\s*(" + _RECEIVER_PAT + r")(?:\([^()]*\))?\."
     r"([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _CALL_ASSIGN_LVALUE_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
     r"(?:\[(?P<index2>[^\]]+)\])?"
     r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*=\s*"
-    r"(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
+    r"(?P<receiver>" + _RECEIVER_PAT + r")(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
 _TUPLE_CALL_ASSIGN_RE = re.compile(
-    r"^\(([^()]*)\)\s*=\s*(?:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\.)?"
+    r"^\(([^()]*)\)\s*=\s*(?:(" + _RECEIVER_PAT + r")(?:\([^()]*\))?\.)?"
     r"([A-Za-z_]\w*)\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
@@ -834,8 +915,9 @@ def _first_arg(text: str) -> str:
     return text
 
 
-def _split_args(text: str) -> tuple[str, ...]:
-    text = text.strip()
+def _split_args(text: str | None) -> tuple[str, ...]:
+    """Split an argument list; an absent list is a call with no arguments."""
+    text = (text or "").strip()
     if not text:
         return ()
     parts: list[str] = []
@@ -1396,8 +1478,31 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
+    try:
+        node = parse_expression(stmt)
+    except ValueError:
+        node = None
+    if node is not None and not _has_side_effect(node):
+        # ``owner_;`` evaluates an expression and discards it: a no-op, not a
+        # gap. A call or an assignment never reaches here.
+        return True
     unmodelled.append(stmt)
     return False
+
+
+_EFFECT_KINDS = frozenset({
+    "call", "mcall", "delegate", "transfer", "send", "selfdestruct",
+    "create", "create2", "new", "assign", "add", "sub", "mul", "div", "mod",
+})
+
+
+def _has_side_effect(node: tuple) -> bool:
+    """Whether a discarded expression can change state or move value."""
+    if not isinstance(node, tuple) or not node:
+        return False
+    if node[0] in _EFFECT_KINDS:
+        return True
+    return any(_has_side_effect(part) for part in node[1:] if isinstance(part, tuple))
 
 
 def _opaque_domain(typ: str) -> list[Any]:
@@ -2161,15 +2266,22 @@ class SynthesizedTarget(Target, PureState):
         for var in self._scalars:
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
         if self.uses_ether:
-            state[_ETHER] = 0
+            state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
         return state
+
+    @property
+    def _exogenous_ether(self) -> bool:
+        models = (*self._op_models.values(), *self._helpers.values())
+        return not _models_use_ether(models) and any(
+            _reads_own_balance(model) for model in models)
 
     @property
     def uses_ether(self) -> bool:
         """Whether this contract's model touches value: ``msg.value``, its own
         balance, or a payment. Only then does the state carry an ether slot."""
         return _models_use_ether(
-            (*self._op_models.values(), *self._helpers.values()))
+            (*self._op_models.values(), *self._helpers.values())
+        ) or self._exogenous_ether
 
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
@@ -2958,14 +3070,6 @@ def synthesize(contract: ContractSurface, *,
             models.append(interpret(func, owner_var, internal_names,
                                      structs_index, state_names))
 
-    if not _models_use_ether(tuple(models)):
-        for index, model in enumerate(models):
-            if model.modelled and _reads_own_balance(model):
-                models[index] = replace(
-                    model, modelled=False,
-                    unmodelled=model.unmodelled + (
-                        "the contract's ether balance has no modelled source: "
-                        "no payable operation funds it",))
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     if _models_use_ether(tuple(models)):
@@ -2988,6 +3092,12 @@ def synthesize(contract: ContractSurface, *,
     unmodelled = tuple(m.name for m in models if not m.modelled)
     statements = tuple(s for m in models for s in m.unmodelled)
     notes = []
+    if not _models_use_ether(tuple(models)) and any(
+            _reads_own_balance(model) for model in models):
+        notes.append(
+            "the contract's ether balance has no modelled source (no payable "
+            f"operation funds it); it starts at a nominal {EXOGENOUS_ETHER} wei "
+            "and no solvency is asserted from it")
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

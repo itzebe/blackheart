@@ -181,8 +181,13 @@ def test_the_dao_order_is_not_a_theft_on_a_checked_vault(tmp_path):
     assert state["Bank"]["__balance__"] == 2
 
 
-def test_an_exogenous_balance_is_not_invented_at_zero():
-    """No payable entry: the ether came from somewhere the model cannot see."""
+def test_an_exogenous_balance_is_a_declared_assumption():
+    """No payable entry: the ether came from somewhere the model cannot see.
+
+    The contract still pays it out, which is the bug worth reporting, so the
+    ledger is modelled from a nominal start and the report says so. No solvency
+    is asserted, because there is no claim ledger to assert it against.
+    """
     source = """
 pragma solidity ^0.8.0;
 contract Pot {
@@ -192,9 +197,11 @@ contract Pot {
 """
     contract = scan_source(source, "T.sol")[0]
     target, report = synthesize(contract)
-    assert target.uses_ether is False
-    assert "claim" in report.unmodelled_ops
-    assert "__balance__" not in target.reset()
+    assert "claim" in report.modelled_ops
+    assert any("no modelled source" in note for note in report.notes)
+    assert target.reset()["__balance__"] > 0
+    assert not any(inv.inv_id.startswith("Pot:ether:solvency")
+                   for inv in target.invariants())
 
 
 def test_a_transfer_offers_no_reentry_but_a_call_does(tmp_path):

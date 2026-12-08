@@ -35,9 +35,11 @@ def test_the_branch_is_modelled_with_an_opaque_input():
     target, report, model = _model()
     assert model is not None
     assert model.modelled
-    assert model.opaques == ("__opaque_call_maxRedeem",)
-    assert "__opaque_call_maxRedeem" in target.ops()[0].param_domain
-    assert target.ops()[0].param_domain["__opaque_call_maxRedeem"] == [0, 1, 10 ** 18]
+    # The opaque is named for the call site: the receiver variable and the
+    # operation, so two different receivers cannot share one input.
+    assert model.opaques == ("__opaque_vault_maxRedeem",)
+    assert "__opaque_vault_maxRedeem" in target.ops()[0].param_domain
+    assert target.ops()[0].param_domain["__opaque_vault_maxRedeem"] == [0, 1, 10 ** 18]
     assert any("bounded input" in note for note in report.notes)
 
 
@@ -45,10 +47,10 @@ def test_both_outcomes_are_reachable():
     target, _report, model = _model()
     zero = target.reset()
     assert target.step(zero, "bump", "attacker", {
-        "vault": "attacker", "pair": "victim", "__opaque_call_maxRedeem": 0})
+        "vault": "attacker", "pair": "victim", "__opaque_vault_maxRedeem": 0})
     assert zero["total"] == 0
 
     nonzero = target.reset()
     assert target.step(nonzero, "bump", "attacker", {
-        "vault": "attacker", "pair": "victim", "__opaque_call_maxRedeem": 1})
+        "vault": "attacker", "pair": "victim", "__opaque_vault_maxRedeem": 1})
     assert nonzero["total"] == 1

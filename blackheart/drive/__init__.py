@@ -202,6 +202,9 @@ class DriveResult:
 # Observe
 # --------------------------------------------------------------------------- #
 def _sol_files(path: str) -> dict[str, str]:
+    """The production Solidity surface: harness and vendored trees are skipped."""
+    from ..control import load_source_tree
+
     p = Path(path)
     if p.is_file():
         try:
@@ -209,11 +212,8 @@ def _sol_files(path: str) -> dict[str, str]:
         except OSError:
             return {}
     files: dict[str, str] = {}
-    for item in sorted(p.rglob("*.sol")):
-        try:
-            files[str(item)] = item.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+    for relative, text in load_source_tree(p).items():
+        files[str(p / relative)] = text
     return files
 
 
@@ -709,6 +709,11 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     settled: set[str] = set()    # FOUND or UNRELATED
     terminal: set[str] = set()   # never re-run: FOUND, UNRELATED or BLOCKED
     current_depth = profile_depth
+    # A BLOCKED action is a routing decision -- the model has nothing to certify
+    # for that claim -- not an investigation, so it does not spend the budget.
+    # Charging for it let a handful of unroutable claims starve every action
+    # that could actually produce a finding.
+    budget_left = max(0, budget)
     for iteration in range(max(1, iterate)):
         open_actions = [a for a in actions if a.id not in terminal]
         if not open_actions:
@@ -716,7 +721,9 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         if iteration:
             trace.append(f"iterate {iteration}: depth {current_depth}, "
                          f"{len(open_actions)} action(s) still open")
-        for action in open_actions[:max(0, budget)]:
+        for action in open_actions:
+            if budget_left <= 0:
+                break
             steps = _execute(action, certification=certification,
                              pipeline_status=pipeline_status,
                              contracts=tuple(contracts), depth=current_depth,
@@ -730,10 +737,12 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
                 trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
                              + (f": {step.detail}" if step.detail else ""))
             status = _most_informative([s.status for s in steps])
+            if status == "BLOCKED":
+                terminal.add(action.id)
+                continue
+            budget_left -= 1
             if status in ("FOUND", "UNRELATED"):
                 settled.add(action.id)
-                terminal.add(action.id)
-            elif status == "BLOCKED":
                 terminal.add(action.id)
         current_depth += 1
 

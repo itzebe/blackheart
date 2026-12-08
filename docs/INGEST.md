@@ -159,6 +159,23 @@ function-level path is classified `MODELLED`, `UNMODELLED`, `UNREACHABLE` or
 `INCOMPLETE MODEL COVERAGE`; a clean search is never reported as a clean target.
 See `docs/CLOSURE.md` for the full contract.
 
+Two things are deliberately *not* gaps. A callback whose receiver the actor
+chooses -- `msg.sender.call{value: v}("")`, `payable(msg.sender).transfer(v)` --
+is modelled: the certifier explores a bounded re-entry into the protocol's own
+operations and moves the value, so the edge is `MODELLED` as an
+actor-controlled callback. A `delegatecall` to an unknown receiver stays a gap,
+because it runs foreign code against this contract's storage. And a discarded
+expression statement -- `owner_;`, `x + 1;` -- is a no-op in Solidity, so it is
+skipped rather than reported as a statement the parser refused.
+
+One source-tree hygiene governs every reader (`load_source_tree`, the drive
+surface, the dataflow pass, `ingest`): build output and vendored dependencies
+are skipped, and so are harness trees (`test/`, `tests/`, `script/`, `mock/`,
+`snapshots/`, `dev/`, `*.t.sol`, `*.s.sol`). A Foundry test that calls a
+contract is not an unmodelled entry point of that contract; counting one made
+every repository with a suite permanently `INCOMPLETE`. Paths are relative to
+the root, so pointing the tool at a test directory still reads it.
+
 The modelled subset now includes struct fields (flattened to `obj.field`),
 arrays with `push` and `.length`, function-local scalar declarations
 (initialised or zero-initialised; they live in the call frame, never in contract
@@ -240,17 +257,28 @@ value means **no transfer at all** -- `transfer` reverts the caller,
 modern, checked-arithmetic vault: the second payout has nothing to pay from, and
 the model says so instead of inventing a theft.
 
+`receive()` and `fallback()` are operations in their own right: they are the
+contract's ether intake, so a model that ignored them concluded a pot could
+never hold a balance.
+
 The ledger exists only when a payable operation funds it. A contract that pays
-out but takes no value in has an exogenous balance (donations, a prior
-deployment); inventing it at zero would fail every payout and report states the
-chain never reaches, so the model neither tracks it nor asserts a solvency it
-cannot establish. Reading `address(this).balance` in such a contract is a
-declared gap, not a zero.
+out `address(this).balance` but takes no value in has an *exogenous* balance
+(donations, a prior deployment). It starts at a nominal value, the report says
+so in a note, and no solvency is asserted from a ledger the model cannot
+account for -- a drain of that ether is still a true statement about the code,
+which is exactly the bug a `drain()`/`sweep()` reports.
 
 When the ledger exists, `synthesize` derives `ether:solvency:<mapping>`: the
 contract's ether must cover the claims it records. A payout that leaves without
 debiting its claim (`sweep()` sending `address(this).balance` and reducing
 nothing) breaks it in two steps: `deposit{value: 1}` then `sweep()`.
+
+Literals and type references are read exactly: `1e18`, `1_000_000e18` and
+`1.5e18` are integers (via `Decimal`, never a float), `0x` literals are hex, and
+`type(uint8).max` is 255 rather than a fabricated constant. A cast is identity
+-- `address(uint160(x))`, `uint128(x)`, `IERC20(x)`, `payable(x)` -- and a cast
+around a call receiver does not change whose code runs, so
+`payable(msg.sender).transfer(x)` pays the actor.
 
 Two statement shapes had to be modelled for this to be reachable at all:
 `(bool ok,) = x.call{value: v}("")` (a tuple declaration binds its names) and

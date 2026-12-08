@@ -141,3 +141,29 @@ def test_control_discovery_never_returns_the_vulnerable_commit(tmp_path):
                                      tmp_path / "control2", runner=runner)
     assert source.status == "FETCH_FAILED"
     assert source.commit == "vuln"
+
+
+def test_load_source_tree_skips_harness_and_build_trees(tmp_path):
+    from blackheart.control import load_source_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Vault.sol").write_text("contract Vault {}", encoding="utf-8")
+    for harness in ("test", "script", "lib", "out"):
+        (tmp_path / harness).mkdir()
+        (tmp_path / harness / "Harness.sol").write_text("contract H {}", encoding="utf-8")
+    (tmp_path / "src" / "Vault.t.sol").write_text("contract T {}", encoding="utf-8")
+
+    files = load_source_tree(tmp_path)
+    assert sorted(files) == ["src/Vault.sol"]
+
+    with_tests = load_source_tree(tmp_path, include_tests=True)
+    assert "test/Harness.sol" in with_tests
+    assert "src/Vault.t.sol" in with_tests
+
+
+def test_load_source_tree_reads_a_harness_directory_when_named_directly(tmp_path):
+    from blackheart.control import load_source_tree
+
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "PoC.sol").write_text("contract PoC {}", encoding="utf-8")
+    assert sorted(load_source_tree(tmp_path / "test")) == ["PoC.sol"]
