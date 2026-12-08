@@ -128,6 +128,47 @@ blackheart bounty gate --record candidate.json --require-submission-ready  # exi
 Implementation: `blackheart/bounty/gate.py` (`CandidateRecord`, `gate`,
 `assert_submission_ready`). Regression tests: `tests/test_bounty_gate.py`.
 
+## The program's own table prices the severity
+
+Whether a program pays a severity is a fact the program published, so the gate
+reads it instead of trusting a claim. `blackheart/bounty/pricing.py`
+(`price_severity`) reads the normalized policy's severity table and returns one of
+three answers: `True` (the table names the band and states a payment), `False`
+(the table names it and refuses it, or it sits below the program's own minimum
+eligible severity), or `None` (the table is silent). `None` is never rounded to
+"pays": the table's silence leaves the question to the record, and a record that
+is silent too stays `POTENTIALLY PAYABLE`.
+
+The split is deliberate: **impact → severity stays a human judgement** (only a
+person can decide that a broken invariant is a High); **severity → payment is
+mechanical**. The table outranks the record -- an operator asserting
+`reward_available: true` for a band the table says "not eligible" gets
+`NOT PAYABLE` with the offending line quoted, and a severity the table never names
+is not treated as program-recognised.
+
+## The mission binds a real deployment
+
+`mission --policy` could gate a witness but had no way to accept a deployment
+binding the operator had already established, so every source-only mission was
+capped at `POTENTIALLY PAYABLE`. It now takes the record `deployment bind` writes:
+
+```bash
+blackheart deployment bind --address 0xVault --chain 1   --repository acme/vault --commit abc123 --out binding.json
+blackheart mission --source ./src --contract Vault --policy program.json \
+  --deployment binding.json --severity high
+```
+
+A supplied binding is used only when it is genuinely bound, its truth record
+validates, and it names the same component and source files as the mission. A
+record for another contract is refused with the mismatch named, never credited to
+this one. A binding that is merely `BLOCKED` leaves the deployment *unknown*
+(`POTENTIALLY PAYABLE`), not disproven -- "we could not bind it" is not "it is not
+deployed".
+
+Binding the deployment removes the last blocker the operator controls. It does not
+by itself make a finding payable: the witness must also be confirmed by evidence
+(a passing Foundry PoC or an independent engine), which is what `--poc` supplies.
+
 ## Provenance is first class
 
 A `PolicySnapshot` records the exact source URL, retrieval date, a SHA-256 of the

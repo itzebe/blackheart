@@ -254,6 +254,11 @@ class CandidateRecord:
     component_status: str = ""      # active | staged | under_remediation | not_public
     vulnerability_class: str = ""
     program_severity: str = ""
+    #: What the program's own published table says about ``program_severity``,
+    #: as :func:`blackheart.bounty.pricing.price_severity` read it. The table
+    #: outranks an operator's reward claim; an empty dict keeps the older
+    #: operator-stated behaviour for records written before the table was read.
+    policy_pricing: dict = field(default_factory=dict)
     impact_meets_policy: Optional[bool] = None
     known_or_fixed: Optional[bool] = None
     duplicate_check: str = ""
@@ -525,19 +530,46 @@ def gate(record: CandidateRecord) -> GateOutcome:
         return out
     out.reasons.append(f"program severity: {severity}")
 
-    if record.reward_available is False:
+    # The program's own table outranks anyone's claim about it. A severity the
+    # table does not name cannot be treated as recognised, and one it says it does
+    # not pay cannot be made payable by asserting a reward.
+    pricing = dict(record.policy_pricing or {})
+    if pricing:
+        if pricing.get("recognised") is False:
+            out.disposition = Disposition.POTENTIALLY_PAYABLE
+            out.blockers.append(
+                f"the program's published table does not name severity {severity!r}"
+                + (f": {pricing.get('reason')}" if pricing.get("reason") else "")
+            )
+            return out
+        if pricing.get("reward_available") is False:
+            out.disposition = Disposition.VALID_NOT_PAYABLE
+            out.blockers.append(
+                f"the program's own table does not pay severity {severity!r}"
+                + (f": {pricing.get('evidence')}" if pricing.get("evidence") else "")
+            )
+            return out
+        if pricing.get("reward_available") is True and record.reward_available is False:
+            out.reasons.append(
+                "the record states no reward but the program's table pays this "
+                "severity; the conservative determination stands")
+
+    reward = record.reward_available
+    if reward is None and pricing.get("reward_available") is True:
+        reward = True
+    if reward is False:
         out.disposition = Disposition.VALID_NOT_PAYABLE
         out.blockers.append(
             f"program pays no reward for severity {severity!r}"
             + (f" ({record.expected_payout})" if record.expected_payout else "")
         )
         return out
-    if record.reward_available is None:
+    if reward is None:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append(f"reward availability for severity {severity!r} not established")
         return out
 
-    if record.expected_payout and record.reward_available is not True:
+    if record.expected_payout and reward is not True:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append("payout stated but reward eligibility not established")
         return out

@@ -827,25 +827,31 @@ def cmd_hunt(args: argparse.Namespace) -> int:
 
     source = getattr(args, "source", "")
     control_source = getattr(args, "control_source", "")
+    contract = getattr(args, "contract", "")
+    derived = None
     if source:
         from .ingest.source_model import ModelNotDerivable, derive_model_target
-        from .toolchain.enforce import self_test_record
 
         try:
-            derived = derive_model_target(source)
-            derived_control = derive_model_target(control_source) if control_source else None
+            derived = derive_model_target(source, contract=contract)
+            derived_control = (derive_model_target(control_source, contract=contract)
+                               if control_source else None)
         except ModelNotDerivable as exc:
             print(f"hunt: {exc}", file=sys.stderr)
             return 2
+        if contract and derived.kind != "solidity":
+            print(f"hunt: --contract applies to a Solidity tree; this source is a "
+                  f"{derived.kind} model", file=sys.stderr)
+            return 2
         target: object = derived.target
-        cfg_target = lambda: derive_model_target(source).target  # noqa: E731
+        cfg_target = lambda: derive_model_target(source, contract=contract).target  # noqa: E731
         cfg_control = (
-            (lambda: derive_model_target(control_source).target)
+            (lambda: derive_model_target(control_source, contract=contract).target)
             if derived_control else None)
         control_name = derived_control.name if derived_control else ""
-        # The model is BLACKHEART's own derivation of the tree, not a third-party
-        # component, so it runs under the repository-bound self-test record.
-        compatibility = self_test_record()
+        # A local tree is authorised by its own identity (path + content digest)
+        # through source_authority(), never by a third party's record.
+        compatibility = None
     else:
         target = args.target
         cfg_target = None
@@ -883,7 +889,13 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     from .toolchain.enforce import CompatibilityError
 
     try:
-        result = hunt(target, cfg, compatibility=compatibility)
+        if source:
+            from .ingest.source_model import source_authority
+
+            with source_authority():
+                result = hunt(target, cfg, compatibility=None)
+        else:
+            result = hunt(target, cfg, compatibility=compatibility)
     except CompatibilityError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -897,7 +909,8 @@ def cmd_hunt(args: argparse.Namespace) -> int:
 
     print(f"hunt target={result.target} stages={len(result.stages)}")
     if getattr(args, "source", ""):
-        print(f"  source-derived model: {args.source} "
+        kind = derived.kind if derived else "source"
+        print(f"  source-derived {kind} model: {args.source} "
               f"({'control: ' + args.control_source if args.control_source else 'no control'})"
               " -- a model claim, not a deployed-program confirmation")
     for s in result.stages:
@@ -8722,6 +8735,13 @@ def cmd_mission(args: argparse.Namespace) -> int:
                 print(f"mission: no known-issue corpus for {known_ref!r}; run "
                       f"`blackheart preflight` first", file=sys.stderr)
                 return 2
+        deployment = None
+        deployment_ref = getattr(args, "deployment", "")
+        if deployment_ref:
+            loaded = json.loads(Path(deployment_ref).read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                raise ValueError("the deployment binding must be a JSON object")
+            deployment = loaded
         cache = None
         if getattr(args, "dedupe", False) and not getattr(args, "no_cache", False):
             from .intelligence import QueryCache, default_cache_dir
@@ -8737,7 +8757,8 @@ def cmd_mission(args: argparse.Namespace) -> int:
             config, directory=args.out or None, program=program, corpus=corpus,
             dedupe=getattr(args, "dedupe", False), searcher=searcher, cache=cache,
             allow_fallback=getattr(args, "allow_fallback", False),
-            assume_known=getattr(args, "assume_known", False))
+            assume_known=getattr(args, "assume_known", False),
+            deployment=deployment, severity=getattr(args, "severity", "") or "")
     except (OSError, ValueError, TypeError) as exc:
         print(f"mission failed: {exc}", file=sys.stderr)
         return 2
@@ -8749,6 +8770,13 @@ def cmd_mission(args: argparse.Namespace) -> int:
         if artifacts.payable is not None:
             payable = artifacts.payable
             print(f"payable: {payable.determination} ({payable.disposition})")
+            if payable.pricing:
+                print(f"  severity {payable.pricing.get('severity') or '-'} priced "
+                      f"from the program's table: "
+                      f"{payable.pricing.get('reward_available')}")
+            if payable.deployment:
+                print(f"  deployment {payable.deployment.get('status', '')} "
+                      f"{payable.deployment.get('address', '')}")
             for blocker in payable.blockers:
                 print(f"  blocker: {blocker}")
         print(f"artifacts: {artifacts.directory}")
@@ -10673,6 +10701,9 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--control-source", default="",
                     help="with --source, a guarded twin tree that establishes the "
                          "discriminating control for verification")
+    hn.add_argument("--contract", default="",
+                    help="with --source on a Solidity tree, compose this contract "
+                         "(default: every contract in the tree)")
     hn.add_argument("--stages", default="",
                     help="comma-separated subset of "
                          "recall,search,certify,verify,order,remember (default: all)")
@@ -12338,6 +12369,13 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--policy", default="",
                     help="official program policy (JSON): gate the witness and "
                          "stop at the bounty determination")
+    ms.add_argument("--deployment", default="",
+                    help="with --policy, a `deployment bind` record (JSON) that "
+                         "establishes the affected deployment")
+    ms.add_argument("--severity", default="",
+                    help="with --policy, the severity you assess for the impact "
+                         "(low|medium|high|critical); the program's own table "
+                         "then decides whether it pays")
     ms.add_argument("--dedupe", action="store_true",
                     help="with --policy, run the live duplicate check first")
     ms.add_argument("--known-issues", default="",

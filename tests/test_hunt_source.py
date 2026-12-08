@@ -130,3 +130,83 @@ def test_derive_model_target_names_the_kind(tmp_path):
         assert "no model" in str(exc)
     else:
         raise AssertionError("a tree with no model must be refused, not guessed")
+
+
+# --------------------------------------------------------------------------- #
+# Solidity: composed into one protocol target, so a call edge is in the model
+# --------------------------------------------------------------------------- #
+SOLIDITY_VULNERABLE = """
+contract Token {
+    mapping(address => uint) balance;
+    uint totalSupply;
+    function mint(uint amount) external { balance[msg.sender] += amount; }
+}
+contract Vault {
+    mapping(address => uint) shares;
+    uint totalShares;
+    function deposit(uint amount) external {
+        shares[msg.sender] += amount;
+        totalShares += amount;
+    }
+}
+"""
+
+SOLIDITY_GUARDED = """
+contract Token {
+    mapping(address => uint) balance;
+    uint totalSupply;
+    function mint(uint amount) external {
+        balance[msg.sender] += amount;
+        totalSupply += amount;
+    }
+}
+contract Vault {
+    mapping(address => uint) shares;
+    uint totalShares;
+    function deposit(uint amount) external {
+        shares[msg.sender] += amount;
+        totalShares += amount;
+    }
+}
+"""
+
+
+def _sol(tmp_path, name, source):
+    root = tmp_path / name
+    root.mkdir(parents=True)
+    path = root / "Protocol.sol"
+    path.write_text(source, encoding="utf-8")
+    return str(path)
+
+
+def test_hunt_verifies_a_solidity_protocol_pair(tmp_path, capsys):
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--control-source", _sol(tmp_path, "g", SOLIDITY_GUARDED),
+                 "--stages", "search,certify,verify", "--depth", "2",
+                 "--in-scope", "--authorized", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["target"] == "Protocol"
+    verified = [v for v in payload["verifications"]
+                if v["disposition"] == "INDEPENDENTLY_VERIFIED"]
+    assert verified
+    # The invariant is the composed one: it names the contract it belongs to.
+    assert all(v["invariant_id"].startswith("Token:") for v in verified)
+    assert payload["verdict"].startswith("VERIFIED")
+
+
+def test_hunt_composes_one_contract_on_request(tmp_path, capsys):
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--contract", "Token", "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["target"] == "Token"
+    assert {v["invariant_id"].split(":")[0]
+            for v in payload["certified"]} == {"Token"}
+
+
+def test_hunt_refuses_an_unknown_contract(tmp_path, capsys):
+    rc = main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+               "--contract", "Nope", "--json"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "not in" in err and "Token" in err

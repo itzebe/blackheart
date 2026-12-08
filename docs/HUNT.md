@@ -19,12 +19,18 @@ blackheart hunt --target safe                            # a clean bounded negat
 blackheart hunt --source ./anchor-program --control-source ./fixed \
   --stages search,certify,verify --in-scope --authorized
 blackheart hunt --source ./pallets/bank --control-source ./pallets/bank-fixed
+
+# A Solidity tree: every contract is composed into one protocol target, so a
+# cross-contract call edge is part of the model instead of a declared blind spot.
+blackheart hunt --source ./src --control-source ./src-fixed \
+  --stages search,certify,verify --in-scope --authorized
+blackheart hunt --source ./src --contract Vault --control-source ./src-fixed
 ```
 
 ## Source-derived targets
 
-`--source` runs the same stages on a model derived from the tree, so a Rust
-target no longer stops at `drive`. Two shapes have a model today
+`--source` runs the same stages on a model derived from the tree, so a target no
+longer stops at `drive`. Three shapes have a model today
 (`blackheart/ingest/source_model.py`, the single derivation both `drive` and
 `hunt` use):
 
@@ -32,14 +38,21 @@ target no longer stops at `drive`. Two shapes have a model today
 |---|---|---|
 | Anchor program (`#[program]` + `#[derive(Accounts)]`) | account-authorization model | `authorization` (a bare `mut` account is writable by anyone), `cpi-program-id` (unchecked CPI) |
 | Substrate pallet (`Total` + `Balances`) | balance-accounting model | `conservation`, `non-negative` |
+| Solidity tree (any number of contracts) | one *composed* protocol target | each contract's own, plus the cross-contract solvency invariant the composition derives |
 
-A tree that yields neither is refused with a message naming what was looked for
-(`ModelNotDerivable`) -- it is never guessed at or reported as clean. The derived
-model declares `repository = blackheart`, so it runs under the repository-bound
-self-test record rather than borrowing a third-party grant, exactly as a
-TON-derived model does. A `VERIFIED` result here is a **model-level** result, not
-a claim about a deployed program; the `--control-source` twin is what makes the
-witness discriminating.
+A Solidity tree is composed, never modelled one contract at a time: a per-contract
+model cannot see a call edge, so a cross-contract invariant would be missing from
+the model entirely. `--contract NAME` composes that contract's link closure only;
+without it every contract in the tree is composed. A call the composition cannot
+resolve stays a recorded gap, never a no-op.
+
+A tree that yields no model is refused with a message naming what was looked for
+(`ModelNotDerivable`) -- it is never guessed at or reported as clean. A local
+tree is identified by the tree itself (path plus a content digest), so the
+compatibility record says what was actually run instead of borrowing a repository
+name the target does not own. A `VERIFIED` result here is a **model-level**
+result, not a claim about a deployed program; the `--control-source` twin is what
+makes the witness discriminating.
 
 ## Compatibility: the record must cover the comparison
 

@@ -39,6 +39,8 @@ class PayableAssessment:
     duplicate_check: str = ""
     known_issues: Optional[dict] = None
     dedupe: Optional[dict] = None
+    deployment: Optional[dict] = None
+    pricing: Optional[dict] = None
 
     @property
     def stops_here(self) -> bool:
@@ -54,6 +56,8 @@ class PayableAssessment:
             "duplicate_check": self.duplicate_check,
             "known_issues": dict(self.known_issues or {}) or None,
             "dedupe": dict(self.dedupe or {}) or None,
+            "deployment": dict(self.deployment or {}) or None,
+            "pricing": dict(self.pricing or {}) or None,
         }
 
 
@@ -115,6 +119,14 @@ def render_markdown(result: PipelineResult,
         if payable.dedupe:
             lines.append(f"- dedupe: `{payable.dedupe.get('status', '')}` "
                          f"(searched={payable.dedupe.get('searched')})")
+        if payable.deployment:
+            lines.append(f"- deployment: `{payable.deployment.get('status', '')}` "
+                         f"{payable.deployment.get('address', '')}")
+        if payable.pricing:
+            lines.append(f"- severity priced from the program's table: "
+                         f"`{payable.pricing.get('severity', '')}` -> "
+                         f"{payable.pricing.get('reward_available')} "
+                         f"({payable.pricing.get('evidence', '') or 'no line'})")
         lines += ["", "> The mission stops at the determination. It does not render a "
                       "submission package."]
     if result.reasons:
@@ -176,12 +188,81 @@ def _evidence_refs(result: PipelineResult, evidence_root: str) -> list[str]:
     return refs
 
 
+def _resolve_deployment(result: PipelineResult, config: PipelineConfig,
+                        supplied: Optional[dict], program: dict) -> tuple[
+                            Optional[bool], dict, list[str], dict]:
+    """Decide which deployment truth the record may claim, and say why.
+
+    The pipeline's own binding always wins: it was established by the run. A
+    binding the operator supplied is used only when the run bound none, only when
+    it is genuinely bound, and only when it names the same component and source --
+    a record for another contract is refused rather than credited to this one.
+    """
+    from .ingest.truth import validate_deployment_truth
+
+    if result.deployment:
+        bound = bool(result.deployment.get("bound"))
+        truth = dict(result.deployment.get("truth") or {})
+        if bound:
+            ok, why = validate_deployment_truth(truth)
+            if ok:
+                return True, truth, [], dict(result.deployment)
+            return None, {}, [
+                f"the run's deployment is bound but its truth record is invalid: {why}"
+            ], dict(result.deployment)
+        if result.deployment.get("bound") is False:
+            return False, {}, [], dict(result.deployment)
+        return None, {}, [], dict(result.deployment)
+
+    if not supplied:
+        return None, {}, [], {}
+
+    status = str(supplied.get("status") or ("BOUND" if supplied.get("bound") else ""))
+    notes: list[str] = []
+    if not supplied.get("bound"):
+        missing = ", ".join(str(m) for m in supplied.get("missing") or [])
+        notes.append(
+            f"deployment binding is {status or 'unbound'}: "
+            f"{supplied.get('reason') or 'no reason recorded'}"
+            + (f" (missing: {missing})" if missing else ""))
+        return None, {}, notes, dict(supplied)
+
+    truth = dict(supplied.get("truth") or {})
+    ok, why = validate_deployment_truth(truth)
+    if not ok:
+        notes.append(f"deployment binding is not backed by a valid truth record: {why}")
+        return None, {}, notes, dict(supplied)
+
+    component = str(supplied.get("component") or "").strip()
+    wanted = {n for n in (str(program.get("component") or "").strip(),
+                          str(config.contract_name or "").strip()) if n}
+    if component and wanted and component not in wanted:
+        notes.append(
+            f"deployment binding is for component {component!r}, not "
+            + " or ".join(sorted(wanted)))
+        return None, {}, notes, dict(supplied)
+
+    bound_files = {Path(str(f)).name for f in supplied.get("source_files") or []}
+    if bound_files and config.source_path:
+        source = Path(config.source_path)
+        local = ({source.name} if source.is_file() else
+                 {item.name for item in source.rglob("*.sol")})
+        if local and not (bound_files & local):
+            notes.append(
+                "deployment binding names source files that are not in this "
+                f"mission's tree ({', '.join(sorted(bound_files))})")
+            return None, {}, notes, dict(supplied)
+    return True, truth, [], dict(supplied)
+
+
 def assess_payability(result: PipelineResult, config: PipelineConfig, *,
                       program: dict, corpus: Any = None,
                       dedupe: bool = False, searcher: Any = None,
                       cache: Any = None, allow_fallback: bool = False,
                       assume_known: bool = False,
-                      evidence_root: str = "") -> PayableAssessment:
+                      evidence_root: str = "",
+                      deployment: Optional[dict] = None,
+                      severity: str = "") -> PayableAssessment:
     """Carry a certified witness through the official bounty gate.
 
     The record is built only from what the run actually produced: the witness
@@ -192,7 +273,7 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
     from .bounty import CandidateRecord
     from .bounty.gate import gate as run_gate
     from .bounty.known_gate import apply_known_issues
-    from .ingest.truth import validate_deployment_truth
+    from .bounty.pricing import price_severity
     from .program_intel.normalize import PolicyNormalizer
 
     text = str(program.get("policy_text") or program.get("text") or "")
@@ -218,15 +299,10 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
     else:
         asset_scope = "out_of_scope"
 
-    deployment_verified: Optional[bool] = None
-    deployment_truth: dict = {}
-    if result.deployment:
-        bound = bool(result.deployment.get("bound"))
-        truth = dict(result.deployment.get("truth") or {})
-        if bound and validate_deployment_truth(truth)[0]:
-            deployment_verified, deployment_truth = True, truth
-        elif result.deployment.get("bound") is False:
-            deployment_verified = False
+    deployment_verified, deployment_truth, deployment_notes, deployment_used = (
+        _resolve_deployment(result, config, deployment, program))
+    program_severity = str(severity or program.get("severity") or "")
+    pricing = price_severity(policy, program_severity)
 
     record = CandidateRecord(
         candidate_id=str(result.finding_id or result.invariant_id
@@ -252,18 +328,24 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         review_independence=str((result.verification or {}).get("review_independence", "")),
         reviewer=str((result.verification or {}).get("reviewer", "")),
         root_cause=str(result.invariant_id or ""),
-        affected_deployment=str(result.address or result.target or ""),
+        affected_deployment=str(
+            (deployment_used.get("address") if deployment_verified else "")
+            or result.address or result.target or ""),
         deployment_verified=deployment_verified,
         deployment_truth=deployment_truth,
         asset_scope=asset_scope,
         component_status=str(program.get("component_status") or ""),
         vulnerability_class=str(result.invariant_id or ""),
-        program_severity=str(program.get("severity") or ""),
+        program_severity=program_severity,
+        policy_pricing=pricing.to_dict(),
         impact_meets_policy=program.get("impact_meets_policy"),
         known_or_fixed=None,
         duplicate_check=str(program.get("duplicate_check") or ""),
-        reward_available=program.get("reward_available"),
-        expected_payout=str(program.get("expected_payout") or ""),
+        reward_available=(
+            program.get("reward_available")
+            if program.get("reward_available") is not None
+            else pricing.reward_available),
+        expected_payout=str(program.get("expected_payout") or pricing.payout or ""),
         policy_sections=list(program.get("policy_sections") or []),
     )
 
@@ -279,14 +361,19 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
             allow_fallback=allow_fallback, assume_known=assume_known).to_dict()
 
     outcome = run_gate(record)
+    reasons = list(outcome.reasons) + deployment_notes
+    if pricing.severity:
+        reasons.append(f"severity priced from the program's own table: {pricing.reason}")
     return PayableAssessment(
         determination=outcome.determination,
         disposition=outcome.disposition,
-        reasons=list(outcome.reasons),
+        reasons=reasons,
         blockers=list(outcome.blockers),
         duplicate_check=record.duplicate_check,
         known_issues=known_payload,
         dedupe=dedupe_payload,
+        deployment=deployment_used or None,
+        pricing=pricing.to_dict(),
     )
 
 
@@ -294,7 +381,9 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
                 program: Optional[dict] = None, corpus: Any = None,
                 dedupe: bool = False, searcher: Any = None, cache: Any = None,
                 allow_fallback: bool = False,
-                assume_known: bool = False) -> MissionArtifacts:
+                assume_known: bool = False,
+                deployment: Optional[dict] = None,
+                severity: str = "") -> MissionArtifacts:
     """Run the source pipeline, gate the witness when a policy is supplied."""
     result = run_source_pipeline(config)
     payable = None
@@ -302,7 +391,8 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
         payable = assess_payability(
             result, config, program=program, corpus=corpus, dedupe=dedupe,
             searcher=searcher, cache=cache, allow_fallback=allow_fallback,
-            assume_known=assume_known, evidence_root=config.evidence_root)
+            assume_known=assume_known, evidence_root=config.evidence_root,
+            deployment=deployment, severity=severity)
     root = Path(directory) if directory else (
         Path("research/private/missions") / _slug(
             config.contract_name or Path(config.source_path).stem or "mission"))

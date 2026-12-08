@@ -173,3 +173,89 @@ def test_cli_mission_with_a_policy_reports_the_determination(tmp_path, capsys):
                "--out", str(tmp_path / "mission")])
     assert rc == 0
     assert "payable: POTENTIALLY PAYABLE" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# A deployment binding the operator made is used, and only when it is theirs
+# --------------------------------------------------------------------------- #
+BINDING = {
+    "status": "BOUND", "bound": True, "component": "Vault",
+    "address": "0x" + "1" * 40, "chain_id": 1,
+    "repository": "acme/vault", "commit": "abc123",
+    "truth": TRUTH, "source_files": ["Vault.sol"],
+    "missing": [], "smoke_test": "passed",
+}
+
+
+def _assess(tmp_path, binding, program=None, result=None):
+    from blackheart.mission import assess_payability
+
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=False,
+                            evidence_root=str(tmp_path / "evidence"))
+    return assess_payability(
+        result or _confirmed(), config, program=program or PROGRAM,
+        deployment=binding, evidence_root=str(tmp_path / "evidence"))
+
+
+def test_a_supplied_bound_record_reaches_payable(tmp_path):
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    out = _assess(tmp_path, BINDING)
+    assert out.disposition == "A_SUBMISSION_READY", out.blockers
+    assert out.determination == "PAYABLE"
+    assert out.deployment is not None and out.deployment["status"] == "BOUND"
+
+
+def test_a_binding_for_another_component_is_refused(tmp_path):
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    out = _assess(tmp_path, dict(BINDING, component="Other"))
+    assert out.disposition == "B_POTENTIALLY_PAYABLE"
+    assert any("component 'Other'" in r for r in out.reasons)
+
+
+def test_a_blocked_binding_is_unknown_not_disproven(tmp_path):
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    out = _assess(tmp_path, {"status": "BLOCKED", "bound": False,
+                             "reason": "no verified source", "missing": ["source_bound"]})
+    assert out.disposition == "B_POTENTIALLY_PAYABLE"
+    assert any("no verified source" in r for r in out.reasons)
+    assert any("deployment not verified" in b for b in out.blockers)
+
+
+def test_a_binding_for_another_source_tree_is_refused(tmp_path):
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    out = _assess(tmp_path, dict(BINDING, source_files=["Other.sol"]))
+    assert out.disposition == "B_POTENTIALLY_PAYABLE"
+    assert any("not in this mission's tree" in r for r in out.reasons)
+
+
+def test_the_programs_table_prices_the_severity_when_the_record_is_silent(tmp_path):
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    silent = {k: v for k, v in PROGRAM.items()
+              if k not in ("reward_available", "expected_payout")}
+    out = _assess(tmp_path, BINDING, program=silent)
+    assert out.disposition == "A_SUBMISSION_READY", out.blockers
+    assert out.pricing is not None and out.pricing["reward_available"] is True
+
+
+def test_cli_mission_uses_the_binding_it_is_given(tmp_path, capsys):
+    import json as _json
+
+    from blackheart.cli import main
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    policy = tmp_path / "program.json"
+    policy.write_text(_json.dumps(PROGRAM), encoding="utf-8")
+    binding = tmp_path / "binding.json"
+    binding.write_text(_json.dumps(BINDING), encoding="utf-8")
+    rc = main(["mission", "--source", str(tmp_path / "Vault.sol"),
+               "--contract", "Vault", "--depth", "3", "--no-finding",
+               "--policy", str(policy), "--deployment", str(binding),
+               "--evidence", str(tmp_path / "evidence"),
+               "--out", str(tmp_path / "mission")])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "payable: POTENTIALLY PAYABLE" in out
+    # The deployment question is settled; only reproduction remains open.
+    assert "deployment not verified" not in out
+    assert "deployment BOUND" in out

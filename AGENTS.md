@@ -199,7 +199,14 @@ the official policy text), applies the known-issue corpus and the live duplicate
 check, and writes the gate's determination into `mission.json` and `MISSION.md`.
 It stops there: it does not render a submission package, and a source-level
 witness without a bound deployment is `POTENTIALLY PAYABLE`, never `PAYABLE`.
-Acceptance bar: `tests/test_mission.py`.
+`--deployment binding.json` supplies the record `deployment bind` writes; it is
+used only when bound, valid, and for the same component and source files, and a
+`BLOCKED` binding leaves the deployment unknown rather than disproven.
+`--severity low|medium|high|critical` states the impact assessment; the
+program's own table then decides whether it pays
+(`blackheart.bounty.pricing.price_severity`, enforced in the gate: a table that
+does not pay a severity outranks an asserted reward). Acceptance bar:
+`tests/test_mission.py`, `tests/test_bounty_pricing.py`.
 
 ## How to work here
 
@@ -618,15 +625,17 @@ Acceptance bar: `tests/test_mission.py`.
   (`INDEPENDENTLY_VERIFIED`) is written back to the cross-target memory. Acceptance
   bar: `tests/test_hunt.py`. See `docs/HUNT.md`.
 - **The hunt runs on a source tree's own model.** `blackheart hunt --source
-  PATH --control-source PATH` derives one of the two Rust models (`blackheart
+  PATH --control-source PATH` derives one of three models (`blackheart
   /ingest/source_model.py`, shared with `drive`): an Anchor account-authorization
-  model or a Substrate pallet balance-accounting model. A tree that yields
-  neither is refused (`ModelNotDerivable`) with the shapes it looked for; it is
-  never guessed at or reported clean. The derived model declares
-  `repository = blackheart`, so it runs under the repository-bound self-test
-  record, exactly as a TON-derived model does. An `anchor:`/pallet `VERIFIED`
-  means the model and its guarded twin -- not a deployed program. Acceptance bar:
-  `tests/test_hunt_source.py`.
+  model, a Substrate pallet balance-accounting model, or a Solidity tree composed
+  into one protocol target (`--contract NAME` for a single root's link closure).
+  Composition is the point: a per-contract model cannot see a call edge, so the
+  cross-contract invariant would be missing. A tree that yields no model is
+  refused (`ModelNotDerivable`) with the shapes it looked for; it is never guessed
+  at or reported clean. A local tree is identified by its path and content digest,
+  so the compatibility record says what ran instead of borrowing a repository name
+  the target does not own. A `VERIFIED` here means the model and its guarded twin
+  -- not a deployed program. Acceptance bar: `tests/test_hunt_source.py`.
 - **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
   cites the actual failed verifier check (`control_integrity`,
   `scope_and_authorization`, `independent_engine`) instead of assuming a missing
