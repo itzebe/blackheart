@@ -200,7 +200,7 @@ def test_configured_ref_reads_the_service_config(tmp_path, monkeypatch):
     assert module.configured_ref() == "main"
 
 
-def test_plugin_manifest_is_a_script_runner_with_an_hourly_trigger():
+def test_plugin_manifest_is_a_script_runner_with_a_six_hourly_trigger():
     manifest = json.loads(
         (MAIN.parent / ".plugin" / "plugin.json").read_text(encoding="utf-8")
     )
@@ -209,7 +209,7 @@ def test_plugin_manifest_is_a_script_runner_with_an_hourly_trigger():
     assert automation["entrypoint"]["runner"] == "script"
     assert automation["entrypoint"]["command"] == "python3 main.py"
     assert automation["suggested_trigger"]["type"] == "cron"
-    assert automation["suggested_trigger"]["schedule"] == "13 * * * *"
+    assert automation["suggested_trigger"]["schedule"] == "13 */6 * * *"
     assert automation["config_schema"]["properties"]["ref"]["default"] == "main"
 
 
