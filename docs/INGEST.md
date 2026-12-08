@@ -123,6 +123,20 @@ Two rules keep it honest:
   owner slot is a sentinel. A guarded function is unreachable until an
   *unguarded* function lets an actor take the slot — the bug the search exists
   to find.
+- **Fail closed on an unresolvable read.** Every identifier an effect, guard or
+  call argument reads must resolve to a parameter, a local, a state variable or
+  a known environment member (`msg`, `block`, `tx`, `abi`, `address`, `type`,
+  `this`, `super`). Anything else — an enum member, a file-level constant, an
+  identifier the parser does not resolve — makes the operation *unmodelled* and
+  names the identifier in `unmodelled_statements`. Without this, evaluation
+  raised and the caller read the raise as "the operation did not apply", the
+  same signal a failing guard produces: a real unprotected initializer could
+  come back as a clean verdict. The bar is `tests/test_model_failclosed.py`.
+
+Conservation invariants pair a balance-like mapping (`balanceOf`, `balances`,
+`shares`, `amounts`) with a supply scalar (`totalSupply`, `totalShares`,
+`supply`, `total`, `totalTokens`). A pair the names do not suggest is not
+invented; the report says no conservation invariant was derived instead.
 
 `tests/test_synthesize.py` pins the discrimination: a contract with an unguarded
 `setOwner` is broken within depth 3, and the same contract with `onlyOwner` is

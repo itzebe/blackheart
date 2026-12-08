@@ -390,6 +390,19 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   (`org.zeppelinos.proxy.implementation`/`.admin`) are detected. Acceptance
   bar: `tests/test_legacy_solidity.py`; see `docs/INGEST.md`,
   `docs/AST_SYNTHESIS.md`.
+- **A modelled operation fails closed.** Before an `OpModel` is accepted,
+  `interpret` audits every identifier its effects, guards and call arguments
+  read against the function's scope (params, locals, aliases, state names,
+  internal callees) plus the environment members (`msg`/`block`/`tx`/`abi`/
+  `address`/`type`/`this`/`super`). An unresolvable read — an enum member, a
+  file-level constant, a literal the parser does not know — marks the operation
+  *unmodelled* and names the identifier, so the run reports a coverage gap
+  instead of a clean verdict. This closes a real false negative: `initialised =
+  true` parsed as an identifier, evaluation raised, and the raise was read as
+  "the operation did not apply" — an unprotected initializer came back clean.
+  Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
+  `shares`/`amounts` with `totalSupply`/`totalShares`/`supply`/`total`/
+  `totalTokens`. Acceptance bar: `tests/test_model_failclosed.py`.
 
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
   `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`

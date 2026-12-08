@@ -978,6 +978,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             struct_name = _var_struct_name(value_text)
             if struct_name:
                 type_name = struct_name
+                if local_types is not None:
+                    local_types[name] = struct_name
             elif local_types is not None:
                 local_types[name] = _infer_var_type(value_text)
         elif local_types is not None:
@@ -1621,6 +1623,82 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
     return (exprs[0] if exprs else None), text
 
 
+_ENV_BASES = frozenset({"msg", "block", "tx", "abi", "address", "type", "this",
+                        "super"})
+
+
+def _unknown_refs(node: tuple, scope: frozenset[str]) -> set[str]:
+    """Identifiers an expression reads that the model cannot resolve.
+
+    Evaluation raises on such a read, and the caller treats the raise as "this
+    operation did not apply" -- which is indistinguishable from a guard that
+    failed. Auditing statically is what keeps that from silently turning a
+    modelled function into a no-op.
+    """
+    kind = node[0]
+    if kind == "id":
+        return set() if node[1] in scope or node[1] in _ENV_BASES else {node[1]}
+    if kind in ("num", "sender", "opaque"):
+        return set()
+    if kind == "member":
+        base = node[1]
+        if base[0] == "id" and base[1] in _ENV_BASES:
+            return set()
+        return _unknown_refs(base, scope)
+    if kind == "mcall":
+        receiver, args = node[1], node[3]
+        found = (_unknown_refs(receiver, scope)
+                 if receiver[0] != "id" else set())
+        for arg in args:
+            found |= _unknown_refs(arg, scope)
+        return found
+    if kind == "struct":
+        found: set[str] = set()
+        for _field, expr in node[1]:
+            found |= _unknown_refs(expr, scope)
+        return found
+    if kind == "fallback":
+        return _unknown_refs(node[1], scope) | _unknown_refs(node[2], scope)
+    found = set()
+    for child in node[1:]:
+        if isinstance(child, tuple) and child and isinstance(child[0], str):
+            found |= _unknown_refs(child, scope)
+        elif isinstance(child, (tuple, list)):
+            for item in child:
+                if isinstance(item, tuple) and item and isinstance(item[0], str):
+                    found |= _unknown_refs(item, scope)
+    return found
+
+
+def _audit_refs(model_parts: tuple, scope: frozenset[str]) -> list[str]:
+    """Mark an operation unmodelled when it reads something unresolvable."""
+    effects, guards, calls = model_parts
+    problems: list[str] = []
+    for effect in effects:
+        for expr in (effect.value, effect.condition, effect.index,
+                     effect.index2):
+            if not isinstance(expr, tuple):
+                continue
+            unknown = _unknown_refs(expr, scope)
+            if unknown:
+                problems.append(
+                    f"{effect.kind} {effect.target or '?'}: unknown "
+                    f"identifier(s) {', '.join(sorted(unknown))}")
+    for guard in guards:
+        unknown = _unknown_refs(guard, scope)
+        if unknown:
+            problems.append(
+                f"guard: unknown identifier(s) {', '.join(sorted(unknown))}")
+    for call in calls:
+        for expr in call.args:
+            unknown = _unknown_refs(expr, scope)
+            if unknown:
+                problems.append(
+                    f"call {call.op}: unknown identifier(s) "
+                    f"{', '.join(sorted(unknown))}")
+    return problems
+
+
 def interpret(func: FunctionSurface, owner_var: str,
               internal_names: frozenset[str] = frozenset(),
               structs: Optional[dict] = None,
@@ -1654,6 +1732,16 @@ def interpret(func: FunctionSurface, owner_var: str,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names)
 
     return_exprs, return_text = _return_expressions(func.body)
+
+    if state_names is not None and not unmodelled:
+        scope = frozenset(
+            [*(_param_name(p) for p in func.params),
+             *(_param_name(r) for r in func.returns),
+             *local_types, *aliases, *state_names, *internal_names]
+        )
+        problems = _audit_refs((effects, guards, calls), scope)
+        if problems:
+            unmodelled.extend(problems)
 
     return OpModel(
         name=func.name,
@@ -2313,8 +2401,12 @@ def _no_wrap_invariant(state: dict) -> bool:
 
 def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
-    totals = [v for v in target_vars if v.lower() in ("totalsupply", "totalshares", "supply")]
-    balances = [m for m in mappings if "balance" in m.lower() or "share" in m.lower()]
+    totals = [v for v in target_vars if v.lower() in (
+        "totalsupply", "totalshares", "supply", "total", "totaltokens",
+        "totalbalance", "totals")]
+    balances = [m for m in mappings
+                if "balance" in m.lower() or "share" in m.lower()
+                or "amount" in m.lower()]
     for mapping in balances:
         for total in totals:
             specs.append(InvariantSpec(

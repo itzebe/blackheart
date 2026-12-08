@@ -60,7 +60,8 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        rationale="selfdestruct can permanently disable a contract and change its balance semantics.",
        question="Can an unprivileged caller reach selfdestruct, directly or through an upgrade?"),
     _r("sol-low-level-call", "state-inconsistency", "low", ("Solidity",),
-       r"\.call\s*(?:\{[^}]*\})?\s*\(",
+       r"\.(?:call|callcode)\s*(?:\.\s*(?:gas|value)\s*\([^)]*\)\s*)*"
+       r"(?:\{[^}]*\}\s*)?\(",
        rationale="A low-level call returns a bool that is easy to ignore; a failed call then looks like success.",
        question="Is the return value checked, and can the callee reenter or fail silently?"),
     _r("sol-unlimited-approval", "asset-theft", "medium", ("Solidity",),
