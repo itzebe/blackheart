@@ -437,3 +437,29 @@ def test_blocked_actions_do_not_spend_the_budget(tmp_path):
     blocked = [step for step in result.steps if step.status == "BLOCKED"]
     assert len(blocked) > 3, "the fixture must present more blocked claims than the budget"
     assert result.status == "FOUND"
+
+
+def test_the_drive_composes_a_declared_link(tmp_path):
+    """An attacker contract's calls leave the contract: the drive must follow them.
+
+    The single-contract ledger reports ``bank.withdraw`` as LINKED, not modelled.
+    The drive turns that into a composition action, certifies it, and reports the
+    drain on the vulnerable twin while bounding the guarded one.
+    """
+    corpus = Path(__file__).resolve().parents[1] / "harnesses" / "historical-corpus"
+    result = drive(str(corpus), budget=10, max_depth=3,
+                   evidence_root=str(tmp_path / "e"))
+
+    composed = [step for step in result.steps if step.action.kind == "protocol"]
+    found = [step for step in composed if step.status == "FOUND"]
+    bounded = [step for step in composed if step.status == "BOUNDED"]
+    assert any("ReentrancyAttacker -> VulnerableBank" == step.action.target
+               for step in found), [s.action.target for s in composed]
+    assert any("SafeBankAttacker -> SafeBank" == step.action.target
+               for step in bounded), [s.action.target for s in composed]
+    # The witness is the drain, not a claim: the attacker deposits and re-enters.
+    witness = found[0]
+    actions = [str(s.get("action", "")) for s in witness.sequence]
+    assert any("deposit" in a for a in actions)
+    assert any("withdraw" in a for a in actions)
+    assert result.status == "FOUND"

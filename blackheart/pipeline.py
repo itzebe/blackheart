@@ -1746,7 +1746,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
 
     from .ingest.model_coverage import coverage_for_contract
 
-    model_coverage = coverage_for_contract(contract, report, target).to_dict()
+    model_coverage = coverage_for_contract(
+        contract, report, target, tree=registry).to_dict()
     result.model_coverage = model_coverage
     model_status = ("UNMODELLED" if not report.modelled_ops else
                     "INCOMPLETE" if not model_coverage.get("complete", True) else

@@ -38,6 +38,10 @@ MODELLED = "MODELLED"
 UNMODELLED = "UNMODELLED"
 UNREACHABLE = "UNREACHABLE"
 EXTERNAL = "EXTERNAL"
+#: The receiver's declared type is a contract in the same tree: a single-contract
+#: ledger cannot move the callee's state, but the protocol composition can, so
+#: the edge is resolvable rather than unknown.
+LINKED = "LINKED"
 
 #: Names that look like calls but are Solidity syntax, builtins or type casts.
 _NON_CALLS = frozenset({
@@ -257,6 +261,24 @@ class ModelCoverage:
         )
 
 
+def _has_body(surface: ContractSurface) -> bool:
+    return any(f.body and not f.declaration_only for f in surface.functions)
+
+
+def receiver_contracts(contract: ContractSurface,
+                       tree: Mapping[str, ContractSurface] = {}) -> dict[str, str]:
+    """State variable -> contract name, when the declared type is in the tree.
+
+    This is the only honest way a single-contract ledger can name what an
+    external call reaches: the variable's declared type, not a guess from the
+    call text. A declaration-only target (an interface, an abstract stub) is not
+    a link: a composition has no body to compose, so it stays an unresolved call.
+    """
+    return {var: type_name for var, type_name in contract.state_types
+            if type_name in tree and type_name != contract.name
+            and _has_body(tree[type_name])}
+
+
 def _statement_line(func: FunctionSurface, statement: str) -> int:
     body = func.body or ""
     idx = body.find(statement) if statement else -1
@@ -296,11 +318,13 @@ def _coverage_for_contract(
     contract: ContractSurface,
     report: Any,
     target: Optional[Any],
+    tree: Mapping[str, ContractSurface] = {},
 ) -> ModelCoverage:
     op_models = {}
     if target is not None and hasattr(target, "op_models"):
         op_models = {m.name: m for m in target.op_models()}
     reachable_internal = _reachable_internal(contract)
+    receivers = receiver_contracts(contract, tree)
     function_cov: list[FunctionCoverage] = []
     statement_cov: list[StatementCoverage] = []
     edge_cov: list[CallEdgeCoverage] = []
@@ -420,6 +444,17 @@ def _coverage_for_contract(
                         edge, status=MODELLED, kind="actor-callback",
                         reason=("actor-controlled callback: modelled as a bounded "
                                 "re-entry and the value transfer"))
+                elif edge.callee in receivers:
+                    # The declared type names a contract in this tree: a single
+                    # contract cannot move its state, but the composition can, so
+                    # the edge is resolvable and says which contract resolves it.
+                    linked = receivers[edge.callee]
+                    edge = replace(
+                        edge, status=LINKED, kind="link", callee=linked,
+                        evidence=f"{contract.name}.{func.name} -> {linked}.{edge.callee_op}",
+                        reason=("the receiver's declared type is this contract; the "
+                                "protocol composition models the call, a single-contract "
+                                "search does not"))
                 edge_cov.append(edge)
 
         branches = len([e for e in (model.effects if model is not None else ())
@@ -444,6 +479,13 @@ def _coverage_for_contract(
     if any(e.kind == "actor-callback" for e in edge_cov):
         notes.append("an actor-controlled callback is modelled as a bounded "
                      "re-entry and a value transfer, not an unresolved external call")
+    linked = sorted({(e.caller, e.callee) for e in edge_cov
+                     if e.status == LINKED and e.reachable})
+    if linked:
+        notes.append("call edge(s) resolve to a contract in this tree ("
+                     + ", ".join(f"{caller} -> {callee}" for caller, callee in linked)
+                     + "); the protocol composition models them, a single-contract "
+                       "search does not")
     if any(e.status == EXTERNAL and e.reachable for e in edge_cov):
         notes.append("external calls are unresolved in this single-contract ledger; "
                      "compose the protocol to resolve them")
@@ -459,9 +501,15 @@ def _coverage_for_contract(
 
 
 def coverage_for_contract(contract: ContractSurface, report: Any,
-                          target: Optional[Any] = None) -> ModelCoverage:
-    """Build the ledger for one contract's synthesized model."""
-    return _coverage_for_contract(contract, report, target)
+                          target: Optional[Any] = None,
+                          *, tree: Mapping[str, ContractSurface] = {}) -> ModelCoverage:
+    """Build the ledger for one contract's synthesized model.
+
+    ``tree`` maps the source tree's contract names to their surfaces, so a call
+    through a state variable of contract type is reported as resolvable by the
+    protocol composition instead of as an unknown external call.
+    """
+    return _coverage_for_contract(contract, report, target, tree)
 
 
 def render_gap(gap: Mapping[str, Any]) -> str:
@@ -475,11 +523,11 @@ def render_gap(gap: Mapping[str, Any]) -> str:
     if gap.get("path"):
         where = f"{gap['path']}:{gap.get('line', '')} ".strip() + " "
     kind = str(gap.get("kind") or "")
-    if kind == "external":
+    if kind == "statement":
+        subject = f"{gap.get('function', '')}: {gap.get('statement') or ''}"
+    elif gap.get("caller_op") or gap.get("callee_op"):
         subject = (f"{gap.get('caller', '')}.{gap.get('caller_op', '')} -> "
                    f"{gap.get('callee', '')}.{gap.get('callee_op', '')}")
-    elif kind == "statement":
-        subject = f"{gap.get('function', '')}: {gap.get('statement') or ''}"
     else:
         subject = str(gap.get("function") or gap.get("name") or gap.get("contract") or "")
     detail = str(gap.get("statement") if kind != "statement" and gap.get("statement")

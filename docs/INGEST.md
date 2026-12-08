@@ -154,8 +154,11 @@ python3 -m blackheart ingest path/to/repo --coverage --json
 ```
 
 Every reachable function, statement, internal/external call edge and
-function-level path is classified `MODELLED`, `UNMODELLED`, `UNREACHABLE` or
-`EXTERNAL`, with `file:line` evidence. Any reachable gap makes the result
+function-level path is classified `MODELLED`, `UNMODELLED`, `UNREACHABLE`,
+`EXTERNAL` or `LINKED`, with `file:line` evidence. `LINKED` means the receiver's
+declared type is another contract in the same tree: the ledger names that
+contract and the pair the composition has to model, instead of reporting the
+call as an unknown. Any reachable gap makes the result
 `INCOMPLETE MODEL COVERAGE`; a clean search is never reported as a clean target.
 See `docs/CLOSURE.md` for the full contract.
 

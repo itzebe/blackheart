@@ -4335,7 +4335,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     contract, registry=registry,
                     solc_version=getattr(args, "solc_version", ""))
                 coverage[contract.name] = coverage_for_contract(
-                    contract, srep, target).to_dict()
+                    contract, srep, target, tree=registry).to_dict()
                 if not getattr(args, "synthesize", False):
                     continue
                 if not target.ops():
@@ -4433,6 +4433,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     f"{summary.get('reachable_functions', 0)} modelled")
                 for gap in (cov.get("gaps") or [])[:10]:
                     lines.append(f"- gap: {render_gap(gap)}")
+                for note in (cov.get("notes") or [])[:5]:
+                    lines.append(f"- note: {note}")
                 lines.append("")
             text = text + "\n" + "\n".join(lines)
         if symbolic:
@@ -9045,7 +9047,7 @@ def cmd_closure(args: argparse.Namespace) -> int:
             out: dict[str, dict] = {}
             for name, surface in selected.items():
                 target, report = synthesize(surface, registry=surfaces)
-                cov = coverage_for_contract(surface, report, target)
+                cov = coverage_for_contract(surface, report, target, tree=surfaces)
                 out[name] = {"coverage": cov.to_dict(), "report": report.__dict__}
             return _closure_payload(args, {"contracts": out})
 

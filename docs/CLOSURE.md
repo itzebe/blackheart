@@ -253,7 +253,13 @@ Every item is classified as one of:
 - `UNREACHABLE` -- not reachable from an external entry point, so its absence
   does not weaken a clean result;
 - `EXTERNAL` -- an external call a single-contract model cannot apply; a
-  protocol link may resolve it to `MODELLED`.
+  protocol link may resolve it to `MODELLED`;
+- `LINKED` -- the receiver's declared type is a contract in the same tree, so the
+  edge is *resolvable* rather than unknown: a single-contract search cannot move
+  the callee's state, and the protocol composition can. The edge names the
+  contract that resolves it, and the ledger note names the pair. `LINKED` is not
+  `MODELLED`, so a single-contract negative stays `INCOMPLETE`; the drive turns
+  each declared link into a composition action and certifies it.
 
 The ledger is attached to `SynthesisReport.model_coverage`,
 `ProtocolReport.model_coverage`, `CoverageCertificate.model_coverage`,

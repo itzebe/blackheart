@@ -620,7 +620,14 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   `PortfolioResult`, `HuntResult`, `VerifiedModel` and `PipelineResult`. If a
   reachable item is outside the model, a no-violation result is
   `INCOMPLETE MODEL COVERAGE`, never `CERTIFIED CLEAN`, `NO_VIOLATION` or
-  `NOT FOUND`. `UNREACHABLE` items do not block. Path coverage is function-level;
+  `NOT FOUND`. A call through a state variable whose **declared type is a
+  contract in the same tree** is `LINKED`, not `EXTERNAL`: the ledger names the
+  contract that resolves it and the note names the pair, because a composition
+  *can* model it. The drive plans a composition action for every declared link
+  (`P_COMPOSITION`, 80) and certifies the composition, so an attacker contract is
+  analysed as the attacker instead of being a permanent gap. A receiver whose
+  type is unknown, or `delegatecall` to a receiver the actor chooses, stays a
+  gap. `UNREACHABLE` items do not block. Path coverage is function-level;
   branch enumeration remains the certifier's bounded job. Acceptance bar:
   `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **The capability statement** lives in `blackheart/capability.py` and is driven by

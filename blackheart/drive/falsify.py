@@ -209,6 +209,7 @@ _PROBE_COMMAND = {
     "primitive": ("blackheart falsify run --spec <spec-{target}.json> "
                   "--compatibility <RECORD> --repository <repository> --rpc <RPC>"),
     "function": "blackheart interrogate {path}",
+    "protocol": "blackheart pipeline --source {path} --protocol --contract {caller}",
 }
 
 
@@ -223,7 +224,10 @@ def probe_for_action(action, *, path: str = "") -> Probe:
     kind = getattr(action, "kind", "")
     target = str(getattr(action, "target", ""))
     template = _PROBE_COMMAND.get(kind, "blackheart hunt --target <fixture>")
-    command = template.replace("{target}", target).replace("{path}", path or "<path>")
+    caller = target.partition(" -> ")[0].strip()
+    command = (template.replace("{target}", target)
+                       .replace("{caller}", caller)
+                       .replace("{path}", path or "<path>"))
     return Probe(
         hypothesis_id=str(getattr(action, "id", "")),
         claim=getattr(action, "reason", "") or getattr(action, "detail", ""),

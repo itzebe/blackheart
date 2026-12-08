@@ -421,7 +421,7 @@ def _save_witnesses(result: DriveResult, evidence_root: str) -> None:
 _MISSING = object()
 
 
-def _certify_target(target, hint: str, depth: int,
+def _certify_target(target, hint: str = "", depth: int = 4,
                     profile: str = "", actor: str = ""):
     """Certify a Target's ``hint``-family invariants.
 
@@ -432,7 +432,7 @@ def _certify_target(target, hint: str, depth: int,
     from ..assurance.certify import certify
     from ..toolchain.enforce import self_test_authority
 
-    invs = [i for i in target.invariants() if i.inv_id.startswith(hint)]
+    invs = [i for i in target.invariants() if not hint or i.inv_id.startswith(hint)]
     if not invs:
         return _MISSING
     with self_test_authority("drive"):
@@ -513,6 +513,98 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     return steps
 
 
+def _compose_action(action: Action, contracts: tuple, depth: int,
+                    cache: Optional[dict] = None,
+                    profile: str = "", actor: str = "") -> list[DriveStep]:
+    """Certify a declared link: compose the caller with the contract it calls.
+
+    A single-contract model cannot move the callee's state, so the coverage
+    ledger reports the call as ``LINKED`` rather than modelled. This runs the
+    composition that does move it, and reports a counterexample, a bounded
+    negative, or the gap that stopped the composition -- never a clean result
+    over a model that never left the caller.
+    """
+    from ..ingest.model_coverage import render_gap
+    from ..ingest.protocol import build_protocol
+    from ..toolchain.enforce import self_test_authority
+
+    caller, _, callee = action.target.partition(" -> ")
+    caller, callee = caller.strip(), callee.strip()
+    surfaces = {c.name: c for c in contracts}
+    if caller not in surfaces or callee not in surfaces:
+        return [DriveStep(action, "BLOCKED",
+                          f"no recovered surface for {action.target!r}")]
+    key = ("protocol", caller, callee, depth, profile, actor)
+    violations: Any = cache.get(key, _MISSING) if cache is not None else _MISSING
+    if violations is _MISSING:
+        try:
+            with self_test_authority("drive"):
+                target, report = build_protocol(
+                    surfaces, infer_links=True, roots=(caller,),
+                    name=f"{caller}+{callee}")
+        except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+            return [DriveStep(action, "BLOCKED", f"compose {action.target}: {exc}")]
+        if callee not in report.contracts:
+            return [DriveStep(
+                action, "BLOCKED",
+                f"{callee} is declared but the call graph resolved no edge from "
+                f"{caller}; there is nothing to compose")]
+        coverage = report.model_coverage or {}
+        if not coverage.get("complete", True):
+            gaps = coverage.get("gaps") or []
+            first = render_gap(gaps[0]) if gaps else "no gap was recorded"
+            return [DriveStep(
+                action, "BLOCKED",
+                f"the composition is incomplete ({len(gaps)} gap(s)): {first}; "
+                "a clean search over it would not be a clean result")]
+        try:
+            violations = _certify_target(target, "", depth, profile, actor)
+        except Exception as exc:  # noqa: BLE001
+            return [DriveStep(action, "BLOCKED", f"certifier error: {exc}")]
+        if cache is not None:
+            cache[key] = violations
+    if violations is _MISSING:
+        return [DriveStep(action, "BLOCKED",
+                          f"the composition of {action.target} declares no invariant")]
+    if not violations:
+        return [DriveStep(
+            action, "BOUNDED",
+            f"no invariant of the {caller} + {callee} composition breaks to depth "
+            f"{depth}; the link is modelled and the composition held -- a bounded "
+            "negative, not safety")]
+    steps: list[DriveStep] = []
+    for violation in violations:
+        sequence = violation.get("minimal_sequence") or []
+        steps.append(DriveStep(
+            action, "FOUND",
+            f"{violation.get('invariant_id', '')} broken in {len(sequence)} step(s) "
+            f"across {caller} + {callee}: "
+            f"{[(s.get('actor'), s.get('action')) for s in sequence]}",
+            evidence=str(violation.get("invariant_id", "")),
+            value=violation.get("economic"), sequence=sequence))
+    return steps
+
+
+def _declared_compositions(contracts) -> list[dict]:
+    """``(caller, callee)`` pairs a contract's state declares, with receiver counts.
+
+    A call through a state variable of contract type is the one link a
+    single-contract search cannot follow and a composition can, so it is worth an
+    action on its own. The count is the number of receivers of that type, read
+    from the declaration, not guessed from the call text. A declaration-only
+    target (an interface) is not a link: there is no body to compose.
+    """
+    from ..ingest.model_coverage import receiver_contracts
+
+    tree = {c.name: c for c in contracts}
+    counts: dict[tuple[str, str], int] = {}
+    for contract in contracts:
+        for callee in receiver_contracts(contract, tree).values():
+            counts[(contract.name, callee)] = counts.get((contract.name, callee), 0) + 1
+    return [{"caller": caller, "callee": callee, "receivers": n}
+            for (caller, callee), n in sorted(counts.items())]
+
+
 def _execute(action: Action, *, certification: dict, pipeline_status: str,
              contracts: tuple = (), depth: int = 4,
              cache: Optional[dict] = None,
@@ -537,6 +629,8 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
         return [DriveStep(action, "LEAD", action.detail or "model witness recorded")]
     if action.kind in ("claim", "flow", "function"):
         return _certify_action(action, contracts, depth, cache, targets, profile, actor)
+    if action.kind == "protocol":
+        return _compose_action(action, contracts, depth, cache, profile, actor)
     if action.kind in ("chain", "primitive"):
         return [DriveStep(action, "BLOCKED",
                           "a fork probe is needed to test this lead; supply an RPC")]
@@ -582,6 +676,11 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     else:
         contracts = []
     model_targets = _model_targets(path, language)
+    compositions = _declared_compositions(contracts)
+    if compositions:
+        trace.append("links: " + ", ".join(
+            f"{c['caller']} -> {c['callee']}" for c in compositions)
+            + " (declared by state variable; only a composition moves that state)")
     functions = [fn for c in contracts for fn in c.functions]
     result.contracts = len(contracts)
     result.functions = len(functions)
@@ -699,7 +798,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
 
     # plan -- the driver decides the order, the operator does not
     actions = plan(witnesses=witnesses, claims=claims, flows=flows, leads=leads,
-                   chains=chains, functions=[_function_signal(fn) for fn in functions])
+                   chains=chains, functions=[_function_signal(fn) for fn in functions],
+                   compositions=compositions)
     result.actions = actions
     trace.append(f"plan: {len(actions)} action(s)"
                  + (f"; next = {actions[0].kind} {actions[0].target}" if actions else ""))

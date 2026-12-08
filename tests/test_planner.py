@@ -130,3 +130,21 @@ def test_plan_cli_is_deterministic_by_default(capsys):
 def test_plan_verdict_line_never_calls_a_plan_a_finding():
     plan = Plan(status="OK", steps=deterministic_plan({}))
     assert "grounded" in plan.verdict_line().lower()
+
+
+def test_a_declared_link_outranks_a_flow_and_a_claim_that_survived():
+    """A composition is the only model that moves the callee's state, so it is ranked
+    above a flow lead and a claim that only survived within a bound."""
+    from blackheart.drive.planner import plan
+
+    actions = plan(
+        claims=[{"status": "SURVIVED", "subject": "onlyOwner", "location": "C.sol:1",
+                 "hint": "authorization:"}],
+        flows=[{"contract": "C", "function": "f", "guarded": False,
+                "sink_kind": "call", "sink": "token.transfer", "source": "amount"}],
+        compositions=[{"caller": "Attacker", "callee": "Bank", "receivers": 1}],
+    )
+    order = [a.kind for a in actions]
+    assert order.index("protocol") < order.index("flow")
+    assert order.index("protocol") < order.index("claim")
+    assert actions[order.index("protocol")].target == "Attacker -> Bank"

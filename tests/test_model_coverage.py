@@ -269,3 +269,87 @@ def test_a_gap_line_names_what_the_gap_is():
                             "function": "b", "statement": "assembly { let y := x }",
                             "reason": "statement outside the modelled subset"})
     assert statement.startswith("C.sol:4 b: assembly { let y := x }")
+
+
+LINKED_TREE = """
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+    function deposit(uint256 amount) external { balanceOf[msg.sender] += amount; }
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok);
+        balanceOf[msg.sender] -= amount;
+    }
+}
+
+contract Attacker {
+    Bank public bank;
+    function attack() external { bank.deposit(1); bank.withdraw(1); }
+    receive() external payable { bank.withdraw(1); }
+}
+"""
+
+
+def test_a_declared_link_is_resolvable_not_unknown():
+    """A call through a state variable of contract type names the contract it reaches."""
+    from blackheart.ingest.model_coverage import LINKED
+
+    source = LINKED_TREE
+    contracts = scan_source(source, "Linked.sol")
+    tree = {c.name: c for c in contracts}
+    contract = tree["Attacker"]
+    target, report = synthesize(contract, registry=tree)
+    cov = coverage_for_contract(contract, report, target, tree=tree)
+
+    edges = [e for e in cov.call_edges if e.reachable]
+    assert edges, "the attacker's calls must appear as call edges"
+    assert all(e.status == LINKED for e in edges), [e.status for e in edges]
+    assert {e.callee for e in edges} == {"Bank"}
+    assert all("protocol composition models the call" in e.reason for e in edges)
+    # A single-contract search still cannot move the bank's state: honest.
+    assert not cov.complete
+    assert any("Attacker -> Bank" in note for note in cov.notes)
+
+
+def test_a_link_gap_names_the_edge_it_could_not_cross():
+    """The gap line must name the resolved contract, not an anonymous call."""
+    from blackheart.ingest.model_coverage import LINKED, render_gap
+
+    line = render_gap({"kind": "link", "status": LINKED, "caller": "Attacker",
+                       "caller_op": "attack", "callee": "Bank", "callee_op": "withdraw",
+                       "reason": "the protocol composition models the call"})
+    assert line.startswith("Attacker.attack -> Bank.withdraw")
+    assert line.endswith("the protocol composition models the call")
+
+
+def test_a_receiver_type_outside_the_tree_is_not_a_link():
+    """An unknown contract type is an unresolved external call, not a resolution."""
+    from blackheart.ingest.model_coverage import EXTERNAL
+
+    source = LINKED_TREE
+    contracts = scan_source(source, "Linked.sol")
+    tree = {c.name: c for c in contracts}
+    contract = tree["Attacker"]
+    target, report = synthesize(contract, registry=tree)
+    cov = coverage_for_contract(contract, report, target, tree={"Attacker": contract})
+    assert all(e.status == EXTERNAL for e in cov.call_edges if e.reachable)
+
+
+def test_an_interface_in_the_tree_is_not_a_composition_link():
+    """A declaration has no body to compose, so the call stays unresolved."""
+    from blackheart.ingest.model_coverage import EXTERNAL
+
+    source = """
+interface IToken { function transfer(address to, uint256 amount) external returns (bool); }
+
+contract Vault {
+    IToken public token;
+    function pay(address to, uint256 amount) external { token.transfer(to, amount); }
+}
+"""
+    tree = {c.name: c for c in scan_source(source, "I.sol")}
+    contract = tree["Vault"]
+    target, report = synthesize(contract, registry=tree)
+    cov = coverage_for_contract(contract, report, target, tree=tree)
+    assert [e.status for e in cov.call_edges if e.reachable] == [EXTERNAL]

@@ -35,9 +35,19 @@ blackheart drive --decompiled file.txt  # surface a closed component (bodies unm
    unprivileged dataflow to a sensitive sink.
 5. **plan** — rank the next actions, strongest first. The bands are named
    constants in `blackheart/drive/planner.py`:
-   witness (100) > falsified claim (85) > unguarded flow (75) > chain (65) >
-   survived claim (55) > primitive (45) > unguarded value-moving function (35) >
-   unguarded arithmetic/external-call function (30) > untested claim (25).
+   witness (100) > falsified claim (85) > composition (80) > unguarded flow
+   (75) > chain (65) > survived claim (55) > primitive (45) > unguarded
+   value-moving function (35) > unguarded arithmetic/external-call function (30) >
+   untested claim (25).
+
+   A **composition** action exists when a contract holds a state variable whose
+   declared type is another contract in the same tree. A single-contract model
+   cannot move that contract's state, so the coverage ledger reports the call as
+   `LINKED`, not modelled; the composition is the only model that can. The drive
+   composes the caller with its link closure (`build_protocol(..., roots=(caller,))`),
+   certifies every invariant of the composition, and reports the counterexample
+   (`FOUND`), a `BOUNDED` negative, or the gap that stopped the composition. It is
+   never a clean result over a model that never left the caller.
 6. **act** — execute the top `--budget` actions. A `BLOCKED` action is a
    routing decision (the model has nothing to certify for that claim), not an
    investigation, so it does not spend the budget: a handful of unroutable
