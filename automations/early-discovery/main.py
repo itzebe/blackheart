@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Hourly early-discovery automation (OpenHands scheduled execution).
+
+It runs the real engine. There is no second implementation here:
+
+1. ``blackheart.watch.discover.run_discovery`` reads the public signals that
+   exist *before* a target is popular (DeFiLlama's first listing, new GitHub
+   repositories, operator-supplied contest feeds) and ranks the genuinely new
+   ones.
+2. A candidate is only handed to an engine when the operator has already put its
+   repository or address in ``authorized.json``. Everything else is notify-only.
+   Discovery never authorizes anything.
+3. For an authorized repository it runs ``blackheart engage run`` (read-only
+   clone, ``scan`` and ``ingest``) and records the engine's own verdict.
+4. It writes ``NEW-CANDIDATES.md`` and ``LEADS.md`` and fires the completion
+   callback. It never submits, never contacts a program and never sends a
+   transaction.
+
+A plugin-spec run fetches only this directory, so the engine is bootstrapped
+from ``BLACKHEART_ROOT``, a local checkout, or a shallow clone of the public
+repository. The ledger is kept in the automation KV store so a fresh sandbox
+does not report the same candidate as new on every run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_REPO = "https://github.com/itzebe/blackheart.git"
+LOCAL_STATE = HERE / "state"
+LEDGER_KEY = "early-discovery-ledger"
+REPORT_KEY = "early-discovery-latest-report"
+
+
+# --------------------------------------------------------------------------- #
+# Engine bootstrap
+# --------------------------------------------------------------------------- #
+
+def bootstrap_engine() -> Path:
+    """Return a directory that contains the ``blackheart`` package.
+
+    The plugin runner fetches only the plugin directory, so the engine has to
+    come from somewhere: an explicit checkout, a cache beside the plugin, or a
+    shallow clone of the public repository.
+    """
+    candidates = []
+    if os.environ.get("BLACKHEART_ROOT"):
+        candidates.append(Path(os.environ["BLACKHEART_ROOT"]))
+    candidates += [HERE / ".blackheart-src", HERE.parents[1]]
+    for root in candidates:
+        if (root / "blackheart" / "__init__.py").is_file():
+            return root.resolve()
+    dest = HERE / ".blackheart-src"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "--quiet",
+         os.environ.get("BLACKHEART_REPO", DEFAULT_REPO), str(dest)],
+        check=True,
+    )
+    return dest.resolve()
+
+
+def get_secret(name: str) -> str:
+    """Read a secret from the agent server, or return "" when unavailable."""
+    key = os.environ.get("SESSION_API_KEY") or os.environ.get("OH_SESSION_API_KEYS_0", "")
+    server = os.environ.get("AGENT_SERVER_URL", "").rstrip("/")
+    if server:
+        url = f"{server}/api/settings/secrets/{name}"
+    else:
+        api = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
+        sandbox = os.environ.get("SANDBOX_ID", "")
+        if not api or not sandbox:
+            return ""
+        url = f"{api}/api/v1/sandboxes/{sandbox}/settings/secrets/{name}"
+    try:
+        request = urllib.request.Request(url, headers={"X-Session-API-Key": key})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.read().decode().strip()
+    except Exception:
+        return ""
+
+
+# --------------------------------------------------------------------------- #
+# Automation KV store
+# --------------------------------------------------------------------------- #
+
+def kv_available() -> bool:
+    return bool(os.environ.get("AUTOMATION_KV_TOKEN") and os.environ.get("AUTOMATION_API_URL"))
+
+
+def kv_get(key: str):
+    base = os.environ["AUTOMATION_API_URL"].rstrip("/")
+    req = urllib.request.Request(
+        f"{base}/v1/kv/{key}",
+        headers={"Authorization": f"Bearer {os.environ['AUTOMATION_KV_TOKEN']}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return json.loads(response.read())["value"]
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
+def kv_set(key: str, value) -> None:
+    base = os.environ["AUTOMATION_API_URL"].rstrip("/")
+    req = urllib.request.Request(
+        f"{base}/v1/kv/{key}",
+        data=json.dumps(value).encode(),
+        headers={
+            "Authorization": f"Bearer {os.environ['AUTOMATION_KV_TOKEN']}",
+            "Content-Type": "application/json",
+        },
+        method="PUT",
+    )
+    with urllib.request.urlopen(req, timeout=30) as response:
+        response.read()
+
+
+def fire_callback(status: str = "COMPLETED", error: str | None = None) -> None:
+    url = os.environ.get("AUTOMATION_CALLBACK_URL", "")
+    if not url:
+        return
+    body = {"status": status, "run_id": os.environ.get("AUTOMATION_RUN_ID", "")}
+    if error:
+        body["error"] = error
+    try:
+        urllib.request.urlopen(
+            urllib.request.Request(
+                url,
+                data=json.dumps(body).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {os.environ.get('AUTOMATION_CALLBACK_API_KEY', '')}",
+                },
+            ),
+            timeout=30,
+        )
+    except Exception as exc:  # a callback failure must not hide the result
+        print(f"callback error: {exc}", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- #
+# Authorization and engine hand-off
+# --------------------------------------------------------------------------- #
+
+def load_authorized(path: str | Path) -> list[dict]:
+    """Programs the operator has already authorized, from ``authorized.json``."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    programs = data.get("programs") if isinstance(data, dict) else data
+    return [p for p in programs if isinstance(p, dict)] if isinstance(programs, list) else []
+
+
+def match_program(candidate, programs: list[dict]) -> dict | None:
+    """The authorized program a candidate belongs to, if any.
+
+    A match requires the operator to have declared the exact repository or
+    address. A name similarity is never a match, because that is how the wrong
+    target gets scanned.
+    """
+    from blackheart.watch.discover import canonical_repo
+
+    candidate_repo = canonical_repo(candidate.repo_url) if candidate.repo_url else ""
+    for program in programs:
+        repo = canonical_repo(program.get("repo", "")) if program.get("repo") else ""
+        if repo and candidate_repo and repo == candidate_repo:
+            return program
+        address = str(program.get("address", "")).lower()
+        if address and candidate.address and address == candidate.address.lower():
+            return program
+    return None
+
+
+def run_engage(program: dict, candidate, *, repo_root: Path, workdir: Path, timeout: int) -> dict:
+    """Run ``engage run`` (read-only clone + scan + ingest) for one program."""
+    repo = candidate.repo_url or program.get("repo", "")
+    if not repo:
+        return {"ok": False, "skipped": "no repository", "program": program.get("name", "")}
+    cmd = shlex.split(os.environ.get("BLACKHEART_CMD", f"{sys.executable} -m blackheart"))
+    cmd += [
+        "engage", "run",
+        "--program", str(program.get("name", candidate.name)),
+        "--repo", repo,
+        "--workdir", str(workdir),
+        "--json",
+    ]
+    env = dict(os.environ, PYTHONPATH=str(repo_root))
+    try:
+        proc = subprocess.run(
+            cmd, cwd=repo_root, capture_output=True, text=True, timeout=timeout, env=env
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "program": program.get("name", ""), "error": str(exc)}
+    return {
+        "ok": proc.returncode == 0,
+        "program": program.get("name", ""),
+        "returncode": proc.returncode,
+        "stdout": proc.stdout[-6000:],
+        "stderr": proc.stderr[-2000:],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Digest
+# --------------------------------------------------------------------------- #
+
+def render_digest(report, runs: list[dict], programs: list[dict]) -> str:
+    lines = [
+        "# Early discovery — new candidates",
+        "",
+        "> A candidate is a lead, never a finding and never an authorization.",
+        "> Only repositories you listed in `authorized.json` were opened.",
+        "",
+    ]
+    if not report.new:
+        lines += ["No new candidates this cycle.", ""]
+    else:
+        lines += ["| rank | name | kind | venue | first seen |", "| ---: | --- | --- | --- | --- |"]
+        for record in report.new:
+            c = record.candidate
+            link = c.url or c.repo_url or c.policy_url or ""
+            lines.append(
+                f"| {record.rank} | [{c.name}]({link}) | {c.kind} | {c.venue} | "
+                f"{c.created_at[:10] or '?'} |"
+            )
+        lines.append("")
+
+    authorized_new = [r for r in report.new if match_program(r.candidate, programs)]
+    if authorized_new:
+        lines += ["## Opened by an authorized program", ""]
+        for record in authorized_new:
+            program = match_program(record.candidate, programs)
+            lines.append(f"- **{record.candidate.name}** → `{program.get('name', '')}`")
+        lines.append("")
+
+    if runs:
+        lines += ["## Engine results", ""]
+        for run in runs:
+            state = "OK" if run.get("ok") else "FAILED"
+            lines.append(f"- {run.get('program', '?')}: {state}")
+            if run.get("error"):
+                lines.append(f"  - {run['error']}")
+        lines.append("")
+
+    if report.gaps:
+        lines += ["## Gaps (a source that did not read is not a clean sweep)", ""]
+        for gap in report.gaps:
+            lines.append(f"- {gap['source']}: {gap['reason']}")
+        lines.append("")
+
+    lines += [
+        "## Next step",
+        "",
+        "Review the list, then promote any program you intend to work into",
+        "`automations/autonomous-bounty/brief.json`. Submission is always human.",
+        "",
+    ]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--authorized", default=str(HERE / "authorized.json"),
+                        help="programs the operator has authorized (default: authorized.json)")
+    parser.add_argument("--source", action="append", dest="sources",
+                        help="limit to a built-in source (defillama, github)")
+    parser.add_argument("--feed", action="append", default=[],
+                        help="NAME=URL for a generic JSON feed")
+    parser.add_argument("--feed-kind", default="bug_bounty")
+    parser.add_argument("--feed-authorization", default="policy_required")
+    parser.add_argument("--max-age-days", type=int, default=45)
+    parser.add_argument("--min-tvl", type=float, default=100_000.0)
+    parser.add_argument("--max-runs", type=int, default=3,
+                        help="cap engine runs per cycle (default: 3)")
+    parser.add_argument("--timeout", type=int, default=900,
+                        help="engine timeout per program in seconds")
+    parser.add_argument("--out", default="", help="report directory (default: local state)")
+    parser.add_argument("--workdir", default="",
+                        help="state/work root (default: KV temp or plugin-local state)")
+    parser.add_argument("--no-network", action="store_true",
+                        help="read local files only; a remote URL is refused")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="discover and report but run no engine and write no state")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    try:
+        repo_root = bootstrap_engine()
+        sys.path.insert(0, str(repo_root))
+        from blackheart.watch.discover import (
+            DEFAULT_SOURCES,
+            DiscoveryConfig,
+            SourceSpec,
+            render_discovery,
+            run_discovery,
+            write_discovery,
+        )
+
+        if not os.environ.get("GITHUB_TOKEN"):
+            token = get_secret("GITHUB_TOKEN")
+            if token:
+                os.environ["GITHUB_TOKEN"] = token
+
+        if args.workdir:
+            work = Path(args.workdir)
+        elif kv_available() and not args.dry_run:
+            work = Path(tempfile.mkdtemp(prefix="early-discovery-"))
+        else:
+            work = LOCAL_STATE
+        state_dir = work / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        out_dir = Path(args.out) if args.out else work / "out"
+        ledger_path = state_dir / "ledger.jsonl"
+
+        if kv_available() and not args.dry_run:
+            doc = kv_get(LEDGER_KEY)
+            if isinstance(doc, dict) and doc.get("ledger"):
+                ledger_path.write_text(str(doc["ledger"]), encoding="utf-8")
+
+        specs: list[SourceSpec] = list(DEFAULT_SOURCES)
+        for feed in args.feed:
+            venue, _, url = feed.partition("=")
+            if not url:
+                print(f"early-discovery: --feed needs NAME=URL, got {feed!r}", file=sys.stderr)
+                return 2
+            specs.append(SourceSpec(
+                "feed", url, kind=args.feed_kind, venue=venue or "feed",
+                authorization=args.feed_authorization,
+            ))
+        only = tuple(args.sources or ())
+        if only:
+            specs = [spec for spec in specs if spec.source in only]
+
+        fetcher = None
+        if args.no_network:
+            from blackheart.watch.discover import DiscoveryError
+
+            def _local_fetch(url: str) -> str:
+                if url.startswith(("http://", "https://")):
+                    raise DiscoveryError(f"--no-network refuses remote URL {url}")
+                return Path(url).read_text(encoding="utf-8")
+
+            fetcher = _local_fetch
+
+        config = DiscoveryConfig(
+            sources=tuple(specs),
+            ledger_path=str(ledger_path),
+            out_dir=str(out_dir),
+            max_age_days=args.max_age_days,
+            min_tvl_usd=args.min_tvl,
+            live=not args.no_network,
+            dry_run=args.dry_run,
+        )
+        report = run_discovery(config, fetch_text=fetcher)
+
+        programs = load_authorized(args.authorized)
+        runs: list[dict] = []
+        if not args.dry_run:
+            for record in report.new:
+                if len(runs) >= args.max_runs:
+                    break
+                program = match_program(record.candidate, programs)
+                if program is None:
+                    continue
+                workdir = work / "engage" / str(program.get("name", "program")).replace(" ", "-")
+                runs.append(run_engage(
+                    program, record.candidate,
+                    repo_root=repo_root, workdir=workdir, timeout=args.timeout,
+                ))
+
+        if not args.dry_run:
+            write_discovery(report, out_dir)
+            digest = render_digest(report, runs, programs)
+            (out_dir / "LEADS.md").write_text(digest, encoding="utf-8")
+            if kv_available():
+                kv_set(LEDGER_KEY, {"ledger": ledger_path.read_text(encoding="utf-8")})
+                kv_set(REPORT_KEY, {
+                    "cycle_id": report.cycle_id,
+                    "finished_at": report.finished_at,
+                    "counts": report.counts(),
+                    "markdown": digest,
+                })
+
+        if args.json:
+            print(json.dumps({
+                "cycle_id": report.cycle_id,
+                "counts": report.counts(),
+                "exit_code": report.exit_code,
+                "runs": runs,
+                "new": [r.to_dict() for r in report.new],
+                "gaps": report.gaps,
+            }, indent=2, sort_keys=True))
+        else:
+            print(render_discovery(report))
+            for run in runs:
+                print(f"engine {run.get('program', '?')}: "
+                      f"{'OK' if run.get('ok') else 'FAILED'}")
+            if not args.dry_run:
+                print(f"digest -> {out_dir / 'LEADS.md'}")
+        fire_callback("COMPLETED")
+        return report.exit_code
+    except Exception as exc:  # noqa: BLE001 -- always signal the run result
+        print(f"ERROR: {exc}", file=sys.stderr)
+        fire_callback("FAILED", str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -2296,6 +2296,82 @@ def cmd_watch_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_watch_discover(args: argparse.Namespace) -> int:
+    """Find NEW candidate targets before they trend (read-only, no testing)."""
+    from .watch.discover import (
+        DEFAULT_SOURCES,
+        DiscoveryConfig,
+        SourceSpec,
+        render_discovery,
+        run_discovery,
+        write_discovery,
+    )
+
+    specs: list[SourceSpec] = list(DEFAULT_SOURCES)
+    only = tuple(args.sources or ())
+
+    mapping: dict[str, str] = {}
+    for pair in args.map or ():
+        field_name, _, key = pair.partition("=")
+        if field_name and key:
+            mapping[field_name.strip()] = key.strip()
+
+    for feed in args.feed or ():
+        venue, _, url = feed.partition("=")
+        if not url:
+            print(f"watch discover: --feed needs NAME=URL, got {feed!r}", file=sys.stderr)
+            return 2
+        specs.append(SourceSpec(
+            "feed", url, kind=args.feed_kind, venue=venue or "feed",
+            authorization=args.feed_authorization, mapping=dict(mapping),
+        ))
+    for rss in args.rss or ():
+        venue, _, url = rss.partition("=")
+        if not url:
+            print(f"watch discover: --rss needs NAME=URL, got {rss!r}", file=sys.stderr)
+            return 2
+        specs.append(SourceSpec(
+            "rss", url, kind=args.rss_kind, venue=venue or "rss",
+            authorization=args.rss_authorization,
+        ))
+
+    if only:
+        specs = [spec for spec in specs if spec.source in only]
+
+    fetcher = None
+    if args.no_network:
+        from .watch.discover import DiscoveryError
+
+        def _local_fetch(url: str) -> str:
+            if url.startswith(("http://", "https://")):
+                raise DiscoveryError(f"--no-network refuses remote URL {url}")
+            return Path(url).read_text(encoding="utf-8")
+
+        fetcher = _local_fetch
+
+    config = DiscoveryConfig(
+        sources=tuple(specs),
+        ledger_path=args.ledger,
+        out_dir=args.out,
+        registry_path=args.registry,
+        max_age_days=args.max_age_days,
+        min_tvl_usd=args.min_tvl,
+        timeout=args.timeout,
+        live=not args.no_network,
+        dry_run=args.dry_run,
+    )
+    report = run_discovery(config, fetch_text=fetcher)
+    if not args.dry_run:
+        write_discovery(report, args.out)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(render_discovery(report))
+        if not args.dry_run:
+            print(f"report -> {args.out}/NEW-CANDIDATES.md")
+    return report.exit_code
+
+
 def cmd_scoreboard(args: argparse.Namespace) -> int:
     """The honest funnel: candidates -> submitted -> accepted -> paid.
 
@@ -10102,6 +10178,43 @@ def build_parser() -> argparse.ArgumentParser:
     wp.set_defaults(func=cmd_watch_cycle, skip_policy=False, skip_repos=True,
                     skip_contracts=True, skip_source=True, max_policy=None, max_repos=None,
                     max_contracts=None, email=False, email_to="", issue=False)
+
+    wd = wsub.add_parser(
+        "discover",
+        help="find NEW candidate targets before they trend (read-only, no testing)",
+    )
+    wd.add_argument("--out", default="research/bounty-monitor/discovery",
+                    help="report/evidence root (default: research/bounty-monitor/discovery)")
+    wd.add_argument("--ledger", default="research/bounty-monitor/discovery/ledger.jsonl",
+                    help="durable dedupe ledger (default under --out)")
+    wd.add_argument("--registry", help="path to targets.json (default: package registry)")
+    wd.add_argument("--source", action="append", dest="sources",
+                    help="limit sources by name (defillama, github, feed, rss); repeatable")
+    wd.add_argument("--feed", action="append", default=[],
+                    help="NAME=URL for a generic JSON feed; repeatable")
+    wd.add_argument("--feed-kind", default="bug_bounty",
+                    choices=["audit_contest", "bug_bounty", "deployment", "protocol", "repository"])
+    wd.add_argument("--feed-authorization", default="policy_required",
+                    choices=["contest_rules", "policy_required", "operator_only"])
+    wd.add_argument("--rss", action="append", default=[],
+                    help="NAME=URL for an RSS/Atom announcement feed; repeatable")
+    wd.add_argument("--rss-kind", default="audit_contest",
+                    choices=["audit_contest", "bug_bounty", "deployment", "protocol", "repository"])
+    wd.add_argument("--rss-authorization", default="contest_rules",
+                    choices=["contest_rules", "policy_required", "operator_only"])
+    wd.add_argument("--map", action="append", default=[],
+                    help="FIELD=RECORD_KEY for a generic feed; repeatable")
+    wd.add_argument("--max-age-days", type=int, default=45,
+                    help="only consider candidates first seen within this window")
+    wd.add_argument("--min-tvl", type=float, default=100_000.0,
+                    help="minimum TVL for a protocol candidate (USD)")
+    wd.add_argument("--timeout", type=int, default=25, help="per-request timeout in seconds")
+    wd.add_argument("--no-network", action="store_true",
+                    help="read local files only; a remote URL is refused")
+    wd.add_argument("--dry-run", action="store_true",
+                    help="report but do not write the ledger or the report files")
+    wd.add_argument("--json", action="store_true")
+    wd.set_defaults(func=cmd_watch_discover)
 
     ws = wsub.add_parser("status", help="show durable state without network access")
     ws.add_argument("--state", default="research/bounty-monitor/state")
