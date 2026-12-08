@@ -67,6 +67,7 @@ def _match_brace(text: str, start: int) -> int:
 
 def _normalise(stmt: str) -> str:
     stmt = re.sub(r"\bthis\.", "", stmt).strip()
+    stmt = re.sub(r"\btotal_?[Ss]upply\b(\s*[-+]?=)", r"total\1", stmt)
     while stmt.endswith(";"):
         stmt = stmt[:-1].rstrip()
     return " ".join(stmt.split())

@@ -68,6 +68,53 @@ def test_guarded_twin_does_not_reproduce(tmp_path: Path):
     assert outcome.status == "FAIL", outcome.detail
 
 
+SUPPLY_MINT = """
+export class Token {
+  constructor(name, symbol, totalSupply) {
+    this.name = name; this.symbol = symbol;
+    this.totalSupply = totalSupply; this.balances = {};
+  }
+  mint(to, amount) {
+    this.balances[to] += amount;
+    this.totalSupply += amount;
+  }
+}
+"""
+
+GUARDED_SUPPLY_MINT = """
+export class Token {
+  constructor(name, symbol, totalSupply) {
+    this.name = name; this.symbol = symbol;
+    this.totalSupply = totalSupply; this.balances = {};
+  }
+  mint(to, amount) {
+    if (amount > 100) throw new Error("too much");
+    this.balances[to] += amount;
+    this.totalSupply += amount;
+  }
+}
+"""
+
+
+@needs_node
+def test_supply_witness_reproduces_with_camelcase_total(tmp_path: Path):
+    path = _write(tmp_path, "token.js", SUPPLY_MINT)
+    model = derive_model_target(str(path))
+    cert = certify(model.target, CertifyConfig(max_depth=3, max_sequences=200000))
+    assert cert.broke
+    witness = cert.violations[0]
+    assert witness["invariant_id"] == "supply-authorization"
+    outcome = run_js_ts_repro(model, witness, source_path=str(path))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["invariant"] == "supply-authorization"
+
+
+def test_guarded_mint_is_not_flagged(tmp_path: Path):
+    path = _write(tmp_path, "token.js", GUARDED_SUPPLY_MINT)
+    model = derive_model_target(str(path))
+    assert model.target._unauth_mint == frozenset()
+
+
 @needs_node
 def test_typescript_source_is_reproduced(tmp_path: Path):
     path = _write(tmp_path, "token.ts", VULNERABLE)

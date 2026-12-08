@@ -12,7 +12,9 @@ It is honest about every way it can fail:
                       the witness calls is missing, or the source does not export
                       the class, so the harness cannot be built.
 * ``INCOMPLETE``   -- Node ran but produced no verdict (timeout, crash).
-* ``REPRODUCED``   -- the real class broke ``sum(balances) == total``.
+* ``REPRODUCED``   -- the real class broke the invariant that fired
+                      (``sum(balances) == total``, or supply inflation for a
+                      ``supply-authorization`` witness).
 * ``FAIL``         -- the real class held the invariant, so the model witness did
                       not transfer to the source (a real, useful negative).
 
@@ -85,85 +87,109 @@ def _ops_payload(model: Any, steps: Sequence[dict[str, Any]]) -> list[dict[str, 
 
 
 _HARNESS = """\
-const SOURCE = {source};
-const CLASS = {cls};
-const ACCOUNTS = {accounts};
-const INITIAL = {initial};
-const OPS = {ops};
+const SOURCE = __SOURCE__;
+const CLASS = __CLASS__;
+const ACCOUNTS = __ACCOUNTS__;
+const INITIAL = __INITIAL__;
+const INVARIANT = __INVARIANT__;
+const OPS = __OPS__;
 
-function sumBalances(inst) {{
+const TOTAL_FIELDS = ["total", "totalSupply", "total_supply", "supply"];
+
+function sumBalances(inst) {
   const b = inst.balances;
-  if (b && typeof b.values === "function") {{
+  if (b && typeof b.values === "function") {
     let s = 0;
     for (const v of b.values()) s += v;
     return s;
-  }}
-  return Object.values(b || {{}}).reduce((x, y) => x + y, 0);
-}}
+  }
+  return Object.values(b || {}).reduce((x, y) => x + y, 0);
+}
 
-function totalOf(inst) {{
-  const t = inst.total;
-  return typeof t === "number" ? t : INITIAL * ACCOUNTS.length;
-}}
+function totalField(inst) {
+  for (const f of TOTAL_FIELDS) {
+    if (f in inst && typeof inst[f] !== "function") return f;
+  }
+  return null;
+}
 
-function init(inst) {{
+function totalOf(inst) {
+  const f = totalField(inst);
+  return f === null ? null : inst[f];
+}
+
+function init(inst) {
   const b = inst.balances;
-  if (b && typeof b.set === "function" && typeof b.get === "function") {{
+  if (b && typeof b.set === "function" && typeof b.get === "function") {
     for (const a of ACCOUNTS) b.set(a, INITIAL);
-  }} else {{
-    try {{ inst.balances = {{}}; }} catch (e) {{}}
+  } else {
+    try { inst.balances = {}; } catch (e) {}
     for (const a of ACCOUNTS) inst.balances[a] = INITIAL;
-  }}
-  try {{ inst.total = INITIAL * ACCOUNTS.length; }} catch (e) {{}}
-}}
+  }
+  const f = totalField(inst);
+  if (f !== null) { try { inst[f] = INITIAL * ACCOUNTS.length; } catch (e) {} }
+}
 
-import(SOURCE).then((mod) => {{
+import(SOURCE).then((mod) => {
   const Cls = mod[CLASS] !== undefined ? mod[CLASS] : mod.default;
-  if (typeof Cls !== "function") {{
+  if (typeof Cls !== "function") {
     console.log("ERROR class " + CLASS + " is not exported");
     process.exit(3);
-  }}
-  const inst = new Cls();
-  if (!inst.balances) {{
+  }
+  let inst;
+  try { inst = new Cls(); }
+  catch (e) { inst = new Cls("", "", 0); }
+  if (!inst.balances) {
     console.log("ERROR no reachable balances field");
     process.exit(3);
-  }}
+  }
   init(inst);
   const before = sumBalances(inst);
-  for (const op of OPS) {{
+  const beforeTotal = totalOf(inst);
+  for (const op of OPS) {
     const fn = inst[op.action];
-    if (typeof fn !== "function") {{
+    if (typeof fn !== "function") {
       console.log("ERROR method " + op.action + " is not defined");
       process.exit(3);
-    }}
-    try {{ fn.apply(inst, op.args); }} catch (e) {{ /* a revert is a step outcome */ }}
-  }}
+    }
+    try { fn.apply(inst, op.args); } catch (e) { /* a revert is a step outcome */ }
+  }
   const after = sumBalances(inst);
-  const total = totalOf(inst);
-  const payload = JSON.stringify({{ before: before, after: after, total: total }});
-  if (after !== total) console.log("REPRODUCED " + payload);
+  const afterTotal = totalOf(inst);
+  let broke;
+  if (INVARIANT.startsWith("supply")) {
+    broke = afterTotal !== null && beforeTotal !== null && afterTotal !== beforeTotal;
+  } else {
+    broke = afterTotal !== null && after !== afterTotal;
+  }
+  const payload = JSON.stringify({ before: before, after: after, total: afterTotal, invariant: INVARIANT });
+  if (broke) console.log("REPRODUCED " + payload);
   else console.log("FAIL " + payload);
-}}).catch((e) => {{
+}).catch((e) => {
   console.log("ERROR " + String((e && e.message) || e));
   process.exit(3);
-}});
+});
 """
 
 
 def render_harness(model: Any, steps: Sequence[dict[str, Any]], *,
-                   source_path: str) -> str:
+                   source_path: str, invariant: str = "conservation") -> str:
     """Render the Node harness that replays ``steps`` against ``source_path``."""
     source = Path(source_path).expanduser().resolve()
     if not source.is_file():
         raise ValueError(f"source file not found: {source_path!r}")
     ops = _ops_payload(model, steps)
-    return _HARNESS.format(
-        source=json.dumps(source.as_uri()),
-        cls=json.dumps(_class_name(model)),
-        accounts=json.dumps(list(ACCOUNTS)),
-        initial=INITIAL,
-        ops=json.dumps(ops),
-    )
+    harness = _HARNESS
+    for key, value in {
+        "SOURCE": json.dumps(source.as_uri()),
+        "CLASS": json.dumps(_class_name(model)),
+        "ACCOUNTS": json.dumps(list(ACCOUNTS)),
+        "INITIAL": str(INITIAL),
+        "INVARIANT": json.dumps(invariant),
+        "OPS": json.dumps(ops),
+    }.items():
+        harness = harness.replace(f"__{key}__", value)
+    return harness
 
 
 def run_js_ts_repro(model: Any, witness: Any, *, source_path: str,
@@ -180,8 +206,10 @@ def run_js_ts_repro(model: Any, witness: Any, *, source_path: str,
     if not node:
         return ReproOutcome("UNAVAILABLE", "node is not installed on this host")
     source_file = getattr(model.target, "source_path", "") or source_path
+    invariant = str(_field(witness, "invariant_id", "conservation"))
     try:
-        harness = render_harness(model, steps, source_path=source_file)
+        harness = render_harness(model, steps, source_path=source_file,
+                                 invariant=invariant)
     except ValueError as exc:
         return ReproOutcome("UNMODELLED", str(exc))
 
