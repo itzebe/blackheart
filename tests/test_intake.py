@@ -34,7 +34,7 @@ def test_walks_a_mixed_tree_and_names_every_gap(tmp_path: Path):
     (tmp_path / "b.vy").write_text(VYPER, encoding="utf-8")
     (tmp_path / "c.rs").write_text(RUST, encoding="utf-8")
     (tmp_path / "d.go").write_text(GO, encoding="utf-8")
-    (tmp_path / "e.py").write_text("def f():\n    pass\n", encoding="utf-8")
+    (tmp_path / "e.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
     (tmp_path / "f.js").write_text("function f() {}", encoding="utf-8")
     (tmp_path / "g.md").write_text("# docs", encoding="utf-8")
     (tmp_path / "h.json").write_text("{}", encoding="utf-8")
@@ -46,9 +46,9 @@ def test_walks_a_mixed_tree_and_names_every_gap(tmp_path: Path):
 
     assert result.status == "INCOMPLETE"
     assert not result.complete
-    assert {"solidity", "vyper", "rust", "go", "python", "javascript"} <= set(result.languages)
+    assert {"solidity", "vyper", "rust", "go", "shell", "javascript"} <= set(result.languages)
     statuses = {r.language: r.status for r in result.reports}
-    assert statuses["python"] == "UNSCANNED"
+    assert statuses["shell"] == "UNSCANNED"
     assert statuses["javascript"] == "SCANNED"
     assert statuses["solidity"] == "SCANNED"
     assert "big.sol" in result.oversized
@@ -72,6 +72,14 @@ def test_typescript_is_scanned(tmp_path: Path):
     assert statuses["typescript"] == "SCANNED"
 
 
+def test_python_is_scanned(tmp_path: Path):
+    (tmp_path / "f.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    result = intake(tmp_path)
+    assert result.status == "COMPLETE", result.to_dict()
+    statuses = {r.language: r.status for r in result.reports}
+    assert statuses["python"] == "SCANNED"
+
+
 def test_complete_when_only_a_scanned_language(tmp_path: Path):
     (tmp_path / "a.sol").write_text(SOLIDITY, encoding="utf-8")
     result = intake(tmp_path)
@@ -89,11 +97,11 @@ def test_empty_tree_is_not_clean(tmp_path: Path):
 
 def test_allow_unscanned_is_partial(tmp_path: Path):
     (tmp_path / "a.sol").write_text(SOLIDITY, encoding="utf-8")
-    (tmp_path / "e.py").write_text("def f():\n    pass\n", encoding="utf-8")
-    result = intake(tmp_path, allow_unscanned=("python",))
+    (tmp_path / "e.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    result = intake(tmp_path, allow_unscanned=("shell",))
     assert result.status == "PARTIAL"
     statuses = {r.language: r.status for r in result.reports}
-    assert statuses["python"] == "ALLOWED"
+    assert statuses["shell"] == "ALLOWED"
 
 
 def test_binary_production_file_is_a_gap(tmp_path: Path):
@@ -143,7 +151,7 @@ def test_cli_intake_exit_codes(tmp_path: Path):
     mixed = tmp_path / "mixed"
     mixed.mkdir()
     (mixed / "a.sol").write_text(SOLIDITY, encoding="utf-8")
-    (mixed / "e.py").write_text("def f():\n    pass\n", encoding="utf-8")
+    (mixed / "e.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
     result = _run("intake", str(mixed), "--json")
     assert result.returncode == 2
     payload = json.loads(result.stdout)
