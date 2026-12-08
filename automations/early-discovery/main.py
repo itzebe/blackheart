@@ -33,7 +33,9 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_REPO = "https://github.com/itzebe/blackheart.git"
@@ -356,6 +358,141 @@ def run_engage(program: dict, candidate, *, repo_root: Path, workdir: Path, time
 
 
 # --------------------------------------------------------------------------- #
+# Queue
+# --------------------------------------------------------------------------- #
+
+QUEUE_VERSION = 1
+
+
+def load_queue(path: Path) -> dict:
+    if not path.is_file():
+        return {"version": QUEUE_VERSION, "items": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"version": QUEUE_VERSION, "items": []}
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return {"version": QUEUE_VERSION, "items": []}
+    return data
+
+
+def save_queue(path: Path, queue: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(queue, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def merge_queue(queue: dict, records) -> None:
+    """Append new candidates once; a seen candidate keeps its status."""
+    items = queue.setdefault("items", [])
+    known = {str(item.get("key")) for item in items}
+    for record in records:
+        candidate = record.candidate
+        key = candidate.dedupe_key
+        if key in known:
+            continue
+        items.append({
+            "key": key,
+            "name": candidate.name,
+            "url": candidate.url,
+            "repo_url": candidate.repo_url,
+            "address": candidate.address,
+            "kind": candidate.kind,
+            "venue": candidate.venue,
+            "tvl_usd": candidate.tvl_usd,
+            "policy_url": candidate.policy_url,
+            "source": candidate.source,
+            "first_seen": record.first_seen or datetime.now(timezone.utc).isoformat(),
+            "status": "PENDING",
+            "verdict": "",
+            "updated_at": "",
+        })
+        known.add(key)
+
+
+def _queue_candidate(item: dict) -> SimpleNamespace:
+    return SimpleNamespace(
+        name=item.get("name", ""),
+        url=item.get("url", ""),
+        repo_url=item.get("repo_url", ""),
+        address=item.get("address", ""),
+        kind=item.get("kind", ""),
+        venue=item.get("venue", ""),
+        tvl_usd=float(item.get("tvl_usd") or 0.0),
+        policy_url=item.get("policy_url", ""),
+        source=item.get("source", ""),
+    )
+
+
+def process_queue(queue: dict, programs: list[dict], auto: dict | None, *,
+                  repo_root: Path, work: Path, timeout: int, max_runs: int) -> list[dict]:
+    """Hand every pending, authorized candidate to the engine, once."""
+    runs: list[dict] = []
+    for item in queue.get("items", []):
+        if len(runs) >= max_runs:
+            break
+        if item.get("status") != "PENDING":
+            continue
+        candidate = _queue_candidate(item)
+        program = match_program(candidate, programs, auto)
+        if program is None:
+            if not (item.get("repo_url") or item.get("address")):
+                item["status"] = "SKIPPED"
+                item["verdict"] = "no repository or address in the feed"
+            else:
+                item["verdict"] = "awaiting authorization"
+            item["updated_at"] = datetime.now(timezone.utc).isoformat()
+            continue
+        workdir = work / "engage" / str(program.get("name", "program")).replace(" ", "-")
+        result = run_engage(
+            program, candidate, repo_root=repo_root, workdir=workdir, timeout=timeout,
+        )
+        item["status"] = "SCANNED" if result.get("ok") else "FAILED"
+        item["engine"] = result.get("program", "")
+        item["verdict"] = "OK" if result.get("ok") else (
+            result.get("error") or result.get("stderr") or result.get("stdout") or ""
+        )[-400:]
+        item["updated_at"] = datetime.now(timezone.utc).isoformat()
+        runs.append(result)
+    return runs
+
+
+def render_queue(queue: dict) -> str:
+    items = list(queue.get("items", []))
+    pending = [item for item in items if item.get("status") == "PENDING"]
+    done = [item for item in items if item.get("status") != "PENDING"]
+    lines = [
+        "# Early discovery — candidate queue",
+        "",
+        "> A candidate is a lead, never a finding and never an authorization.",
+        "> Only repositories you listed in `authorized.json` (or matched by "
+        "`auto_authorize`) were opened.",
+        "> Opened by an authorized program or the declared scope; a candidate without "
+        "one is listed, not opened.",
+        "",
+        f"Open: {len(pending)} · processed: {len(done)}",
+        "",
+        "| status | name | venue | kind | first seen | verdict |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for item in (pending + done)[:60]:
+        verdict = (item.get("verdict") or "").replace("|", "/").replace("\n", " ")[:60]
+        lines.append(
+            f"| {item.get('status', '?')} | [{item.get('name', '?')}]({item.get('url', '')}) "
+            f"| {item.get('venue', '')} | {item.get('kind', '')} "
+            f"| {str(item.get('first_seen', ''))[:10]} | {verdict} |"
+        )
+    if len(items) > 60:
+        lines.append(f"\n_{len(items) - 60} older items omitted; the full queue is in LEADS.json._")
+    engine_runs = [item for item in done if item.get("status") in ("SCANNED", "FAILED")]
+    if engine_runs:
+        lines += ["", "## Engine runs", ""]
+        for item in engine_runs:
+            label = item.get("engine") or item.get("name", "?")
+            lines.append(f"- {label}: {'OK' if item.get('status') == 'SCANNED' else 'FAILED'}")
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- #
 # Digest
 # --------------------------------------------------------------------------- #
 
@@ -440,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="read local files only; a remote URL is refused")
     parser.add_argument("--dry-run", action="store_true",
                         help="discover and report but run no engine and write no state")
+    parser.add_argument("--reseed", action="store_true",
+                        help="re-report the current set once, to fill the queue")
     parser.add_argument("--no-publish", action="store_true",
                         help="do not create or update the rolling GitHub issue")
     parser.add_argument("--json", action="store_true")
@@ -514,28 +653,27 @@ def main(argv: list[str] | None = None) -> int:
             min_tvl_usd=args.min_tvl,
             live=not args.no_network,
             dry_run=args.dry_run,
+            reseed=args.reseed,
         )
         report = run_discovery(config, fetch_text=fetcher)
 
         programs = load_authorized(args.authorized)
         auto = load_auto_authorize(args.authorized)
+        queue_path = work / "state" / "queue.json"
+        queue = load_queue(queue_path)
+        merge_queue(queue, report.new)
         runs: list[dict] = []
         if not args.dry_run:
-            for record in report.new:
-                if len(runs) >= args.max_runs:
-                    break
-                program = match_program(record.candidate, programs, auto)
-                if program is None:
-                    continue
-                workdir = work / "engage" / str(program.get("name", "program")).replace(" ", "-")
-                runs.append(run_engage(
-                    program, record.candidate,
-                    repo_root=repo_root, workdir=workdir, timeout=args.timeout,
-                ))
+            runs = process_queue(
+                queue, programs, auto,
+                repo_root=repo_root, work=work, timeout=args.timeout,
+                max_runs=args.max_runs,
+            )
+            save_queue(queue_path, queue)
 
         if not args.dry_run:
             write_discovery(report, out_dir)
-            digest = render_digest(report, runs, programs)
+            digest = render_queue(queue)
             (out_dir / "LEADS.md").write_text(digest, encoding="utf-8")
             leads = out_dir / "LEADS.json"
             leads.write_text(json.dumps({
@@ -543,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
                 "finished_at": report.finished_at,
                 "counts": report.counts(),
                 "new": [record.to_dict() for record in report.new],
+                "queue": queue,
             }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             if kv_available():
                 try:

@@ -248,7 +248,8 @@ def _candidate(**kw):
     base = dict(
         name="New Protocol", venue="defillama", kind="protocol",
         tvl_usd=2_000_000.0, repo_url="https://github.com/acme/new-protocol",
-        address="", policy_url="", source="defillama",
+        url="https://acme.test", address="", policy_url="", source="defillama",
+        dedupe_key="key-1",
     )
     base.update(kw)
     return SimpleNamespace(**base)
@@ -304,3 +305,61 @@ def test_leads_json_is_written_for_the_next_stage(tmp_path):
     data = json.loads((out / "LEADS.json").read_text(encoding="utf-8"))
     assert data["counts"]["new"] == 1
     assert data["new"][0]["name"] == "Fresh"
+
+
+def test_queue_keeps_a_seen_candidate_once(tmp_path):
+    module = _load()
+    queue = {"version": 1, "items": []}
+    record = SimpleNamespace(candidate=_candidate(), first_seen="2026-12-08")
+    module.merge_queue(queue, [record])
+    module.merge_queue(queue, [record])
+    assert len(queue["items"]) == 1
+    assert queue["items"][0]["status"] == "PENDING"
+
+
+def test_queue_skips_a_candidate_without_a_repository(tmp_path):
+    module = _load()
+    queue = {"version": 1, "items": [{
+        "key": "k", "name": "No Repo", "repo_url": "", "address": "",
+        "kind": "bug_bounty", "venue": "bugcrowd", "tvl_usd": 0.0,
+        "status": "PENDING", "verdict": "",
+    }]}
+    module.process_queue(queue, [], None, repo_root=tmp_path, work=tmp_path,
+                         timeout=1, max_runs=3)
+    assert queue["items"][0]["status"] == "SKIPPED"
+    assert "no repository" in queue["items"][0]["verdict"]
+
+
+def test_queue_scans_an_authorized_candidate(tmp_path, monkeypatch):
+    module = _load()
+    queue = {"version": 1, "items": [{
+        "key": "k", "name": "Fresh", "repo_url": "https://github.com/acme/fresh",
+        "address": "", "kind": "protocol", "venue": "defillama",
+        "tvl_usd": 2_000_000.0, "status": "PENDING", "verdict": "",
+    }]}
+    auto = {"venues": ["defillama"], "kinds": ["protocol"],
+            "min_tvl_usd": 100_000, "require_repo": True}
+    calls = []
+
+    def fake(program, candidate, *, repo_root, workdir, timeout):
+        calls.append(program)
+        return {"ok": True, "program": program.get("name", "")}
+
+    monkeypatch.setattr(module, "run_engage", fake)
+    runs = module.process_queue(queue, [], auto, repo_root=tmp_path, work=tmp_path,
+                                timeout=1, max_runs=3)
+    assert len(runs) == 1
+    assert calls[0]["repo"] == "https://github.com/acme/fresh"
+    assert queue["items"][0]["status"] == "SCANNED"
+
+
+def test_render_queue_lists_open_items_first():
+    module = _load()
+    queue = {"version": 1, "items": [
+        {"key": "a", "name": "Done", "url": "https://done", "status": "SCANNED",
+         "first_seen": "2026-12-01"},
+        {"key": "b", "name": "Open", "url": "https://open", "status": "PENDING",
+         "first_seen": "2026-12-02"},
+    ]}
+    body = module.render_queue(queue)
+    assert body.index("Open") < body.index("Done")

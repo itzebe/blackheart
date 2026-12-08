@@ -484,3 +484,26 @@ def test_feed_maps_a_sherlock_id_to_a_contest_url():
 def test_default_sources_include_live_bounty_programs():
     venues = {spec.venue for spec in DEFAULT_SOURCES}
     assert {"sherlock", "bugcrowd"} <= venues
+
+
+def test_reseed_reports_candidates_the_ledger_already_saw(tmp_path):
+    from blackheart.watch.discover import DiscoveryConfig, SourceSpec, run_discovery
+
+    payload = [{"name": "Seen", "url": "https://seen.test"}]
+    source = SourceSpec("feed", "https://feed.test", kind="bug_bounty", venue="test")
+
+    def fetch(url):
+        return json.dumps(payload)
+
+    ledger = tmp_path / "ledger.jsonl"
+    config = DiscoveryConfig(
+        sources=(source,), ledger_path=str(ledger), out_dir=str(tmp_path),
+        live=False, min_tvl_usd=0.0,
+    )
+    assert run_discovery(config, fetch_text=fetch).counts()["new"] == 1
+    assert run_discovery(config, fetch_text=fetch).counts()["new"] == 0
+    reseed = DiscoveryConfig(
+        sources=(source,), ledger_path=str(ledger), out_dir=str(tmp_path),
+        live=False, min_tvl_usd=0.0, reseed=True,
+    )
+    assert run_discovery(reseed, fetch_text=fetch).counts()["new"] == 1
