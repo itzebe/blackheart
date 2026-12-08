@@ -1151,21 +1151,23 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "Execution-level reproduction outside the four deep languages",
         "The static triage classifies a lead but does not execute it. JS/TS and "
         "Python have a model-driven adapter (`hunt --source --repro`), and "
-        "Python/Ruby/PHP/Java/C# have a declarative one; reproducing a Move or "
-        "Cairo lead as a runnable PoC still needs a compiler toolchain and harness "
-        "the engine does not drive.",
+        "Python/Ruby/PHP/Java/C#/Cairo have a declarative one; reproducing a Move "
+        "lead as a runnable PoC still needs a compiler toolchain and harness the "
+        "engine does not drive.",
         "open",
         "`hunt --source --repro` replays a JS/TS witness on the real source through "
         "Node (`ingest/js_ts_repro.py`) and a Python witness through python3 "
         "(`ingest/py_synth.py` + `repro/lang.py`); `lang-repro --spec` replays a declarative "
-        "spec in python/ruby/php/java/csharp (`repro/lang.py`, compiling Java with "
-        "javac and C# with mcs+mono), `--spec-dir` runs a corpus, and `--cmd` runs "
-        "an operator-supplied harness in any language (Move/Cairo included) and "
+        "spec in python/ruby/php/java/csharp/cairo (`repro/lang.py`, compiling Java with "
+        "javac, C# with mcs+mono and Cairo with `scarb cairo-test` via "
+        "`repro/cairo.py`), `--spec-dir` runs a corpus, and `--cmd` runs "
+        "an operator-supplied harness in any language (Move included) and "
         "parses REPRODUCED/FAIL from its stdout, returning REPRODUCED / FAIL / "
-        "UNAVAILABLE / UNMODELLED. Move and Cairo still lack a built-in adapter "
-        "because their toolchains are absent and installing one needs a "
-        "curl-to-interpreter the policy forbids running unreviewed; the `--cmd` "
-        "path is the honest way to run them where the operator has the toolchain.",
+        "UNAVAILABLE / UNMODELLED. Move still lacks a built-in adapter "
+        "because its toolchain (`aptos`/`sui`/`move`) is absent and installing one "
+        "needs a curl-to-interpreter the policy forbids running unreviewed; the "
+        "`--cmd` path is the honest way to run it where the operator has the "
+        "toolchain.",
     ),
 )
 

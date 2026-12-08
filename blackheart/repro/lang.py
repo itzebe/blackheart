@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-LANGUAGES = ("python", "ruby", "php", "java", "csharp")
+LANGUAGES = ("python", "ruby", "php", "java", "csharp", "cairo")
 _RUNTIMES = {"python": ("python3", "python"), "ruby": ("ruby",), "php": ("php",),
              "java": ("java",), "csharp": ("mono",)}
 _EXT = {"python": ".py", "ruby": ".rb", "php": ".php", "java": ".java",
@@ -312,6 +312,10 @@ def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangRep
         return _run_java(spec, timeout=timeout)
     if spec.language == "csharp":
         return _run_csharp(spec, timeout=timeout)
+    if spec.language == "cairo":
+        from .cairo import run_cairo_repro
+
+        return run_cairo_repro(spec)
     runtime = _runtime(spec.language)
     if not runtime:
         return LangReproOutcome(
