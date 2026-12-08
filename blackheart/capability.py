@@ -435,17 +435,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Renders the certifier's witness as a Foundry test that imports the verified source, "
         "calls the contract through its ABI and asserts a conservation, authorization, "
-        "solvency or bounded-field invariant through public getters; supports supplied "
-        "constructor arguments, helper deployments, a minimal delegatecall proxy, a "
-        "deployed-address target and fork flags; runs it behind the compatibility gate and "
-        "reports PASS/FAIL/BLOCKED/INCOMPLETE.",
+        "solvency, ether-solvency or bounded-field invariant through public getters; an "
+        "ether-solvency witness with a re-entrant callback renders a callback harness; "
+        "supports supplied constructor arguments, helper deployments, a minimal delegatecall "
+        "proxy, a deployed-address target and fork flags; runs it behind the compatibility "
+        "gate and reports PASS/FAIL/BLOCKED/INCOMPLETE.",
         "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
         "tests/test_pocgen.py, tests/test_foundry_backend.py",
-        "Only four invariant forms have a generated assertion; constructor arguments and "
-        "helpers must be supplied, never inferred; the proxy has no admin/upgrade semantics; "
-        "the conservation assertion still names two accounts rather than every holder; and a "
-        "PASS is a reproduction, not a priced finding. A compile failure is INCOMPLETE, never "
-        "a proof.",
+        "Only five invariant forms have a generated assertion; constructor arguments and "
+        "helpers must be supplied, never inferred; the re-entrant harness covers a no-argument "
+        "callback and one re-entry; the proxy has no admin/upgrade semantics; the solvency "
+        "assertion still names two accounts rather than every holder; and a PASS is a "
+        "reproduction, not a priced finding. A compile failure is INCOMPLETE, never a proof.",
     ),
     Capability(
         "multi-contract-composition",
@@ -802,7 +803,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart pipeline --rpc --poc`, `closure scenario`; tests/test_pocgen.py, "
         "tests/test_fork_scenario.py",
         "The fork is read-only unless Foundry impersonates accounts; the generated test covers "
-        "conservation, authorization, solvency or a bounded field on one contract surface. A "
+        "conservation, authorization, solvency, ether-solvency or a bounded field on one "
+        "contract surface. A "
         "scenario is low-level calldata (no ABI encoder), asserts call success/revert and "
         "balance deltas, and runs at one pinned block. A fork RPC is an external dependency.",
     ),
@@ -897,12 +899,14 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "multi-invariant-source-poc",
         "partial",
-        "Renders and runs source-level PoCs for conservation, authorization, solvency "
-        "and bounded-field invariants, with constructor args, helpers, proxy and fork.",
+        "Renders and runs source-level PoCs for conservation, authorization, solvency, "
+        "ether-solvency and bounded-field invariants, with constructor args, helpers, proxy, "
+        "fork and a re-entrant callback harness for an ether witness.",
         "`blackheart.pocgen`, `closure foundry --auto`; tests/test_pocgen.py, "
         "tests/test_foundry_backend.py",
-        "Only four invariant forms are rendered, on a single contract surface; a "
-        "non-renderable invariant is UNSUPPORTED, never guessed.",
+        "Only five invariant forms are rendered; the re-entrant harness is limited to a "
+        "no-argument callback and one re-entry; a non-renderable invariant is UNSUPPORTED, "
+        "never guessed.",
     ),
     Capability(
         "deployment-binding",

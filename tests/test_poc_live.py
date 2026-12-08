@@ -114,3 +114,88 @@ def test_source_witness_runs_as_a_foundry_poc(tmp_path, forge):
         timeout=600,
     )
     assert outcome.status == "FAIL", outcome.as_dict()
+
+
+ETHER_BANK = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract ReentrantBank {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalDeposits;
+
+    function deposit() external payable {
+        balanceOf[msg.sender] += msg.value;
+        totalDeposits += msg.value;
+    }
+
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0, "nothing to withdraw");
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+        balanceOf[msg.sender] = 0;
+        totalDeposits -= amount;
+    }
+
+    receive() external payable {}
+}
+
+contract SafeReentrantBank {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalDeposits;
+
+    function deposit() external payable {
+        balanceOf[msg.sender] += msg.value;
+        totalDeposits += msg.value;
+    }
+
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0, "nothing to withdraw");
+        balanceOf[msg.sender] = 0;
+        totalDeposits -= amount;
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+    }
+
+    receive() external payable {}
+}
+"""
+
+
+def test_an_ether_reentry_witness_runs_and_the_control_rejects(tmp_path, forge):
+    steps = [
+        AttackStep(index=0, actor="attacker", action="deposit",
+                   params={"__value__": 1}, target_contract="ReentrantBank"),
+        AttackStep(index=1, actor="victim", action="deposit",
+                   params={"__value__": 1}, target_contract="ReentrantBank"),
+        AttackStep(index=2, actor="victim", action="withdraw",
+                   params={"__reenter__": "ReentrantBank.withdraw"},
+                   target_contract="ReentrantBank"),
+    ]
+    candidate = render_source_poc(
+        {"Bank.sol": ETHER_BANK}, "ReentrantBank", "Bank.sol", steps,
+        "ether:solvency:balanceOf")
+    assert candidate.rendered, candidate.to_dict()
+    outcome = execute_source_poc(
+        candidate, compatibility=self_test_record(),
+        target_component="ReentrantBank", repository="blackheart", timeout=600)
+    assert outcome.status == "PASS", outcome.as_dict()
+
+    control_steps = [
+        AttackStep(index=s.index, actor=s.actor, action=s.action,
+                   params={**s.params,
+                           **({"__reenter__": "SafeReentrantBank.withdraw"}
+                              if "__reenter__" in s.params else {})},
+                   target_contract=s.target_contract)
+        for s in steps
+    ]
+    control = render_source_poc(
+        {"Bank.sol": ETHER_BANK}, "SafeReentrantBank", "Bank.sol",
+        control_steps, "ether:solvency:balanceOf")
+    assert control.rendered, control.to_dict()
+    rejected = execute_source_poc(
+        control, compatibility=self_test_record(),
+        target_component="SafeReentrantBank", repository="blackheart", timeout=600)
+    assert rejected.status == "FAIL", rejected.as_dict()

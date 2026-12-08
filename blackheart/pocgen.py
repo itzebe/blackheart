@@ -9,7 +9,8 @@ real contract through its own ABI. It renders only what it can justify:
 * each witness step becomes ``vm.prank(actor); target.fn(args);``;
 * the invariant is asserted through public getters named by the invariant id
   (``conservation:balance-totalSupply`` -> ``balance(actor)`` and
-  ``totalSupply()``).
+  ``totalSupply()``); an ``ether:solvency:<mapping>`` witness with a re-entry
+  step gets a small callback harness so the callback is exercised on a real EVM.
 
 A rendered test is not a reproduction until it runs. The runner returns
 ``PASS`` / ``FAIL`` / ``BLOCKED`` / ``INCOMPLETE`` and the caller must not
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from .models import AttackStep
@@ -32,6 +34,7 @@ _IDENT = re.compile(r"^[A-Za-z_]\w*$")
 _CONSERVATION = re.compile(r"^conservation:([A-Za-z_]\w*)-([A-Za-z_]\w*)$")
 _AUTHORIZATION = re.compile(r"^authorization:([A-Za-z_]\w*)$")
 _SOLVENCY = re.compile(r"^solvency:([A-Za-z_]\w*)-([A-Za-z_]\w*)$")
+_ETHER_SOLVENCY = re.compile(r"^ether:solvency:([A-Za-z_]\w*)$")
 _BOUNDED = re.compile(r"^bounded:([A-Za-z_]\w*)-(\d+)$")
 
 
@@ -88,6 +91,57 @@ def _actor(name: str) -> Optional[str]:
     return name if name in ("attacker", "victim") else None
 
 
+def _step_value(step: AttackStep) -> str:
+    return _literal(step.params.get("__value__", 0))
+
+
+def _ordinary_params(step: AttackStep) -> dict:
+    return {k: v for k, v in step.params.items() if not k.startswith("__")}
+
+
+def _action_name(step: AttackStep, contract: str) -> str:
+    if "." in step.action:
+        prefix, suffix = step.action.split(".", 1)
+        if prefix == contract:
+            return suffix
+    return step.action
+
+
+def _source_path(name: str, files: dict[str, str], declared: str = "") -> str:
+    """The path a generated test can import, not the source text itself."""
+    if declared and declared.endswith(".sol") and "\n" not in declared:
+        return declared
+    for path, text in files.items():
+        if path.endswith(".sol") and re.search(
+                rf"\bcontract\s+{re.escape(name)}\b", text):
+            return path
+    return declared
+
+
+def _poc_sources(files: dict[str, str], *,
+                 keep: tuple[str, ...] = ()) -> dict[str, str]:
+    """The target's source files, without test/script harnesses.
+
+    A PoC project is standalone. Copying a repository's test tree drags in
+    forge-std and its own relative imports, so the generated test fails to
+    compile for a reason that has nothing to do with the witness. A target that
+    itself lives under ``tests/fixtures`` is kept explicitly; otherwise every
+    fixture PoC would lose its own contract.
+    """
+    kept = {str(path).replace("\\", "/").lstrip("/") for path in keep}
+    out: dict[str, str] = {}
+    for path, text in files.items():
+        clean = str(path).replace("\\", "/").lstrip("/")
+        parts = Path(clean).parts
+        is_test = (any(part in ("test", "tests", "script", "scripts")
+                       for part in parts)
+                   or clean.endswith((".t.sol", ".s.sol")))
+        if is_test and clean not in kept:
+            continue
+        out[path] = text
+    return out
+
+
 def render_source_poc(
     files: dict[str, str],
     contract: str,
@@ -104,18 +158,20 @@ def render_source_poc(
     conservation = _CONSERVATION.match(invariant_id)
     authorization = _AUTHORIZATION.match(invariant_id)
     solvency = _SOLVENCY.match(invariant_id)
+    ether_solvency = _ETHER_SOLVENCY.match(invariant_id)
     bounded = _BOUNDED.match(invariant_id)
-    if not (conservation or authorization or solvency or bounded):
+    if not (conservation or authorization or solvency or ether_solvency or bounded):
         return PocCandidate(
             "UNSUPPORTED", invariant_id=invariant_id,
             reason="renderable invariants are conservation:<mapping>-<total>, "
-                   "authorization:<field>, solvency:<asset>-<liability> and "
-                   "bounded:<field>-<bound>",
+                   "authorization:<field>, solvency:<asset>-<liability>, "
+                   "ether:solvency:<mapping> and bounded:<field>-<bound>",
         )
     if not _IDENT.match(contract):
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason=f"contract name {contract!r} is not an identifier")
-    if not contract_path:
+    contract_path = _source_path(contract, files, contract_path)
+    if not contract_path or not contract_path.endswith(".sol"):
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason="the contract path is unknown")
     if conservation:
@@ -132,18 +188,64 @@ def render_source_poc(
                             reason="deployed_address must be a 20-byte hex address")
 
     body: list[str] = []
+    reentrant_actors = {step.actor for step in steps if "__reenter__" in step.params}
+    actor_vars = {name: name for name in ("attacker", "victim")}
+    actor_helper_lines: list[str] = []
+    value_steps = False
     for step in steps:
-        if not _IDENT.match(step.action):
+        action = _action_name(step, contract)
+        if not _IDENT.match(action):
             return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
-                                reason=f"operation {step.action!r} is not an identifier")
+                                reason=f"operation {action!r} is not an identifier")
         actor = _actor(step.actor)
         if actor is None:
             return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                                 reason=f"actor {step.actor!r} has no rendered address")
-        args = ", ".join(_literal(v) for v in step.params.values())
+        value = _step_value(step)
+        if value != "0":
+            value_steps = True
+        if ether_solvency and actor in reentrant_actors:
+            if _ordinary_params(step):
+                return PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason="a re-entrant actor step must have no ordinary arguments")
+            if "__reenter__" in step.params:
+                expected = str(step.params["__reenter__"])
+                if expected not in (f"{contract}.{action}", action):
+                    return PocCandidate(
+                        "UNSUPPORTED", invariant_id=invariant_id,
+                        reason=f"re-entry target {expected!r} is not {contract}.{action}")
+            method = "runReentrant" if "__reenter__" in step.params else "run"
+            body.append(
+                f"        {actor}Actor.{method}{{value: {value}}}"
+                f"(abi.encodeWithSignature(\"{action}()\"));")
+            continue
+        args = ", ".join(_literal(v) for v in _ordinary_params(step).values())
+        value_clause = f"{{value: {value}}}" if value != "0" else ""
         body.append(f"        vm.prank({actor});")
-        body.append(f"        target.{step.action}({args});")
+        body.append(f"        target.{action}{value_clause}({args});")
     calls = "\n".join(body)
+    if ether_solvency and reentrant_actors:
+        if deployed_address or proxy:
+            return PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason="an ether re-entry PoC deploys the target; a fork or proxy "
+                       "address is not supported")
+        for actor in sorted(reentrant_actors):
+            if actor not in actor_vars:
+                continue
+            actor_vars[actor] = f"address({actor}Actor)"
+            actor_helper_lines.append(
+                f"        BHReentrantActor {actor}Actor = "
+                f"new BHReentrantActor(address(target));")
+    deal_line = ""
+    if ether_solvency and value_steps:
+        deal_lines = ["        vm.deal(address(this), 100 ether);"]
+        deal_lines.extend(f"        vm.deal({actor}, 100 ether);"
+                          for actor in ("attacker", "victim"))
+        deal_lines.extend(f"        vm.deal(address({actor}Actor), 100 ether);"
+                          for actor in sorted(reentrant_actors))
+        deal_line = "\n".join(deal_lines) + "\n"
     args = ", ".join(_literal(value) for value in (constructor_args or []))
     helper_lines = "\n".join(
         f"        {name} {name.lower()} = new {name}({', '.join(_literal(v) for v in values)});"
@@ -158,6 +260,7 @@ def render_source_poc(
             f"        {contract} target = {contract}(address(proxy));")
     else:
         target_line = f"        {contract} target = new {contract}({args});"
+    actor_helpers = "\n".join(actor_helper_lines)
 
     clean_path = contract_path.replace("\\", "/").lstrip("/")
     if clean_path.startswith("src/"):
@@ -186,6 +289,33 @@ contract BHProxy {
     }
 }
 """
+    reentrant_contract = ""
+    if actor_helper_lines:
+        reentrant_contract = """
+contract BHReentrantActor {
+    address public target;
+    bytes private reenterCalldata;
+    constructor(address t) { target = t; }
+    function run(bytes calldata data) external payable { _call(data); }
+    function runReentrant(bytes calldata data) external payable {
+        reenterCalldata = data;
+        _call(data);
+        reenterCalldata = "";
+    }
+    function _call(bytes calldata data) private {
+        (bool ok,) = target.call{value: msg.value}(data);
+        require(ok, "call failed");
+    }
+    receive() external payable {
+        bytes memory data = reenterCalldata;
+        if (data.length > 0) {
+            reenterCalldata = "";
+            (bool ok,) = target.call(data);
+            require(ok, "reentry failed");
+        }
+    }
+}
+"""
     if conservation:
         assertion = (
             f"        uint256 observed = target.{mapping}(attacker) + "
@@ -200,6 +330,13 @@ contract BHProxy {
         asset, liability = solvency.groups()
         assertion = (f"        require(target.{asset}() < target.{liability}(), "
                      f"\"solvency held: assets cover liabilities\");")
+    elif ether_solvency:
+        mapping = ether_solvency.group(1)
+        assertion = (
+            f"        uint256 observed = target.{mapping}({actor_vars['attacker']}) + "
+            f"target.{mapping}({actor_vars['victim']});\n"
+            f"        require(address(target).balance < observed, "
+            f"\"solvency held: assets cover liabilities\");")
     else:
         field, bound = bounded.groups()
         assertion = (f"        require(target.{field}() > {bound}, "
@@ -216,10 +353,11 @@ pragma solidity ^0.8.20;
 // INCOMPLETE, not a reproduction.
 
 import {{{contract}{helper_names}}} from "{import_path}";
-{proxy_contract}
+{proxy_contract}{reentrant_contract}
 
 interface Vm {{
     function prank(address sender) external;
+    function deal(address who, uint256 amount) external;
 }}
 
 contract BlackheartCertificateTest {{
@@ -231,7 +369,8 @@ contract BlackheartCertificateTest {{
         address victim = address(0xB0B);
 {helper_lines}
 {target_line}
-{snapshot}{calls}
+{actor_helpers}
+{deal_line}{snapshot}{calls}
 {assertion}
     }}
 }}
@@ -240,7 +379,8 @@ contract BlackheartCertificateTest {{
                         constructor_args=tuple(constructor_args or ()),
                         deployed_address=deployed_address, proxy=proxy,
                         helpers=tuple(helper_deployments),
-                        sources=dict(files), reason="rendered from the source model")
+                        sources=_poc_sources(files, keep=(contract_path,)),
+                        reason="rendered from the source model")
 
 
 def _protocol_var(name: str) -> str:
@@ -360,7 +500,37 @@ def render_protocol_poc(
     conservation = _CONSERVATION.match(assertion_id)
     authorization = _AUTHORIZATION.match(assertion_id)
     solvency = _SOLVENCY.match(assertion_id)
+    ether_solvency = _ETHER_SOLVENCY.match(assertion_id)
     bounded = _BOUNDED.match(assertion_id)
+    if ether_solvency:
+        if not target_name:
+            return PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason="ether:solvency needs a contract prefix")
+        surface = contracts.get(target_name)
+        if surface is None:
+            return PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason=f"ether:solvency names unknown contract {target_name!r}")
+        surface_path = _source_path(target_name, files,
+                                    getattr(surface, "path", ""))
+        if not surface_path:
+            return PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason=f"ether:solvency names unknown contract {target_name!r}")
+        normalized = []
+        for step in steps:
+            action = step.action
+            if "." in action:
+                prefix, suffix = action.split(".", 1)
+                if prefix in contracts:
+                    action = suffix
+            normalized.append(AttackStep(
+                index=step.index, actor=step.actor, action=action,
+                params=dict(step.params), target_contract=step.target_contract))
+        return render_source_poc(
+            files, target_name, surface_path, normalized, assertion_id,
+            constructor_args=(constructor_args or {}).get(target_name, []))
     if not (conservation or authorization or solvency or bounded):
         return PocCandidate(
             "UNSUPPORTED", invariant_id=invariant_id,
@@ -432,7 +602,8 @@ def render_protocol_poc(
     deploy_lines: list[str] = []
     for name in order:
         surface = concrete[name]
-        imports.setdefault(_protocol_import_path(surface.path), []).append(name)
+        path = _source_path(name, files, getattr(surface, "path", ""))
+        imports.setdefault(_protocol_import_path(path), []).append(name)
         deploy_lines.append(
             f"        {name} {_protocol_var(name)} = new {name}"
             f"({', '.join(rendered_args[name])});"
@@ -541,7 +712,12 @@ contract BlackheartProtocolTest {{
 """
     return PocCandidate("RENDERED", solidity=solidity,
                         test_name="test_protocol_witness",
-                        invariant_id=invariant_id, sources=dict(files),
+                        invariant_id=invariant_id,
+                        sources=_poc_sources(
+                            files,
+                            keep=tuple(_source_path(
+                                name, files, getattr(surface, "path", ""))
+                                for name, surface in concrete.items())),
                         reason="rendered from the multi-contract source model")
 
 

@@ -156,8 +156,11 @@ It does **not** prove:
 - `--rpc URL [--block N]` fetches the deployed runtime and attempts a real
   solc/forge recompilation; `source_bound` is reported honestly.
 - `--poc` renders and runs a source-level Foundry test for a conservation,
-  authorization, solvency or bounded-field invariant. With `--protocol`, it
-  renders a multi-contract test that deploys each called contract. With
+  authorization, solvency, ether-solvency or bounded-field invariant. An
+  `ether:solvency:<mapping>` witness with a re-entry step renders a callback
+  harness, so the re-entrancy is executed rather than described. With
+  `--protocol`, it renders a multi-contract test that deploys each called
+  contract. With
   `--rpc`, the test targets the deployed address on a fork. It accepts
   `--constructor-args` and `--proxy` for single-contract runs. `INCOMPLETE` is
   not a failed reproduction. A rendered test is not a reproduction until it

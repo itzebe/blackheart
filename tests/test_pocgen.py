@@ -186,3 +186,101 @@ def test_deployed_address_targets_an_existing_contract():
     assert candidate.rendered
     assert "Vault(address(uint160(" in candidate.solidity
     assert "new Vault" not in candidate.solidity
+
+
+ETHER_SOURCE = """
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+    uint256 public total;
+    function deposit() external payable {
+        balanceOf[msg.sender] += msg.value;
+        total += msg.value;
+    }
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0);
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok);
+        balanceOf[msg.sender] = 0;
+        total -= amount;
+    }
+    receive() external payable {}
+}
+"""
+
+ETHER_REENTRY_STEPS = [
+    AttackStep(index=0, actor="attacker", action="deposit",
+               params={"__value__": 1}, target_contract="Bank"),
+    AttackStep(index=1, actor="victim", action="deposit",
+               params={"__value__": 1}, target_contract="Bank"),
+    AttackStep(index=2, actor="victim", action="withdraw",
+               params={"__reenter__": "Bank.withdraw"}, target_contract="Bank"),
+]
+
+
+def test_an_ether_reentry_witness_renders_a_real_callback_harness():
+    candidate = render_source_poc(
+        {"Bank.sol": ETHER_SOURCE}, "Bank", "Bank.sol",
+        ETHER_REENTRY_STEPS, "ether:solvency:balanceOf")
+    assert candidate.rendered
+    assert "contract BHReentrantActor" in candidate.solidity
+    assert "runReentrant" in candidate.solidity
+    assert "address(target).balance < observed" in candidate.solidity
+    assert "vm.deal(address(victimActor), 100 ether);" in candidate.solidity
+
+
+def test_an_ether_solvency_without_reentry_still_renders():
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"__value__": 1}, target_contract="Bank")]
+    candidate = render_source_poc(
+        {"Bank.sol": ETHER_SOURCE}, "Bank", "Bank.sol",
+        steps, "ether:solvency:balanceOf")
+    assert candidate.rendered
+    assert "target.deposit{value: 1}();" in candidate.solidity
+    assert "BHReentrantActor" not in candidate.solidity
+
+
+def test_an_ether_reentry_step_with_arguments_is_unsupported():
+    steps = list(ETHER_REENTRY_STEPS)
+    steps[-1] = AttackStep(index=2, actor="victim", action="withdraw",
+                           params={"__reenter__": "Bank.withdraw", "amount": 1},
+                           target_contract="Bank")
+    candidate = render_source_poc(
+        {"Bank.sol": ETHER_SOURCE}, "Bank", "Bank.sol",
+        steps, "ether:solvency:balanceOf")
+    assert candidate.status == "UNSUPPORTED"
+    assert "ordinary arguments" in candidate.reason
+
+
+def test_a_protocol_ether_solvency_delegates_to_the_source_renderer():
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pocgen import render_protocol_poc
+
+    surfaces = {c.name: c for c in scan_source(ETHER_SOURCE, "Bank.sol")}
+    candidate = render_protocol_poc(
+        {"Bank.sol": ETHER_SOURCE}, surfaces, ETHER_REENTRY_STEPS,
+        "Bank:ether:solvency:balanceOf")
+    assert candidate.rendered
+    assert "contract BHReentrantActor" in candidate.solidity
+    assert "address(target).balance < observed" in candidate.solidity
+
+
+def test_a_poc_does_not_copy_the_repository_test_tree():
+    candidate = render_source_poc(
+        {"Bank.sol": ETHER_SOURCE,
+         "test/Bank.t.sol": 'import "forge-std/Test.sol";'},
+        "Bank", "Bank.sol", ETHER_REENTRY_STEPS, "ether:solvency:balanceOf")
+    assert candidate.rendered
+    assert "Bank.sol" in candidate.sources
+    assert "test/Bank.t.sol" not in candidate.sources
+
+
+def test_a_fixture_target_under_tests_is_kept_while_other_tests_are_dropped():
+    candidate = render_source_poc(
+        {"tests/fixtures/Bank.sol": ETHER_SOURCE,
+         "tests/fixtures/Bank.t.sol": 'import "forge-std/Test.sol";'},
+        "Bank", "tests/fixtures/Bank.sol", ETHER_REENTRY_STEPS,
+        "ether:solvency:balanceOf")
+    assert candidate.rendered
+    assert "tests/fixtures/Bank.sol" in candidate.sources
+    assert "tests/fixtures/Bank.t.sol" not in candidate.sources
