@@ -110,6 +110,53 @@ def test_python_total_supply_conservation_break_is_caught(tmp_path: Path):
     assert cert.broke
 
 
+GUARDED_MINT = '''
+class Token:
+    def __init__(self):
+        self.balances = {}
+        self.total_supply = 0
+
+    def mint(self, to, amount):
+        if amount > 100:
+            raise ValueError("too much")
+        self.balances[to] += amount
+        self.total_supply += amount
+'''
+
+UNGUARDED_DEPOSIT = '''
+class Vault:
+    def __init__(self):
+        self.balances = {}
+        self.total = 0
+
+    def deposit(self, to, amount):
+        self.balances[to] += amount
+        self.total += amount
+'''
+
+
+def test_python_unguarded_mint_breaks_supply_authorization(tmp_path: Path):
+    model = derive_model_target(str(_write(tmp_path, "token.py", TOTAL_SUPPLY)))
+    assert model.target._unauth_mint == frozenset({"mint"})
+    cert = certify(model.target, CertifyConfig(max_depth=3, max_sequences=200000))
+    assert cert.broke
+    assert any(v["invariant_id"] == "supply-authorization" for v in cert.violations)
+
+
+def test_python_mint_with_a_guard_is_not_flagged(tmp_path: Path):
+    model = derive_model_target(str(_write(tmp_path, "token.py", GUARDED_MINT)))
+    assert model.target._unauth_mint == frozenset()
+    cert = certify(model.target, CertifyConfig(max_depth=3, max_sequences=200000))
+    assert not cert.broke
+
+
+def test_python_unguarded_deposit_is_not_a_mint(tmp_path: Path):
+    model = derive_model_target(str(_write(tmp_path, "token.py", UNGUARDED_DEPOSIT)))
+    assert model.target._unauth_mint == frozenset()
+    cert = certify(model.target, CertifyConfig(max_depth=3, max_sequences=200000))
+    assert not cert.broke
+
+
 @needs_python
 def test_hunt_source_repro_python(tmp_path: Path):
     _write(tmp_path, "token.py", VULNERABLE)

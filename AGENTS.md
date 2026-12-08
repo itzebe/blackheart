@@ -727,6 +727,12 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   (`ingest/js_ts_synth.py`: a class with a `balances` map whose methods move
   value), or a Python token balance-accounting model (`ingest/py_synth.py`,
   which reuses the JS/TS statement grammar after an indentation normalisation).
+  The JS/TS and Python models also derive a `supply-authorization` invariant: a
+  mint-named method that raises `total` with **no** guard is an unauthenticated
+  mint (`REPRODUCED`), while a mint with any guard, or an unguarded `deposit`
+  that raises `total` (a legitimate share-mint), is not flagged. A
+  string-literal authorization guard is not parseable, so a mint that has any
+  guard is conservatively excluded -- a miss, never a false positive.
   Composition is the point: a per-contract model cannot see a call edge,
   so the cross-contract invariant would be missing. A tree that yields no model
   is refused (`ModelNotDerivable`) with the shapes it looked for; it is never
