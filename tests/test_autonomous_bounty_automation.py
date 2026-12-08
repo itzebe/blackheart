@@ -111,6 +111,49 @@ def test_fail_closed_when_policy_unverifiable(tmp_path, monkeypatch):
     assert not any("bounty prepare-submission" in " ".join(c) for c in rec)
 
 
+def _fake_mission_run(status: str):
+    def fake(cmd, dry=False, timeout=3600):
+        if dry:
+            return 0, "", ""
+        if " mission " in " " + " ".join(cmd) + " ":
+            return 0, json.dumps({"result": {"status": status}}), ""
+        return 0, "", ""
+    return fake
+
+
+def test_incomplete_mission_is_not_clean(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
+    policy = tmp_path / "policy.txt"
+    policy.write_text("Local fork and devnet are permitted.", encoding="utf-8")
+    prog = _program(policy_text_file=str(policy))
+    monkeypatch.setattr(module, "run", _fake_mission_run("INCOMPLETE"))
+    res = module.run_program(prog, dry=False)
+    assert res["status"] == "INCOMPLETE"
+    assert any("mission status INCOMPLETE" in b for b in res["blockers"])
+
+
+def test_unmodelled_mission_is_not_clean(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
+    policy = tmp_path / "policy.txt"
+    policy.write_text("Local fork and devnet are permitted.", encoding="utf-8")
+    prog = _program(policy_text_file=str(policy))
+    monkeypatch.setattr(module, "run", _fake_mission_run("UNMODELLED"))
+    res = module.run_program(prog, dry=False)
+    assert res["status"] == "INCOMPLETE"
+    assert any("mission status UNMODELLED" in b for b in res["blockers"])
+
+
+def test_clean_mission_can_be_no_finding(tmp_path, monkeypatch):
+    module = _load(tmp_path, monkeypatch)
+    policy = tmp_path / "policy.txt"
+    policy.write_text("Local fork and devnet are permitted.", encoding="utf-8")
+    prog = _program(policy_text_file=str(policy))
+    monkeypatch.setattr(module, "run", _fake_mission_run("NO_VIOLATION"))
+    res = module.run_program(prog, dry=False)
+    assert res["status"] == "NO_FINDING"
+    assert res["blockers"] == []
+
+
 # --- dry-run ----------------------------------------------------------------
 
 def test_dry_run_prints_plan_and_runs_nothing(tmp_path, monkeypatch, capsys):
