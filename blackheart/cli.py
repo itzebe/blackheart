@@ -927,6 +927,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                 language="python",
                 source=derived.target.source_path or source,
                 class_name=derived.target.name.split(":")[-1],
+                invariant=str(witness.get("invariant_id", "conservation")),
                 steps=tuple({"action": o["action"], "args": o["args"]}
                             for o in ops),
             ))

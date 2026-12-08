@@ -754,8 +754,11 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   a repository name the target does not own. A `VERIFIED` here means the model
   and its guarded twin -- not a deployed program. A JS/TS or Python witness can
   be replayed on the real source with `--repro` (`ingest/js_ts_repro.py` through
-  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): `REPRODUCED`
-  means the actual class broke conservation, `FAIL` means the model witness did
+  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): the Python
+  harness constructs a class whose `__init__` requires arguments, and
+  `REPRODUCED` means the actual class broke the invariant that fired
+  (`conservation`, or `supply-authorization` for an unauthenticated mint), while
+  `FAIL` means the model witness did
   not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
   adapter exists declaratively for the other interpreted breadth languages:
   `blackheart lang-repro --spec FILE` (`repro/lang.py`) replays a spec in

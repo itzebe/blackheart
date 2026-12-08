@@ -76,6 +76,52 @@ def test_python_guarded_twin_does_not_reproduce(tmp_path: Path):
     assert outcome.status == "FAIL", outcome.detail
 
 
+CTOR_MINT_PY = """
+class Token:
+    def __init__(self, name, symbol, total_supply):
+        self.name = name
+        self.symbol = symbol
+        self.total_supply = total_supply
+        self.balances = {}
+
+    def mint(self, to, amount):
+        self.balances[to] = self.balances.get(to, 0) + amount
+        self.total_supply += amount
+"""
+
+
+@needs_python
+def test_python_repro_constructs_required_init_args(tmp_path: Path):
+    path = _write(tmp_path, "token.py", CTOR_MINT_PY)
+    outcome = run_language_repro(LanguageReproSpec.from_dict({
+        "language": "python", "source": str(path), "class_name": "Token",
+        "invariant": "supply-authorization",
+        "steps": [{"action": "mint", "args": ["alice", 1]}],
+    }))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["invariant"] == "supply-authorization"
+
+
+@needs_python
+def test_python_repro_conservation_with_required_init_args(tmp_path: Path):
+    path = _write(tmp_path, "token.py", """
+class Token:
+    def __init__(self, name, total_supply):
+        self.name = name
+        self.total_supply = total_supply
+        self.balances = {}
+
+    def transfer(self, sender, to, amount):
+        self.balances[to] += amount
+""")
+    outcome = run_language_repro(LanguageReproSpec.from_dict({
+        "language": "python", "source": str(path), "class_name": "Token",
+        "invariant": "conservation",
+        "steps": [{"action": "transfer", "args": ["alice", "alice", 1]}],
+    }))
+    assert outcome.status == "REPRODUCED", outcome.detail
+
+
 def test_ruby_harness_renders_the_steps(tmp_path: Path):
     path = _write(tmp_path, "token.rb", "class Token\nend\n")
     harness = render_harness(_spec(path, ["alice", "alice", 1], language="ruby"))

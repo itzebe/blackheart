@@ -83,13 +83,14 @@ class LangReproOutcome:
 
 
 _PY = """\
-import importlib.util, json, sys
+import importlib.util, json, sys, inspect
 SOURCE = __SOURCE__
 CLASS = __CLASS__
 ACCOUNTS = __ACCOUNTS__
 INITIAL = __INITIAL__
 BAL = __BAL__
 TOT = __TOT__
+INVARIANT = __INVARIANT__
 STEPS = __STEPS__
 spec = importlib.util.spec_from_file_location("target", SOURCE)
 mod = importlib.util.module_from_spec(spec)
@@ -97,22 +98,51 @@ spec.loader.exec_module(mod)
 Cls = getattr(mod, CLASS, None)
 if Cls is None:
     print("ERROR class " + CLASS + " is not exported"); sys.exit(3)
-inst = Cls()
-b = getattr(inst, BAL, None)
-if not isinstance(b, dict):
+
+def _construct(cls):
     try:
-        setattr(inst, BAL, {})
-        b = getattr(inst, BAL)
-    except Exception:
-        print("ERROR no reachable balances field"); sys.exit(3)
+        return cls()
+    except TypeError:
+        args = []
+        for p in list(inspect.signature(cls.__init__).parameters.values())[1:]:
+            if p.default is not inspect._empty or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+                continue
+            args.append("" if getattr(p, "annotation", None) is str else 0)
+        return cls(*args)
+
+inst = _construct(Cls)
+
+def _pick(obj, names):
+    for name in names:
+        try:
+            value = getattr(obj, name)
+        except Exception:
+            continue
+        if not callable(value):
+            return name
+    return None
+
+BALN = _pick(inst, (BAL, "balances"))
+if BALN is None:
+    print("ERROR no reachable balances field"); sys.exit(3)
+TOTN = _pick(inst, (TOT, "total", "total_supply", "totalSupply", "supply"))
+b = getattr(inst, BALN)
+if not isinstance(b, dict):
+    print("ERROR balances field is not a dict"); sys.exit(3)
 b.clear()
 for a in ACCOUNTS:
     b[a] = INITIAL
-try:
-    setattr(inst, TOT, INITIAL * len(ACCOUNTS))
-except Exception:
-    pass
-before = sum(getattr(inst, BAL).values())
+if TOTN is not None:
+    try:
+        setattr(inst, TOTN, INITIAL * len(ACCOUNTS))
+    except Exception:
+        pass
+
+def _total():
+    return getattr(inst, TOTN) if TOTN else None
+
+before = sum(getattr(inst, BALN).values())
+before_total = _total()
 for op in STEPS:
     fn = getattr(inst, op["action"], None)
     if fn is None:
@@ -121,10 +151,16 @@ for op in STEPS:
         fn(*op["args"])
     except Exception:
         pass
-after = sum(getattr(inst, BAL).values())
-total = getattr(inst, TOT, INITIAL * len(ACCOUNTS))
-payload = json.dumps({"before": before, "after": after, "total": total})
-print(("REPRODUCED " if after != total else "FAIL ") + payload)
+after = sum(getattr(inst, BALN).values())
+after_total = _total()
+if INVARIANT.startswith("supply"):
+    broke = (after_total is not None and before_total is not None
+             and after_total != before_total)
+else:
+    broke = after_total is not None and after != after_total
+payload = json.dumps({"before": before, "after": after, "total": after_total,
+                      "invariant": INVARIANT})
+print(("REPRODUCED " if broke else "FAIL ") + payload)
 """
 
 _RB = """\
@@ -270,7 +306,8 @@ def render_harness(spec: LanguageReproSpec) -> str:
                   TOT=json.dumps(spec.total_field))
     if spec.language == "python":
         return _render(_PY, ACCOUNTS=json.dumps(list(spec.accounts)),
-                       STEPS=json.dumps(list(spec.steps)), **common)
+                       STEPS=json.dumps(list(spec.steps)),
+                       INVARIANT=json.dumps(spec.invariant), **common)
     if spec.language == "ruby":
         return _render(_RB, ACCOUNTS=json.dumps(list(spec.accounts)),
                        STEPS=_ruby_steps(spec.steps), **common)
