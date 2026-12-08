@@ -402,6 +402,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="read local files only; a remote URL is refused")
     parser.add_argument("--dry-run", action="store_true",
                         help="discover and report but run no engine and write no state")
+    parser.add_argument("--no-publish", action="store_true",
+                        help="do not create or update the rolling GitHub issue")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     issue_url = ""
@@ -508,19 +510,16 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001 -- persistence is best-effort
                     print(f"ledger save skipped: {exc}", file=sys.stderr)
 
-            # Only a real automation run publishes; a local test run must not
-            # touch the operator's issue.
-            in_automation = bool(
-                os.environ.get("AUTOMATION_RUN_ID")
-                or os.environ.get("AUTOMATION_CALLBACK_URL")
-                or kv_available()
-            )
-            if in_automation:
+            # The visible digest is the point of the run; a test passes
+            # --no-publish so it never touches the operator's issue.
+            if not args.no_publish:
                 token = os.environ.get("GITHUB_TOKEN", "")
                 issue_repo = os.environ.get("BLACKHEART_ISSUE_REPO", "itzebe/blackheart")
                 if token:
                     try:
-                        issue_url = publish_issue(digest, token=token, repo=issue_repo)
+                        stamped = (f"_Updated {report.finished_at or report.cycle_id} UTC_\n\n"
+                                   f"{digest}")
+                        issue_url = publish_issue(stamped, token=token, repo=issue_repo)
                     except Exception as exc:  # noqa: BLE001 -- no visible digest is a gap
                         report.gaps.append({
                             "source": "github-issue",

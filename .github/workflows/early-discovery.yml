@@ -1,0 +1,49 @@
+name: early-discovery
+
+on:
+  schedule:
+    - cron: "13 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: early-discovery
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The ledger is the only state; a rolling cache keeps it across the
+      # ephemeral runners. The newest key wins, older caches age out.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ed/state/ledger.jsonl
+          key: early-discovery-${{ github.run_id }}
+          restore-keys: |
+            early-discovery-
+
+      - name: Discover new targets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 automations/early-discovery/main.py \
+            --workdir "$RUNNER_TEMP/ed" \
+            --out "$RUNNER_TEMP/ed/out"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: leads
+          path: ${{ runner.temp }}/ed/out/LEADS.md
+          if-no-files-found: ignore

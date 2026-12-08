@@ -48,6 +48,7 @@ def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch
         "--source", "feed",
         "--feed", f"test={feed}",
         "--no-network",
+        "--no-publish",
         "--authorized", str(auth),
         "--workdir", str(tmp_path / "work"),
         "--out", str(out),
