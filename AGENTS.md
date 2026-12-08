@@ -835,8 +835,15 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   The adaptive explorer prices every candidate when `profit_guided=True` (default),
   re-ranks its pending work toward value-moving `(actor, operation)` pairs, and
   minimises a violation while *keeping* the value movement. Never fabricate an
-  impact: an untracked account, not an assumed zero. Acceptance bar:
-  `tests/test_value.py`, `tests/test_adaptive_discovery.py`. See `docs/VALUE.md`.
+  impact: an untracked account, not an assumed zero. Three rules keep a real drain
+  from pricing as nothing: a broken **solvency** invariant is impact (the shortfall
+  is measured and written off pro rata, `unbacked_liability`), a claim the contract
+  cannot pay is not capital, and cash is attributed to the actor who moved it
+  (`__ether__: {actor: received - sent}` beside the contract's `__balance__`). A
+  composed target is priced through `value_snapshot` (flat `Bank.balanceOf`), so a
+  nested sub-snapshot is never read as "no value". Acceptance bar:
+  `tests/test_value.py`, `tests/test_synthesize.py`, `tests/test_adaptive_discovery.py`.
+  See `docs/VALUE.md`.
 - **Universal research intake** lives in four packages and makes the research
   workflow independent of the environment a target lives in. They add **no new
   search engine**: each plugs into the existing pipeline and keeps its verdicts.

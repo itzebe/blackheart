@@ -513,6 +513,17 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     return steps
 
 
+def _priced_suffix(step: "DriveStep") -> str:
+    """The price of a found witness, so a FOUND line is never a numberless claim."""
+    from ..value import impact_line
+
+    if step.status != "FOUND" or not isinstance(step.value, dict):
+        return ""
+    if not step.value.get("financial_impact_established"):
+        return ""
+    return f" ({impact_line(step.value)})"
+
+
 def _compose_action(action: Action, contracts: tuple, depth: int,
                     cache: Optional[dict] = None,
                     profile: str = "", actor: str = "") -> list[DriveStep]:
@@ -835,7 +846,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
                 if step.status in ("LEAD", "BLOCKED") and step.probe is None:
                     step.probe = probe_for_action(action, path=str(path)).as_dict()
                 trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
-                             + (f": {step.detail}" if step.detail else ""))
+                             + (f": {step.detail}" if step.detail else "")
+                             + _priced_suffix(step))
             status = _most_informative([s.status for s in steps])
             if status == "BLOCKED":
                 terminal.add(action.id)

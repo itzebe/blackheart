@@ -335,6 +335,19 @@ class ProtocolTarget(Target, PureState):
     def snapshot(self, state: dict) -> dict:
         return {name: self.targets[name].snapshot(state[name]) for name in self.targets}
 
+    def value_snapshot(self, state: dict) -> dict:
+        """A flat ``Contract.field`` view, so the value accounting can classify it.
+
+        ``snapshot`` nests one mapping per contract, which is the right shape for
+        an invariant that reads a sub-state; a per-actor ledger needs the field
+        names, because ``Bank`` alone is not a balance and ``Bank.balanceOf`` is.
+        """
+        out: dict[str, Any] = {}
+        for name, target in self.targets.items():
+            for field_name, value in target.snapshot(state[name]).items():
+                out[f"{name}.{field_name}"] = value
+        return out
+
     def fresh_instance(self) -> "ProtocolTarget":
         fresh = ProtocolTarget(
             {name: target.fresh_instance() for name, target in self.targets.items()},

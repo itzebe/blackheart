@@ -290,9 +290,7 @@ class PipelineResult:
             line = (f"VERIFIED: {self.invariant_id} reproduced independently in a fresh "
                     f"model and controlled at {self.target}")
             if acct.get("financial_impact_established"):
-                line += (f"; attacker profit {acct.get('attacker_profit', 0)}, "
-                         f"victim loss {acct.get('victim_loss', 0)}, "
-                         f"value created {acct.get('value_created', 0)}")
+                line += "; " + _impact_line(acct)
             if self.finding_id:
                 line += f". Finding {self.finding_id} ({self.finding_status})."
             return line
@@ -525,6 +523,7 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         f"attacker profit {acct.get('attacker_profit', 0)}, "
         f"victim loss {acct.get('victim_loss', 0)}, "
         f"protocol loss {acct.get('protocol_loss', 0)}, "
+        f"unbacked liability {acct.get('unbacked_liability', 0)}, "
         f"value created {acct.get('value_created', 0)}, "
         f"repeatable={acct.get('repeatable', False)}"
         if impact else
@@ -742,8 +741,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         account = analyse(model.target, steps, invariant_id=invariant_id)
         result.economic = account.to_dict()
         _stage(result, "price", "PRICED" if account.financial_impact_established else "NO_IMPACT",
-               (f"attacker profit {account.attacker_profit}, victim loss {account.victim_loss}, "
-                f"value created {account.value_created}")
+               _impact_line(account.to_dict())
                if account.financial_impact_established else
                "state changed but no tracked value movement",
                account.to_dict())
@@ -1102,6 +1100,13 @@ def _is_harness_path(path: str) -> bool:
     return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith((".t.sol", ".s.sol"))
 
 
+def _impact_line(account: dict) -> str:
+    """The priced consequence of a witness, including unbacked claims."""
+    from .value import impact_line
+
+    return impact_line(account)
+
+
 def _calls_back_to_actor(target) -> bool:
     """True when a modelled operation calls code the actor controls.
 
@@ -1411,9 +1416,7 @@ def _run_protocol_source_pipeline(
            f"{len(cert.violations)} violation(s)", violation)
     _stage(result, "price",
            "PRICED" if economic.get("financial_impact_established") else "NO_IMPACT",
-           (f"attacker profit {economic.get('attacker_profit', 0)}, "
-            f"victim loss {economic.get('victim_loss', 0)}, "
-            f"value created {economic.get('value_created', 0)}")
+           _impact_line(economic)
            if economic.get("financial_impact_established") else
            "state changed but no tracked value movement", economic)
 
@@ -1910,9 +1913,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
            f"{len(cert.violations)} violation(s)", violation)
     _stage(result, "price",
            "PRICED" if economic.get("financial_impact_established") else "NO_IMPACT",
-           (f"attacker profit {economic.get('attacker_profit', 0)}, "
-            f"victim loss {economic.get('victim_loss', 0)}, "
-            f"value created {economic.get('value_created', 0)}")
+           _impact_line(economic)
            if economic.get("financial_impact_established") else
            "state changed but no tracked value movement", economic)
 

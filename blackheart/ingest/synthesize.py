@@ -52,6 +52,12 @@ _ETHER = "__balance__"
 #: says so: a drain of it is a true statement about the code, and no solvency is
 #: asserted from a ledger it cannot account for.
 EXOGENOUS_ETHER = 1
+#: Per-actor net ether flow, as a state slot: ``{actor: received - sent}``.
+#: Materialised beside the ether ledger so the value accounting can attribute the
+#: cash a sequence moves. Without it a drain is only visible as a contract going
+#: short, never as the actor who ended up holding the ether; a deposit is only
+#: visible as a claim, never as the capital that paid for it.
+_ETHER_FLOW = "__ether__"
 #: ``msg.value`` is an input the actor picks: a small covering set, not a range.
 #: Zero is included so a ``require(msg.value == 0)`` path is reachable rather
 #: than silently unexplored.
@@ -1825,6 +1831,11 @@ def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
     if value > balance:
         return False
     state[_ETHER] = balance - value
+    if value and _ETHER_FLOW in state:
+        # The recipient is the actor at the call point (``msg.sender``): the cash
+        # is theirs, and the ledger says so instead of letting it leave unowned.
+        flow = state[_ETHER_FLOW]
+        flow[actor] = flow.get(actor, 0) + value
     return True
 
 
@@ -2267,6 +2278,7 @@ class SynthesizedTarget(Target, PureState):
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
+            state[_ETHER_FLOW] = {}
         return state
 
     @property
@@ -2371,7 +2383,11 @@ class SynthesizedTarget(Target, PureState):
             if model.payable:
                 # ``msg.value`` arrives with the call, before the first guard:
                 # a revert still rolls it back with the rest of the snapshot.
-                state[_ETHER] = state.get(_ETHER, 0) + params.get("__value__", 0)
+                sent = params.get("__value__", 0)
+                state[_ETHER] = state.get(_ETHER, 0) + sent
+                if sent and _ETHER_FLOW in state:
+                    flow = state[_ETHER_FLOW]
+                    flow[actor] = flow.get(actor, 0) - sent
             for guard_index, guard in enumerate(model.guards):
                 try:
                     passed = bool(_eval(guard, state, actor, params, ctx))
