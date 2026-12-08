@@ -240,6 +240,20 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
    prompts, every agent (`agent_lens_block`, `agents/*.md`), and the skills. The
    only thing it cannot override is the safety floor in item 8.
 
+## A finding is not live until the deployment is
+
+A source-level witness is a lead, never a live vulnerability. `FindingRecord.confirm()`
+requires `LIVE` deployment truth: a verified source bound to real deployed runtime code
+(`blackheart/liveness.py`). A source-only record is `STRONGLY_SUPPORTED`, and
+`blackheart engage report` refuses to render it; `pipeline --report` records the refusal
+instead of writing a submittable report. The only exception is an explicit program policy
+that covers undeployed source, recorded with `source_only_authorized=True` and
+`source_only_policy`. Check a deployment read-only with
+`blackheart deployment check --chain 1 --address 0x...`; the statuses are `LIVE`,
+`NOT_DEPLOYED`, `STALE_SOURCE` and `UNKNOWN`. Do not submit a `STRONGLY_SUPPORTED`
+finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
+`is_confirmed`, SARIF import and the bounty gate.
+
 ## Repository facts (avoid re-learning these)
 
 - **Stdlib-only Python** package `blackheart/` (requires-python >=3.11; no runtime

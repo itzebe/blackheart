@@ -25,6 +25,14 @@ from blackheart.findings.sarif import (
 )
 
 
+def _live_truth() -> dict:
+    return {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+        "source_status": "verified", "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+    }
+
+
 def _record(**overrides) -> FindingRecord:
     base = FindingRecord(
         finding_id="F-001",
@@ -39,6 +47,7 @@ def _record(**overrides) -> FindingRecord:
         evidence_ids=["ev-1"],
         verification_result="reproduced on a local fork",
         reviewer="independent-auditor",
+        deployment_truth=_live_truth(),
     )
     base = dataclasses.replace(base, **overrides)
     return base

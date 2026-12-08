@@ -433,6 +433,11 @@ class Finding:
     #: independent model reviewed it or only the same model in a fresh context.
     #: Declared last so it can never shift an existing positional field.
     review_independence: ReviewIndependence = ReviewIndependence.UNRECORDED
+    #: The runtime-bound deployment truth this finding depends on, when the
+    #: caller established one. Empty means no live-deployment proof: the record
+    #: is a lead, never a confirmed live vulnerability.
+    deployment_truth: dict = field(default_factory=dict)
+    deployment_status: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)

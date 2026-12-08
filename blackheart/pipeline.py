@@ -505,6 +505,28 @@ def _deployment_truth_payload(config: PipelineConfig, model: VerifiedModel) -> d
     }
 
 
+def _write_report_if_live(result, record, repo, config) -> None:
+    """Write a report only when the finding is bound to a live deployment.
+
+    A source-only witness may still be recorded as a lead, but it is not a
+    submittable report: writing one is how a non-live bug reaches a program and
+    gets rejected. The refusal is recorded on the stage, never silent.
+    """
+    if not config.write_report:
+        return
+    from .liveness import DeploymentLiveness
+
+    if (record.effective_deployment_status() != DeploymentLiveness.LIVE.value
+            and not record.source_only_authorized):
+        _stage(result, "report", "REFUSED",
+               "a source-only finding is not a submittable report")
+        return
+    report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(repo.export_markdown(record), encoding="utf-8")
+    result.report_path = str(report_path)
+
+
 def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[AttackStep],
                  invariant_id: str, certificate: dict, economic: dict,
                  verification: dict, evidence_ids: list[str],
@@ -532,6 +554,9 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
     )
     control_ok = (verification.get("checks", {}).get("control_integrity", {})
                   .get("passed") is True)
+    deployment_truth = _deployment_truth_payload(config, model)
+    from .liveness import classify_deployment_truth
+    deployment_status, _ = classify_deployment_truth(deployment_truth)
     return FindingRecord(
         finding_id=_finding_id(config.chain_id, config.address, invariant_id,
                                certificate.get("witness", [])),
@@ -615,7 +640,8 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
         submission_status="not-submitted",
         review_independence=ReviewIndependence.UNRECORDED.value,
         authorizations=[config.scope_reference] if config.scope_reference else [],
-        deployment_truth=_deployment_truth_payload(config, model),
+        deployment_truth=deployment_truth,
+        deployment_status=deployment_status,
     )
 
 
@@ -918,11 +944,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
            {"finding_id": record.finding_id, "status": record.status,
             "evidence_ids": evidence_ids})
 
-    if config.write_report:
-        report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(repo.export_markdown(record), encoding="utf-8")
-        result.report_path = str(report_path)
+    _write_report_if_live(result, record, repo, config)
     return result
 
 
@@ -1625,11 +1647,7 @@ def _run_protocol_source_pipeline(
            f"{record.finding_id} recorded as {record.status}",
            {"finding_id": record.finding_id, "status": record.status,
             "evidence_ids": evidence_ids})
-    if config.write_report:
-        report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(repo.export_markdown(record), encoding="utf-8")
-        result.report_path = str(report_path)
+    _write_report_if_live(result, record, repo, config)
     return result
 
 
@@ -2106,9 +2124,5 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
            f"{record.finding_id} recorded as {record.status}",
            {"finding_id": record.finding_id, "status": record.status,
             "evidence_ids": evidence_ids})
-    if config.write_report:
-        report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(repo.export_markdown(record), encoding="utf-8")
-        result.report_path = str(report_path)
+    _write_report_if_live(result, record, repo, config)
     return result

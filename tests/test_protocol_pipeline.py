@@ -120,8 +120,10 @@ def test_a_guarded_protocol_control_can_confirm_the_witness(tmp_path):
         reports_root=str(tmp_path / "reports"),
     ))
     assert result.status == "VERIFIED", result.to_dict()
-    assert result.finding_status == "CONFIRMED"
-    assert result.confirmed
+    # A source-only protocol is a strong lead, not a live vulnerability: the
+    # guarded control proves the model discriminates, not that a deployment exists.
+    assert result.finding_status == "STRONGLY_SUPPORTED"
+    assert not result.confirmed
     assert result.verification["checks"]["control_integrity"]["passed"] is True
 
 

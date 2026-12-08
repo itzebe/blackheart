@@ -1982,6 +1982,27 @@ def cmd_deployment(args: argparse.Namespace) -> int:
     return 0 if binding.bound else 2
 
 
+def cmd_deployment_check(args: argparse.Namespace) -> int:
+    """Classify a deployment read-only: LIVE / NOT_DEPLOYED / STALE_SOURCE / UNKNOWN."""
+    from .liveness import check_deployment_liveness
+
+    result = check_deployment_liveness(
+        args.address, args.rpc, chain_id=args.chain, at_block=args.block)
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"status       {result.status}")
+        print(f"reason       {result.reason}")
+        truth = result.truth or {}
+        if truth.get("address"):
+            print(f"address      {truth.get('address')}")
+        if truth.get("chain_id") is not None:
+            print(f"chain_id     {truth.get('chain_id')}")
+        if truth.get("code_size") is not None:
+            print(f"code_size    {truth.get('code_size')}")
+    return 0 if result.live else 2
+
+
 def cmd_feasibility(args: argparse.Namespace) -> int:
     """Bind a certified witness to a live deployment at one pinned block.
 
@@ -10056,6 +10077,17 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--out", default="")
     db.add_argument("--json", action="store_true")
     db.set_defaults(func=cmd_deployment)
+
+    dc = dps.add_parser(
+        "check",
+        help="classify a deployment read-only (LIVE / NOT_DEPLOYED / STALE_SOURCE / UNKNOWN)",
+    )
+    dc.add_argument("--address", required=True)
+    dc.add_argument("--chain", type=int, default=1)
+    dc.add_argument("--rpc", default="")
+    dc.add_argument("--block", type=int, default=None)
+    dc.add_argument("--json", action="store_true")
+    dc.set_defaults(func=cmd_deployment_check)
 
     ls = sub.add_parser(
         "live-state",

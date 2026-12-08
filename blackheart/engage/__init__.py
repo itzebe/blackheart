@@ -288,11 +288,22 @@ def disclosure_guard(out: str | Path, *, force: bool = False) -> tuple[bool, str
                    f"a live finding must not be committed. Add it to .gitignore or pass --force.")
 
 
+def _liveness(record) -> tuple[str, str]:
+    """The deployment liveness and reason, from a record or a plain dict."""
+    getter = getattr(record, "deployment_liveness", None)
+    if callable(getter):
+        return getter()
+    d = _as_dict(record)
+    return str(d.get("deployment_status") or "UNKNOWN"), "no liveness record"
+
+
 def render_markdown(record) -> str:
     d = _as_dict(record)
     out = [f"# {d.get('title', 'Untitled finding')}", ""]
     out.append(f"**{d.get('finding_id', '')}** | severity: **{d.get('severity', '')}** | "
                f"status: **{d.get('status', '')}**")
+    liveness, reason = _liveness(record)
+    out.append(f"**deployment**: {liveness} ({reason})")
     out.append("")
     for heading, keys in SECTION_ORDER:
         rows = [(k, _val(d.get(k))) for k in keys if _val(d.get(k))]
@@ -314,6 +325,7 @@ def render_email(record) -> str:
     impact = _val(d.get("consequences") or d.get("severity_justification"))
     poc = _val(d.get("execution_result") or d.get("repro_commands") or d.get("repro_steps"))
     fix = _val(d.get("recommended_fix"))
+    liveness, reason = _liveness(record)
     lines = [
         f"Subject: [Security Report] {d.get('title', 'Security finding')}",
         "",
@@ -322,6 +334,9 @@ def render_email(record) -> str:
         "Hello,",
         "",
         f"I am reporting a security issue in {d.get('target', 'the target')}.",
+        "",
+        "LIVENESS",
+        f"{liveness} ({reason})",
         "",
         "SUMMARY",
         summary,
@@ -353,6 +368,8 @@ def render_pdf(record) -> bytes:
     blocks = [Block("title", d.get("title", "Security finding")),
               Block("subtitle", f"{d.get('finding_id', '')} | severity: {d.get('severity', '')} | "
                                 f"status: {d.get('status', '')}")]
+    liveness, reason = _liveness(record)
+    blocks.append(Block("body", f"deployment: {liveness} ({reason})"))
     for heading, keys in SECTION_ORDER:
         rows = [(k, _val(d.get(k))) for k in keys if _val(d.get(k))]
         if not rows:
@@ -366,6 +383,11 @@ def render_pdf(record) -> bytes:
 
 
 def render_report(record, out_dir: str | Path = "report", *, force: bool = False) -> dict[str, str]:
+    liveness, reason = _liveness(record)
+    if liveness != "LIVE" and not getattr(record, "source_only_authorized", False):
+        raise PermissionError(
+            f"report refused: deployment liveness is {liveness} ({reason}); "
+            "a source-only finding is not submittable")
     out = Path(out_dir)
     ok, why = disclosure_guard(out, force=force)
     if not ok:

@@ -251,6 +251,16 @@ class FindingRecord:
     #: ledger travels with it into SARIF and back. Declared last for positional
     #: safety.
     blind_spot_ledger: dict = field(default_factory=dict)
+    #: The liveness classification this finding relies on. ``LIVE`` means a
+    #: verified source is bound to real deployed runtime code. Empty means the
+    #: value is derived from ``deployment_truth`` (``UNKNOWN`` when there is no
+    #: truth record). A source-only finding is never confirmed by default.
+    deployment_status: str = ""
+    #: An explicit policy exception for an undeployed/source-only target. Both
+    #: the flag and a non-empty policy citation are required; a bare flag cannot
+    #: turn a source-only witness into a live vulnerability.
+    source_only_authorized: bool = False
+    source_only_policy: str = ""
 
     # -- serialisation --------------------------------------------------- #
     def to_dict(self) -> dict:
@@ -301,6 +311,27 @@ class FindingRecord:
         return bool(_ADDRESS_RE.search(self.target or "")
                     or _ADDRESS_RE.search(self.component or ""))
 
+    def deployment_liveness(self) -> tuple[str, str]:
+        """The declared-or-derived liveness and the reason for it.
+
+        An explicit ``deployment_status`` is honoured, but it cannot contradict
+        the truth record: declaring ``LIVE`` without a bound runtime is reported
+        as such and fails the confirmation gate.
+        """
+        from ..liveness import classify_deployment_truth
+
+        truth_status, truth_reason = classify_deployment_truth(self.deployment_truth)
+        declared = self.deployment_status or truth_status
+        if declared != truth_status:
+            return declared, (
+                f"declared {declared}; deployment truth is "
+                f"{truth_status} ({truth_reason})")
+        return truth_status, truth_reason
+
+    def effective_deployment_status(self) -> str:
+        """The liveness this record actually establishes, declared or derived."""
+        return self.deployment_liveness()[0]
+
     def missing_confirmation_fields(self) -> list[str]:
         """Which of the evidence-gated fields are absent.
 
@@ -340,11 +371,22 @@ class FindingRecord:
         # report still states "not an independent-model review" for it, so nothing
         # is upgraded. Refusing it would silently downgrade every record written
         # before this field existed.
-        if self.requires_deployment_truth():
-            from ..ingest.truth import validate_deployment_truth
-            ok, reason = validate_deployment_truth(self.deployment_truth)
-            if not ok:
-                missing.append(f"deployment truth ({reason})")
+        from ..liveness import DeploymentLiveness, classify_deployment_truth
+
+        truth_status, truth_reason = classify_deployment_truth(self.deployment_truth)
+        declared = self.deployment_status or truth_status
+        if (declared == DeploymentLiveness.LIVE.value
+                and truth_status == DeploymentLiveness.LIVE.value):
+            pass
+        elif (declared == "SOURCE_ONLY" and self.source_only_authorized
+              and self.source_only_policy.strip()):
+            pass
+        elif declared == DeploymentLiveness.LIVE.value:
+            missing.append(
+                f"live deployment (declared LIVE but deployment truth is "
+                f"{truth_status}: {truth_reason})")
+        else:
+            missing.append(f"live deployment ({declared}: {truth_reason})")
         return missing
 
     def confirm(self, *, note: str = "") -> bool:
@@ -835,6 +877,8 @@ def record_from_finding(finding: "Finding") -> FindingRecord:
         remaining_uncertainty="; ".join(finding.limitations),
         authorizations=[finding.scope_reference] if finding.scope_reference else [],
         status=verdict.value,
+        deployment_truth=dict(finding.deployment_truth or {}),
+        deployment_status=finding.deployment_status,
     )
     # ``root_cause`` is free text on the Finding; keep it whole rather than
     # guessing at file/location splits.

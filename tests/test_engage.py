@@ -4,6 +4,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
 
 from blackheart.engage import (
     EngageResult,
@@ -19,6 +20,14 @@ from blackheart.engage.pdf import Block, PDF
 from blackheart.findings import FindingRecord
 
 
+def _live_truth() -> dict:
+    return {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+        "source_status": "verified", "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+    }
+
+
 def _record() -> FindingRecord:
     return FindingRecord(
         finding_id="F-1",
@@ -32,6 +41,7 @@ def _record() -> FindingRecord:
         vulnerable_implementation="the function has no onlyOwner",
         recommended_fix="add onlyOwner",
         reporting_channel="security@example.test",
+        deployment_truth=_live_truth(),
     )
 
 
@@ -73,6 +83,14 @@ def test_render_report_writes_markdown_email_pdf(tmp_path):
     assert "Subject: [Security Report] Missing access control" in email
     assert "add onlyOwner" in md
     assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
+
+
+def test_render_report_refuses_a_source_only_finding(tmp_path):
+    record = _record()
+    record.deployment_truth = {}
+    record.deployment_status = "SOURCE_ONLY"
+    with pytest.raises(PermissionError, match="source-only"):
+        render_report(record, tmp_path, force=True)
 
 
 def test_render_markdown_and_email_are_strings():

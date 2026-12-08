@@ -122,11 +122,28 @@ def test_an_address_finding_cannot_be_confirmed_without_deployment_truth():
     assert record.confirm() is True
     refused = replace(record, deployment_truth={}, status="UNCONFIRMED")
     assert refused.confirm() is False
-    assert any("deployment truth" in item
+    assert any("live deployment" in item
                for item in refused.missing_confirmation_fields())
     named = replace(record, target="reference-vault", deployment_truth={},
                     status="UNCONFIRMED")
-    assert named.confirm() is True
+    assert named.confirm() is False
+    assert any("live deployment" in item
+               for item in named.missing_confirmation_fields())
+
+
+def test_a_source_only_finding_needs_an_explicit_policy_exception():
+    from blackheart.findings import FindingRecord
+
+    base = FindingRecord(
+        finding_id="BH-SRC-1", title="source-only", target="reference-vault",
+        evidence_ids=["ev-1"], verification_result="reproduced",
+        reviewer="reviewer-2", deployment_status="SOURCE_ONLY")
+    assert base.confirm() is False
+    assert any("live deployment" in item for item in base.missing_confirmation_fields())
+    authorized = FindingRecord.from_dict({
+        **base.to_dict(), "source_only_authorized": True,
+        "source_only_policy": "policy covers undeployed source"})
+    assert authorized.confirm() is True
 
 
 def test_findings_confirm_requires_and_accepts_deployment_truth(tmp_path, capsys):
@@ -154,7 +171,7 @@ def test_findings_confirm_requires_and_accepts_deployment_truth(tmp_path, capsys
                      "--evidence", str(tmp_path / "evidence")]) == 1
     refused = json.loads(capsys.readouterr().out)
     assert refused["confirmed"] is False
-    assert "deployment truth" in refused["reason"]
+    assert "live deployment" in refused["reason"]
 
     assert cli_main([*base, "confirm", "--finding", "BH-ADDR-1",
                      "--evidence", str(tmp_path / "evidence"),

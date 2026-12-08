@@ -196,7 +196,9 @@ def test_the_cli_runs_the_loop_and_returns_zero_on_a_verified_result(tmp_path, m
     ])
     assert code == 0
     assert (tmp_path / "findings" / "findings.jsonl").exists()
-    assert list((tmp_path / "reports").glob("*.md"))
+    # The CLI has no runtime binding, so the finding is a lead: it is recorded,
+    # but no submittable report is written for a non-live deployment.
+    assert not list((tmp_path / "reports").glob("*.md"))
 
 
 def test_no_authority_blocks_before_the_model(tmp_path):

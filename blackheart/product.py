@@ -214,9 +214,13 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
         remaining_uncertainty="This is a reference fixture, not a third-party deployment.",
         recommended_fix="Use virtual shares/assets (or a minimum-liquidity offset) so the first deposit cannot be diluted.",
         retest_result="guarded twin clean",
+        deployment_status="SOURCE_ONLY",
     )
     if not record.confirm():
-        return {"ok": False, "reason": "the finding did not satisfy the evidence gate"}
+        # The demo is a reference fixture, not a deployed target: record it as a
+        # strongly supported lead, never as a live vulnerability.
+        record.status = "STRONGLY_SUPPORTED"
+        record.report_status = "not-submittable"
 
     repo = FindingRepository(root / "findings")
     repo.add(record)
