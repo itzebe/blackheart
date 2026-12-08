@@ -324,17 +324,31 @@ class SourceSpec:
     venue: str = ""
     authorization: str = ""
     mapping: dict[str, str] = field(default_factory=dict)
+    url_prefix: str = ""
     max_age_days: int = 0
     min_tvl_usd: float = 0.0
     enabled: bool = True
 
 
-#: The two sources verified against their live endpoints. An operator can add
+#: The sources verified against their live endpoints. An operator can add
 #: generic JSON or RSS feeds for contest platforms without this module guessing
 #: an API that does not exist.
 DEFAULT_SOURCES: tuple[SourceSpec, ...] = (
     SourceSpec("defillama", "https://api.llama.fi/protocols"),
     SourceSpec("github", ""),
+    SourceSpec(
+        "sherlock", "https://audits.sherlock.xyz/api/contests",
+        kind="bug_bounty", venue="sherlock", authorization="policy_required",
+        mapping={"name": "title", "url": "id", "created_at": "starts_at",
+                 "deadline": "ends_at"},
+        url_prefix="https://audits.sherlock.xyz/contests/",
+    ),
+    SourceSpec(
+        "bugcrowd", "https://bugcrowd.com/engagements.json",
+        kind="bug_bounty", venue="bugcrowd", authorization="policy_required",
+        mapping={"name": "name", "url": "briefUrl", "deadline": "endsAt"},
+        url_prefix="https://bugcrowd.com",
+    ),
 )
 
 
@@ -508,6 +522,7 @@ def parse_feed(
     venue: str,
     authorization: str,
     mapping: Optional[dict[str, str]] = None,
+    url_prefix: str = "",
     now: Optional[datetime] = None,
     max_age_days: int = 0,
     min_tvl_usd: float = 0.0,
@@ -522,7 +537,8 @@ def parse_feed(
     mapping = mapping or {}
     items = records
     if isinstance(records, dict):
-        for key in ("items", "contests", "data", "programs", "results", "protocols"):
+        for key in ("items", "contests", "data", "programs", "results", "protocols",
+                    "engagements"):
             if isinstance(records.get(key), list):
                 items = records[key]
                 break
@@ -564,6 +580,8 @@ def parse_feed(
             lang for lang in (_normalize_language(str(x)) for x in raw_langs) if lang
         )
         url = str(value(record, "url") or "")
+        if url_prefix and url and not url.startswith(("http://", "https://")):
+            url = url_prefix.rstrip("/") + "/" + url.lstrip("/")
         source_id = str(value(record, "source_id") or value(record, "id") or url or name)
         try:
             chain_id = int(value(record, "chain_id") or 0)
@@ -942,7 +960,7 @@ def _parse_source(
         return parse_github(
             payload, now=now, max_age_days=spec.max_age_days or config.max_age_days
         )
-    if spec.source in ("feed", "rss"):
+    if spec.source in ("feed", "rss", "sherlock", "bugcrowd"):
         kind = spec.kind or "bug_bounty"
         venue = spec.venue or spec.source
         authorization = spec.authorization or "policy_required"
@@ -958,7 +976,8 @@ def _parse_source(
             raise DiscoveryError(f"feed payload is not JSON: {exc}") from exc
         return parse_feed(
             payload, source=venue, kind=kind, venue=venue,
-            authorization=authorization, mapping=spec.mapping, now=now,
+            authorization=authorization, mapping=spec.mapping,
+            url_prefix=spec.url_prefix, now=now,
             max_age_days=spec.max_age_days or config.max_age_days,
             min_tvl_usd=spec.min_tvl_usd or config.min_tvl_usd,
         )
