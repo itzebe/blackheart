@@ -2,7 +2,7 @@ name: early-discovery
 
 on:
   schedule:
-    - cron: "13 * * * *"
+    - cron: "13 */6 * * *"
   workflow_dispatch:
     inputs:
       reseed:

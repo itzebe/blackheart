@@ -1,5 +1,5 @@
 {
-  "$comment": "Operator authorization for the hourly early-discovery job. Discovery never authorizes anything; this file is the operator's standing scope. Explicit programs are exact repositories/addresses. auto_authorize opens only a new candidate that matches the venue/kind/TVL floor and carries a public repository or an address. Remove the scope to return to notify-only.",
+  "$comment": "Operator authorization for the six-hourly early-discovery job. Discovery never authorizes anything; this file is the operator's standing scope. Explicit programs are exact repositories/addresses. auto_authorize opens only a new candidate that matches the venue/kind/TVL floor and carries a public repository or an address. Remove the scope to return to notify-only.",
   "auto_authorize": {
     "venues": ["defillama", "github"],
     "kinds": ["protocol", "repository"],

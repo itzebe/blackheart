@@ -104,18 +104,17 @@ Exit code: `0` when every source read, `2` when at least one is a gap.
 Reports land in `research/bounty-monitor/discovery/`:
 `<cycle>.json`, `<cycle>.md` and the latest `NEW-CANDIDATES.md`.
 
-## The hourly automation
+## The six-hourly workflow
 
-`automations/early-discovery/` is a plugin-spec automation with
-`entrypoint.runner: "script"` (no LLM) and a suggested cron `13 * * * *` UTC. It
-runs discovery, then:
+`.github/workflows/early-discovery.yml` runs every six hours (cron
+`13 */6 * * *` UTC) with no OpenHands automation. It runs discovery, then:
 
 - opens **only** repositories or addresses the operator listed in
-  `authorized.json`, through `blackheart engage run` (read-only clone, `scan`,
-  `ingest`);
-- treats every other candidate as notify-only;
-- writes `NEW-CANDIDATES.md` and `LEADS.md`, stores the ledger and report in the
-  automation KV store, and fires the completion callback.
+  `authorized.json` or matched by the declared `auto_authorize` scope, through
+  `blackheart engage run` (read-only clone, `scan`, `ingest`);
+- treats every other candidate as notify-only and records it in the queue;
+- writes `NEW-CANDIDATES.md`, `LEADS.md` and `LEADS.json`, and keeps the ledger
+  and candidate queue in the Actions cache.
 
 It never tests a live target, never contacts a program, never submits and never
 sends a transaction. A missing `authorized.json` is a valid default: discovery
@@ -127,8 +126,8 @@ the environments are gated. Submission is always human.
 
 ## Acceptance bar
 
-`tests/test_watch_discover.py` (18 tests) and
-`tests/test_early_discovery_automation.py` (7 tests). They cover every parser,
+`tests/test_watch_discover.py` and
+`tests/test_early_discovery_automation.py`. They cover every parser,
 the new/seen/registered dedupe, the registry match, the source-gap honesty, the
 ranking components, the report, the CLI offline path, exact authorization
 matching, and the no-submission boundary.
