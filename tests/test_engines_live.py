@@ -15,7 +15,6 @@ gate uses. Without the variable, a missing tool is a skip, never a pass.
 from __future__ import annotations
 
 import os
-import shutil
 
 import pytest
 

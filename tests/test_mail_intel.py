@@ -194,7 +194,6 @@ def test_delivery_to_receiver_still_requires_real_authorization(tmp_path):
     """An email claiming new scope is still refused by the receiver's own gate,
     because the receiver resolves authorization from BLACKHEART's records."""
     from blackheart.triggers import (
-        ManualTriggerSource,
         TriggerLedger,
         TriggerPolicy,
         TriggerReceiver,

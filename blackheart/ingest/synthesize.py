@@ -681,6 +681,33 @@ class OpModel:
     #: this list so a write after a call is not silently moved before it.
     ordered: tuple[_Effect | _Call, ...] = ()
     return_expr: Optional[tuple] = None
+    def credited_mappings(self) -> tuple[str, ...]:
+        """The per-address mappings this operation credits (``=``/``+=``).
+
+        A ledger need not be named like one, so what an operation *does* is the
+        only honest way to recognise it: a mapping credited while the contract
+        takes tokens in is keeping accounts, whatever it is called.
+        """
+        out: list[str] = []
+        for step in self.ordered:
+            if (isinstance(step, _Effect) and not step.local
+                    and step.index is not None and step.kind in ("assign", "add")
+                    and step.target not in out):
+                out.append(step.target)
+        return tuple(out)
+
+    def token_inflows(self) -> tuple[str, ...]:
+        """The token operations here that move tokens *into* this contract."""
+        out: list[str] = []
+        for step in self.ordered:
+            if not isinstance(step, _Call) or step.op not in ("transfer", "transferFrom"):
+                continue
+            index = 0 if step.op == "transfer" else 1
+            if len(step.args) > index and step.args[index] == ("id", "this") \
+                    and step.op not in out:
+                out.append(step.op)
+        return tuple(out)
+
     #: Every declared return value, in declaration order. ``return_expr`` is
     #: kept as the first value for callers that only need one result.
     return_exprs: tuple[tuple, ...] = ()

@@ -15,14 +15,12 @@ genuine rather than mocked.
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
 from blackheart.authz import new_record
 from blackheart.models import utcnow
 from blackheart.scheduler import JobStore, Scheduler, SchedulerConfig
-from blackheart.scheduler import executors as ex
 from blackheart.scheduler.executors import ExecOutcome
 from blackheart.triggers import (
     ManualTriggerSource,
@@ -283,7 +281,6 @@ def test_scope_withdrawn_after_acceptance_blocks_job(tmp_path):
 
 
 def test_stale_evidence_blocks_trigger(tmp_path):
-    from datetime import timedelta
     rec = _authz()
     old = "2020-01-01T00:00:00+00:00"
     rec.evidence = [{"kind": "scope-capture", "url": "http://localhost/scope",

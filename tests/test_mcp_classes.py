@@ -18,7 +18,6 @@ import pytest
 
 from blackheart.invariants import FuzzConfig, StatefulFuzzer
 from blackheart.invariants.coverage import (
-    CATEGORY_KIND,
     PROSE_ONLY,
     Coverage,
     coverage_report,

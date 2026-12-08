@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
 
 from blackheart import deployed_selectors as ds
 from blackheart.evaluation import (

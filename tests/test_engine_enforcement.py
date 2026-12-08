@@ -456,7 +456,7 @@ def test_fork_executor_without_a_record_is_blocked_before_any_transaction():
 
 
 def test_fork_executor_runs_under_the_self_test_record():
-    from blackheart.deployed_multicontract import SequenceStep, run_sequence
+    from blackheart.deployed_multicontract import run_sequence
 
     class Node:
         address = "0x000000000000000000000000000000000000dEaD"

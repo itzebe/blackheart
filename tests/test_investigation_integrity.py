@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
 
 from blackheart.hypothesis.generation import GeneratedHypothesis
 from blackheart.integrity import (
@@ -543,7 +542,7 @@ def test_keygen_and_checkpoint_cli(tmp_path):
 def _confirmed_state(tmp_path, *, require_signatures: bool, store_key=None):
     """Drive a fully-authorized, independently-reproduced investigation to VERDICT."""
     from blackheart.evidence import EvidenceStore
-    from blackheart.investigation import Observation, Triage, plan_from_tools
+    from blackheart.investigation import Triage, plan_from_tools
     from tests.test_investigation import _authorized_record
 
     store = InvestigationStore(tmp_path / "inv", key=store_key)

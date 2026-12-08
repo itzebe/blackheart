@@ -1,5 +1,6 @@
-import pytest
 """ABI-driven candidate generation: verified ABI -> per-function calldata (pure, no network)."""
+
+import pytest
 
 from blackheart.fork_pnl import candidates_from_abi
 

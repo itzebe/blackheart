@@ -431,7 +431,6 @@ def test_the_validated_address_is_the_peer_that_answers(internal_server, dns):
 def test_the_host_header_keeps_the_authorized_hostname(internal_server, dns):
     """Pinning must not turn the request into a raw-IP request."""
     base, _ = internal_server
-    port = base.rsplit(":", 1)[1]
     dns["named.example.com"] = ["127.0.0.1"]
 
     seen: list[str] = []
@@ -921,8 +920,6 @@ def test_a_caller_supplied_credential_header_is_actually_dropped(internal_server
     dict the code already threw away.
     """
     base, _ = internal_server
-    port = base.rsplit(":", 1)[1]
-    asset = f"http://app.example.com:{port}"
     dns["app.example.com"] = ["127.0.0.1"]
 
     seen: list[dict] = []

@@ -26,7 +26,7 @@ import sys
 
 import pytest
 
-from blackheart.models import GATE6_DETAIL, GateStatus, ReviewIndependence
+from blackheart.models import GATE6_DETAIL, ReviewIndependence
 from blackheart.providers.router import (
     ModelRouter,
     ReviewerModel,

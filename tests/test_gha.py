@@ -14,7 +14,7 @@ import pytest
 
 yaml = pytest.importorskip("yaml")
 
-from blackheart import gha
+from blackheart import gha  # noqa: E402 -- needs yaml, which may be skipped
 
 VULN = """\
 name: Chained E2E

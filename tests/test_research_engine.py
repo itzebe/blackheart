@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from blackheart.authz import new_record
 from blackheart.exploit.toolselect import known_classes, select_tools

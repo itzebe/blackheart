@@ -8,7 +8,6 @@ from blackheart.adversary import (
     PROFILES,
     STAGE_ORDER,
     AdversaryProfile,
-    Capability,
     Tier,
     plan_campaign,
     profile,

@@ -120,7 +120,6 @@ def test_mythril_flags_state_access_after_external_call(harness: AdversarialHarn
 
 def test_missing_tool_is_reported_unavailable_not_failed(tmp_path: Path, repo_root: Path):
     """A missing engine is reported returncode 127, never as a pass or a crash."""
-    h = AdversarialHarness(tmp_path, repo_root=repo_root)
     res = EngineResult("ghost", "ghost --version", 127, "ghost: not found")
     assert res.available is False
     # And a real call to a nonexistent binary behaves the same.

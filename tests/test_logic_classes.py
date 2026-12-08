@@ -24,7 +24,6 @@ from blackheart.invariants.coverage import (
     coverage_report,
     coverage_summary,
     modelled_categories,
-    unmodelled_categories,
 )
 from blackheart.invariants.logic_targets import (
     ExpiringOffer,

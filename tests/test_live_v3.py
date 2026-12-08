@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from blackheart.value.live_v3 import (
-    BPS, LiveV3Pool, V3Tick,
+    LiveV3Pool, V3Tick,
     DECIMALS, FEE, LIQUIDITY, MAX_SQRT_RATIO, MAX_TICK, MIN_SQRT_RATIO, Q96,
     SLOT0, TICK_BITMAP, TICK_SPACING, TICKS, TOKEN0, TOKEN1, fetch_live_v3_pool,
     live_v3_priced_sandwich, live_v3_sandwich, price_live_v3_sandwich,
@@ -472,7 +472,7 @@ def test_fork_renderer_refuses_an_unknown_token_slot():
 
 def _forge_json(test_name: str, bucket: str = "passed") -> str:
     return json.dumps({
-        f"test/LiveV3Fork.t.sol:LiveV3ForkTest": {
+        "test/LiveV3Fork.t.sol:LiveV3ForkTest": {
             "passed": [f"{test_name}()"] if bucket == "passed" else [],
             "failed": [f"{test_name}()"] if bucket == "failed" else [],
             "skipped": [],

@@ -328,24 +328,26 @@ def _self_directed(names: list[str], value_lists: list[list[Any]],
 
 
 def _value_directed(names: list[str], value_lists: list[list[Any]],
-                    actor: str) -> list[dict[str, Any]]:
-    """One assignment per pointer value, every other parameter at its minimum.
+                    actor: str, actors: frozenset[str]) -> list[dict[str, Any]]:
+    """One assignment per *contract* pointer value, other parameters minimal.
 
     The covering set pairs parameters diagonally, so a pointer parameter's values
     are paired arbitrarily with the amounts: on a flash-loan target the alphabet
     held ``(receiver=victim, amount=0)`` and ``(receiver=NaiveReceiver, amount=2)``
     but never ``(receiver=NaiveReceiver, amount=0)``, so the zero-amount probe of
     the contract that is actually drained was unreachable and the drain was never
-    found. A pointer parameter is a *target* choice, not a quantity, so each of its
-    values is exercised once with the smallest amount.
+    found. A pointer parameter is a *target* choice, not a quantity, so each of
+    the contracts it can name is exercised once with the smallest amount.
+
+    Actor values are skipped: ``_self_directed`` covers the acting account and
+    the round-robin covers the others, so probing them only inflates the
+    alphabet -- which is what the search budget pays for.
     """
     out: list[dict[str, Any]] = []
     for name, values in zip(names, value_lists):
-        if not any(isinstance(v, str) and v != actor for v in values):
-            continue
-        for value in values:
-            if isinstance(value, (int, bool)) or value == actor:
-                continue
+        probes = [v for v in values
+                  if isinstance(v, str) and v not in actors]
+        for value in probes:
             combo: dict[str, Any] = {}
             for other_name, other_values in zip(names, value_lists):
                 if other_name == name:
@@ -378,20 +380,28 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
     """
     alphabet: list[AlphabetEntry] = []
     keep_actors = set(actor_filter)
-    for op in target.ops():
+    ops = target.ops()
+    known_actors = frozenset(a for op in ops for a in (getattr(op, "actors", []) or []))
+    for op in ops:
         actors = list(getattr(op, "actors", []) or ["attacker"])
         if keep_actors:
             actors = [a for a in actors if a in keep_actors]
         domain = getattr(op, "param_domain", {}) or {}
         names = list(domain.keys())
         value_lists = [_boundary_values(domain[n], max_assignments) for n in names]
-        combos = _cap_assignments(names, value_lists, max_assignments)
         for actor in actors:
             directed = _self_directed(names, value_lists, actor)
+            probes = _value_directed(names, value_lists, actor, known_actors)
+            combos = _cap_assignments(names, value_lists, max_assignments)
+            # The probes are the assignments the diagonal cannot produce, so they
+            # take the budget first and the diagonal fills what is left. Adding
+            # them on top of a full covering set grew the alphabet by a third and
+            # the search pays for every symbol at every depth.
+            limit = max_assignments + (1 if directed else 0)
             seen: set[tuple] = set()
-            for params in (([directed] if directed else [])
-                           + _value_directed(names, value_lists, actor)
-                           + combos):
+            for params in (([directed] if directed else []) + probes + combos):
+                if len(seen) >= limit:
+                    break
                 key = tuple(sorted(params.items()))
                 if key in seen:
                     continue

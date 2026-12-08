@@ -20,11 +20,9 @@ had (optional, never required, SAME_MODEL when unverified) still holds.
 from __future__ import annotations
 
 import json
-import os
 
-import pytest
 
-from blackheart.providers.adapters import HealthResult, ModelResponse, OpenAICompatibleProvider
+from blackheart.providers.adapters import ModelResponse, OpenAICompatibleProvider
 from blackheart.providers.registry import get_spec, resolved_model
 from blackheart.providers.router import ModelRouter, resolve_reviewer_model
 from blackheart.models import ReviewIndependence

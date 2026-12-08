@@ -19,7 +19,6 @@ from blackheart.scan import (
     ALLOWED,
     DISPOSITIONS,
     RULES,
-    SCANNED,
     SUPPORTED_LANGUAGES,
     UNSUPPORTED,
     all_rules,

@@ -17,8 +17,6 @@ from blackheart.intelligence.sources import (
 )
 from blackheart.models import NoveltyClass, NoveltyReview
 from blackheart.novelty import (
-    MIN_QUERIES_FOR_NOVELTY,
-    MIN_SOURCES_FOR_NOVELTY,
     collect_disclosures,
     evaluate_novelty,
 )

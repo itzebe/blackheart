@@ -204,7 +204,12 @@ balance records a flag in its state (a state predicate cannot see the step), and
 the flag is read from the *token's* balances, so a pull executed inside another
 contract's frame -- a lender collecting its fee from the receiver -- is caught
 too. A vault is not covered by it: its payout settles a claim, and the solvency
-invariant is the one that applies. And a discarded
+invariant is the one that applies. A ledger is recognised by behaviour as well
+as by name: a mapping credited by an operation that takes tokens in is a claim
+whatever it is called, so a vault that keeps `entries` is not accused of paying
+gifts, while a mapping written without any token coming in does not hide a
+drain. The invariant is rated *medium*: a gift of the whole balance is a direct
+loss, and only the intent of a deliberate fee keeps it off *high*. And a discarded
 expression statement -- `owner_;`, `x + 1;` -- is a no-op in Solidity, so it is
 skipped rather than reported as a statement the parser refused.
 

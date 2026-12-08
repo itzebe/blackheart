@@ -322,7 +322,6 @@ def test_benchmark_reports_detection_and_no_false_positives():
 def test_benchmark_hard_suite_is_decoy_immune_for_guided():
     """The headline honest result: the guided cost does not blow up with decoys."""
     rep = run_benchmark(guided_runs=100, baseline_runs=120)
-    dev = rep.summary(heldout=False)
     hard = rep.summary(hard=True)
     # guided sequences-to-detect on the hard (decoy) suite is bounded, and far
     # below the random baseline's, which degrades sharply with decoys.

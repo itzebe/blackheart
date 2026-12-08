@@ -11,7 +11,6 @@ import urllib.request
 import pytest
 
 from blackheart.fork_pnl import (
-    _rpc,
     _token_balance,
     _wait_receipt,
     run_fork_sequence,

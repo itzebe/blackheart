@@ -271,6 +271,40 @@ class ProtocolTarget(Target, PureState):
         out.extend(self._outflow_invariants())
         return out
 
+    def _token_links(self, contract: str) -> dict[str, set[str]]:
+        """The ERC20-shaped callees of ``contract`` and the operations used on them."""
+        out: dict[str, set[str]] = {}
+        for link in self.links:
+            if link.caller != contract or link.callee not in self.targets:
+                continue
+            if not _is_erc20_state(self.targets[link.callee].reset()):
+                continue
+            out.setdefault(link.callee, set()).add(link.callee_op)
+        return out
+
+    def _claim_mappings(self, contract: str) -> set[str]:
+        """Per-address mappings that could owe a token this contract holds.
+
+        A ledger need not be named like one, so a mapping is a claim when it is
+        named like one *or* credited by an operation that takes tokens in: a
+        contract that credits ``entries`` while it pulls tokens is keeping
+        accounts, whatever the field is called.
+        """
+        target = self.targets[contract]
+        reset = target.reset()
+        claims = {name for name, value in reset.items()
+                  if isinstance(value, dict)
+                  and any(hint in name.lower() for hint in _CLAIM_MAPPING_HINTS)}
+        token_ops = set().union(*self._token_links(contract).values())
+        if not token_ops:
+            return claims
+        for model in target.op_models():
+            if not model.modelled or not set(model.token_inflows()) & token_ops:
+                continue
+            claims |= {name for name in model.credited_mappings()
+                       if isinstance(reset.get(name), dict)}
+        return claims
+
     def _solvency_invariants(self) -> list[InvariantSpec]:
         """A contract that holds a linked token must cover every claim it records.
 
@@ -286,19 +320,14 @@ class ProtocolTarget(Target, PureState):
         out: list[InvariantSpec] = []
         for contract, target in self.targets.items():
             reset = target.reset()
-            claims = [name for name, value in reset.items()
-                      if isinstance(value, dict)
-                      and any(hint in name.lower() for hint in _CLAIM_MAPPING_HINTS)]
+            claims = sorted(self._claim_mappings(contract))
             if not claims:
                 continue
             if not any(isinstance(value, int) and name.lower() in _ASSET_TOTAL_HINTS
                        for name, value in reset.items()):
                 continue
-            tokens = {link.callee for link in self.links
-                      if link.caller == contract
-                      and link.callee_op in ("transfer", "transferFrom")
-                      and link.callee in self.targets
-                      and _is_erc20_state(self.targets[link.callee].reset())}
+            tokens = {callee for callee, ops in self._token_links(contract).items()
+                      if ops & {"transfer", "transferFrom"}}
             for token in sorted(tokens):
                 for mapping in sorted(claims):
                     out.append(InvariantSpec(
@@ -321,27 +350,24 @@ class ProtocolTarget(Target, PureState):
         step records a flag and the invariant reads it.
         """
         out: list[InvariantSpec] = []
-        for contract, target in self.targets.items():
-            reset = target.reset()
-            claims = [name for name, value in reset.items()
-                      if isinstance(value, dict)
-                      and any(hint in name.lower() for hint in _CLAIM_MAPPING_HINTS)]
-            if claims:
+        for contract in self.targets:
+            if self._claim_mappings(contract):
                 continue
             # Any ERC20 link is enough: a receiver whose only token call is an
             # ``approve`` still holds tokens, and the drain happens in another
             # contract's frame.
-            tokens = {link.callee for link in self.links
-                      if link.caller == contract
-                      and link.callee in self.targets
-                      and _is_erc20_state(self.targets[link.callee].reset())}
-            for token in sorted(tokens):
+            for token in sorted(self._token_links(contract)):
                 out.append(InvariantSpec(
                     f"{contract}:outflow:{token}",
                     (f"{contract}: no call pays {token} out of {contract}, "
                      f"which records no claim that could owe one"),
                     self._no_outflow(contract),
-                    severity_if_broken="low",
+                    # A gift of the contract's whole token balance to whoever
+                    # asks is a direct loss, not a style issue. It is not
+                    # ``high`` because a fee the contract means to pay reads the
+                    # same way in the model; the witness is a lead, not a proof
+                    # of intent.
+                    severity_if_broken="medium",
                 ))
         return out
 

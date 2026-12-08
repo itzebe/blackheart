@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
 
 from blackheart.findings import FindingRecord
 from blackheart.intelligence import (

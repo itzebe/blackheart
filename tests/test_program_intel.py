@@ -9,11 +9,9 @@ uncertainty, and that a policy change is version-aware.
 
 from __future__ import annotations
 
-import pytest
 
 from blackheart.coverage_engine import Taxonomy
 from blackheart.program_intel import (
-    AssetClass,
     Band,
     PolicyEligibility,
     PolicyNormalizer,

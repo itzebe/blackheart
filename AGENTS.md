@@ -563,16 +563,30 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   the most common DeFi idiom -- now *runs* the callee instead of reading a return
   value from a view, which is what makes the token actually move. Acceptance bar:
   `tests/test_token_interface.py`.
+- **A pointer parameter is a target, not a quantity.** The alphabet's covering
+  set pairs parameters diagonally, so on a composed target it held
+  `(receiver=NaiveReceiver, amount=2)` but never `(receiver=NaiveReceiver,
+  amount=0)` and the drain was unreachable at three steps. Each contract a
+  pointer parameter can name now gets one assignment with every other parameter
+  at its minimum; the probes take the per-operation budget first and the diagonal
+  fills what is left, so the alphabet stays the same size (102 vs 104 entries on
+  the flash fixture) instead of growing by a third. Actor values are left to
+  `_self_directed` and the round-robin. Acceptance bar:
+  `tests/test_protocol_outflow.py`.
 - **A token holder with no ledger must not pay tokens out.** A vault's payout
   settles a claim and the solvency invariant covers it; a contract that holds
   tokens and records no per-actor claim has nothing that could owe a payout, so
   any token it pays on a call is a gift to the caller -- the flash-loan receiver
   that pays a fee to whoever asks. `ProtocolTarget` derives
-  `<Contract>:outflow:<token>` for exactly that shape (no claim mapping, at least
-  one ERC20 link) and a step that lowers the contract's token balance sets a flag
-  in its state, because a state predicate cannot see the step. The flag is set
-  from the *token's* balances, so a pull executed inside another contract's frame
-  (a lender collecting its fee) is caught too. Acceptance bar:
+  `<Contract>:outflow:<token>` (medium) for exactly that shape (no claim mapping,
+  at least one ERC20 link) and a step that lowers the contract's token balance
+  sets a flag in its state, because a state predicate cannot see the step. The
+  flag is set from the *token's* balances, so a pull executed inside another
+  contract's frame (a lender collecting its fee) is caught too. A ledger is
+  recognised by what the contract does, not only by its name: a mapping credited
+  by an operation that takes tokens in is a claim whatever it is called, so a
+  vault that keeps `entries` is not accused of paying gifts, and a mapping
+  written without any token coming in does not hide a drain. Acceptance bar:
   `tests/test_protocol_outflow.py`.
 - **A cast receiver runs the typed contract's code.** `IERC20(token).transfer(...)`
   resolves to `IERC20` whatever the argument is; before, the cast form was

@@ -159,7 +159,7 @@ def test_heartbeat_renews_and_refuses_non_owner(tmp_path):
     clock = Clock()
     sched, clock = _scheduler(tmp_path, clock, lease_seconds=10)
     job = sched.submit(_job(tmp_path))
-    claimed = sched.claim("w1")
+    sched.claim("w1")
     clock.advance(8)
     assert sched.heartbeat(job.job_id, "w1", 1) is True   # renew before expiry
     clock.advance(8)                                       # 16s since claim, 8 since renew
@@ -187,7 +187,7 @@ def test_heartbeat_after_reclaim_is_refused(tmp_path):
 def test_retryable_failure_backs_off_then_succeeds(tmp_path, fake_executor):
     clock = Clock()
     sched, clock = _scheduler(tmp_path, clock)
-    job = sched.submit(_job(tmp_path, max_attempts=3))
+    sched.submit(_job(tmp_path, max_attempts=3))
 
     fake_executor["outcome"] = ExecOutcome(ok=False, retryable=True, error="transient")
     r1 = sched.run_once("w1")
@@ -203,7 +203,7 @@ def test_retryable_failure_backs_off_then_succeeds(tmp_path, fake_executor):
 def test_budget_exhaustion_dead_letters(tmp_path, fake_executor):
     clock = Clock()
     sched, clock = _scheduler(tmp_path, clock)
-    job = sched.submit(_job(tmp_path, max_attempts=2))
+    sched.submit(_job(tmp_path, max_attempts=2))
     fake_executor["outcome"] = ExecOutcome(ok=False, retryable=True, error="always")
     sched.run_once("w1")
     clock.advance(3600)
@@ -217,7 +217,7 @@ def test_budget_exhaustion_dead_letters(tmp_path, fake_executor):
 
 def test_terminal_failure_is_not_retried(tmp_path, fake_executor):
     sched, _ = _scheduler(tmp_path)
-    job = sched.submit(_job(tmp_path))
+    sched.submit(_job(tmp_path))
     fake_executor["outcome"] = ExecOutcome(ok=False, retryable=False, error="bad payload")
     r = sched.run_once("w1")
     assert r.state == JobState.FAILED and r.attempts == 1
@@ -323,7 +323,7 @@ def test_state_survives_restart_by_replay(tmp_path, fake_executor):
     sched.claim("w1")
     # A brand-new scheduler over the same directory must see the LEASED job.
     store2 = JobStore(tmp_path / "state")
-    sched2 = Scheduler(store2, config=SchedulerConfig(clock=Clock()))
+    Scheduler(store2, config=SchedulerConfig(clock=Clock()))
     replayed = store2.get(job.job_id)
     assert replayed.state == JobState.LEASED and replayed.lease.owner == "w1"
 
@@ -399,7 +399,7 @@ def test_priority_ordering(tmp_path, fake_executor):
 def test_real_hunt_executor_runs_the_engine(tmp_path):
     """Prove the scheduler drives the *real* hunt engine, not a stub."""
     sched, _ = _scheduler(tmp_path)
-    job = sched.enqueue(
+    sched.enqueue(
         kind="hunt", target="access-control", asset="vault",
         authz=_authz(), payload={"certify_depth": 2},
     )
@@ -427,7 +427,7 @@ def test_executor_cannot_skip_authorization(tmp_path):
 
 def test_unknown_kind_fails_terminally(tmp_path):
     sched, _ = _scheduler(tmp_path)
-    job = sched.submit(Job(job_id="JOB-k", kind="does-not-exist", target="t",
+    sched.submit(Job(job_id="JOB-k", kind="does-not-exist", target="t",
                            asset="vault", authz=_authz().to_dict()))
     done = sched.run_once("w1")
     assert done.state == JobState.FAILED
@@ -524,7 +524,7 @@ def test_real_investigate_executor_drives_the_lifecycle(tmp_path):
         novelty_requirement="NoveltyReview must classify it LIKELY_NEW",
     )
     sched, _ = _scheduler(tmp_path)
-    job = sched.enqueue(kind="investigate", target="T", asset="vault",
+    sched.enqueue(kind="investigate", target="T", asset="vault",
                         authz=_authz(), payload={"hypothesis": hyp.to_dict()})
     done = sched.run_once("w1")
     assert done.state == JobState.SUCCEEDED
@@ -562,7 +562,7 @@ def test_attempts_counted_at_claim_not_completion(tmp_path, fake_executor):
     """The attempt budget is consumed when work starts, exactly once per claim."""
     clock = Clock()
     sched, clock = _scheduler(tmp_path, clock)
-    job = sched.submit(_job(tmp_path, max_attempts=3))
+    sched.submit(_job(tmp_path, max_attempts=3))
     fake_executor["outcome"] = ExecOutcome(ok=False, retryable=True, error="t")
 
     seen = []
