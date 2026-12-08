@@ -756,10 +756,10 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   a repository name the target does not own. A `VERIFIED` here means the model
   and its guarded twin -- not a deployed program. A JS/TS or Python witness can
   be replayed on the real source with `--repro` (`ingest/js_ts_repro.py` through
-  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): the Python and
-  JS/TS harnesses construct a class whose `__init__`/constructor requires
-  arguments, and
-  `REPRODUCED` means the actual class broke the invariant that fired
+  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): a harness
+  constructs a class whose `__init__`/constructor requires arguments,
+  auto-detects the total field (`total`/`total_supply`/`totalSupply`/`supply`),
+  and `REPRODUCED` means the actual class broke the invariant that fired
   (`conservation`, or `supply-authorization` for an unauthenticated mint), while
   `FAIL` means the model witness did
   not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same

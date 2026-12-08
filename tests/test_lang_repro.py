@@ -318,3 +318,208 @@ def test_cli_lang_repro_cmd_parses_output(tmp_path: Path):
     assert payload["status"] == "REPRODUCED"
     assert payload["observed"]["after"] == 201
 
+
+VULNERABLE_RB = """
+class Token
+  def initialize
+    @balances = {}
+    @total = 0
+  end
+  def transfer(from, to, amount)
+    @balances[to] = (@balances[to] || 0) + amount
+  end
+end
+"""
+
+GUARDED_RB = """
+class Token
+  def initialize
+    @balances = {}
+    @total = 0
+  end
+  def transfer(from, to, amount)
+    raise "insufficient" if (@balances[from] || 0) < amount
+    @balances[from] = (@balances[from] || 0) - amount
+    @balances[to] = (@balances[to] || 0) + amount
+  end
+end
+"""
+
+SUPPLY_MINT_RB = """
+class Token
+  def initialize(name, symbol, total_supply)
+    @name = name
+    @symbol = symbol
+    @total_supply = total_supply
+    @balances = {}
+  end
+  def mint(to, amount)
+    @balances[to] = (@balances[to] || 0) + amount
+    @total_supply += amount
+  end
+end
+"""
+
+needs_ruby = pytest.mark.skipif(shutil.which("ruby") is None,
+                                reason="ruby is not installed")
+
+
+@needs_ruby
+def test_ruby_source_is_reproduced(tmp_path: Path):
+    path = _write(tmp_path, "token.rb", VULNERABLE_RB)
+    outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="ruby"))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["after"] != outcome.observed["total"]
+
+
+@needs_ruby
+def test_ruby_guarded_twin_does_not_reproduce(tmp_path: Path):
+    path = _write(tmp_path, "token.rb", GUARDED_RB)
+    outcome = run_language_repro(_spec(path, ["bob", "alice", 1], language="ruby"))
+    assert outcome.status == "FAIL", outcome.detail
+
+
+@needs_ruby
+def test_ruby_supply_witness_reproduces(tmp_path: Path):
+    path = _write(tmp_path, "token.rb", SUPPLY_MINT_RB)
+    outcome = run_language_repro(LanguageReproSpec.from_dict({
+        "language": "ruby", "source": str(path), "class_name": "Token",
+        "invariant": "supply-authorization",
+        "steps": [{"action": "mint", "args": ["alice", 1]}],
+    }))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["invariant"] == "supply-authorization"
+
+
+VULNERABLE_PHP = """<?php
+class Token {
+    public $balances = array();
+    public $total = 0;
+    public function transfer($from, $to, $amount) {
+        $this->balances[$to] = ($this->balances[$to] ?? 0) + $amount;
+    }
+}
+"""
+
+GUARDED_PHP = """<?php
+class Token {
+    public $balances = array();
+    public $total = 0;
+    public function transfer($from, $to, $amount) {
+        if (($this->balances[$from] ?? 0) < $amount) {
+            throw new Exception("insufficient");
+        }
+        $this->balances[$from] = ($this->balances[$from] ?? 0) - $amount;
+        $this->balances[$to] = ($this->balances[$to] ?? 0) + $amount;
+    }
+}
+"""
+
+SUPPLY_MINT_PHP = """<?php
+class Token {
+    public $balances = array();
+    public $totalSupply = 0;
+    public function __construct($name, $totalSupply) {
+        $this->totalSupply = $totalSupply;
+    }
+    public function mint($to, $amount) {
+        $this->balances[$to] = ($this->balances[$to] ?? 0) + $amount;
+        $this->totalSupply += $amount;
+    }
+}
+"""
+
+needs_php = pytest.mark.skipif(shutil.which("php") is None,
+                               reason="php is not installed")
+
+
+@needs_php
+def test_php_source_is_reproduced(tmp_path: Path):
+    path = _write(tmp_path, "token.php", VULNERABLE_PHP)
+    outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="php"))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["after"] != outcome.observed["total"]
+
+
+@needs_php
+def test_php_guarded_twin_does_not_reproduce(tmp_path: Path):
+    path = _write(tmp_path, "token.php", GUARDED_PHP)
+    outcome = run_language_repro(_spec(path, ["bob", "alice", 1], language="php"))
+    assert outcome.status == "FAIL", outcome.detail
+
+
+@needs_php
+def test_php_supply_witness_reproduces(tmp_path: Path):
+    path = _write(tmp_path, "token.php", SUPPLY_MINT_PHP)
+    outcome = run_language_repro(LanguageReproSpec.from_dict({
+        "language": "php", "source": str(path), "class_name": "Token",
+        "invariant": "supply-authorization",
+        "steps": [{"action": "mint", "args": ["alice", 1]}],
+    }))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["invariant"] == "supply-authorization"
+
+
+SUPPLY_MINT_JAVA = """
+import java.util.HashMap;
+import java.util.Map;
+
+public class Token {
+    public Map<String, Integer> balances = new HashMap<>();
+    public int totalSupply = 0;
+
+    public Token(String name, int totalSupply) {
+        this.totalSupply = totalSupply;
+    }
+
+    public void mint(String to, int amount) {
+        balances.put(to, balances.getOrDefault(to, 0) + amount);
+        totalSupply += amount;
+    }
+}
+"""
+
+
+@needs_java
+def test_java_supply_witness_reproduces(tmp_path: Path):
+    path = _write(tmp_path, "Token.java", SUPPLY_MINT_JAVA)
+    outcome = run_language_repro(LanguageReproSpec.from_dict({
+        "language": "java", "source": str(path), "class_name": "Token",
+        "invariant": "supply-authorization",
+        "steps": [{"action": "mint", "args": ["alice", 1]}],
+    }))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["invariant"] == "supply-authorization"
+
+
+SUPPLY_MINT_CS = """
+using System.Collections.Generic;
+
+public class Token {
+    public Dictionary<string, int> balances = new Dictionary<string, int>();
+    public int totalSupply = 0;
+
+    public Token(string name, int totalSupply) {
+        this.totalSupply = totalSupply;
+    }
+
+    public void mint(string to, int amount) {
+        int bal = balances.ContainsKey(to) ? balances[to] : 0;
+        balances[to] = bal + amount;
+        totalSupply += amount;
+    }
+}
+"""
+
+
+@needs_csharp
+def test_csharp_supply_witness_reproduces(tmp_path: Path):
+    path = _write(tmp_path, "Token.cs", SUPPLY_MINT_CS)
+    outcome = run_language_repro(LanguageReproSpec.from_dict({
+        "language": "csharp", "source": str(path), "class_name": "Token",
+        "invariant": "supply-authorization",
+        "steps": [{"action": "mint", "args": ["alice", 1]}],
+    }))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["invariant"] == "supply-authorization"
+
