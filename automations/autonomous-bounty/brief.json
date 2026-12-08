@@ -5,7 +5,7 @@
       "name": "Somm",
       "report_to": "bounty@peggy.cool",
       "policy_url": "https://somm.finance/bug-bounty",
-      "policy_text_file": "research/private/autonomous-bounty/somm/policy.txt",
+      "policy_text_file": "automations/autonomous-bounty/policies/somm.txt",
       "environments": [
         "local_fork",
         "devnet"
