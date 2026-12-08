@@ -362,29 +362,40 @@ underflow, `a + b` and `a * b` wrap on overflow, and `unchecked` does not exist.
 `SynthesisReport.wrap` and `SynthesisReport.pragma` record the decision, and the
 JSON surface carries both.
 
-- Pre-0.8 (`^0.4`, `^0.5`, `^0.6`, `^0.7`, `<0.8`): `+`, `-`, `*` wrap at
-  256 bits, and `overflow:no-wrap` is added beside the conservation invariant.
-  `UINT_DOMAIN` is extended with `2**255` and `2**256 - 1`, so the maximum
-  values are reachable inputs.
-- 0.8+ (`^0.8`): `+`, `-`, `*` revert on overflow/underflow; `unchecked { }`
-  wraps and still raises `overflow:no-wrap`.
+- Pre-0.8 (`^0.4`, `^0.5`, `^0.6`, `^0.7`, `<0.8`): `+`, `-`, `*`, `**` and
+  unary `-` wrap at 256 bits, and `overflow:no-wrap` is added beside the
+  conservation invariant. The wrap is applied at **every** arithmetic operation,
+  so `(a + b) / c` divides the wrapped sum, not the unbounded one. `UINT_DOMAIN`
+  is extended with `2**255` and `2**256 - 1`, so the maximum values are reachable
+  inputs.
+- 0.8+ (`^0.8`): `+`, `-`, `*`, `**` revert on overflow/underflow; `unchecked
+  { }` wraps and still raises `overflow:no-wrap`.
+- Shifts (`<<`, `>>`) and bitwise `&`/`|`/`^`/`~` truncate at 256 bits in every
+  version. That is the EVM's behaviour, not an overflow, so it does not raise
+  `overflow:no-wrap`.
 - SafeMath (`x = x.sub(y)`, `.add`, `.mul`, `.div`) is lowered to checked
   arithmetic even on a pre-0.8 target, because that is what the library does.
 
-Division and modulo by zero are treated as a revert even on a pre-0.8 target.
-That is conservative: it can miss a witness (EVM `DIV`/`MOD` by zero yield 0), it
-never invents one.
+Division and modulo by zero follow the compiler: pre-0.8 `DIV`/`MOD` yield 0, and
+0.8+ reverts. `x % 0` and `x / 0` are therefore not assumed to abort an old
+contract.
 
 Legacy spelling is normalised before the statement parser: `throw;` becomes
 `revert()`, `sha3` becomes `keccak256`, `now` becomes `block.timestamp`,
 `msg.gas` becomes `gasleft()`, `suicide` becomes `selfdestruct`, and
 `x.call.value(v)()` becomes `x.call{value: v}("")`. A pre-0.5 constructor
-(a function named after its contract) is not an attacker entry point.
+(a function named after its contract) is not an attacker entry point when the
+pragma is pre-0.5; a source with no pragma is judged by its 0.4-only syntax (or a
+function named after its contract), and an explicit `solc_version` overrides the
+heuristic. `var` infers address/bool/uint from its initializer, and
+`var s = Foo({...})` is a struct local.
 
 Compiler selection is range-aware: `^0.4.24` and `>=0.4.24 <0.6.0` select the
 highest installed `solc-<version>` (including `~/.svm` and `~/.solc-select`).
 Truffle, Hardhat, Buidler, Brownie, Embark and `package.json` manifests are
-read for the version the project itself declares. A pre-0.8 constraint with no
-installed matching compiler is `NO_COMPILER` with the `solc-select install`
-remedy, never a silent 0.8 build. Acceptance bar:
-`tests/test_legacy_solidity.py`.
+read for the version the project itself declares. The compiler command follows
+the version's option eras: 0.4/0.5 reject `--base-path`; `--base-path` arrives in
+0.6.0, `--include-path` in 0.8.8, and combined-json `storage-layout` in 0.6.0
+(emitted as a JSON string before 0.7). A pre-0.8 constraint with no installed
+matching compiler is `NO_COMPILER` with the `solc-select install` remedy, never a
+silent 0.8 build. Acceptance bar: `tests/test_legacy_solidity.py`.

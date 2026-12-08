@@ -32,7 +32,8 @@ from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .semantics import CallResult
-from .solidity import ContractSurface, FunctionSurface
+from .solidity import (ContractSurface, FunctionSurface,
+                       _legacy_constructor_pragma)
 
 ACTORS = ("attacker", "victim")
 OWNER_SENTINEL = "admin"
@@ -40,6 +41,8 @@ ADDRESS_DOMAIN = ["attacker", "victim", "admin"]
 UINT_DOMAIN = [0, 1, 2, 100]
 #: Pre-0.8 arithmetic wraps, so the maximum values are reachable inputs.
 LEGACY_UINT_DOMAIN = [0, 1, 2, 100, 2 ** 255, 2 ** 256 - 1]
+UINT_MOD = 2 ** 256
+_MISSING = object()
 _IGNORED = ("emit", "//", "/*")
 
 
@@ -47,7 +50,9 @@ _IGNORED = ("emit", "//", "/*")
 # A tiny expression language: tokenise, parse, evaluate
 # --------------------------------------------------------------------------- #
 
-_TOKEN_RE = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||[-+*/%<>!\[\](),.])")
+_TOKEN_RE = re.compile(
+    r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
+    r"|[-+*/%<>!\[\](),.&|^~])")
 _CAST_NAMES = frozenset({
     "address", "payable", "uint", "uint8", "uint16", "uint32", "uint64",
     "uint128", "uint256", "int", "int8", "int16", "int32", "int64", "int128",
@@ -116,10 +121,10 @@ class _Parser:
         return node
 
     def _cmp(self) -> tuple:
-        node = self._add()
+        node = self._bit_or()
         while self._peek() in ("<", "<=", ">", ">="):
             op = self._eat()
-            node = ("bin", op, node, self._add())
+            node = ("bin", op, node, self._bit_or())
         return node
 
     def _add(self) -> tuple:
@@ -130,10 +135,47 @@ class _Parser:
         return node
 
     def _mul(self) -> tuple:
-        node = self._unary()
+        node = self._power()
         while self._peek() in ("*", "/", "%"):
             op = self._eat()
-            node = ("bin", op, node, self._unary())
+            node = ("bin", op, node, self._power())
+        return node
+
+    def _bit_or(self) -> tuple:
+        node = self._bit_xor()
+        while self._peek() == "|":
+            self._eat("|")
+            node = ("bin", "|", node, self._bit_xor())
+        return node
+
+    def _bit_xor(self) -> tuple:
+        node = self._bit_and()
+        while self._peek() == "^":
+            self._eat("^")
+            node = ("bin", "^", node, self._bit_and())
+        return node
+
+    def _bit_and(self) -> tuple:
+        node = self._shift()
+        while self._peek() == "&":
+            self._eat("&")
+            node = ("bin", "&", node, self._shift())
+        return node
+
+    def _shift(self) -> tuple:
+        node = self._add()
+        while self._peek() in ("<<", ">>"):
+            op = self._eat()
+            node = ("bin", op, node, self._add())
+        return node
+
+    def _power(self) -> tuple:
+        node = self._unary()
+        if self._peek() == "**":
+            self._eat("**")
+            # Solidity parses ``-a**b`` as ``(-a)**b`` (unary binds tighter)
+            # and ``a**b**c`` as ``a**(b**c)`` (right associative).
+            node = ("bin", "**", node, self._power())
         return node
 
     def _unary(self) -> tuple:
@@ -143,6 +185,9 @@ class _Parser:
         if self._peek() == "-":
             self._eat("-")
             return ("neg", self._unary())
+        if self._peek() == "~":
+            self._eat("~")
+            return ("bnot", self._unary())
         return self._primary()
 
     def _primary(self) -> tuple:
@@ -161,6 +206,10 @@ class _Parser:
             if name == "__sender__":
                 node: tuple = ("sender",)
             elif name == "__value__":
+                node = ("num", 0)
+            elif name == "true":
+                node = ("num", 1)
+            elif name == "false":
                 node = ("num", 0)
             elif name in _CAST_NAMES and self._peek() == "(":
                 # A type cast is an identity in this model: address(this) is
@@ -210,6 +259,51 @@ class _Parser:
 
 def parse_expression(text: str) -> tuple:
     return _Parser(_tokenize(text)).parse()
+
+
+def _div_trunc(left: int, right: int) -> int:
+    """Solidity division truncates toward zero; Python floors."""
+    quotient = abs(left) // abs(right)
+    return -quotient if (left < 0) != (right < 0) else quotient
+
+
+def _mod_trunc(left: int, right: int) -> int:
+    """Solidity ``%`` takes the sign of the dividend."""
+    return left - _div_trunc(left, right) * right
+
+
+def _power_value(base: int, exponent: int, wrap: Optional[bool],
+                 ctx: dict) -> int:
+    """Exponentiation under the target's arithmetic mode.
+
+    A large exponent is never materialised: when it cannot fit in 256 bits the
+    answer is the modular power, and the wrap is recorded. ``0**0`` is 1, as on
+    the EVM.
+    """
+    if exponent < 0:
+        raise ValueError("negative exponent")
+    if exponent == 0:
+        return 1
+    if base in (0, 1):
+        return base
+    if wrap is True:
+        if exponent > 256:
+            ctx["wrapped"] = True
+            return pow(base, exponent, UINT_MOD)
+        raw = base ** exponent
+        if raw < 0 or raw >= UINT_MOD:
+            ctx["wrapped"] = True
+        return raw % UINT_MOD
+    if wrap is False:
+        if exponent > 256:
+            raise ValueError("overflow")
+        raw = base ** exponent
+        if raw < 0 or raw >= UINT_MOD:
+            raise ValueError("underflow" if raw < 0 else "overflow")
+        return raw
+    if exponent > 256:
+        raise ValueError("exponent too large")
+    return base ** exponent
 
 
 def _eval(node: tuple, state: dict, actor: str, params: dict,
@@ -323,8 +417,15 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 for field, expr in node[1]}
     if kind == "not":
         return not _eval(node[1], state, actor, params, ctx)
+    if kind == "bnot":
+        return (~_eval(node[1], state, actor, params, ctx)) % UINT_MOD
     if kind == "neg":
-        return -_eval(node[1], state, actor, params, ctx)
+        value = _eval(node[1], state, actor, params, ctx)
+        if ctx.get("wrap") is True:
+            if value != 0:
+                ctx["wrapped"] = True
+            return (-value) % UINT_MOD
+        return -value
     if kind == "bin":
         op = node[1]
         left = _eval(node[2], state, actor, params, ctx)
@@ -345,20 +446,45 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             return left > right
         if op == ">=":
             return left >= right
-        if op == "+":
-            return left + right
-        if op == "-":
-            return left - right
-        if op == "*":
-            return left * right
+        wrap = ctx.get("wrap")
+        if op in ("+", "-", "*"):
+            result = (left + right if op == "+"
+                      else left - right if op == "-" else left * right)
+            if wrap is True:
+                if result < 0 or result >= UINT_MOD:
+                    ctx["wrapped"] = True
+                return result % UINT_MOD
+            if wrap is False and (result < 0 or result >= UINT_MOD):
+                raise ValueError("underflow" if result < 0 else "overflow")
+            return result
+        if op == "**":
+            return _power_value(left, right, wrap, ctx)
+        if op == "<<":
+            if right < 0:
+                raise ValueError("negative shift")
+            return 0 if right >= 256 else ((left % UINT_MOD) << right) % UINT_MOD
+        if op == ">>":
+            if right < 0:
+                raise ValueError("negative shift")
+            return 0 if right >= 256 else (left % UINT_MOD) >> right
+        if op == "&":
+            return (left % UINT_MOD) & (right % UINT_MOD)
+        if op == "|":
+            return (left % UINT_MOD) | (right % UINT_MOD)
+        if op == "^":
+            return (left % UINT_MOD) ^ (right % UINT_MOD)
         if op == "/":
             if right == 0:
+                if ctx.get("legacy") is True:
+                    return 0
                 raise ValueError("division by zero")
-            return left // right
+            return _div_trunc(left, right)
         if op == "%":
             if right == 0:
+                if ctx.get("legacy") is True:
+                    return 0
                 raise ValueError("modulo by zero")
-            return left % right
+            return _mod_trunc(left, right)
     raise ValueError(f"cannot evaluate {node!r}")
 
 
@@ -373,6 +499,11 @@ def _eval_function_values(model: "OpModel", state: dict, actor: str, params: dic
         raise ValueError(f"recursive internal call to {model.name!r}")
     stack.add(model.name)
     try:
+        # A helper's require is a real precondition. Evaluating only its return
+        # would drop SafeMath's divisor check (and every view guard).
+        for guard in model.guards:
+            if not _eval(guard, state, actor, params, ctx):
+                raise ValueError(f"guard failed in {model.name!r}")
         return tuple(_eval(expr, state, actor, params, ctx) for expr in exprs)
     finally:
         stack.discard(model.name)
@@ -531,6 +662,41 @@ _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
 _PRIMITIVE_TYPE_RE = re.compile(
     r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string|var)$")
+
+
+def _var_struct_name(text: Optional[str]) -> str:
+    """``var s = Foo({a: 1})`` infers the struct type from the literal."""
+    if not text:
+        return ""
+    match = re.match(r"\s*([A-Za-z_]\w*)\s*\(\s*\{", text)
+    return match.group(1) if match else ""
+
+
+def _infer_var_type(text: Optional[str]) -> str:
+    """The declared type ``var`` infers, for the opaque-domain clamp.
+
+    Solidity's ``var`` copies the initializer's type. The model only needs the
+    family (address / bool / uint) to bound an unlinked getter's return; a type
+    it cannot see stays a uint256, never a guessed address.
+    """
+    raw = (text or "").strip()
+    if raw in ("true", "false"):
+        return "bool"
+    if re.search(r"\b(?:address|payable)\s*\(", raw) or raw in ("msg.sender", "tx.origin"):
+        return "address"
+    try:
+        node = parse_expression(raw)
+    except ValueError:
+        return "uint256"
+    while node[0] == "ternary":
+        node = node[2]
+    if node[0] == "sender":
+        return "address"
+    if node[0] == "not":
+        return "bool"
+    if node[0] == "bin" and node[1] in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+        return "bool"
+    return "uint256"
 #: A struct literal, e.g. ``Foo({a: 1, b: 2})``.
 _STRUCT_LITERAL_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*\(\s*\{(?P<fields>.*)\}\s*\)$",
@@ -806,8 +972,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         if allow_locals:
             return False
         name, value_text = m.group("name"), m.group("value")
-        if local_types is not None:
-            local_types[name] = m.group("type")
+        declared = m.group("type")
+        type_name = declared
+        if declared == "var":
+            struct_name = _var_struct_name(value_text)
+            if struct_name:
+                type_name = struct_name
+            elif local_types is not None:
+                local_types[name] = _infer_var_type(value_text)
+        elif local_types is not None:
+            local_types[name] = declared
         if m.group("loc") == "storage" and value_text is not None:
             # A storage pointer aliases the state slot it names: a write through
             # it is a write to that slot, so resolve it rather than drop it.
@@ -816,7 +990,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 if aliases is not None:
                     aliases[name] = value_text.strip()
                 return True
-        if not _PRIMITIVE_TYPE_RE.match(m.group("type")):
+        if not _PRIMITIVE_TYPE_RE.match(type_name):
             # A struct-typed local: a literal becomes a field dict, an absent
             # initializer is the zero struct, and anything else is not a no-op
             # the model can honour -- leave it unmodelled, never skip silently.
@@ -833,7 +1007,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 if call is None:
                     unmodelled.append(stmt)
                     return False
-                fields = (structs or {}).get(m.group("type"))
+                fields = (structs or {}).get(type_name)
                 if fields and opaques is not None:
                     call = replace(call, assign_fallback=_opaque_struct(
                         name, fields, opaques))
@@ -1672,7 +1846,8 @@ class SynthesizedTarget(Target, PureState):
             return False
         stack.add(model.name)
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
-               "on_view": on_view, "locals": {}}
+               "on_view": on_view, "locals": {}, "wrap": self._wrap,
+               "legacy": self._wrap}
         try:
             for guard_index, guard in enumerate(model.guards):
                 try:
@@ -1804,7 +1979,8 @@ class SynthesizedTarget(Target, PureState):
         if model is None or (model.return_expr is None and not model.return_exprs):
             raise ValueError(f"{name!r} has no modelled return")
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
-               "on_view": on_view, "locals": {}}
+               "on_view": on_view, "locals": {}, "wrap": self._wrap,
+               "legacy": self._wrap}
         return _eval_function_values(
             model, state, actor, dict(zip(model.params, args)), ctx)
 
@@ -1829,7 +2005,23 @@ class SynthesizedTarget(Target, PureState):
     def _apply(self, state: dict, effect: _Effect, actor: str, params: dict,
                ctx: Optional[dict] = None) -> None:
         ctx = ctx or {}
-        value = _eval(effect.value, state, actor, params, ctx)
+        ctx["legacy"] = self._wrap
+        wrapping = self._wrap if effect.wrapping is None else effect.wrapping
+        # A SafeMath/compound operation is checked at the outer operator; its
+        # arguments still use the target's own arithmetic mode.
+        expr_wrap = (self._wrap if effect.kind in ("add", "sub", "mul", "div", "mod")
+                     else wrapping)
+        previous_wrap = ctx.get("wrap", _MISSING)
+        ctx.pop("wrapped", None)
+        ctx["wrap"] = expr_wrap
+        try:
+            value = _eval(effect.value, state, actor, params, ctx)
+        finally:
+            if previous_wrap is _MISSING:
+                ctx.pop("wrap", None)
+            else:
+                ctx["wrap"] = previous_wrap
+        expression_wrapped = bool(ctx.pop("wrapped", False))
         if effect.kind == "require":
             if not value:
                 raise ValueError("require failed")
@@ -1838,6 +2030,8 @@ class SynthesizedTarget(Target, PureState):
             container = state.setdefault(effect.target, {})
             keys = [int(key) for key in container if isinstance(key, int)]
             container[max(keys) + 1 if keys else 0] = value
+            if expression_wrapped and self._is_value_target(effect):
+                state["__wrapped__"] = True
             return
         locals_ = ctx.setdefault("locals", {})
         if effect.local and effect.index is not None:
@@ -1863,9 +2057,12 @@ class SynthesizedTarget(Target, PureState):
             current = locals_.get(effect.target, 0)
         else:
             current = state.get(effect.target, 0)
-        wrapping = self._wrap if effect.wrapping is None else effect.wrapping
         if effect.kind == "assign":
             result = value
+            if (not effect.local and self._is_value_target(effect)
+                    and wrapping is False and isinstance(result, int)
+                    and not isinstance(result, bool)):
+                result, _ = self._arith(result, False, "overflow")
         elif effect.kind == "add":
             result, wrapped = self._arith(current + value, wrapping, "overflow")
             if wrapped and self._is_value_target(effect):
@@ -1878,16 +2075,23 @@ class SynthesizedTarget(Target, PureState):
             result, wrapped = self._arith(current * value, wrapping, "overflow")
             if wrapped and self._is_value_target(effect):
                 state["__wrapped__"] = True
-        elif effect.kind == "div":
+        elif effect.kind in ("div", "mod"):
             if value == 0:
-                raise ValueError("division by zero")
-            result = current // value
-        elif effect.kind == "mod":
-            if value == 0:
-                raise ValueError("modulo by zero")
-            result = current % value
+                # SafeMath checks the divisor, `unchecked` does not disable the
+                # zero check, and only a pre-0.8 compiler makes DIV/MOD by zero
+                # yield 0.
+                if effect.wrapping is False or not self._wrap:
+                    raise ValueError("division by zero" if effect.kind == "div"
+                                     else "modulo by zero")
+                result = 0
+            elif effect.kind == "div":
+                result = _div_trunc(current, value)
+            else:
+                result = _mod_trunc(current, value)
         else:
             raise ValueError(f"unknown effect kind {effect.kind!r}")
+        if expression_wrapped and self._is_value_target(effect):
+            state["__wrapped__"] = True
         if effect.local:
             locals_[effect.target] = result
             return
@@ -2217,6 +2421,14 @@ def synthesize(contract: ContractSurface, *,
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
     contract = _merge_library_helpers(contract, registry or {})
+    if solc_version:
+        # An explicit compiler version settles the constructor spelling even
+        # for a source with no pragma.
+        legacy_ctor = _legacy_constructor_pragma(solc_version)
+        contract = replace(contract, functions=tuple(
+            replace(f, is_constructor=(legacy_ctor and f.name == contract.name
+                                       and not f.declaration_only))
+            for f in contract.functions))
     structs_index = _struct_index(contract, registry or {})
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)

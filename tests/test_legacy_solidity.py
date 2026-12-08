@@ -24,7 +24,8 @@ from blackheart.ingest import solc as solc_mod
 from blackheart.ingest.ast_surface import surfaces_from_ast
 from blackheart.ingest.ast_synth import _walk
 from blackheart.ingest.solidity import scan_source
-from blackheart.ingest.synthesize import _lower_legacy, synthesize
+from blackheart.ingest.synthesize import (_infer_var_type, _lower_legacy,
+                                           synthesize)
 
 VULNERABLE = """
 pragma solidity ^0.4.24;
@@ -370,3 +371,223 @@ def test_zeppelinos_proxy_slots_are_detected():
     assert out.proxy_kind == "zeppelinos_implementation"
     assert out.implementation.lower() == implementation.lower()
     assert out.admin.lower() == admin.lower()
+
+
+# --------------------------------------------------------------------------- #
+# Arithmetic depth: assignment wrapping, **, shifts, division by zero
+# --------------------------------------------------------------------------- #
+
+def _surface(src: str, contract: str = "C"):
+    return [c for c in scan_source(src, "C.sol") if c.name == contract][0]
+
+
+def _run(src: str, op: str, params: dict, contract: str = "C"):
+    target, report = synthesize(_surface(src, contract))
+    state = target.reset()
+    ok = target.step(state, op, "attacker", params)
+    return ok, state, report
+
+
+_ADD = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a, uint b) public { x = a + b; } }
+"""
+
+
+def test_a_pre_08_plain_assignment_wraps():
+    cases = [
+        ("+", 2 ** 255, 2 ** 255, 0),
+        ("-", 0, 1, 2 ** 256 - 1),
+        ("*", 2 ** 255, 2, 0),
+    ]
+    for op, a, b, expected in cases:
+        src = _ADD.replace("a + b", f"a {op} b")
+        ok, state, _ = _run(src, "f", {"a": a, "b": b})
+        assert ok, op
+        assert state["x"] == expected, op
+        assert state["__wrapped__"] is True, op
+
+
+def test_the_08_checked_assignment_reverts():
+    for op, a, b in [("+", 2 ** 255, 2 ** 255), ("-", 0, 1), ("*", 2 ** 255, 2)]:
+        src = _ADD.replace("a + b", f"a {op} b").replace("^0.4.24", "^0.8.0")
+        ok, state, _ = _run(src, "f", {"a": a, "b": b})
+        assert not ok, op
+        assert state["x"] == 0, op
+
+
+_POWER = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a, uint b) public { x = a ** b; } }
+"""
+
+
+def test_a_pre_08_power_wraps_and_08_reverts():
+    ok, state, _ = _run(_POWER, "f", {"a": 2, "b": 256})
+    assert ok and state["x"] == 0
+    ok, _, _ = _run(_POWER.replace("^0.4.24", "^0.8.0"), "f", {"a": 2, "b": 256})
+    assert not ok
+
+
+def test_a_pre_08_intermediate_wrap_precedes_division():
+    src = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a, uint b, uint c) public { x = (a + b) / c; } }
+"""
+    ok, state, _ = _run(src, "f", {"a": 2 ** 256 - 1, "b": 1, "c": 2})
+    assert ok and state["x"] == 0
+
+
+def test_a_pre_08_unary_minus_wraps():
+    src = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a) public { x = -a; } }
+"""
+    ok, state, _ = _run(src, "f", {"a": 1})
+    assert ok and state["x"] == 2 ** 256 - 1
+
+
+_DIV_ZERO = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a) public { x = a / 0; } }
+"""
+
+
+def test_division_by_zero_matches_the_compiler():
+    ok, state, _ = _run(_DIV_ZERO, "f", {"a": 7})
+    assert ok and state["x"] == 0
+    ok, _, _ = _run(_DIV_ZERO.replace("^0.4.24", "^0.8.0"), "f", {"a": 7})
+    assert not ok
+
+
+def test_safemath_division_by_zero_reverts_even_on_04():
+    src = """
+pragma solidity ^0.4.24;
+library SafeMath {
+    function div(uint256 a, uint256 b) internal returns (uint256) {
+        require(b > 0);
+        return a / b;
+    }
+}
+contract C {
+    using SafeMath for uint256;
+    uint public x;
+    function f(uint a) public { x = x.div(0); }
+}
+"""
+    ok, _, _ = _run(src, "f", {"a": 7})
+    assert not ok
+
+
+def test_unchecked_does_not_disable_division_by_zero():
+    src = """
+pragma solidity ^0.8.0;
+contract C { uint public x; function f(uint a) public { unchecked { x = a / 0; } } }
+"""
+    ok, _, _ = _run(src, "f", {"a": 7})
+    assert not ok
+
+
+def test_unchecked_assignment_wraps_on_08():
+    src = """
+pragma solidity ^0.8.0;
+contract C { uint public x; function f(uint a, uint b) public { unchecked { x = a + b; } } }
+"""
+    ok, state, _ = _run(src, "f", {"a": 2 ** 255, "b": 2 ** 255})
+    assert ok and state["x"] == 0
+
+
+def test_shifts_and_bitwise_are_256_bit():
+    src = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a, uint b) public { x = (a << b) | (a >> b) ^ ~a; } }
+"""
+    ok, state, _ = _run(src, "f", {"a": 1, "b": 4})
+    assert ok and state["x"] == 2 ** 256 - 2
+    src = """
+pragma solidity ^0.4.24;
+contract C { uint public x; function f(uint a, uint b) public { x = a << b; } }
+"""
+    ok, state, _ = _run(src, "f", {"a": 1, "b": 256})
+    assert ok and state["x"] == 0
+
+
+def test_var_infers_the_initializer_type():
+    assert _infer_var_type("msg.sender") == "address"
+    assert _infer_var_type("address(0)") == "address"
+    assert _infer_var_type("true") == "bool"
+    assert _infer_var_type("a < b") == "bool"
+    assert _infer_var_type("a + b") == "uint256"
+    assert _infer_var_type("") == "uint256"
+
+
+def test_a_var_struct_literal_is_modelled():
+    src = """
+pragma solidity ^0.4.24;
+contract C {
+    struct Foo { uint a; }
+    Foo public foo;
+    function f() public { var s = Foo({a: 1}); foo = s; }
+}
+"""
+    ok, state, report = _run(src, "f", {})
+    assert report.modelled_ops == ("f",)
+    assert ok and state["foo"] == {"a": 1}
+
+
+def test_a_no_pragma_04_constructor_is_not_an_entry():
+    src = """
+contract OldToken {
+    uint public x;
+    function OldToken() public { x = 1; }
+    function f() public { x = 2; }
+}
+"""
+    target, report = synthesize(_surface(src, "OldToken"))
+    assert "OldToken" not in report.modelled_ops
+    assert "f" in report.modelled_ops
+
+
+def test_an_explicit_08_version_makes_a_no_pragma_name_an_entry():
+    src = """
+contract OldToken {
+    uint public x;
+    function OldToken() public { x = 1; }
+    function f() public { x = 2; }
+}
+"""
+    _, report = synthesize(_surface(src, "OldToken"), solc_version="0.8.28")
+    assert "OldToken" in report.modelled_ops
+
+
+def test_compiler_option_eras_follow_the_installed_version(monkeypatch, tmp_path):
+    _fake_solc(tmp_path, ["0.5.17", "0.6.12", "0.8.7", "0.8.8", "0.8.28"])
+    monkeypatch.setattr(solc_mod, "_solc_dirs", lambda: [tmp_path])
+    include = tmp_path / "include"
+    include.mkdir()
+    cases = [
+        ("0.5.17", False, False, False),
+        ("0.6.12", True, False, True),
+        ("0.8.7", True, False, True),
+        ("0.8.8", True, True, True),
+        ("0.8.28", True, True, True),
+    ]
+    for version, base, inc, storage in cases:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps(
+                    {"contracts": {"T.sol:C": {"abi": "[]", "bin": "6000"}}}),
+                stderr="")
+
+        outcome = solc_mod.compile_sources(
+            {"T.sol": f"pragma solidity {version};\ncontract C {{}}"},
+            project_root=tmp_path, entry_files=["T.sol"],
+            include_paths=[include], runner=fake_run)
+        assert outcome.status == "OK", (version, outcome.reason)
+        cmd = " ".join(calls[0])
+        assert ("--base-path" in cmd) is base, version
+        assert ("--include-path" in cmd) is inc, version
+        assert ("storage-layout" in cmd) is storage, version

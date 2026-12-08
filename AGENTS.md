@@ -370,18 +370,24 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   `docs/SECURITY_TOOL_COMPATIBILITY.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
-  `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`
-  wrap at 256 bits on `^0.4`-`^0.7` and revert on `^0.8`, `unchecked { }` wraps
-  either way, and SafeMath `.add/.sub/.mul/.div` stays checked. The
+  `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
+  and unary `-` wrap at every operation on `^0.4`-`^0.7` and revert on `^0.8`,
+  `unchecked { }` wraps either way, and SafeMath `.add/.sub/.mul/.div` stays
+  checked. Shifts and bitwise operators truncate at 256 bits in every version.
+  Division/modulo by zero yields 0 pre-0.8 and reverts on 0.8. The
   `overflow:no-wrap` invariant is added beside conservation, and `UINT_DOMAIN`
   reaches `2**256 - 1`. `throw`/`sha3`/`now`/`msg.gas`/`suicide`/`call.value` are
-  normalised, a 0.4 constructor is not an attacker entry, and a 0.4 AST reads
+  normalised, `var` infers address/bool/uint (and a struct literal is a struct
+  local), a 0.4 constructor is not an attacker entry (no pragma is judged by
+  0.4-only syntax, `solc_version` overrides), and a 0.4 AST reads
   `constant`/`payable`/`isConstructor`/`ThrowStatement`/`UncheckedBlock`.
   Compiler selection is range-aware (`^0.4.24`, `>=0.4.24 <0.6.0`) across
   `~/.svm`/`~/.solc-select` and reads Truffle/Hardhat/Buidler/Brownie/Embark/
-  `package.json` pins; a pre-0.8 constraint with no matching compiler is
-  `NO_COMPILER` with the `solc-select install` remedy. Legacy ZeppelinOS proxy
-  slots (`org.zeppelinos.proxy.implementation`/`.admin`) are detected. Acceptance
+  `package.json` pins; the command follows the option eras (0.4/0.5 reject
+  `--base-path`; base 0.6.0, include 0.8.8, storage-layout 0.6.0), and a pre-0.8
+  constraint with no matching compiler is `NO_COMPILER` with the `solc-select
+  install` remedy. Legacy ZeppelinOS proxy slots
+  (`org.zeppelinos.proxy.implementation`/`.admin`) are detected. Acceptance
   bar: `tests/test_legacy_solidity.py`; see `docs/INGEST.md`,
   `docs/AST_SYNTHESIS.md`.
 

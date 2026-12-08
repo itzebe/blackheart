@@ -879,15 +879,20 @@ def compile_sources(
                 return SourceCompile("INCOMPLETE", tool=tool,
                                      reason="the selected entry has no Solidity files")
             version = _solc_version(Path(path).resolve())
-            legacy = version != (0, 0, 0) and version < (0, 5, 0)
+            unknown = version == (0, 0, 0)
+            # solc option eras: --base-path arrived in 0.6.0, --include-path in
+            # 0.8.8, and combined-json storage-layout in 0.6.0. 0.4/0.5 reject
+            # all three, so passing them is a build failure, not a warning.
+            base_path = unknown or version >= (0, 6, 0)
+            include_path = unknown or version >= (0, 8, 8)
             fields = "abi,bin,bin-runtime,ast"
             if version >= (0, 6, 0):
                 fields += ",storage-layout"
             cmd = [path]
-            if not legacy:
+            if base_path:
                 cmd += ["--base-path", str(root)]
             cmd += ["--combined-json", fields]
-            if not legacy:
+            if include_path:
                 for include in includes:
                     cmd += ["--include-path", include]
             solc_remaps = _solc_remappings(remaps, project, includes)

@@ -212,10 +212,14 @@ def parse_solc_combined_json(payload: Any) -> dict[str, CompiledArtifact]:
         source_name = key.split(":", 1)[0]
         source = sources.get(source_name) if isinstance(sources, dict) else None
         ast = source.get("AST") if isinstance(source, dict) else None
+        layout = art.get("storage-layout")
+        # solc < 0.7 emits combined-json storage-layout as a JSON string.
+        if isinstance(layout, str):
+            layout = _loads(layout)
         out[name] = CompiledArtifact(
             contract=name, abi=abi, bytecode=str(art.get("bin", "")),
             path=str(key), runtime_bytecode=str(art.get("bin-runtime", "")),
-            storage_layout=dict(art.get("storage-layout") or {}),
+            storage_layout=dict(layout or {}) if isinstance(layout, dict) else {},
             ast=dict(ast or {}),
         )
     return out

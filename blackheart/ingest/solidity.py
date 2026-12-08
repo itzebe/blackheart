@@ -232,9 +232,30 @@ def _parse_header(header: str) -> tuple[str, str, tuple[str, ...]]:
 
 
 def _legacy_constructor_pragma(pragma: str) -> bool:
-    """A pre-0.5 pragma is the only place a named function is a constructor."""
+    """True when a pragma admits a pre-0.5 compiler."""
     return bool(re.search(r"(?<![0-9])0\.[0-4](?![0-9])", pragma)
                 or re.search(r"<\s*0\.5", pragma))
+
+
+_PRE_05_HINTS = re.compile(
+    r"\bthrow\s*;|\bvar\s+[A-Za-z_]|\bsha3\s*\(|\bsuicide\s*\(|"
+    r"\bmsg\.gas\b|\.call\.value\s*\(|\bnow\b|"
+    r"\bfunction\s*\(\s*\)\s*(?:public|external|internal|private)?\s*"
+    r"(?:payable|view|pure)?\s*\{")
+
+
+def _looks_pre_05(src: str, contract: str = "") -> bool:
+    """A no-pragma source that uses pre-0.5 syntax.
+
+    ``var``/``throw``/``sha3``/``now``/``msg.gas``/``suicide``/``call.value``
+    and an unnamed fallback are 0.4-only. A function named after its contract
+    is the 0.4 constructor spelling; without a pragma it is the strongest
+    signal available, and the explicit ``solc_version`` overrides it.
+    """
+    if _PRE_05_HINTS.search(src):
+        return True
+    return bool(contract and re.search(
+        rf"\bfunction\s+{re.escape(contract)}\s*\(", src))
 
 
 def _scan_functions(
@@ -361,9 +382,11 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
         name = m.group(2)
         open_brace = m.end() - 1
         close = _match_brace(stripped, open_brace)
+        legacy_constructor = (_legacy_constructor_pragma(pragma)
+                              or (not pragma and _looks_pre_05(stripped, name)))
         functions = tuple(_scan_functions(
             stripped, name, open_brace + 1, close,
-            legacy_constructor=_legacy_constructor_pragma(pragma)))
+            legacy_constructor=legacy_constructor))
         state_types = _scan_state_types(stripped, open_brace + 1, close)
         state_vars = tuple(var for var, _typ in state_types)
         mods = tuple(mm.group(1) for mm in _MODIFIER_RE.finditer(stripped[open_brace + 1:close]))
