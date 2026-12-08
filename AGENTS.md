@@ -735,13 +735,14 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
   adapter exists declaratively for the other interpreted breadth languages:
   `blackheart lang-repro --spec FILE` (`repro/lang.py`) replays a spec in
-  python/ruby/php/java/csharp/cairo (Cairo compiles and runs a `Scarb.toml` +
-  `#[test]` package through `scarb cairo-test`, `repro/cairo.py`), `--spec-dir`
-  runs a corpus, and `--cmd` runs an operator-supplied harness in any language
-  (Move included), all returning REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED.
+  python/ruby/php/java/csharp/cairo/move (Cairo compiles and runs a `Scarb.toml` +
+  `#[test]` package through `scarb cairo-test`, `repro/cairo.py`; Move compiles
+  and runs a `Move.toml` package through `aptos move test`, `repro/move.py`),
+  `--spec-dir` runs a corpus, and `--cmd` runs an operator-supplied harness in
+  any language, all returning REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED.
   Acceptance bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
   `tests/test_js_ts_repro.py`, `tests/test_lang_repro.py`,
-  `tests/test_cairo_repro.py`.
+  `tests/test_cairo_repro.py`, `tests/test_move_repro.py`.
 - **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
   cites the actual failed verifier check (`control_integrity`,
   `scope_and_authorization`, `independent_engine`) instead of assuming a missing
