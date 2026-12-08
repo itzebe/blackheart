@@ -745,7 +745,9 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   mint (`REPRODUCED`), while a mint with any guard, or an unguarded `deposit`
   that raises `total` (a legitimate share-mint), is not flagged. A
   string-literal authorization guard is not parseable, so a mint that has any
-  guard is conservatively excluded -- a miss, never a false positive.
+  guard is conservatively excluded -- a miss, never a false positive. Both
+  normalisers alias `total_supply`/`totalSupply` to `total`, so a class that
+  names its supply that way is modelled rather than skipped.
   Composition is the point: a per-contract model cannot see a call edge,
   so the cross-contract invariant would be missing. A tree that yields no model
   is refused (`ModelNotDerivable`) with the shapes it looked for; it is never
@@ -754,8 +756,9 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   a repository name the target does not own. A `VERIFIED` here means the model
   and its guarded twin -- not a deployed program. A JS/TS or Python witness can
   be replayed on the real source with `--repro` (`ingest/js_ts_repro.py` through
-  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): the Python
-  harness constructs a class whose `__init__` requires arguments, and
+  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): the Python and
+  JS/TS harnesses construct a class whose `__init__`/constructor requires
+  arguments, and
   `REPRODUCED` means the actual class broke the invariant that fired
   (`conservation`, or `supply-authorization` for an unauthenticated mint), while
   `FAIL` means the model witness did
