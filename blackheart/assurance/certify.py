@@ -300,6 +300,33 @@ def _cap_assignments(names: list[str], value_lists: list[list[Any]],
     return out
 
 
+def _self_directed(names: list[str], value_lists: list[list[Any]],
+                   actor: str) -> Optional[dict[str, Any]]:
+    """One assignment where the actor acts on itself with the smallest amount.
+
+    The covering set only ever produces *diagonal* tuples (index i of every
+    parameter), so ``(recipient, amount)`` is always paired arbitrarily: on the
+    canonical re-entrancy target the alphabet held ``(to=attacker, value=100)``
+    and ``(to=victim, value=1)`` but never ``(to=attacker, value=1)``. The single
+    most common attack shape -- deposit to yourself, then exploit -- was therefore
+    unreachable, and the only witnesses the certifier could report had *another*
+    account doing the withdrawing.
+
+    A parameter whose domain names the actors is an address; it is set to the
+    acting account, and every other parameter takes its smallest positive value.
+    """
+    combo: dict[str, Any] = {}
+    addressed = False
+    for name, values in zip(names, value_lists):
+        if actor in values:
+            combo[name] = actor
+            addressed = True
+            continue
+        positives = [v for v in values if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+        combo[name] = min(positives) if positives else values[0]
+    return combo if addressed else None
+
+
 def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
                    *, actor_filter: tuple[str, ...] = ()
                    ) -> list[AlphabetEntry]:
@@ -309,8 +336,9 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
     op's declared ``actors``; an op with no declared actors is assumed invokable
     by the unprivileged ``attacker``, matching the rest of the engine). Each
     parameter takes its boundary values, and the per-symbol assignments are a
-    covering set of the cartesian product, capped. The result is a finite,
-    deterministic alphabet.
+    covering set of the cartesian product, capped, plus one assignment where the
+    actor acts on itself with the smallest amount (the deposit-to-self shape every
+    value-handling exploit needs). The result is a finite, deterministic alphabet.
 
     ``actor_filter`` (empty = every actor) keeps only symbols whose actor is in
     the set. It is how a one-transaction adversary is modelled: it can compose
@@ -328,7 +356,8 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
         value_lists = [_boundary_values(domain[n], max_assignments) for n in names]
         combos = _cap_assignments(names, value_lists, max_assignments)
         for actor in actors:
-            for params in combos:
+            directed = _self_directed(names, value_lists, actor)
+            for params in ([directed] if directed else []) + combos:
                 alphabet.append(AlphabetEntry(actor=actor, op=op.name, params=params))
     # Deterministic order (stable, so a run is reproducible and diffable).
     alphabet.sort(key=lambda e: (e.actor, e.op, tuple(sorted(e.params.items(), key=str))))

@@ -73,3 +73,59 @@ def test_pipeline_reaches_the_solvency_witness_with_a_clean_control(tmp_path):
     assert result.status in {"VERIFIED", "REPRODUCED"}, result.to_dict()
     assert result.invariant_id == SOLVENCY_ID
     assert result.verification["checks"]["control_integrity"]["passed"] is True
+
+
+REENTRANCE = """
+contract Reentrance {
+    mapping(address => uint256) public balances;
+    function donate(address to) public payable { balances[to] += msg.value; }
+    function withdraw(uint256 amount) public {
+        if (balances[msg.sender] >= amount) {
+            (bool result, ) = msg.sender.call{value: amount}("");
+            if (result) { amount; }
+            balances[msg.sender] -= amount;
+        }
+    }
+    receive() external payable {}
+}
+"""
+
+
+def test_the_alphabet_lets_the_actor_fund_itself():
+    """The covering set is diagonal, so ``(recipient, amount)`` was mispaired.
+
+    On the canonical re-entrancy target the alphabet held ``(to=attacker,
+    value=100)`` and ``(to=victim, value=1)`` but never ``(to=attacker, value=1)``
+    -- so "deposit to yourself, then exploit" was unreachable and the only
+    witnesses were ones where *another* account did the withdrawing.
+    """
+    surfaces = {c.name: c for c in scan_source(REENTRANCE, "Reentrance.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True, roots=("Reentrance",))
+    donate = [(e.actor, e.params) for e in build_alphabet(target)
+              if e.op == "Reentrance.donate"]
+    assert ("attacker", {"to": "attacker", "__value__": 1}) in donate
+    assert ("victim", {"to": "victim", "__value__": 1}) in donate
+
+
+def test_the_canonical_reentrancy_attack_is_the_reported_witness():
+    """The reported witness must be the attacker's, and it must be priced.
+
+    A witness where the victim re-enters is a true bug but not the attack: the
+    operator wants the sequence the attacker runs, with the attacker's gain.
+    """
+    from blackheart.models import AttackStep
+    from blackheart.value import analyse
+
+    surfaces = {c.name: c for c in scan_source(REENTRANCE, "Reentrance.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True, roots=("Reentrance",))
+    cert = certify(target, CertifyConfig(max_depth=3, price_findings=False))
+    assert cert.broke
+    priced = []
+    for violation in cert.violations:
+        steps = [AttackStep(**s) for s in violation["minimal_sequence"]]
+        priced.append((analyse(target, steps, violation["invariant_id"]), steps))
+    account, steps = max(priced, key=lambda item: item[0].attacker_profit)
+    assert account.attacker_profit > 0
+    assert account.unbacked_liability > 0
+    assert steps[0].actor == "attacker"
+    assert steps[-1].actor == "attacker" and steps[-1].action.endswith("withdraw")

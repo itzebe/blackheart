@@ -826,6 +826,15 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   `chainid.network` registry, then **You.com** discovery
   (`blackheart.intelligence.discover`), then a probed fallback list — and returns
   only an endpoint that *answered* `eth_chainId`. Acceptance bar: `tests/test_rpc.py`.
+- **The certifier's alphabet decides what is reachable**, so it carries two
+  coverage rules: every declared parameter value appears (a covering set, never a
+  lexicographic prefix that drops the `attacker` address), and each actor gets one
+  assignment where it **acts on itself** with the smallest amount. A covering set
+  of a two-parameter op is diagonal, so without the second rule
+  `(recipient=attacker, amount=1)` never existed on the canonical re-entrancy
+  target and the deposit-to-self exploit was unreachable. Acceptance bar:
+  `tests/test_protocol_solvency.py::test_the_alphabet_lets_the_actor_fund_itself`,
+  `::test_the_canonical_reentrancy_attack_is_the_reported_witness`.
 - **Universal value & profitability engine** lives in `blackheart/value/` and is
   driven by `blackheart value`. It is the single accounting layer every other
   engine shares: it classifies any target's snapshot value **by structure, not a
