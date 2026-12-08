@@ -1,0 +1,13 @@
+{
+  "$comment": "Operator authorization for the hourly early-discovery job. Discovery never authorizes anything; this file is the operator's standing scope. Explicit programs are exact repositories/addresses. auto_authorize opens only a new candidate that matches the venue/kind/TVL floor and carries a public repository or an address. Remove the scope to return to notify-only.",
+  "auto_authorize": {
+    "venues": ["defillama"],
+    "kinds": ["protocol"],
+    "min_tvl_usd": 100000,
+    "require_repo": true,
+    "severity_floor": "low",
+    "authorized_by": "operator directive 2026-12-08: read-only scan and ingest of new DeFiLlama protocols with a public repository",
+    "authorized_at": "2026-12-08"
+  },
+  "programs": []
+}

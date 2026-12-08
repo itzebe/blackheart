@@ -33,9 +33,13 @@ def _feed(tmp_path: Path, records: list[dict]) -> Path:
     return path
 
 
-def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch=None):
+def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch=None,
+         auto: dict | None = None, feed_kind: str | None = None):
     auth = tmp_path / "authorized.json"
-    auth.write_text(json.dumps({"programs": authorized}), encoding="utf-8")
+    payload = {"programs": authorized}
+    if auto is not None:
+        payload["auto_authorize"] = auto
+    auth.write_text(json.dumps(payload), encoding="utf-8")
     calls: list[dict] = []
     if monkeypatch is not None:
         def fake(program, candidate, *, repo_root, workdir, timeout):
@@ -44,7 +48,7 @@ def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch
 
         monkeypatch.setattr(module, "run_engage", fake)
     out = tmp_path / "out"
-    code = module.main([
+    args = [
         "--source", "feed",
         "--feed", f"test={feed}",
         "--no-network",
@@ -53,7 +57,10 @@ def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch
         "--workdir", str(tmp_path / "work"),
         "--out", str(out),
         "--json",
-    ])
+    ]
+    if feed_kind:
+        args += ["--feed-kind", feed_kind]
+    code = module.main(args)
     return code, calls, out
 
 
@@ -235,3 +242,65 @@ def test_publish_issue_creates_then_updates_one_rolling_issue():
     assert url.endswith("/issues/7")
     patches = [call for call in calls if call[0] == "PATCH"]
     assert patches and patches[-1][1].endswith("/issues/7")
+
+
+def _candidate(**kw):
+    base = dict(
+        name="New Protocol", venue="defillama", kind="protocol",
+        tvl_usd=2_000_000.0, repo_url="https://github.com/acme/new-protocol",
+        address="", policy_url="", source="defillama",
+    )
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_auto_authorize_matches_a_scannable_protocol():
+    module = _load()
+    auto = {"venues": ["defillama"], "kinds": ["protocol"],
+            "min_tvl_usd": 100_000, "require_repo": True, "severity_floor": "low"}
+    program = module.match_program(_candidate(), [], auto)
+    assert program is not None
+    assert program["repo"] == "https://github.com/acme/new-protocol"
+    assert program["authorization"] == "auto:defillama"
+
+
+def test_auto_authorize_requires_a_repository_or_address():
+    module = _load()
+    auto = {"venues": ["defillama"], "require_repo": True}
+    assert module.match_program(_candidate(repo_url=""), [], auto) is None
+    assert module.match_program(_candidate(repo_url="", address="0xabc"), [], auto) is not None
+
+
+def test_auto_authorize_respects_the_tvl_floor_and_venue():
+    module = _load()
+    auto = {"venues": ["defillama"], "min_tvl_usd": 1_000_000, "require_repo": True}
+    assert module.match_program(_candidate(tvl_usd=500_000), [], auto) is None
+    assert module.match_program(_candidate(venue="bugcrowd"), [], auto) is None
+
+
+def test_auto_authorize_hands_a_scannable_candidate_to_the_engine(tmp_path, monkeypatch):
+    module = _load()
+    feed = _feed(tmp_path, [{
+        "name": "Fresh Protocol", "url": "https://fresh.test",
+        "repo_url": "https://github.com/acme/fresh", "tvl_usd": 2_000_000,
+    }])
+    auto = {"venues": ["test"], "kinds": ["protocol"],
+            "min_tvl_usd": 100_000, "require_repo": True}
+    code, calls, _ = _run(module, tmp_path, feed, [], monkeypatch,
+                          auto=auto, feed_kind="protocol")
+    assert code == 0
+    assert len(calls) == 1
+    assert calls[0]["program"]["repo"] == "https://github.com/acme/fresh"
+
+
+def test_leads_json_is_written_for_the_next_stage(tmp_path):
+    module = _load()
+    feed = _feed(tmp_path, [{
+        "name": "Fresh", "url": "https://fresh.test",
+        "repo_url": "https://github.com/acme/fresh",
+    }])
+    code, _, out = _run(module, tmp_path, feed, [])
+    assert code == 0
+    data = json.loads((out / "LEADS.json").read_text(encoding="utf-8"))
+    assert data["counts"]["new"] == 1
+    assert data["new"][0]["name"] == "Fresh"

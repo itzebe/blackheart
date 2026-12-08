@@ -1,5 +1,13 @@
 {
-  "$comment": "Programs you have already decided you are authorized to work. Discovery only opens a repository or address that appears here. Copy to authorized.json and edit. An empty list is a valid, honest default: discovery then notifies and opens nothing.",
+  "$comment": "Programs you have already decided you are authorized to work. Discovery only opens a repository or address that appears here or matches auto_authorize. Copy to authorized.json and edit. An empty list is a valid, honest default: discovery then notifies and opens nothing.",
+  "auto_authorize": {
+    "$comment": "Optional standing scope for new candidates. A candidate that matches venue/kind and the TVL floor, and carries a repository or address, is opened read-only by the engine. Omit this block to stay notify-only.",
+    "venues": ["defillama"],
+    "kinds": ["protocol"],
+    "min_tvl_usd": 100000,
+    "require_repo": true,
+    "severity_floor": "low"
+  },
   "programs": [
     {
       "name": "Example Program",
