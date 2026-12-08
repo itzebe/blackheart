@@ -41,10 +41,11 @@ The plugin spec is committed but **not activated**. To enable it, register this
 directory as an OpenHands automation with the plugin-spec endpoint and a cron
 trigger `13 * * * *` UTC (offset from the watchtower's `7 * * * *`).
 
-The plugin runs `python3 main.py` from its own directory. Set
-`BLACKHEART_ROOT` to a checkout of BLACKHEART (or install the package) so the
-automation can import the engine; a local run defaults to the repository that
-contains this directory.
+The plugin runs `python3 main.py` from its own directory. The runner fetches
+only this directory, so `main.py` bootstraps the engine from `BLACKHEART_ROOT`,
+a local checkout, or a shallow clone of the public repository. The clone uses
+the `ref` config value, which must equal the plugin ref; the default is `main`.
+A local run defaults to the repository that contains this directory.
 
 ## The authorization file
 

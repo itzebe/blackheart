@@ -16,7 +16,13 @@
     "config_schema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "ref": {
+          "type": "string",
+          "default": "main",
+          "description": "Git ref of BLACKHEART to bootstrap the engine from. Keep it equal to the plugin ref."
+        }
+      }
     }
   }
 }

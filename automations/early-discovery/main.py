@@ -46,12 +46,31 @@ REPORT_KEY = "early-discovery-latest-report"
 # Engine bootstrap
 # --------------------------------------------------------------------------- #
 
+def configured_ref() -> str:
+    """The BLACKHEART ref the engine is bootstrapped from.
+
+    It must match the plugin ref, or the automation would run the plugin against
+    a different revision of the engine. The service writes the validated config
+    to ``AUTOMATION_CONFIG_PATH``.
+    """
+    path = os.environ.get("AUTOMATION_CONFIG_PATH", "")
+    if path and Path(path).is_file():
+        try:
+            config = json.loads(Path(path).read_text(encoding="utf-8"))
+            ref = str(config.get("ref", "")).strip()
+            if ref:
+                return ref
+        except (OSError, ValueError):
+            pass
+    return os.environ.get("BLACKHEART_REF", "main")
+
+
 def bootstrap_engine() -> Path:
     """Return a directory that contains the ``blackheart`` package.
 
     The plugin runner fetches only the plugin directory, so the engine has to
     come from somewhere: an explicit checkout, a cache beside the plugin, or a
-    shallow clone of the public repository.
+    shallow clone of the public repository at the configured ref.
     """
     candidates = []
     if os.environ.get("BLACKHEART_ROOT"):
@@ -61,11 +80,17 @@ def bootstrap_engine() -> Path:
         if (root / "blackheart" / "__init__.py").is_file():
             return root.resolve()
     dest = HERE / ".blackheart-src"
-    subprocess.run(
-        ["git", "clone", "--depth", "1", "--quiet",
-         os.environ.get("BLACKHEART_REPO", DEFAULT_REPO), str(dest)],
-        check=True,
+    repo = os.environ.get("BLACKHEART_REPO", DEFAULT_REPO)
+    ref = configured_ref()
+    attempt = subprocess.run(
+        ["git", "clone", "--depth", "1", "--quiet", "--branch", ref, repo, str(dest)],
+        capture_output=True, text=True,
     )
+    if attempt.returncode != 0:
+        subprocess.run(["git", "clone", "--depth", "1", "--quiet", repo, str(dest)], check=True)
+        subprocess.run(["git", "-C", str(dest), "fetch", "--depth", "1", "--quiet",
+                        "origin", ref], check=True)
+        subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "FETCH_HEAD"], check=True)
     return dest.resolve()
 
 

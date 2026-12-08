@@ -137,6 +137,17 @@ def test_wrapper_is_zero_dependency_and_has_no_submission_path():
     assert "subprocess.run" in text  # the engine hand-off is explicit
 
 
+def test_configured_ref_reads_the_service_config(tmp_path, monkeypatch):
+    module = _load()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"ref": "feat/early-discovery"}), encoding="utf-8")
+    monkeypatch.setenv("AUTOMATION_CONFIG_PATH", str(config))
+    assert module.configured_ref() == "feat/early-discovery"
+    monkeypatch.setenv("AUTOMATION_CONFIG_PATH", str(tmp_path / "missing.json"))
+    monkeypatch.delenv("BLACKHEART_REF", raising=False)
+    assert module.configured_ref() == "main"
+
+
 def test_plugin_manifest_is_a_script_runner_with_an_hourly_trigger():
     manifest = json.loads(
         (MAIN.parent / ".plugin" / "plugin.json").read_text(encoding="utf-8")
@@ -147,3 +158,4 @@ def test_plugin_manifest_is_a_script_runner_with_an_hourly_trigger():
     assert automation["entrypoint"]["command"] == "python3 main.py"
     assert automation["suggested_trigger"]["type"] == "cron"
     assert automation["suggested_trigger"]["schedule"] == "13 * * * *"
+    assert automation["config_schema"]["properties"]["ref"]["default"] == "main"
