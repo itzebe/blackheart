@@ -174,3 +174,62 @@ def test_java_missing_jdk_is_unavailable(tmp_path: Path, monkeypatch):
     outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="java"))
     assert outcome.status == "UNAVAILABLE"
 
+
+VULNERABLE_CS = """
+using System.Collections.Generic;
+
+public class Token {
+    public Dictionary<string, int> balances = new Dictionary<string, int>();
+    public int total = 0;
+
+    public void transfer(string from, string to, int amount) {
+        int bal = balances.ContainsKey(to) ? balances[to] : 0;
+        balances[to] = bal + amount;
+    }
+}
+"""
+
+GUARDED_CS = """
+using System.Collections.Generic;
+
+public class Token {
+    public Dictionary<string, int> balances = new Dictionary<string, int>();
+    public int total = 0;
+
+    public void transfer(string from, string to, int amount) {
+        int bal = balances.ContainsKey(from) ? balances[from] : 0;
+        if (bal < amount) throw new System.Exception("insufficient");
+        balances[from] = bal - amount;
+        int toBal = balances.ContainsKey(to) ? balances[to] : 0;
+        balances[to] = toBal + amount;
+    }
+}
+"""
+
+needs_csharp = pytest.mark.skipif(
+    (shutil.which("mcs") is None and shutil.which("csc") is None)
+    or shutil.which("mono") is None,
+    reason="the C# toolchain (mcs/csc + mono) is not installed")
+
+
+@needs_csharp
+def test_csharp_source_is_reproduced(tmp_path: Path):
+    path = _write(tmp_path, "Token.cs", VULNERABLE_CS)
+    outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="csharp"))
+    assert outcome.status == "REPRODUCED", outcome.detail
+    assert outcome.observed["after"] != outcome.observed["total"]
+
+
+@needs_csharp
+def test_csharp_guarded_twin_does_not_reproduce(tmp_path: Path):
+    path = _write(tmp_path, "Token.cs", GUARDED_CS)
+    outcome = run_language_repro(_spec(path, ["bob", "alice", 1], language="csharp"))
+    assert outcome.status == "FAIL", outcome.detail
+
+
+def test_csharp_missing_toolchain_is_unavailable(tmp_path: Path, monkeypatch):
+    path = _write(tmp_path, "Token.cs", VULNERABLE_CS)
+    monkeypatch.setattr("blackheart.repro.lang.shutil.which", lambda _n: None)
+    outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="csharp"))
+    assert outcome.status == "UNAVAILABLE"
+

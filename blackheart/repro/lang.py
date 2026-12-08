@@ -27,10 +27,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-LANGUAGES = ("python", "ruby", "php", "java")
+LANGUAGES = ("python", "ruby", "php", "java", "csharp")
 _RUNTIMES = {"python": ("python3", "python"), "ruby": ("ruby",), "php": ("php",),
-             "java": ("java",)}
-_EXT = {"python": ".py", "ruby": ".rb", "php": ".php", "java": ".java"}
+             "java": ("java",), "csharp": ("mono",)}
+_EXT = {"python": ".py", "ruby": ".rb", "php": ".php", "java": ".java",
+        "csharp": ".cs"}
 
 
 @dataclass(frozen=True)
@@ -281,6 +282,11 @@ def render_harness(spec: LanguageReproSpec) -> str:
                        ACCOUNTS="new String[] {" + ", ".join(
                            json.dumps(a) for a in spec.accounts) + "}",
                        OPS=_java_steps(spec.steps), **common)
+    if spec.language == "csharp":
+        return _render(_CS,
+                       ACCOUNTS="new string[] {" + ", ".join(
+                           json.dumps(a) for a in spec.accounts) + "}",
+                       OPS=_java_steps(spec.steps), **common)
     raise ValueError(
         f"unsupported language {spec.language!r}; supported: {list(LANGUAGES)}")
 
@@ -304,6 +310,8 @@ def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangRep
         return LangReproOutcome("UNMODELLED", "the spec names no source or class")
     if spec.language == "java":
         return _run_java(spec, timeout=timeout)
+    if spec.language == "csharp":
+        return _run_csharp(spec, timeout=timeout)
     runtime = _runtime(spec.language)
     if not runtime:
         return LangReproOutcome(
@@ -396,6 +404,53 @@ def _run_java(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome
     return _outcome("java", proc)
 
 
+def _run_csharp(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome:
+    mcs = shutil.which("mcs") or shutil.which("csc")
+    mono = shutil.which("mono")
+    if not mcs or not mono:
+        return LangReproOutcome(
+            "UNAVAILABLE",
+            "the C# toolchain (mcs/csc + mono) is not installed on this host")
+    source = Path(spec.source).expanduser().resolve()
+    if not source.is_file():
+        return LangReproOutcome("UNMODELLED",
+                                f"source file not found: {spec.source!r}")
+    try:
+        harness = render_harness(spec)
+    except ValueError as exc:
+        return LangReproOutcome("UNMODELLED", str(exc))
+
+    from ..ingest.source_model import source_authority
+
+    with source_authority():
+        with tempfile.TemporaryDirectory(prefix="blackheart-csharp-repro-") as tmp:
+            root = Path(tmp)
+            (root / "Repro.cs").write_text(harness, encoding="utf-8")
+            exe = root / "repro.exe"
+            try:
+                comp = subprocess.run(
+                    [mcs, "-out:" + str(exe), str(source), str(root / "Repro.cs")],
+                    capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"mcs timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"mcs could not start: {exc}")
+            if comp.returncode != 0:
+                return LangReproOutcome(
+                    "UNMODELLED",
+                    f"mcs failed: {(comp.stderr or comp.stdout or '')[:300]}")
+            try:
+                proc = subprocess.run([mono, str(exe)], capture_output=True,
+                                      text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"mono timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"mono could not start: {exc}")
+    return _outcome("csharp", proc)
+
+
 def _observed(line: str, prefix: str) -> dict[str, Any]:
     try:
         return json.loads(line[len(prefix):].strip())
@@ -486,6 +541,93 @@ public class Repro {
         String payload = "{\\"before\\":" + before + ",\\"after\\":" + after
                 + ",\\"total\\":" + total + "}";
         System.out.println((after != total ? "REPRODUCED " : "FAIL ") + payload);
+    }
+}
+"""
+
+_CS = """\
+using System;
+using System.Collections;
+using System.Reflection;
+
+public class Repro {
+    static readonly string[] ACCOUNTS = __ACCOUNTS__;
+    static readonly long INITIAL = __INITIAL__;
+    static readonly object[][] OPS = __OPS__;
+
+    static long Sum(object b) {
+        long s = 0;
+        foreach (object v in ((IDictionary)b).Values) s += Convert.ToInt64(v);
+        return s;
+    }
+
+    static MethodInfo Find(Type t, string name, int arity) {
+        foreach (MethodInfo m in t.GetMethods()) {
+            if (m.Name == name && m.GetParameters().Length == arity) return m;
+        }
+        return null;
+    }
+
+    static object[] Coerce(MethodInfo m, object[] args) {
+        ParameterInfo[] ps = m.GetParameters();
+        object[] outp = new object[args.Length];
+        for (int i = 0; i < args.Length; i++) {
+            object a = args[i];
+            Type t = ps[i].ParameterType;
+            if (a is IConvertible && (t == typeof(int) || t == typeof(long)
+                    || t == typeof(double) || t == typeof(decimal))) {
+                outp[i] = Convert.ChangeType(a, t);
+            } else {
+                outp[i] = a;
+            }
+        }
+        return outp;
+    }
+
+    public static void Main() {
+        Type cls = Type.GetType(__CLASS__);
+        if (cls == null) {
+            Console.WriteLine("ERROR class " + __CLASS__ + " is not exported");
+            Environment.Exit(3);
+        }
+        object inst = Activator.CreateInstance(cls);
+        FieldInfo bf = cls.GetField(__BAL__,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (bf == null) {
+            Console.WriteLine("ERROR no reachable balances field");
+            Environment.Exit(3);
+        }
+        object b = bf.GetValue(inst);
+        if (!(b is IDictionary)) {
+            Console.WriteLine("ERROR no reachable IDictionary balances field");
+            Environment.Exit(3);
+        }
+        IDictionary dict = (IDictionary)b;
+        foreach (string acc in ACCOUNTS) dict[acc] = (int)INITIAL;
+        FieldInfo tf = cls.GetField(__TOT__,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (tf != null) {
+            try { tf.SetValue(inst, (int)(INITIAL * ACCOUNTS.Length)); }
+            catch (Exception) {}
+        }
+        long before = Sum(b);
+        foreach (object[] op in OPS) {
+            string name = (string)op[0];
+            object[] args = (object[])op[1];
+            MethodInfo mm = Find(cls, name, args.Length);
+            if (mm == null) {
+                Console.WriteLine("ERROR method " + name + " is not defined");
+                Environment.Exit(3);
+            }
+            try { mm.Invoke(inst, Coerce(mm, args)); }
+            catch (TargetInvocationException) {}
+        }
+        long after = Sum(b);
+        long total = (tf != null) ? Convert.ToInt64(tf.GetValue(inst))
+                                  : INITIAL * ACCOUNTS.Length;
+        string payload = "{\\"before\\":" + before + ",\\"after\\":" + after
+                + ",\\"total\\":" + total + "}";
+        Console.WriteLine((after != total ? "REPRODUCED " : "FAIL ") + payload);
     }
 }
 """
