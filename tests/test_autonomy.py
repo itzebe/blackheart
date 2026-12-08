@@ -69,6 +69,15 @@ Exclusions: known issues
 """
 
 
+def _novel_corpus():
+    from blackheart.program_intel.known import KnownIssue, KnownIssueCorpus
+
+    return KnownIssueCorpus(program="corpus", issues=[KnownIssue(
+        text="Clickjacking on the legacy admin panel is accepted risk.",
+        category="clickjacking", assets=("LegacyAdmin",),
+        source_url="https://example.invalid/known")])
+
+
 def _program_spec(**kwargs) -> MissionSpec:
     program = {
         "program": "corpus",
@@ -80,7 +89,8 @@ def _program_spec(**kwargs) -> MissionSpec:
         "retrieved_at": "2026-12-05T00:00:00Z",
     }
     return MissionSpec(name="corpus-mission", authorization={},
-                       targets=[TargetSpec(path=CORPUS)], budget=10, program=program)
+                       targets=[TargetSpec(path=CORPUS)], budget=10, program=program,
+                       known_issues=_novel_corpus())
 
 
 def test_mission_without_a_program_has_no_payable_assessment() -> None:
@@ -98,6 +108,16 @@ def test_mission_determines_payability_from_the_program_policy() -> None:
     assert entry["determination"] in ("POTENTIALLY PAYABLE", "NOT PAYABLE", "UNRESOLVED")
     assert entry["determination"] != "PAYABLE", "a model witness is not submission-ready"
     assert entry["blockers"], "the model-level gap must be named"
+
+
+def test_a_mission_without_a_known_issue_corpus_is_unresolved() -> None:
+    spec = _program_spec()
+    spec.known_issues = None
+    report = run_mission(spec, compatibility=self_test_record())
+    assert report.payable, "a FOUND witness must be assessed against the policy"
+    entry = report.payable[0]
+    assert entry["determination"] == "UNRESOLVED"
+    assert any("KNOWN-ISSUE CORPUS" in b for b in entry["blockers"])
 
 
 VAULT = """
@@ -153,6 +173,7 @@ def test_mission_confirms_reproduction_with_an_independent_review(tmp_path) -> N
                                 "policy_text": policy, "policy_revision": "r1",
                                 "retrieved_at": "2026-12-05T00:00:00Z"},
                        evidence_root=str(tmp_path / "evidence"),
+                       known_issues=_novel_corpus(),
                        poc_runner=_fake_runner, review=_independent_review)
     report = run_mission(spec)
     assert report.verdict == "FOUND"
@@ -180,6 +201,7 @@ def test_mission_stays_potentially_payable_without_an_independent_review(tmp_pat
                                 "policy_text": policy, "policy_revision": "r1",
                                 "retrieved_at": "2026-12-05T00:00:00Z"},
                        evidence_root=str(tmp_path / "evidence"),
+                       known_issues=_novel_corpus(),
                        poc_runner=_fake_runner, review=_same_model_review)
     report = run_mission(spec)
     entry = report.payable[0]
@@ -207,6 +229,7 @@ def test_mission_consumes_a_bound_deployment_truth(tmp_path) -> None:
                                 "policy_text": policy, "policy_revision": "r1",
                                 "retrieved_at": "2026-12-05T00:00:00Z"},
                        evidence_root=str(tmp_path / "evidence"),
+                       known_issues=_novel_corpus(),
                        poc_runner=_fake_runner, review=_independent_review,
                        deployment=binding)
     report = run_mission(spec)

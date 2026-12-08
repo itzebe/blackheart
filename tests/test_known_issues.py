@@ -260,6 +260,7 @@ def test_known_issue_blocks_submission():
     match = apply_known_issues(record, _corpus())
     assert match.verdict is Verdict.KNOWN
     assert record.known_or_fixed is True
+    assert record.known_issue_check["verdict"] == "KNOWN"
     assert "documented known issue" in record.duplicate_check
     out = gate_candidate(record)
     assert out.disposition == Disposition.VALID_NOT_PAYABLE
@@ -282,6 +283,7 @@ def test_novel_candidate_is_not_marked_known():
     match = apply_known_issues(record, _corpus())
     assert match.verdict is Verdict.NOVEL
     assert record.known_or_fixed is None
+    assert record.known_issue_check["verdict"] == "NOVEL"
     assert record.duplicate_check == ""
 
 
@@ -296,6 +298,16 @@ def test_missing_corpus_is_reported_unverified():
     match = apply_known_issues(record, None)
     assert match.verdict is Verdict.UNVERIFIED
     assert record.known_or_fixed is None
+    assert record.known_issue_check["verdict"] == "UNVERIFIED"
+
+
+def test_an_absent_screen_is_missing_not_novel():
+    from blackheart.bounty.known_gate import known_issue_screen
+
+    record = _record()
+    verdict, reason = known_issue_screen(record)
+    assert verdict == "MISSING"
+    assert "preflight" in reason
 
 
 # --------------------------------------------------------------------------- #
@@ -358,6 +370,20 @@ def test_cli_gate_reports_known_issue_payload(tmp_path, capsys):
           "--known-issues-root", str(root)])
     payload = json.loads(capsys.readouterr().out)
     assert payload["known_issues"]["verdict"] == "KNOWN"
+
+
+def test_cli_gate_without_a_known_screen_fails_closed(tmp_path, capsys):
+    from blackheart.cli import main
+
+    record = tmp_path / "cand.json"
+    record.write_text(json.dumps(_record().to_dict()))
+    rc = main(["bounty", "--dir", str(tmp_path / "bounty"), "gate",
+               "--record", str(record)])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert rc == 2
+    assert payload["disposition"] == "F_NOT_ASSESSED"
+    assert "known-issue" in captured.err
 
 
 def test_cli_gate_without_corpus_fails_closed(tmp_path, capsys):

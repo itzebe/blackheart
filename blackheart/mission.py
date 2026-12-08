@@ -349,9 +349,10 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         policy_sections=list(program.get("policy_sections") or []),
     )
 
-    known_payload = None
-    if corpus is not None:
-        known_payload = apply_known_issues(record, corpus).to_dict()
+    # The program's own known-issue screen is mandatory. With no corpus the
+    # check is recorded UNVERIFIED and the gate cannot reach a payable
+    # determination -- an unread corpus is never "novel".
+    known_payload = apply_known_issues(record, corpus).to_dict()
     dedupe_payload = None
     if dedupe:
         from .bounty.dedupe import dedupe_candidate

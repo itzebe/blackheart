@@ -74,6 +74,36 @@ TRUTH = {
 }
 
 
+def _novel_corpus():
+    """A non-empty program corpus with no issue matching the Vault witness."""
+    from blackheart.program_intel.known import KnownIssue, KnownIssueCorpus
+
+    return KnownIssueCorpus(program="Acme", issues=[KnownIssue(
+        text="Clickjacking on the legacy admin panel is accepted risk.",
+        category="clickjacking", assets=("LegacyAdmin",),
+        source_url="https://acme.example/known")])
+
+
+def _known_corpus():
+    """A program corpus that documents the Vault owner-authorization issue."""
+    from blackheart.program_intel.known import KnownIssue, KnownIssueCorpus
+
+    return KnownIssueCorpus(program="Acme", issues=[KnownIssue(
+        text="Vault owner authorization setOwner is known.",
+        category="authorization", assets=("Vault",),
+        source_url="https://acme.example/known")])
+
+
+def _possibly_corpus():
+    """A corpus with the same component but a different invariant."""
+    from blackheart.program_intel.known import KnownIssue, KnownIssueCorpus
+
+    return KnownIssueCorpus(program="Acme", issues=[KnownIssue(
+        text="Vault conservation balanceOf totalSupply mismatch is known.",
+        category="conservation", assets=("Vault",),
+        source_url="https://acme.example/known")])
+
+
 def _confirmed(address: str = "0x" + "1" * 40, deployment: dict | None = None):
     from blackheart.pipeline import PipelineResult
 
@@ -92,7 +122,8 @@ def test_a_mission_with_a_policy_stops_at_a_potentially_payable_determination(tm
     artifacts = run_mission(PipelineConfig(
         source_path=str(source), contract_name="Vault", max_depth=3,
         write_finding=False, evidence_root=str(tmp_path / "evidence"),
-    ), directory=tmp_path / "mission", program=PROGRAM)
+    ), directory=tmp_path / "mission", program=PROGRAM,
+        corpus=_novel_corpus())
     payable = artifacts.payable
     assert payable is not None
     assert payable.determination == "POTENTIALLY PAYABLE"
@@ -119,6 +150,50 @@ def test_a_mission_without_policy_text_is_unresolved(tmp_path):
     assert any("no official policy text" in b for b in artifacts.payable.blockers)
 
 
+def test_a_mission_with_a_policy_but_no_known_corpus_is_unresolved(tmp_path):
+    source = tmp_path / "Vault.sol"
+    source.write_text(VULNERABLE, encoding="utf-8")
+    artifacts = run_mission(PipelineConfig(
+        source_path=str(source), contract_name="Vault", max_depth=3,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ), directory=tmp_path / "mission", program=PROGRAM)
+    payable = artifacts.payable
+    assert payable is not None
+    assert payable.determination == "UNRESOLVED"
+    assert payable.disposition == "F_NOT_ASSESSED"
+    assert any("KNOWN-ISSUE CORPUS" in b for b in payable.blockers)
+    assert payable.known_issues["verdict"] == "UNVERIFIED"
+
+
+def test_a_mission_with_a_documented_known_issue_is_not_payable(tmp_path):
+    source = tmp_path / "Vault.sol"
+    source.write_text(VULNERABLE, encoding="utf-8")
+    artifacts = run_mission(PipelineConfig(
+        source_path=str(source), contract_name="Vault", max_depth=3,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ), directory=tmp_path / "mission", program=PROGRAM, corpus=_known_corpus())
+    payable = artifacts.payable
+    assert payable is not None
+    assert payable.determination == "NOT PAYABLE"
+    assert payable.disposition == "C_VALID_NOT_PAYABLE"
+    assert payable.known_issues["verdict"] == "KNOWN"
+
+
+def test_a_mission_with_a_possibly_known_issue_is_unresolved(tmp_path):
+    source = tmp_path / "Vault.sol"
+    source.write_text(VULNERABLE, encoding="utf-8")
+    artifacts = run_mission(PipelineConfig(
+        source_path=str(source), contract_name="Vault", max_depth=3,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ), directory=tmp_path / "mission", program=PROGRAM,
+        corpus=_possibly_corpus())
+    payable = artifacts.payable
+    assert payable is not None
+    assert payable.determination == "UNRESOLVED"
+    assert payable.disposition == "F_NOT_ASSESSED"
+    assert payable.known_issues["verdict"] == "POSSIBLY_KNOWN"
+
+
 def test_a_confirmed_witness_without_a_duplicate_check_is_not_submission_ready(tmp_path):
     from blackheart.mission import assess_payability
 
@@ -129,7 +204,7 @@ def test_a_confirmed_witness_without_a_duplicate_check_is_not_submission_ready(t
         _confirmed(deployment={"bound": True, "truth": TRUTH,
                                "address": "0x" + "1" * 40}),
         config, program=dict(PROGRAM, duplicate_check=""),
-        evidence_root=str(tmp_path / "evidence"))
+        corpus=_novel_corpus(), evidence_root=str(tmp_path / "evidence"))
     assert out.disposition == "B_POTENTIALLY_PAYABLE"
     assert any("duplicate check not established" in b for b in out.blockers)
 
@@ -141,6 +216,7 @@ def test_a_confirmed_witness_without_a_deployment_is_not_submission_ready(tmp_pa
                             contract_name="Vault", write_finding=False,
                             evidence_root=str(tmp_path / "evidence"))
     out = assess_payability(_confirmed(), config, program=PROGRAM,
+                            corpus=_novel_corpus(),
                             evidence_root=str(tmp_path / "evidence"))
     assert out.disposition == "B_POTENTIALLY_PAYABLE"
     assert any("deployment" in b for b in out.blockers)
@@ -155,6 +231,7 @@ def test_a_confirmed_bound_witness_stops_at_payable(tmp_path):
     result = _confirmed(deployment={"bound": True, "truth": TRUTH,
                                     "address": "0x" + "1" * 40})
     out = assess_payability(result, config, program=PROGRAM,
+                            corpus=_novel_corpus(),
                             evidence_root=str(tmp_path / "evidence"))
     assert out.disposition == "A_SUBMISSION_READY"
     assert out.determination == "PAYABLE"
@@ -167,12 +244,30 @@ def test_cli_mission_with_a_policy_reports_the_determination(tmp_path, capsys):
     source.write_text(VULNERABLE, encoding="utf-8")
     policy = tmp_path / "program.json"
     policy.write_text(__import__("json").dumps(PROGRAM), encoding="utf-8")
+    corpus = tmp_path / "known.json"
+    _novel_corpus().save(corpus)
     rc = main(["mission", "--source", str(source), "--contract", "Vault",
                "--depth", "3", "--no-finding", "--policy", str(policy),
+               "--known-issues", str(corpus),
                "--evidence", str(tmp_path / "evidence"),
                "--out", str(tmp_path / "mission")])
     assert rc == 0
     assert "payable: POTENTIALLY PAYABLE" in capsys.readouterr().out
+
+
+def test_cli_mission_refuses_a_policy_without_a_known_issue_corpus(tmp_path, capsys):
+    from blackheart.cli import main
+
+    source = tmp_path / "Vault.sol"
+    source.write_text(VULNERABLE, encoding="utf-8")
+    policy = tmp_path / "program.json"
+    policy.write_text(__import__("json").dumps(PROGRAM), encoding="utf-8")
+    rc = main(["mission", "--source", str(source), "--contract", "Vault",
+               "--depth", "3", "--no-finding", "--policy", str(policy),
+               "--evidence", str(tmp_path / "evidence"),
+               "--out", str(tmp_path / "mission")])
+    assert rc == 2
+    assert "known-issue corpus" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------- #
@@ -195,7 +290,8 @@ def _assess(tmp_path, binding, program=None, result=None):
                             evidence_root=str(tmp_path / "evidence"))
     return assess_payability(
         result or _confirmed(), config, program=program or PROGRAM,
-        deployment=binding, evidence_root=str(tmp_path / "evidence"))
+        corpus=_novel_corpus(), deployment=binding,
+        evidence_root=str(tmp_path / "evidence"))
 
 
 def test_a_supplied_bound_record_reaches_payable(tmp_path):
@@ -248,9 +344,12 @@ def test_cli_mission_uses_the_binding_it_is_given(tmp_path, capsys):
     policy.write_text(_json.dumps(PROGRAM), encoding="utf-8")
     binding = tmp_path / "binding.json"
     binding.write_text(_json.dumps(BINDING), encoding="utf-8")
+    corpus = tmp_path / "known.json"
+    _novel_corpus().save(corpus)
     rc = main(["mission", "--source", str(tmp_path / "Vault.sol"),
                "--contract", "Vault", "--depth", "3", "--no-finding",
-               "--policy", str(policy), "--deployment", str(binding),
+               "--policy", str(policy), "--known-issues", str(corpus),
+               "--deployment", str(binding),
                "--evidence", str(tmp_path / "evidence"),
                "--out", str(tmp_path / "mission")])
     out = capsys.readouterr().out

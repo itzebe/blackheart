@@ -90,6 +90,8 @@ def _candidate(**overrides) -> CandidateRecord:
         reward_available=True,
         policy_sections=["In scope"],
         vulnerability_class="accounting-manipulation",
+        known_issue_check={"verdict": "NOVEL", "score": 0.0,
+                           "reason": "screened; no documented issue matched"},
         duplicate_check="searched, no strong match",
     )
     values.update(overrides)

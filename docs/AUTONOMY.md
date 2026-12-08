@@ -53,7 +53,13 @@ verification, exactly as the doctrine requires.
 
 ## The payable path
 
-When the spec carries a `program` policy, the mission is **payable-aware**:
+When the spec carries a `program` policy, the mission is **payable-aware**. The
+program's own known-issue corpus is mandatory for a payable determination: add
+`"known_issues": "corpus.json"` (or an inline corpus object) to the spec. Without it
+the gate records `UNVERIFIED` and stops at `UNRESOLVED`; a documented issue stops at
+`NOT PAYABLE`, and a possible match at `UNRESOLVED`. The `blackheart autonomy --spec`
+command refuses a policy spec that omits `known_issues`, rather than running work
+whose payable path cannot be assessed.
 
 - The program's own scope authorizes the targets, so the operator authorizes a
   program once.

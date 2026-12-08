@@ -64,14 +64,26 @@ authority; the internal research score is prioritisation metadata that the gate
 | **3 Reachability** | Can the stated attacker get there without a privilege nobody granted them? | attacker capabilities, no undisclosed privileged assumption, reproducible path, preconditions and cost | not this attacker's path |
 | **4 Security violation** | What invariant is broken, and can an independent researcher reproduce it? | explicit invariant, demonstrated violation, independent reproduction, exact sequence and observed state | D or F |
 | **5 Impact** | Who loses what, and does the attacker come out ahead? | affected asset or user, quantified loss, attacker cost against gain, repeatability, liquidity | class C |
-| **6 Novelty** | Is this already known, audited, fixed or acknowledged? | audit comparison, issue/PR comparison, known-fix comparison, closest prior disclosure and the difference | D |
+| **6 Novelty** | Is this already known, audited, fixed or acknowledged? | audit comparison, issue/PR comparison, known-fix comparison, program known-issue corpus screened to NOVEL, closest prior disclosure and the difference | C (known) / F (unverified) |
 | **7 Reportability** | Can a triager act on this without asking us anything? | clear explanation, reproducible PoC, sufficient evidence, exact commands and block numbers | F |
 
-Gate 6 has a first-class input: the program's **own** documented known issues, read
-from its documents before work starts. `blackheart preflight` builds that corpus and
-`blackheart bounty gate --known-issues <program>` screens the candidate against it, so
-a restatement of a published issue is `VALID_NOT_PAYABLE` before any reproduction
-effort. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+Gate 6 has a first-class, **mandatory** input: the program's **own** documented
+known issues, read from its documents before work starts. `blackheart preflight`
+builds that corpus and `blackheart bounty gate --known-issues <program>` screens the
+candidate against it. The gate refuses to upgrade anything to a payable
+determination (B or A) until that screen returns `NOVEL`:
+
+| Screen verdict | Disposition | Meaning |
+|---|---|---|
+| `NOVEL` | continues | documents read, no documented issue matched |
+| `KNOWN` | `C_VALID_NOT_PAYABLE` | the program already documents this issue |
+| `POSSIBLY_KNOWN` | `F_NOT_ASSESSED` | close to a documented issue; a human must read it |
+| `UNVERIFIED` | `F_NOT_ASSESSED` | the corpus was not read or is empty |
+| absent | `F_NOT_ASSESSED` | no screen was run |
+
+An empty or unread corpus is never "novel". `blackheart mission --policy` refuses
+to run without `--known-issues`, and `blackheart autonomy` carries the corpus on the
+mission spec. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ### Classifications (what the candidate is)
 

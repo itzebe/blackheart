@@ -169,7 +169,13 @@ valid Low or Medium stays eligible when the program's own rules say so. **No
 internal score, generic numeric threshold, or universal severity-to-payout
 assumption may decide eligibility** — `research_score` is prioritisation metadata
 the gate never reads, and `assert_submission_ready` is the single enforcement
-point. If the official policy cannot be retrieved or verified the answer is
+point. **The program's own known-issue corpus is a mandatory Gate C input:** no
+candidate can reach `B_POTENTIALLY_PAYABLE` or `A_SUBMISSION_READY` until
+`apply_known_issues` records `NOVEL`; `KNOWN` is `C_VALID_NOT_PAYABLE`, while
+`POSSIBLY_KNOWN`, `UNVERIFIED` or an absent screen is `F_NOT_ASSESSED` with
+`BLOCKED — PROGRAM KNOWN-ISSUE CORPUS NOT VERIFIED`. A policy-gated
+`blackheart mission` requires `--known-issues`, and autonomy carries the corpus
+on the mission spec. If the official policy cannot be retrieved or verified the answer is
 `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the finding may stay documented
 while its bounty eligibility is blocked. A policy's **second scope window**
 (`In scope from ...`) and its **staged components** ("under active remediation")

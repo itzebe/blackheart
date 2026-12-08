@@ -125,6 +125,8 @@ def _record(**kw) -> CandidateRecord:
                           "runtime_binding": {"status": "EXACT", "bound": True}},
         asset_scope="in_scope", vulnerability_class="access-control",
         program_severity="high", impact_meets_policy=True, known_or_fixed=False,
+        known_issue_check={"verdict": "NOVEL", "score": 0.0,
+                           "reason": "screened; no documented issue matched"},
         duplicate_check="no public report", remediation_check="unfixed",
         reward_available=True, expected_payout="$10000",
         policy_sections=["Rewards > High"],

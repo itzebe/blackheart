@@ -643,12 +643,21 @@ BOUNTY_GATE_RULE = (
     "disclosure and reward conditions. No internal score, generic numeric "
     "threshold, or universal severity-to-payout assumption decides eligibility; "
     "internal scoring ranks research only. If the official policy cannot be "
-    "retrieved or verified the answer is BLOCKED, never an invented decision."
+    "retrieved or verified the answer is BLOCKED, never an invented decision. "
+    "Before any payable determination, the program's own known-issue documents "
+    "must have been read and the candidate screened against them; an unread, "
+    "empty or unverified corpus is not 'novel' and cannot support a payable "
+    "determination."
 )
 
 #: The exact disposition when the official policy is unavailable. Single source:
 #: ``blackheart.bounty.gate`` imports this rather than restating it.
 BOUNTY_POLICY_UNVERIFIED = "BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED"
+
+#: The exact disposition when the program's own known-issue corpus was not read
+#: or is empty. A payable determination requires ``NOVEL`` from that corpus; an
+#: unverified corpus is never "novel". Single source, imported by the gate.
+BOUNTY_KNOWN_ISSUE_UNVERIFIED = "BLOCKED — PROGRAM KNOWN-ISSUE CORPUS NOT VERIFIED"
 
 
 #: The rule that replaced invented numeric thresholds. Stated once, rendered in
@@ -728,9 +737,10 @@ BOUNTY_GATES: tuple[BountyGate, ...] = (
         "6", "Novelty",
         "Is this already known, audited, fixed or acknowledged?",
         ("audit comparison", "existing issue and PR comparison", "known-fix comparison",
+         "program's own known-issue corpus, screened to NOVEL",
          "previously acknowledged behaviour excluded",
          "closest prior disclosure and the material difference"),
-        "known or already fixed -> D",
+        "known or already fixed -> C; unscreened or possibly known -> F",
     ),
     BountyGate(
         "7", "Reportability",
@@ -893,6 +903,7 @@ def doctrine_dict() -> dict:
             "payment_determinations": [
                 {"determination": k, "source": v} for k, v in PAYMENT_DETERMINATIONS],
             "policy_unverified": BOUNTY_POLICY_UNVERIFIED,
+            "known_issue_unverified": BOUNTY_KNOWN_ISSUE_UNVERIFIED,
             "implemented_by": ["blackheart/bounty/gate.py", "blackheart bounty gate"],
         },
         "responsibilities": [r.to_dict() for r in RESPONSIBILITIES],
@@ -1149,6 +1160,11 @@ def doctrine_document() -> str:
                  "finding may stay documented while its bounty eligibility is "
                  "blocked or unassessed.")
     lines.append("")
+    lines.append("Before any payable determination, the program's own known-issue "
+                 "documents must have been read and screened. Only a `NOVEL` "
+                 "screen supports B or A; an unread, empty or unverified corpus is "
+                 f"`{BOUNTY_KNOWN_ISSUE_UNVERIFIED}`.")
+    lines.append("")
     lines.append("Implemented by `blackheart/bounty/gate.py` "
                  "(`blackheart bounty gate --record <candidate.json>`), and "
                  "`blackheart.bounty.prepare_submission` carries the disposition "
@@ -1185,6 +1201,7 @@ __all__ = [
     "PriorityFactor", "PRIORITY_FACTORS", "PRIORITISATION_NON_FACTORS",
     "priority_score", "prioritize",
     "BOUNTY_GATE_RULE", "BOUNTY_NO_THRESHOLD_RULE", "BOUNTY_POLICY_UNVERIFIED",
+    "BOUNTY_KNOWN_ISSUE_UNVERIFIED",
     "BountyGate", "BOUNTY_GATES", "BOUNTY_CLASSIFICATIONS",
     "BOUNTY_DISPOSITIONS", "PAYMENT_DETERMINATIONS",
     "Responsibility", "RESPONSIBILITIES",

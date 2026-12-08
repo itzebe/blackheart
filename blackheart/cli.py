@@ -4150,6 +4150,11 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         print(f"mission: could not load spec: {exc}", file=sys.stderr)
         return 2
+    if spec.program and not spec.known_issues:
+        print("mission: a policy-gated mission needs the program's own "
+              "known-issue corpus in the spec; run `blackheart preflight` and "
+              "set `known_issues`", file=sys.stderr)
+        return 2
     record = None
     if getattr(args, "compatibility", None):
         from .toolchain.enforce import load_record
@@ -7405,6 +7410,10 @@ def cmd_bounty(args: argparse.Namespace) -> int:
                 print("bounty: the known-issue corpus is empty — the program's "
                       "documents were not read, so this candidate is NOT screened "
                       "against known issues", file=sys.stderr)
+        elif not getattr(record, "known_issue_check", None):
+            print("bounty: no --known-issues corpus and no recorded screen; a "
+                  "payable determination is blocked until `blackheart preflight` "
+                  "and `blackheart known-issues screen` have run", file=sys.stderr)
         dedupe_payload = None
         if getattr(args, "dedupe", False):
             from .bounty.dedupe import dedupe_candidate
@@ -7424,7 +7433,9 @@ def cmd_bounty(args: argparse.Namespace) -> int:
         if dedupe_payload is not None:
             payload["dedupe"] = dedupe_payload
         print(json.dumps(payload, indent=2, default=str))
-        if out.disposition == Disposition.NOT_ASSESSED and not out.policy_verified:
+        if out.disposition == Disposition.NOT_ASSESSED and (
+                not out.policy_verified
+                or any("KNOWN-ISSUE CORPUS" in b for b in out.blockers)):
             return 2
         if getattr(args, "require_submission_ready", False) and not out.submission_ready:
             return 1
@@ -8735,6 +8746,12 @@ def cmd_mission(args: argparse.Namespace) -> int:
                 print(f"mission: no known-issue corpus for {known_ref!r}; run "
                       f"`blackheart preflight` first", file=sys.stderr)
                 return 2
+        if policy_ref and corpus is None:
+            print("mission: a policy-gated mission needs the program's own "
+                  "known-issue corpus before any payable determination; run "
+                  "`blackheart preflight --program ... --doc ...` and pass "
+                  "--known-issues", file=sys.stderr)
+            return 2
         deployment = None
         deployment_ref = getattr(args, "deployment", "")
         if deployment_ref:

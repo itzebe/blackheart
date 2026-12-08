@@ -20,7 +20,7 @@ from typing import Any, Optional
 from ..program_intel.known import (KnownIssueCorpus, KnownMatch, Verdict,
                                    root_cause_signature)
 
-__all__ = ["candidate_text", "apply_known_issues"]
+__all__ = ["candidate_text", "apply_known_issues", "known_issue_screen"]
 
 
 def candidate_text(record: Any) -> str:
@@ -45,10 +45,12 @@ def apply_known_issues(record: Any, corpus: Optional[KnownIssueCorpus]) -> Known
     rather than treated as "novel".
     """
     if corpus is None:
-        return KnownMatch(
+        match = KnownMatch(
             verdict=Verdict.UNVERIFIED,
             reason="no known-issue corpus supplied; the program's documents were not read",
         )
+        record.known_issue_check = match.to_dict()
+        return match
 
     text = candidate_text(record)
     category = str(getattr(record, "vulnerability_class", "") or "")
@@ -79,6 +81,7 @@ def apply_known_issues(record: Any, corpus: Optional[KnownIssueCorpus]) -> Known
         else:
             match = root_match
 
+    record.known_issue_check = match.to_dict()
     if match.verdict is Verdict.KNOWN:
         record.known_or_fixed = True
         if not getattr(record, "duplicate_check", ""):
@@ -94,3 +97,32 @@ def apply_known_issues(record: Any, corpus: Optional[KnownIssueCorpus]) -> Known
                 f"{match.reason}"
             )
     return match
+
+
+def known_issue_screen(record: Any) -> tuple[str, str]:
+    """The recorded known-issue verdict, normalised for the gate.
+
+    Returns ``(verdict, reason)`` where verdict is one of ``NOVEL``, ``KNOWN``,
+    ``POSSIBLY_KNOWN``, ``UNVERIFIED`` or ``MISSING``. Only ``NOVEL`` -- the
+    program's own documents were read and no documented issue matched -- may
+    support a payable determination. ``UNVERIFIED`` and ``MISSING`` are not
+    "novel", and ``POSSIBLY_KNOWN`` needs a human read before work continues.
+    """
+    check = dict(getattr(record, "known_issue_check", {}) or {})
+    raw_verdict = check.get("verdict")
+    verdict = str(getattr(raw_verdict, "value", raw_verdict) or "").strip().upper()
+    reason = str(check.get("reason") or "")
+    if verdict == Verdict.NOVEL.value:
+        return "NOVEL", reason or "screened against the program's known issues; no match"
+    if verdict == Verdict.KNOWN.value:
+        return "KNOWN", reason or "a documented known issue matches this candidate"
+    if verdict == Verdict.POSSIBLY_KNOWN.value:
+        return "POSSIBLY_KNOWN", ("possible known issue: " + reason
+                                  if reason else
+                                  "a possible known issue needs a human read")
+    if verdict == Verdict.UNVERIFIED.value:
+        return "UNVERIFIED", reason or (
+            "the program's known-issue corpus was not read or is empty")
+    return "MISSING", (
+        "no known-issue screen is recorded; run `blackheart preflight --program "
+        "<program> --doc <url|file> ...` and `blackheart known-issues screen`")

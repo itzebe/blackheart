@@ -38,9 +38,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..doctrine import BOUNTY_GATES, BOUNTY_POLICY_UNVERIFIED
+from ..doctrine import (BOUNTY_GATES, BOUNTY_KNOWN_ISSUE_UNVERIFIED,
+                        BOUNTY_POLICY_UNVERIFIED)
 from ..ingest.truth import validate_deployment_truth
 from . import Severity, sha256_text
+from .known_gate import known_issue_screen
 
 __all__ = [
     "Disposition",
@@ -48,6 +50,7 @@ __all__ = [
     "MANDATORY_GATES",
     "classification_for",
     "POLICY_UNVERIFIED_BLOCKER",
+    "KNOWN_ISSUE_UNVERIFIED_BLOCKER",
     "CandidateRecord",
     "GateOutcome",
     "gate",
@@ -61,6 +64,11 @@ __all__ = [
 #: The exact string required when the official policy is unavailable. Defined
 #: once in :mod:`blackheart.doctrine` so the doctrine and the gate cannot drift.
 POLICY_UNVERIFIED_BLOCKER = BOUNTY_POLICY_UNVERIFIED
+
+#: The exact blocker when the program's own known-issue corpus was not read or
+#: is empty. A payable determination requires a ``NOVEL`` screen; an unverified
+#: corpus is never "novel".
+KNOWN_ISSUE_UNVERIFIED_BLOCKER = BOUNTY_KNOWN_ISSUE_UNVERIFIED
 
 
 #: ``duplicate_check`` values that mean "no search happened" or "the answer is
@@ -162,6 +170,8 @@ def classification_for(disposition: str) -> str:
 SUBMISSION_READY_REQUIRES = (
     "a verified official policy snapshot (URL, retrieval date, matching SHA-256)",
     "the affected asset verified in scope",
+    "the program's own known-issue corpus read and screened to NOVEL (an empty "
+    "or unread corpus is not NOVEL)",
     "no applicable exclusion, known issue or duplicate (a recorded search, "
     "not an UNKNOWN answer)",
     "a reproduced technical finding with attached evidence",
@@ -261,6 +271,12 @@ class CandidateRecord:
     policy_pricing: dict = field(default_factory=dict)
     impact_meets_policy: Optional[bool] = None
     known_or_fixed: Optional[bool] = None
+    #: The program's own known-issue screen, as
+    #: :func:`blackheart.bounty.known_gate.apply_known_issues` recorded it:
+    #: ``{"verdict": KNOWN|POSSIBLY_KNOWN|NOVEL|UNVERIFIED, ...}``. Only ``NOVEL``
+    #: can support a payable determination; absent, unverified or possibly-known
+    #: is not payable.
+    known_issue_check: dict = field(default_factory=dict)
     duplicate_check: str = ""
     remediation_check: str = ""
     reward_available: Optional[bool] = None
@@ -422,17 +438,40 @@ def gate(record: CandidateRecord) -> GateOutcome:
     # :mod:`blackheart.bounty.known_gate`), so a restated known issue never reaches
     # a submission.
     if record.known_or_fixed:
+        known_verdict, known_reason = known_issue_screen(record)
+        detail = (known_reason if known_verdict == "KNOWN" else
+                  record.duplicate_check or record.remediation_check or "established")
         out.disposition = Disposition.VALID_NOT_PAYABLE
         out.blockers.append(
-            "already known, fixed or disclosed: "
-            f"{record.duplicate_check or record.remediation_check or 'established'}"
-        )
+            "already known, fixed or disclosed: " + detail)
         if status != _REPRODUCED:
             out.reasons.append(
                 f"reproduction status {record.reproduction_status!r} is moot: the "
                 "program documents this issue already"
             )
         return out
+
+    # The program's own documents are read before any payable determination. A
+    # candidate with no screen, an unread/empty corpus, or a possible match is not
+    # "novel": it is NOT_ASSESSED until the corpus is read and the candidate is
+    # cleared. This runs before the reproduction branch, so a non-CONFIRMED
+    # candidate cannot be called POTENTIALLY PAYABLE on an unscreened claim.
+    known_verdict, known_reason = known_issue_screen(record)
+    if known_verdict == "KNOWN":
+        out.disposition = Disposition.VALID_NOT_PAYABLE
+        out.blockers.append(
+            "already known or documented: " + known_reason)
+        return out
+    if known_verdict != "NOVEL":
+        out.disposition = Disposition.NOT_ASSESSED
+        out.blockers.append(KNOWN_ISSUE_UNVERIFIED_BLOCKER)
+        out.blockers.append(
+            "known-issue screen not established: " + known_reason
+            + "; run `blackheart preflight --program <program> --doc <url|file> "
+              "...` and `blackheart known-issues screen` before any payable "
+              "determination")
+        return out
+    out.reasons.append("known-issue screen: NOVEL (" + known_reason + ")")
 
     if status != _REPRODUCED:
         if not record.evidence_refs:

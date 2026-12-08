@@ -343,7 +343,7 @@ Deliberately not factors: advertised bounty size, program popularity, ease of re
 
 ## Bounty eligibility gate (the official policy is the sole authority)
 
-> The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision.
+> The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision. Before any payable determination, the program's own known-issue documents must have been read and the candidate screened against them; an unread, empty or unverified corpus is not 'novel' and cannot support a payable determination.
 
 The priority score above orders research. It never decides eligibility, and no candidate needs a minimum score to be submitted.
 
@@ -413,10 +413,11 @@ Every candidate passes these seven mandatory gates. They are independent and non
 - audit comparison
 - existing issue and PR comparison
 - known-fix comparison
+- program's own known-issue corpus, screened to NOVEL
 - previously acknowledged behaviour excluded
 - closest prior disclosure and the material difference
 
-*If it fails:* known or already fixed -> D
+*If it fails:* known or already fixed -> C; unscreened or possibly known -> F
 
 ### Gate 7 -- Reportability
 
@@ -455,6 +456,8 @@ A reassessment reports one of four payment determinations, derived from the disp
 
 If the official policy cannot be retrieved or verified the disposition is `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the technical finding may stay documented while its bounty eligibility is blocked or unassessed.
 
+Before any payable determination, the program's own known-issue documents must have been read and screened. Only a `NOVEL` screen supports B or A; an unread, empty or unverified corpus is `BLOCKED — PROGRAM KNOWN-ISSUE CORPUS NOT VERIFIED`.
+
 Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <candidate.json>`), and `blackheart.bounty.prepare_submission` carries the disposition in every package.
 
 ## Research responsibilities
@@ -483,3 +486,4 @@ Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <ca
 - secrets are never written to logs or documentation
 - security gates are never weakened to improve apparent autonomy
 - human approval boundaries are explicit
+

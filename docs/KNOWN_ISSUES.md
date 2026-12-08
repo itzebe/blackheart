@@ -24,7 +24,7 @@ was set only by an ad-hoc web search, late, after the work was done. The preflig
 reads the documents first and turns them into a corpus that both the hunt and the
 gate consult.
 
-Three consequences follow, and they are the point of the feature:
+Four consequences follow, and they are the point of the feature:
 
 1. **Nothing is worked on before the documents are read.** `preflight` exits `2`
    when it could not read them, and the hunt does not start.
@@ -33,6 +33,11 @@ Three consequences follow, and they are the point of the feature:
    reproduction effort is spent (`VALID_NOT_PAYABLE`, "already known").
 3. **"Novel" is never assumed.** An empty corpus answers `UNVERIFIED`, not `NOVEL`.
    Not reading the program's documents is not evidence that the bug is new.
+4. **No payable determination before the screen.** The gate now requires a recorded
+   screen verdict of `NOVEL` before it can return `B_POTENTIALLY_PAYABLE` or
+   `A_SUBMISSION_READY`. `KNOWN` is `C_VALID_NOT_PAYABLE`; `POSSIBLY_KNOWN`,
+   `UNVERIFIED` and an absent screen are `F_NOT_ASSESSED` (payment `UNRESOLVED`).
+   A policy-gated `blackheart mission` refuses to run without a corpus.
 
 ## What it reads
 
@@ -119,16 +124,23 @@ existing corpus rather than replacing it.
 | Point | Call |
 |---|---|
 | before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines; `… check --root-cause --category … --component …` for one structured candidate |
-| at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` |
+| at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` (the gate cannot reach B/A without a `NOVEL` screen) |
+| in a mission | `blackheart mission --policy policy.json --known-issues Acme` (required with `--policy`) |
+| in autonomy | `"known_issues": "corpus.json"` in the mission spec |
 | in code | `apply_known_issues(record, corpus)` from `blackheart.bounty.known_gate` |
 
-`apply_known_issues` sets `known_or_fixed=True` **only** for a `KNOWN` verdict and
-never overwrites a `duplicate_check` the operator wrote by hand. A
-`POSSIBLY_KNOWN` verdict is recorded as evidence for a human, not as a verdict.
+`apply_known_issues` records the structured result on
+`record.known_issue_check` (verdict, score, reason, matched issue) and sets
+`known_or_fixed=True` **only** for a `KNOWN` verdict; it never overwrites a
+`duplicate_check` the operator wrote by hand. A `POSSIBLY_KNOWN` verdict is recorded
+as evidence for a human, not as a verdict.
 
 The gate then returns `VALID_NOT_PAYABLE` with the cited issue, whatever the
 reproduction status — there is no reason to reproduce what the program already
-documents.
+documents. It returns `F_NOT_ASSESSED` when the screen is `POSSIBLY_KNOWN`,
+`UNVERIFIED` or absent, so an unscreened candidate can never be called payable.
+`blackheart mission --policy` requires `--known-issues`; the autonomy mission spec
+accepts a `known_issues` corpus path or object.
 
 ## Limitations
 

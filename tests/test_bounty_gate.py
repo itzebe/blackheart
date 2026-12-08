@@ -39,7 +39,8 @@ from blackheart.bounty import (
     reevaluate,
     sha256_text,
 )
-from blackheart.bounty.gate import SUBMISSION_READY_REQUIRES
+from blackheart.bounty.gate import (KNOWN_ISSUE_UNVERIFIED_BLOCKER,
+                                   SUBMISSION_READY_REQUIRES)
 from blackheart.cli import main as cli_main
 from blackheart.models import Classification, Finding
 
@@ -93,6 +94,8 @@ def _record(**kw) -> CandidateRecord:
         program_severity="medium",
         impact_meets_policy=True,
         known_or_fixed=False,
+        known_issue_check={"verdict": "NOVEL", "score": 0.0,
+                           "reason": "screened; no documented issue matched"},
         duplicate_check="no public report",
         remediation_check="unfixed",
         reward_available=True,
@@ -522,6 +525,18 @@ def test_cli_gate_exits_two_when_the_policy_is_unverified(tmp_path, capsys):
     assert out["blockers"][0] == POLICY_UNVERIFIED_BLOCKER
 
 
+def test_cli_gate_blocks_a_record_with_no_known_issue_screen(tmp_path, capsys):
+    rec = _write(tmp_path, "known.json", _record(known_issue_check={}).to_dict())
+    rc = cli_main(["bounty", "--dir", str(tmp_path / "ledger"),
+                   "gate", "--record", str(rec)])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert rc == 2
+    assert out["disposition"] == Disposition.NOT_ASSESSED
+    assert out["blockers"][0] == KNOWN_ISSUE_UNVERIFIED_BLOCKER
+    assert "known-issue" in captured.err
+
+
 def test_cli_gate_require_submission_ready_exits_one(tmp_path, capsys):
     rec = _write(tmp_path, "c.json", _record(asset_scope="out_of_scope").to_dict())
     rc = cli_main(["bounty", "--dir", str(tmp_path / "ledger"),
@@ -769,6 +784,46 @@ def test_a_recorded_search_clears_the_novelty_gate():
     out = gate_candidate(_record(duplicate_check="searched, no strong match"))
     assert out.disposition == Disposition.SUBMISSION_READY
     assert any("duplicate check recorded" in r for r in out.reasons)
+
+
+# --------------------------------------------------------------------------- #
+# The known-issue screen: the program's own documents are read before payable
+# --------------------------------------------------------------------------- #
+
+def test_a_payable_determination_requires_a_known_issue_screen():
+    out = gate_candidate(_record(known_issue_check={}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.blockers[0] == KNOWN_ISSUE_UNVERIFIED_BLOCKER
+    assert any("known-issue screen" in b for b in out.blockers)
+
+
+def test_an_unverified_known_issue_corpus_is_not_payable():
+    out = gate_candidate(_record(
+        known_issue_check={"verdict": "UNVERIFIED", "reason": "empty corpus"}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.determination == "UNRESOLVED"
+
+
+def test_a_possibly_known_issue_is_not_payable():
+    out = gate_candidate(_record(
+        known_issue_check={"verdict": "POSSIBLY_KNOWN", "reason": "close to issue 7"}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.determination == "UNRESOLVED"
+    assert any("POSSIBLY_KNOWN" in b or "possible" in b for b in out.blockers)
+
+
+def test_a_documented_known_issue_is_c_without_the_bool():
+    out = gate_candidate(_record(
+        known_issue_check={"verdict": "KNOWN", "reason": "issue 7"}))
+    assert out.disposition == Disposition.VALID_NOT_PAYABLE
+    assert out.determination == "NOT PAYABLE"
+    assert any("already known or documented" in b for b in out.blockers)
+
+
+def test_an_unscreened_non_confirmed_candidate_is_not_potentially_payable():
+    out = gate_candidate(_record(reproduction_status="", known_issue_check={}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.determination == "UNRESOLVED"
 
 
 def test_a_duplicate_check_that_found_a_match_is_still_known_or_fixed():
