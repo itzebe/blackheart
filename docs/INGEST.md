@@ -351,3 +351,40 @@ A flow is a **lead**. It is not a finding, it does not execute the contract, and
 virtual dispatch, overloaded names, inline assembly and arbitrary data structures
 remain unresolved. `pipeline --source --dataflow` adds the same pass as a named
 lead stage before the certifier.
+
+## Legacy (pre-0.8) source
+
+A pre-0.8 contract is a different arithmetic machine: `a - b` wraps on
+underflow, `a + b` and `a * b` wrap on overflow, and `unchecked` does not exist.
+`ContractSurface.pragma` records the file's `pragma solidity` constraint, and
+`synthesize` derives `wrap` from it (an explicit `solc_version=` wins, and
+`ingest --synthesize --solc-version 0.4.24` covers a source with no pragma).
+`SynthesisReport.wrap` and `SynthesisReport.pragma` record the decision, and the
+JSON surface carries both.
+
+- Pre-0.8 (`^0.4`, `^0.5`, `^0.6`, `^0.7`, `<0.8`): `+`, `-`, `*` wrap at
+  256 bits, and `overflow:no-wrap` is added beside the conservation invariant.
+  `UINT_DOMAIN` is extended with `2**255` and `2**256 - 1`, so the maximum
+  values are reachable inputs.
+- 0.8+ (`^0.8`): `+`, `-`, `*` revert on overflow/underflow; `unchecked { }`
+  wraps and still raises `overflow:no-wrap`.
+- SafeMath (`x = x.sub(y)`, `.add`, `.mul`, `.div`) is lowered to checked
+  arithmetic even on a pre-0.8 target, because that is what the library does.
+
+Division and modulo by zero are treated as a revert even on a pre-0.8 target.
+That is conservative: it can miss a witness (EVM `DIV`/`MOD` by zero yield 0), it
+never invents one.
+
+Legacy spelling is normalised before the statement parser: `throw;` becomes
+`revert()`, `sha3` becomes `keccak256`, `now` becomes `block.timestamp`,
+`msg.gas` becomes `gasleft()`, `suicide` becomes `selfdestruct`, and
+`x.call.value(v)()` becomes `x.call{value: v}("")`. A pre-0.5 constructor
+(a function named after its contract) is not an attacker entry point.
+
+Compiler selection is range-aware: `^0.4.24` and `>=0.4.24 <0.6.0` select the
+highest installed `solc-<version>` (including `~/.svm` and `~/.solc-select`).
+Truffle, Hardhat, Buidler, Brownie, Embark and `package.json` manifests are
+read for the version the project itself declares. A pre-0.8 constraint with no
+installed matching compiler is `NO_COMPILER` with the `solc-select install`
+remedy, never a silent 0.8 build. Acceptance bar:
+`tests/test_legacy_solidity.py`.

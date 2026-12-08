@@ -107,7 +107,7 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     if node.get("nodeType") != "FunctionDefinition":
         return None
     kind = str(node.get("kind") or "function")
-    if kind == "constructor":
+    if kind == "constructor" or node.get("isConstructor"):
         return None
     name = str(node.get("name") or kind)
     params_node = node.get("parameters") or {}
@@ -117,7 +117,15 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     returns = tuple(_type_string(p) for p in (returns_node.get("parameters") or [])
                     if isinstance(p, dict))
     visibility = str(node.get("visibility") or "public")
-    mutability = str(node.get("stateMutability") or "nonpayable")
+    if node.get("stateMutability"):
+        mutability = str(node["stateMutability"])
+    elif node.get("constant"):
+        # solc 0.4 has no stateMutability: constant/payable are booleans.
+        mutability = "view"
+    elif node.get("payable"):
+        mutability = "payable"
+    else:
+        mutability = "nonpayable"
     return FunctionSurface(
         contract=contract,
         name=name,
@@ -132,7 +140,8 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     )
 
 
-def _contract(node: dict, sources: list[str]) -> Optional[ContractSurface]:
+def _contract(node: dict, sources: list[str],
+              pragma: str = "") -> Optional[ContractSurface]:
     if node.get("nodeType") != "ContractDefinition":
         return None
     text = _source_for(sources, _src(node.get("src"))[2])
@@ -185,6 +194,7 @@ def _contract(node: dict, sources: list[str]) -> Optional[ContractSurface]:
         bases=tuple(bases),
         state_types=tuple(state_types),
         structs=tuple(structs),
+        pragma=pragma,
     )
 
 
@@ -206,9 +216,16 @@ def surfaces_from_ast(
     if not isinstance(nodes, list):
         return ()
     texts = _source_list(sources)
+    pragma = ""
+    for node in nodes:
+        if (isinstance(node, dict)
+                and node.get("nodeType") == "PragmaDirective"
+                and node.get("name") == "solidity"):
+            pragma = str(node.get("value") or "")
+            break
     out: list[ContractSurface] = []
     for node in nodes:
-        contract = _contract(node, texts)
+        contract = _contract(node, texts, pragma)
         if contract is not None:
             out.append(contract)
     return tuple(out)

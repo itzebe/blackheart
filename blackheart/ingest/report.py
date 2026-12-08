@@ -97,6 +97,8 @@ def synthesis_as_dict(results) -> list[dict]:
             "unmodelled_ops": list(srep.unmodelled_ops),
             "unmodelled_statements": list(srep.unmodelled_statements),
             "invariants": list(srep.invariants),
+            "wrap": bool(getattr(srep, "wrap", False)),
+            "pragma": getattr(srep, "pragma", ""),
             "notes": list(srep.notes),
             "model_coverage": dict(getattr(srep, "model_coverage", {}) or {}),
             "broke": cert.broke,
@@ -121,6 +123,12 @@ def render_synthesis(results) -> str:
         if srep.unmodelled_ops:
             lines.append(f"- Unmodelled operations (not simulated): {', '.join(srep.unmodelled_ops)}")
         lines.append(f"- Derived invariants: {', '.join(srep.invariants) or '(none)'}")
+        if getattr(srep, "wrap", False):
+            pragma = getattr(srep, "pragma", "")
+            lines.append(
+                "- Arithmetic: pre-0.8 wrapping semantics"
+                + (f" (pragma {pragma})" if pragma else "")
+                + "; overflow/underflow is a witness, not a revert")
         for note in srep.notes:
             lines.append(f"- Note: {note}")
         cov = getattr(srep, "model_coverage", {}) or {}

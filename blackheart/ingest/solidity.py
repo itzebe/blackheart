@@ -58,6 +58,8 @@ class FunctionSurface:
     #: True for an interface/abstract declaration with no body. It is an external
     #: entry point and must be reported, but it is not an implementation to model.
     declaration_only: bool = False
+    #: A pre-0.5 constructor: named after its contract, never an attacker entry.
+    is_constructor: bool = False
 
     @property
     def state_changing(self) -> bool:
@@ -65,7 +67,8 @@ class FunctionSurface:
 
     @property
     def externally_callable(self) -> bool:
-        return self.visibility in ("public", "external")
+        return (not self.is_constructor
+                and self.visibility in ("public", "external"))
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,8 @@ class ContractSurface:
     bases: tuple[str, ...] = ()
     state_types: tuple[tuple[str, str], ...] = ()
     structs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: The ``pragma solidity`` constraint, if the file declares one.
+    pragma: str = ""
 
     @property
     def has_access_control(self) -> bool:
@@ -226,8 +231,15 @@ def _parse_header(header: str) -> tuple[str, str, tuple[str, ...]]:
     return visibility, mutability, tuple(modifiers)
 
 
+def _legacy_constructor_pragma(pragma: str) -> bool:
+    """A pre-0.5 pragma is the only place a named function is a constructor."""
+    return bool(re.search(r"(?<![0-9])0\.[0-4](?![0-9])", pragma)
+                or re.search(r"<\s*0\.5", pragma))
+
+
 def _scan_functions(
-    stripped: str, contract: str, body_start: int, body_end: int
+    stripped: str, contract: str, body_start: int, body_end: int,
+    *, legacy_constructor: bool = False,
 ) -> Iterator[FunctionSurface]:
     region = stripped[body_start:body_end]
     for m in _FUNCTION_RE.finditer(region):
@@ -259,6 +271,8 @@ def _scan_functions(
             line=line_of(stripped, body_start + m.start()),
             returns=returns,
             declaration_only=declaration_only,
+            is_constructor=(legacy_constructor and name == contract
+                            and not declaration_only),
         )
 
 
@@ -339,13 +353,17 @@ def _parse_bases(tail: str) -> tuple[str, ...]:
 
 def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]:
     stripped = strip_noise(src)
+    pragma_match = re.search(r"pragma\s+solidity\s+([^;]+);", stripped)
+    pragma = pragma_match.group(1).strip() if pragma_match else ""
     contracts: list[ContractSurface] = []
     for m in _CONTRACT_RE.finditer(stripped):
         kind = re.sub(r"\s+", " ", m.group(1))
         name = m.group(2)
         open_brace = m.end() - 1
         close = _match_brace(stripped, open_brace)
-        functions = tuple(_scan_functions(stripped, name, open_brace + 1, close))
+        functions = tuple(_scan_functions(
+            stripped, name, open_brace + 1, close,
+            legacy_constructor=_legacy_constructor_pragma(pragma)))
         state_types = _scan_state_types(stripped, open_brace + 1, close)
         state_vars = tuple(var for var, _typ in state_types)
         mods = tuple(mm.group(1) for mm in _MODIFIER_RE.finditer(stripped[open_brace + 1:close]))
@@ -361,6 +379,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
                 structs=_scan_structs(stripped, open_brace + 1, close),
+                pragma=pragma,
             )
         )
     return tuple(contracts)

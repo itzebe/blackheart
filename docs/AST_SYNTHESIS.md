@@ -70,3 +70,12 @@ lexer synthesiser for now.
 iterations × then/else); a guarded twin keeps its guard; inline assembly is named
 rather than dropped; and the `ast-synth` CLI reports the modelled operation and
 exits 0.
+
+## Pre-0.8 ASTs
+
+A 0.4 AST has no `stateMutability`; `constant: true` maps to `view` and
+`payable: true` maps to `payable`. A constructor is a `FunctionDefinition`
+named after its contract with `isConstructor: true`, and it is never an
+attacker entry point. `ThrowStatement` lowers to `revert()`, and an
+`UncheckedBlock` marks its statements as wrapping even on a 0.8+ target.
+`ast-synth --solc-version` covers a source unit with no pragma.

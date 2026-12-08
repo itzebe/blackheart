@@ -4313,7 +4313,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         registry = {c.name: c for c in report.contracts}
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
-                target, srep = synthesize(contract, registry=registry)
+                target, srep = synthesize(
+                    contract, registry=registry,
+                    solc_version=getattr(args, "solc_version", ""))
                 coverage[contract.name] = coverage_for_contract(
                     contract, srep, target).to_dict()
                 if not getattr(args, "synthesize", False):
@@ -4689,7 +4691,8 @@ def cmd_ast_synth(args: argparse.Namespace) -> int:
         units = _load_ast_units(args.ast)
         files = _read_source_files(args.source)
         _target, report = synthesize_ast_units(
-            units, files, contract_name=args.contract)
+            units, files, contract_name=args.contract,
+            solc_version=args.solc_version)
     except (OSError, ValueError, TypeError) as exc:
         print(f"AST synthesis failed: {exc}", file=sys.stderr)
         return 2
@@ -9841,6 +9844,9 @@ def build_parser() -> argparse.ArgumentParser:
     astr.add_argument("--source", required=True,
                       help="the Solidity source tree the AST was produced from")
     astr.add_argument("--contract", default="")
+    astr.add_argument("--solc-version", default="",
+                      help="compiler version for wrapping semantics when the "
+                           "source declares no pragma")
     astr.add_argument("--json", action="store_true")
     astr.set_defaults(func=cmd_ast_synth)
 
@@ -10192,6 +10198,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="emit the model-coverage ledger for each synthesized contract")
     ing.add_argument("--depth", type=int, default=3,
                      help="certifier depth for --synthesize (default 3)")
+    ing.add_argument("--solc-version", default="",
+                     help="compiler version for wrapping semantics when the source "
+                          "declares no pragma (e.g. 0.4.24)")
     ing.add_argument("--symbolic", action="store_true",
                      help="with --synthesize, ask symbolic reachability per operation")
     ing.add_argument("--symbolic-depth", type=int, default=0,

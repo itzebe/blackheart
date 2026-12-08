@@ -143,6 +143,8 @@ def _solc_dirs() -> list[Path]:
         home / ".local" / "bin",
         home / ".foundry" / "bin",
         home / ".blackheart" / "bin",
+        home / ".svm",
+        home / ".solc-select" / "artifacts",
         Path("/usr/local/bin"),
     ]
 
@@ -154,23 +156,245 @@ def _solc_version(path: Path) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
 
 
-def _versioned_solc(version: str = "") -> Optional[str]:
-    """Return an installed versioned solc, newest first unless one is named."""
-    wanted = version.lstrip("v").split("+")[0]
-    candidates: list[Path] = []
+def _iter_solc_binaries() -> Iterable[tuple[tuple[int, int, int], Path]]:
+    """Every installed versioned solc, including svm/solc-select layouts."""
+    seen: set[str] = set()
     for directory in _solc_dirs():
         if not directory.is_dir():
             continue
-        for path in directory.glob("solc-*"):
-            if not path.is_file() or not os.access(path, os.X_OK):
-                continue
-            if wanted and _solc_version(path) != tuple(
-                    int(part) for part in wanted.split(".")[:3]):
-                continue
-            candidates.append(path)
-    if not candidates:
+        for pattern in ("solc-*", "*/solc-*", "*/solc"):
+            for path in directory.glob(pattern):
+                if not path.is_file() or not os.access(path, os.X_OK):
+                    continue
+                resolved = str(path.resolve())
+                if resolved in seen:
+                    continue
+                version = _solc_version(path)
+                if version == (0, 0, 0):
+                    match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(path.parent))
+                    if not match:
+                        continue
+                    version = tuple(int(part) for part in match.groups())
+                seen.add(resolved)
+                yield version, path
+
+
+def _installed_solc_versions() -> list[tuple[tuple[int, int, int], Path]]:
+    return sorted(_iter_solc_binaries(), key=lambda item: item[0], reverse=True)
+
+
+def _versioned_solc(version: str = "") -> Optional[str]:
+    """Return an installed versioned solc, newest first unless one is named."""
+    wanted = version.lstrip("v").split("+")[0]
+    wanted_tuple = (tuple(int(part) for part in wanted.split(".")[:3])
+                    if wanted else None)
+    for installed, path in _installed_solc_versions():
+        if wanted_tuple is None or installed == wanted_tuple:
+            return str(path)
+    return None
+
+
+_CLAUSE_RE = re.compile(
+    r"^(\^|~|>=|<=|>|<|=)?\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
+
+
+def _parse_clauses(text: str) -> Optional[list[list[tuple[str, tuple[int, int, int]]]]]:
+    """Parse ``^0.4.24`` / ``>=0.4.24 <0.6.0`` into alternatives of clauses."""
+    alternatives: list[list[tuple[str, tuple[int, int, int]]]] = []
+    for alt in text.split("||"):
+        clauses: list[tuple[str, tuple[int, int, int]]] = []
+        for token in alt.replace(",", " ").split():
+            match = _CLAUSE_RE.match(token.strip())
+            if not match:
+                return None
+            op = match.group(1) or "="
+            version = tuple(int(part or 0) for part in match.groups()[1:])
+            clauses.append((op, version))
+        if clauses:
+            alternatives.append(clauses)
+    return alternatives or None
+
+
+def _next_major(version: tuple[int, int, int]) -> tuple[int, int, int]:
+    major, minor, patch = version
+    if major:
+        return (major + 1, 0, 0)
+    if minor:
+        return (0, minor + 1, 0)
+    return (0, 0, patch + 1)
+
+
+def _satisfies(version: tuple[int, int, int],
+               clauses: Iterable[tuple[str, tuple[int, int, int]]]) -> bool:
+    for op, bound in clauses:
+        if op == "=" and version != bound:
+            return False
+        if op == "^" and not (version >= bound and version < _next_major(bound)):
+            return False
+        if op == "~" and not (version >= bound
+                              and version < (bound[0], bound[1] + 1, 0)):
+            return False
+        if op == ">=" and version < bound:
+            return False
+        if op == ">" and version <= bound:
+            return False
+        if op == "<=" and version > bound:
+            return False
+        if op == "<" and version >= bound:
+            return False
+    return True
+
+
+def _select_installed(alternatives: list[list[list[tuple[str, tuple[int, int, int]]]]]) -> Optional[str]:
+    """Highest installed solc satisfying one alternative per pragma file."""
+    installed = _installed_solc_versions()
+    if not installed:
         return None
-    return str(max(candidates, key=_solc_version))
+    from itertools import product
+
+    combos = list(product(*alternatives))
+    for combo in combos[:64]:
+        for version, path in installed:
+            if all(_satisfies(version, alt) for alt in combo):
+                return str(path)
+    return None
+
+
+def _legacy_constraint(text: str) -> bool:
+    return bool(re.search(r"(?<![0-9])0\.[0-7](?![0-9])", text)
+                or re.search(r"<\s*0\.8", text))
+
+
+def _suggest_version(text: str) -> str:
+    match = re.search(r"(\d+\.\d+(?:\.\d+)?)", text)
+    return match.group(1) if match else "<version>"
+
+
+_MANIFESTS = (
+    ("hardhat.config.js", "solidity"),
+    ("hardhat.config.ts", "solidity"),
+    ("buidler.config.js", "solidity"),
+    ("truffle-config.js", "solc"),
+    ("truffle.js", "solc"),
+    ("brownie-config.yaml", "solc"),
+    ("brownie-config.yml", "solc"),
+    ("embark.json", "solc"),
+    ("package.json", "solc"),
+)
+
+
+def discover_declared_compiler(root: str | Path) -> str:
+    """Read the compiler a legacy project pins in its own manifest.
+
+    Only a version the project itself declares is returned; a manifest that
+    does not name one is silent, never guessed.
+    """
+    base = Path(root).expanduser().resolve()
+    for origin in [base, *list(base.parents)[:3]]:
+        for name, key in _MANIFESTS:
+            path = origin / name
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            match = None
+            if name == "package.json":
+                match = re.search(r'"solc"\s*:\s*"([^"]+)"', text)
+            elif key == "solidity":
+                match = (re.search(
+                    r"solidity\s*:\s*\{[^}]*?version\s*:\s*[\"']([^\"']+)",
+                    text, re.S)
+                    or re.search(r"solidity\s*:\s*[\"']([^\"']+)", text))
+            elif name.startswith("brownie"):
+                match = re.search(
+                    r"solc\s*:\s*(?:\n[ \t]+.*)*?\n[ \t]+version\s*:\s*[\"']?([0-9][^\"'\s]*)",
+                    text)
+                if not match:
+                    match = re.search(
+                        r"version\s*:\s*[\"']?(\d+\.\d+\.\d+)", text)
+            elif name == "embark.json":
+                match = re.search(r'"solc"\s*:\s*"([^"]+)"', text)
+            else:
+                match = re.search(
+                    r"solc\s*:\s*\{[^}]*?version\s*:\s*[\"']([^\"']+)",
+                    text, re.S)
+            if match:
+                return match.group(1).strip()
+    return ""
+
+
+def _pragma_alternatives(
+    files: dict[str, str], subset: Iterable[str]
+) -> list[list[list[tuple[str, tuple[int, int, int]]]]]:
+    alternatives: list[list[list[tuple[str, tuple[int, int, int]]]]] = []
+    for path in subset:
+        for match in _PRAGMA_RE.finditer(files.get(path, "")):
+            parsed = _parse_clauses(match.group(1))
+            if parsed:
+                alternatives.append(parsed)
+    return alternatives
+
+
+def _constraint_text(files: dict[str, str], subset: Iterable[str]) -> str:
+    seen: list[str] = []
+    for path in subset:
+        for match in _PRAGMA_RE.finditer(files.get(path, "")):
+            text = match.group(1).strip()
+            if text not in seen:
+                seen.append(text)
+    return " || ".join(seen)
+
+
+def _resolve_pragma_compiler(
+    files: dict[str, str], subset: Iterable[str]
+) -> tuple[Optional[tuple[str, str]], str]:
+    """Resolve a compiler from the closure's pragmas, or name the gap."""
+    exact = _exact_pragma(files, subset)
+    if exact:
+        versioned = _versioned_solc(exact)
+        if versioned:
+            return ("solc", versioned), ""
+        compiler = _fallback_compiler(exact)
+        if compiler:
+            return compiler, ""
+        return None, (
+            f"the source requires solc {exact}, which is not installed; "
+            f"install the matching compiler (for example "
+            f"`solc-select install {exact}`) or pass --compiler")
+    alternatives = _pragma_alternatives(files, subset)
+    if alternatives:
+        selected = _select_installed(alternatives)
+        if selected:
+            return ("solc", selected), ""
+        constraint = _constraint_text(files, subset)
+        compiler = _fallback_compiler(constraint)
+        if compiler:
+            return compiler, ""
+        return None, (
+            f"the source requires {constraint}, which no installed solc "
+            f"satisfies; install the matching compiler (for example "
+            f"`solc-select install {_suggest_version(constraint)}`) or pass "
+            f"--compiler")
+    return find_compiler(), ""
+
+
+def _fallback_compiler(requested: str) -> Optional[tuple[str, str]]:
+    """A PATH/forge compiler only when it can satisfy the requested constraint."""
+    compiler = find_compiler()
+    if compiler is None:
+        return None
+    tool, path = compiler
+    if tool == "forge":
+        return compiler
+    version = _solc_version(Path(path).resolve())
+    if version == (0, 0, 0):
+        return compiler
+    alternatives = _parse_clauses(requested)
+    if alternatives and any(_satisfies(version, alt) for alt in alternatives):
+        return compiler
+    return None
 
 
 def find_solc() -> Optional[str]:
@@ -195,6 +419,11 @@ def _resolve_compiler(requested: str, entry_files: Iterable[str]) -> Optional[tu
             if versioned:
                 return "solc", versioned
             return find_compiler()
+        if any(ch in requested for ch in "^~<>=|"):
+            alternatives = _parse_clauses(requested)
+            if alternatives is not None:
+                selected = _select_installed([alternatives])
+                return ("solc", selected) if selected else None
         candidate = Path(requested).expanduser()
         if candidate.exists():
             tool = "forge" if candidate.name == "forge" else "solc"
@@ -609,20 +838,23 @@ def compile_sources(
         files, entry_files, remaps, project, includes)
 
     requested = compiler.strip()
-    if not requested and subset:
-        exact = _exact_pragma(files, subset)
-        if exact:
-            versioned = _versioned_solc(exact)
-            if versioned is not None:
-                resolved = ("solc", versioned)
-            else:
-                resolved = find_compiler()
-                if resolved is None:
-                    return SourceCompile(
-                        "NO_COMPILER",
-                        reason=f"the source requires solc {exact}, which is not installed")
-        else:
-            resolved = _resolve_compiler("", entry_files)
+    declared = ""
+    if not requested and project is not None:
+        declared = discover_declared_compiler(project)
+    if not requested and declared:
+        resolved = _resolve_compiler(declared, entry_files)
+        if resolved is None:
+            resolved = _fallback_compiler(declared)
+            if resolved is None:
+                return SourceCompile(
+                    "NO_COMPILER",
+                    reason=(f"the project declares solc {declared!r}, which is "
+                            f"not installed; install the matching compiler or "
+                            f"pass --compiler"))
+    elif not requested and subset:
+        resolved, reason = _resolve_pragma_compiler(files, subset)
+        if resolved is None:
+            return SourceCompile("NO_COMPILER", reason=reason)
     else:
         resolved = _resolve_compiler(requested, entry_files)
     if resolved is None:
@@ -646,10 +878,18 @@ def compile_sources(
             if not sol_files:
                 return SourceCompile("INCOMPLETE", tool=tool,
                                      reason="the selected entry has no Solidity files")
-            cmd = [path, "--base-path", str(root), "--combined-json",
-                   "abi,bin,bin-runtime,storage-layout,ast"]
-            for include in includes:
-                cmd += ["--include-path", include]
+            version = _solc_version(Path(path).resolve())
+            legacy = version != (0, 0, 0) and version < (0, 5, 0)
+            fields = "abi,bin,bin-runtime,ast"
+            if version >= (0, 6, 0):
+                fields += ",storage-layout"
+            cmd = [path]
+            if not legacy:
+                cmd += ["--base-path", str(root)]
+            cmd += ["--combined-json", fields]
+            if not legacy:
+                for include in includes:
+                    cmd += ["--include-path", include]
             solc_remaps = _solc_remappings(remaps, project, includes)
             allowed = [str(root), *includes]
             for include in includes:

@@ -38,6 +38,8 @@ ACTORS = ("attacker", "victim")
 OWNER_SENTINEL = "admin"
 ADDRESS_DOMAIN = ["attacker", "victim", "admin"]
 UINT_DOMAIN = [0, 1, 2, 100]
+#: Pre-0.8 arithmetic wraps, so the maximum values are reachable inputs.
+LEGACY_UINT_DOMAIN = [0, 1, 2, 100, 2 ** 255, 2 ** 256 - 1]
 _IGNORED = ("emit", "//", "/*")
 
 
@@ -403,6 +405,9 @@ class _Effect:
     local: bool = False
     #: A second mapping key for ``allowance[owner][spender]`` (nested mapping).
     index2: Optional[tuple] = None
+    #: ``None`` inherits the target's semantics; ``True`` wraps (unchecked);
+    #: ``False`` is checked arithmetic (SafeMath).
+    wrapping: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -466,6 +471,10 @@ _LVALUE = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 #: ``pools[i].amount`` is an array-of-struct element write. Keep the base,
 #: index and member separate so the model can write the member without
 #: pretending the whole struct is a scalar.
+_SAFEMATH_RE = re.compile(
+    r"^(?P<lhs>[A-Za-z_]\w*(?:\[[^\]]+\])?(?:\.[A-Za-z_]\w*)?)\s*=\s*"
+    r"(?P<base>[A-Za-z_]\w*(?:\[[^\]]+\])?(?:\.[A-Za-z_]\w*)?)\s*\.\s*"
+    r"(?P<op>add|sub|mul|div)\s*\((?P<arg>.*)\)$", re.S)
 _ASSIGN_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
     r"(?:\[(?P<index2>[^\]]+)\])?"
@@ -521,7 +530,7 @@ _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 #: unconditionally; the error payload is not modelled, only the abort.
 _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
 _PRIMITIVE_TYPE_RE = re.compile(
-    r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string)$")
+    r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string|var)$")
 #: A struct literal, e.g. ``Foo({a: 1, b: 2})``.
 _STRUCT_LITERAL_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*\(\s*\{(?P<fields>.*)\}\s*\)$",
@@ -691,6 +700,14 @@ def _parse_statements(text: str) -> list[tuple]:
         i = _skip_ws(text, i)
         if i >= n:
             break
+        if text.startswith("unchecked", i) and (
+                i + 9 >= n or not (text[i + 9].isalnum() or text[i + 9] == "_")):
+            k = _skip_ws(text, i + 9)
+            if k < n and text[k] == "{":
+                end = _match_brace(text, k)
+                out.append(("unchecked", text[k + 1:end]))
+                i = end + 1
+                continue
         if text.startswith("if", i) and (i + 2 >= n or not (text[i + 2].isalnum() or text[i + 2] == "_")):
             j = _skip_ws(text, i + 2)
             if j < n and text[j] == "(":
@@ -757,7 +774,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   local_types: Optional[dict[str, str]] = None,
                   aliases: Optional[dict[str, str]] = None,
                   state_names: Optional[frozenset] = None,
-                  internal_names: frozenset[str] = frozenset()) -> bool:
+                  internal_names: frozenset[str] = frozenset(),
+                  wrapping: Optional[bool] = None) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
     A top-level ``require`` before any state write is a precondition and stays a
@@ -766,6 +784,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     and a failure must roll the whole call back. That distinction is what makes
     ``x += 1; require(x < 5);`` mean what Solidity means.
     """
+    stmt = _lower_legacy(stmt)
     stmt = " ".join(stmt.split())
     if not stmt or stmt.startswith(_IGNORED):
         return False
@@ -874,6 +893,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effects.append(effect)
             ordered.append(effect)
         return True
+    m = _SAFEMATH_RE.match(stmt)
+    if m and re.sub(r"\s+", "", m.group("lhs")) == re.sub(
+            r"\s+", "", m.group("base")):
+        op = {"add": "+=", "sub": "-=", "mul": "*=", "div": "/="}[m.group("op")]
+        return _parse_simple(
+            f"{m.group('lhs')} {op} {m.group('arg')}", condition, guards,
+            guard_text, effects, calls, ordered, unmodelled,
+            allow_guard=allow_guard, allow_locals=allow_locals, opaques=opaques,
+            structs=structs, local_types=local_types, aliases=aliases,
+            state_names=state_names, internal_names=internal_names, wrapping=False)
     if _REVERT_RE.match(stmt):
         effect = _Effect("revert", "", None, ("num", 1), condition)
         effects.append(effect)
@@ -1007,7 +1036,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         target = m.group(2) or m.group(3)
         op = m.group(1) or m.group(4)
         kind = "add" if op == "++" else "sub"
-        effect = _Effect(kind, target, None, ("num", 1), condition)
+        effect = _Effect(kind, target, None, ("num", 1), condition,
+                         wrapping=wrapping)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -1064,7 +1094,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 "/=": "div", "%=": "mod"}[op]
         effect = _Effect(kind, target, index, value, condition,
                          member if (index_text or index2_text) and member else "",
-                         index2=index2)
+                         index2=index2, wrapping=wrapping)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -1184,7 +1214,8 @@ def _parse_block(text: str, condition: Optional[tuple],
                  local_types: Optional[dict[str, str]] = None,
                  aliases: Optional[dict[str, str]] = None,
                  state_names: Optional[frozenset] = None,
-                 internal_names: frozenset[str] = frozenset()) -> bool:
+                 internal_names: frozenset[str] = frozenset(),
+                 wrapping: Optional[bool] = None) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
     for item in _parse_statements(text):
@@ -1201,7 +1232,16 @@ def _parse_block(text: str, condition: Optional[tuple],
                              allow_locals=allow_locals,
                              opaques=opaques,
                              structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
-                             internal_names=internal_names):
+                             internal_names=internal_names, wrapping=wrapping):
+                wrote = True
+            continue
+        if item[0] == "unchecked":
+            if _parse_block(item[1], condition, guards, guard_text, effects,
+                            calls, ordered, unmodelled, allow_guards=False,
+                            allow_locals=allow_locals, opaques=opaques,
+                            structs=structs, local_types=local_types,
+                            aliases=aliases, state_names=state_names,
+                            internal_names=internal_names, wrapping=True):
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
@@ -1215,18 +1255,35 @@ def _parse_block(text: str, condition: Optional[tuple],
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
                         allow_locals=allow_locals, opaques=opaques,
-                        structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names):
+                        structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, wrapping=wrapping):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names):
+                                      opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, wrapping=wrapping):
             wrote = True
     return wrote
 
 
 _LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
-_LOOP_VAR_RE = re.compile(r"for\s*\(\s*(?:uint\d*|int\d*)?\s*([A-Za-z_]\w*)\s*=")
+_LOOP_VAR_RE = re.compile(
+    r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=")
+
+
+_LEGACY_CALL_VALUE_RE = re.compile(r"\.call\.value\s*\(([^)]*)\)\s*\(\s*\)")
+
+
+def _lower_legacy(stmt: str) -> str:
+    """Normalise pre-0.5 syntax to the spelling the model already parses."""
+    text = stmt
+    if re.fullmatch(r"throw\s*;?", text.strip()):
+        return "revert()"
+    text = re.sub(r"\bsuicide\s*\(", "selfdestruct(", text)
+    text = re.sub(r"\bsha3\s*\(", "keccak256(", text)
+    text = re.sub(r"\bmsg\.gas\b", "gasleft()", text)
+    text = re.sub(r"\bnow\b", "block.timestamp", text)
+    text = _LEGACY_CALL_VALUE_RE.sub(r'.call{value: \1}("")', text)
+    return text
 _BOUND_RE = re.compile(r"<\s*(\d+)")
 MAX_UNROLL = 8
 
@@ -1256,19 +1313,6 @@ def _unroll(body: str) -> tuple[str, bool]:
         return body, False
     repeated = " ".join([inner.strip()] * count)
     return body[:match.start()] + repeated + body[match.end():], True
-
-
-def _strip_unchecked(text: str) -> str:
-    """Remove ``unchecked { ... }`` wrappers; the statements inside still run."""
-    while True:
-        match = re.search(r"\bunchecked\s*\{", text)
-        if not match:
-            return text
-        opening = match.end() - 1
-        closing = _match_brace(text, opening)
-        if closing <= opening:
-            return text
-        text = text[:match.start()] + text[opening + 1:closing] + text[closing + 1:]
 
 
 def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
@@ -1335,6 +1379,10 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
 
     def walk(text: str, condition: Optional[tuple]) -> bool:
         for item in _parse_statements(text):
+            if item[0] == "unchecked":
+                if not walk(item[1], condition):
+                    return False
+                continue
             if item[0] == "simple":
                 stmt = " ".join(item[1].split())
                 if not stmt:
@@ -1414,9 +1462,7 @@ def interpret(func: FunctionSurface, owner_var: str,
     local_types: dict[str, str] = {}
     aliases: dict[str, str] = {}
 
-    body = _strip_unchecked(func.body)
-    if body != func.body:
-        func = replace(func, body=body)
+    body = func.body
     if "{" in body:
         body, unrolled = _unroll(body)
         if unrolled:
@@ -1461,14 +1507,14 @@ def _param_name(param: str) -> str:
     return parts[-1] if parts else param
 
 
-def _param_domain(param: str) -> list[Any]:
+def _param_domain(param: str, wrap: bool = False) -> list[Any]:
     typ = param.split()[0] if param.split() else ""
     if typ.startswith("address"):
         return ADDRESS_DOMAIN
     if typ.startswith("bool"):
         return [True, False]
     if typ.startswith(("uint", "int")):
-        return UINT_DOMAIN
+        return LEGACY_UINT_DOMAIN if wrap else UINT_DOMAIN
     if typ.endswith("]"):
         return [[]]
     return ["0x"]
@@ -1490,6 +1536,10 @@ class SynthesisReport:
     external_calls: tuple[str, ...] = ()
     #: The model-coverage ledger (see :mod:`blackheart.ingest.model_coverage`).
     model_coverage: dict = field(default_factory=dict)
+    #: True when arithmetic wraps (pre-0.8 semantics).
+    wrap: bool = False
+    #: The Solidity pragma the semantics were derived from, if any.
+    pragma: str = ""
 
 
 class SynthesizedTarget(Target, PureState):
@@ -1499,7 +1549,8 @@ class SynthesizedTarget(Target, PureState):
                  invariants: tuple[InvariantSpec, ...], owner_var: str,
                  mappings: tuple[str, ...], scalars: tuple[str, ...],
                  helpers: tuple[OpModel, ...] = (),
-                 no_effect: frozenset[str] = frozenset()) -> None:
+                 no_effect: frozenset[str] = frozenset(),
+                 wrap: bool = False) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -1513,6 +1564,8 @@ class SynthesizedTarget(Target, PureState):
         self._owner_var = owner_var
         self._mappings = mappings
         self._scalars = scalars
+        #: Pre-0.8 arithmetic wraps; 0.8+ reverts unless the effect is unchecked.
+        self._wrap = wrap
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
         #: never "complete".
         self.model_coverage: dict = {}
@@ -1549,7 +1602,7 @@ class SynthesizedTarget(Target, PureState):
         for model in self._op_models.values():
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
-                domain[name] = _param_domain(decl)
+                domain[name] = _param_domain(decl, wrap=self._wrap)
             declared = dict(model.opaque_domains)
             for name in model.opaques:
                 domain[name] = list(declared.get(name, (0, 1, 10 ** 18)))
@@ -1810,16 +1863,21 @@ class SynthesizedTarget(Target, PureState):
             current = locals_.get(effect.target, 0)
         else:
             current = state.get(effect.target, 0)
+        wrapping = self._wrap if effect.wrapping is None else effect.wrapping
         if effect.kind == "assign":
             result = value
         elif effect.kind == "add":
-            result = current + value
+            result, wrapped = self._arith(current + value, wrapping, "overflow")
+            if wrapped and self._is_value_target(effect):
+                state["__wrapped__"] = True
         elif effect.kind == "sub":
-            result = current - value
-            if result < 0:
-                raise ValueError("underflow")
+            result, wrapped = self._arith(current - value, wrapping, "underflow")
+            if wrapped and self._is_value_target(effect):
+                state["__wrapped__"] = True
         elif effect.kind == "mul":
-            result = current * value
+            result, wrapped = self._arith(current * value, wrapping, "overflow")
+            if wrapped and self._is_value_target(effect):
+                state["__wrapped__"] = True
         elif effect.kind == "div":
             if value == 0:
                 raise ValueError("division by zero")
@@ -1863,6 +1921,25 @@ class SynthesizedTarget(Target, PureState):
                 state[effect.target][key] = result
         else:
             state[effect.target] = result
+
+    _UINT_MOD = 2 ** 256
+
+    def _is_value_target(self, effect: _Effect) -> bool:
+        return (not effect.local
+                and (effect.target in self._mappings
+                     or effect.target in self._scalars))
+
+    def _arith(self, result: int, wrapping: bool,
+               kind: str) -> tuple[int, bool]:
+        """Apply 256-bit wrapping, or revert when the compiler checks it."""
+        if not wrapping:
+            if result < 0 or result >= self._UINT_MOD:
+                raise ValueError(kind)
+            return result, False
+        wrapped = result < 0 or result >= self._UINT_MOD
+        if wrapped:
+            result %= self._UINT_MOD
+        return result, wrapped
 
     def _write_lvalue(self, state: dict, lvalue: tuple, value,
                       actor: str, params: dict, ctx: Optional[dict]) -> None:
@@ -2026,6 +2103,10 @@ def _resolve_inheritance(contract: ContractSurface,
     )
 
 
+def _no_wrap_invariant(state: dict) -> bool:
+    return not state.get("__wrapped__")
+
+
 def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
     totals = [v for v in target_vars if v.lower() in ("totalsupply", "totalshares", "supply")]
@@ -2085,6 +2166,10 @@ def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
     if depth > 12:
         return True
     for item in _parse_statements(body):
+        if item[0] == "unchecked":
+            if _body_writes_state(item[1], by_name, depth + 1):
+                return True
+            continue
         if item[0] != "simple":
             _kind, _cond, then, otherwise = item
             if _body_writes_state(then, by_name, depth + 1):
@@ -2107,9 +2192,29 @@ def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
     return False
 
 
+def _version_wraps(version: str) -> bool:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", version)
+    return bool(match) and int(match.group(2)) < 8
+
+
+def _wrap_from_pragma(pragma: str) -> bool:
+    """True when the pragma admits a pre-0.8 compiler (wrapping arithmetic)."""
+    text = pragma.strip()
+    if not text:
+        return False
+    if re.search(r"(?<![0-9])0\.[0-7](?![0-9])", text):
+        return True
+    return bool(re.search(r"(?:<=|<)\s*0\.8", text))
+
+
 def synthesize(contract: ContractSurface, *,
-               registry: Optional[dict[str, ContractSurface]] = None
+               registry: Optional[dict[str, ContractSurface]] = None,
+               solc_version: str = "",
+               wrap: Optional[bool] = None
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
+    if wrap is None:
+        wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
+            contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
     contract = _merge_library_helpers(contract, registry or {})
     structs_index = _struct_index(contract, registry or {})
@@ -2129,7 +2234,8 @@ def synthesize(contract: ContractSurface, *,
     # fixpoint. Adding a modelled helper can only turn another helper's bare
     # call into a modelled call, so the set grows monotonically and terminates.
     helper_funcs = [f for f in contract.functions
-                    if not f.externally_callable and not f.declaration_only]
+                    if not f.externally_callable and not f.declaration_only
+                    and not f.is_constructor]
     internal_names: frozenset[str] = frozenset()
     for _ in range(len(helper_funcs) + 1):
         helpers = [interpret(f, owner_var, internal_names,
@@ -2154,9 +2260,19 @@ def synthesize(contract: ContractSurface, *,
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
+    has_unchecked = any(e.wrapping for m in models for e in m.effects)
+    if ((wrap or has_unchecked)
+            and any(i.inv_id.startswith("conservation:") for i in invariants)):
+        invariants.append(InvariantSpec(
+            "overflow:no-wrap",
+            "value arithmetic never wraps",
+            _no_wrap_invariant,
+            severity_if_broken="high",
+        ))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
-                               helpers=tuple(helpers), no_effect=no_effect)
+                               helpers=tuple(helpers), no_effect=no_effect,
+                               wrap=wrap)
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
@@ -2194,6 +2310,8 @@ def synthesize(contract: ContractSurface, *,
         invariants=tuple(i.inv_id for i in invariants),
         notes=tuple(notes),
         external_calls=external_calls,
+        wrap=wrap,
+        pragma=contract.pragma,
     )
     # The ledger is part of the report, not an optional extra: a caller that
     # does not see it must not be able to call the result clean.

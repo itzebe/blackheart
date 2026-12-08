@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 from .ast_surface import _signature, _slice, _source_for, _src
 from .solidity import ContractSurface, FunctionSurface, strip_noise
 from .synthesize import (
     MAX_UNROLL,
+    InvariantSpec,
     OpModel,
     SynthesisReport,
     SynthesizedTarget,
@@ -31,9 +32,12 @@ from .synthesize import (
     _opaque_condition,
     _param_name,
     _parse_simple,
+    _no_wrap_invariant,
     _resolve_inheritance,
     _return_expressions,
     _state_shape,
+    _version_wraps,
+    _wrap_from_pragma,
     interpret,
     parse_expression,
 )
@@ -76,7 +80,7 @@ def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict
             if not isinstance(child, dict) or child.get("nodeType") != "FunctionDefinition":
                 continue
             kind = str(child.get("kind") or "function")
-            if kind == "constructor":
+            if kind == "constructor" or child.get("isConstructor"):
                 continue
             params = (child.get("parameters") or {}).get("parameters") or []
             sig = _signature(str(child.get("name") or kind), params)
@@ -88,17 +92,19 @@ def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict
 def _walk(node: Any, condition: tuple | None, allow_guard: bool,
           allow_locals: bool, guards: list[tuple], guard_text: list[str],
           effects: list, calls: list, ordered: list, unmodelled: list[str],
-          opaques: dict[str, tuple], text: str) -> bool:
+          opaques: dict[str, tuple], text: str,
+          wrapping: Optional[bool] = None) -> bool:
     """Lower one AST statement; return whether it can move state."""
     if not isinstance(node, dict):
         return False
     kind = node.get("nodeType")
     if kind in ("Block", "UncheckedBlock"):
         wrote = False
+        block_wrapping = wrapping or kind == "UncheckedBlock"
         for stmt in node.get("statements") or []:
             if _walk(stmt, condition, allow_guard and not wrote, allow_locals,
                      guards, guard_text, effects, calls, ordered, unmodelled,
-                     opaques, text):
+                     opaques, text, wrapping=block_wrapping):
                 wrote = True
         return wrote
     if kind in ("ExpressionStatement", "VariableDeclarationStatement"):
@@ -107,7 +113,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
             return False
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
-                             allow_locals=allow_locals)
+                             allow_locals=allow_locals, wrapping=wrapping)
     if kind == "IfStatement":
         cond_node = node.get("condition") or {}
         cond_text = _slice(text, cond_node.get("src")).strip()
@@ -121,7 +127,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
                 return _parse_simple(
                     f"if ({cond_text}) {body_text}", condition, guards, guard_text,
                     effects, calls, ordered, unmodelled,
-                    allow_guard=allow_guard, allow_locals=allow_locals)
+                    allow_guard=allow_guard, allow_locals=allow_locals,
+                    wrapping=wrapping)
         try:
             cond = parse_expression(cond_text)
         except ValueError:
@@ -130,15 +137,17 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         cond = _opaque_condition(cond, opaques)
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         wrote = _walk(true_body, combined, False, allow_locals, guards, guard_text,
-                      effects, calls, ordered, unmodelled, opaques, text)
+                      effects, calls, ordered, unmodelled, opaques, text,
+                      wrapping=wrapping)
         if false_body is not None:
             wrote = _walk(false_body, ("not", combined), False, allow_locals,
                           guards, guard_text, effects, calls, ordered, unmodelled,
-                          opaques, text) or wrote
+                          opaques, text, wrapping=wrapping) or wrote
         return wrote
     if kind == "ForStatement":
         return _walk_for(node, condition, allow_guard, allow_locals, guards,
-                         guard_text, effects, calls, ordered, unmodelled, opaques, text)
+                         guard_text, effects, calls, ordered, unmodelled, opaques,
+                         text, wrapping=wrapping)
     if kind == "WhileStatement":
         unmodelled.append("while loop (unbounded)")
         return False
@@ -146,7 +155,11 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         stmt = _stmt_text(text, node) or "return"
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
-                             allow_locals=allow_locals)
+                             allow_locals=allow_locals, wrapping=wrapping)
+    if kind == "ThrowStatement":
+        return _parse_simple("revert()", condition, guards, guard_text, effects,
+                             calls, ordered, unmodelled, allow_guard=allow_guard,
+                             allow_locals=allow_locals, wrapping=wrapping)
     if kind == "EmitStatement":
         return False
     if kind == "InlineAssembly":
@@ -164,7 +177,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
 def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
               allow_locals: bool, guards: list[tuple], guard_text: list[str],
               effects: list, calls: list, ordered: list, unmodelled: list[str],
-              opaques: dict[str, tuple], text: str) -> bool:
+              opaques: dict[str, tuple], text: str,
+              wrapping: Optional[bool] = None) -> bool:
     """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
     cond_node = node.get("condition")
     if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
@@ -200,7 +214,7 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
     for iteration in range(bound):
         if _walk(body, condition, allow_guard and iteration == 0 and not wrote,
                  allow_locals, guards, guard_text, effects, calls, ordered,
-                 unmodelled, opaques, text):
+                 unmodelled, opaques, text, wrapping=wrapping):
             wrote = True
     return wrote
 
@@ -271,6 +285,7 @@ def synthesize_ast_units(
     units: Iterable[tuple[str, dict]], files: dict[str, str], *,
     contract_name: str = "",
     registry: dict[str, ContractSurface] | None = None,
+    solc_version: str = "",
 ) -> tuple[SynthesizedTarget, SynthesisReport]:
     """Synthesise a target from AST units, using the AST statement structure.
 
@@ -325,10 +340,18 @@ def synthesize_ast_units(
             continue
         models.append(interpret_ast(func, fn_node, text, owner_var))
 
+    wrap = (_version_wraps(solc_version) if solc_version
+            else _wrap_from_pragma(resolved.pragma))
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
+    has_unchecked = any(e.wrapping for m in models for e in m.effects)
+    if ((wrap or has_unchecked)
+            and any(i.inv_id.startswith("conservation:") for i in invariants)):
+        invariants.append(InvariantSpec(
+            "overflow:no-wrap", "value arithmetic never wraps",
+            _no_wrap_invariant, severity_if_broken="high"))
     target = SynthesizedTarget(resolved, tuple(models), tuple(invariants),
-                               owner_var, mappings, scalars)
+                               owner_var, mappings, scalars, wrap=wrap)
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
@@ -363,6 +386,8 @@ def synthesize_ast_units(
         invariants=tuple(i.inv_id for i in invariants),
         notes=tuple(notes),
         external_calls=external_calls,
+        wrap=wrap,
+        pragma=resolved.pragma,
     )
     from .model_coverage import coverage_for_contract
 
