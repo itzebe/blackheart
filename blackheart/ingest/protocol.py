@@ -27,7 +27,13 @@ from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .callgraph import CallGraph, infer_calls
 from .semantics import REVERTED, UNMODELLED, CallResult, returned, reverted, unmodelled
 from .solidity import ContractSurface
-from .synthesize import SynthesisReport, SynthesizedTarget, _eval, synthesize
+from .synthesize import (
+    SynthesisReport,
+    SynthesizedTarget,
+    _eval,
+    _spend_ether,
+    synthesize,
+)
 
 
 #: Per-actor state mappings that can represent a claim on a token the contract
@@ -48,9 +54,33 @@ _ASSET_TOTAL_HINTS = (
 #: controls, so the actor may run any operation at that point. These are the
 #: receiver spellings the statement parser produces for it.
 _ACTOR_RECEIVERS = frozenset({"msg.sender", "__sender__", "tx.origin"})
+#: Value-carrying calls. A helper that pays ``address to`` is a callback when the
+#: caller passes the actor, so the receiver is resolved through the parameters.
+_PAYMENT_OPS = frozenset({"call", "transfer", "send"})
+#: Only a low-level ``call`` forwards enough gas to re-enter: ``transfer`` and
+#: ``send`` forward a 2300-gas stipend, which cannot pay for a state write, so
+#: offering a re-entry through them would report an unreachable state.
+_REENTRY_OPS = frozenset({"call"})
 #: The alphabet parameter that selects which operation the actor re-enters
 #: with. ``none`` is the actor simply accepting the call.
 _REENTER_PARAM = "__reenter__"
+
+
+def _may_call_actor(call, model: Any = None, params: Optional[dict] = None,
+                    actor: str = "") -> bool:
+    """Whether this call may reach code the actor controls.
+
+    ``msg.sender``/``tx.origin`` are the actor by construction. A helper that
+    pays an ``address`` parameter is a callback too -- when the caller passes the
+    actor -- so the receiver is resolved through the parameters at run time; the
+    candidate scan uses the same rule to decide whether to offer a choice.
+    """
+    if call.receiver in _ACTOR_RECEIVERS:
+        return True
+    if params is not None:
+        return params.get(call.receiver) == actor
+    declared = getattr(model, "params", ())
+    return call.receiver in declared
 
 
 def _is_erc20_state(reset: dict) -> bool:
@@ -156,12 +186,28 @@ class ProtocolTarget(Target, PureState):
         model = target.op_model(op_name) if target is not None else None
         if model is None:
             return ()
-        models = [model]
-        for helper in getattr(target, "helpers", ()):
-            helper_model = target.op_model(getattr(helper, "name", ""))
-            if helper_model is not None:
-                models.append(helper_model)
-        if not any(call.receiver in _ACTOR_RECEIVERS
+        # Follow internal calls: a helper is where the callback usually lives
+        # (`_pay()` does the `msg.sender.call`), so a direct-call scan would miss
+        # the operation entirely.
+        models: list[Any] = []
+        seen: set[str] = set()
+        frontier = [op_name]
+        while frontier:
+            name = frontier.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            candidate = (target.op_model(name)
+                         or target._callables.get(name)) if target is not None else None
+            if candidate is None:
+                continue
+            models.append(candidate)
+            frontier.extend(call.op for call in candidate.calls
+                            if call.receiver == "" and call.op not in seen)
+        # A re-entry is offered only where the EVM allows one: a low-level
+        # ``call`` forwards the gas; ``transfer``/``send`` forward 2300 and
+        # cannot pay for a state write, so the actor can only accept those.
+        if not any(call.op in _REENTRY_OPS and _may_call_actor(call, candidate)
                    for candidate in models for call in candidate.calls):
             return ()
         available = set(model.params)
@@ -420,9 +466,18 @@ class ProtocolTarget(Target, PureState):
     def _execute_callee(self, caller_contract: str, caller_op: str, call,
                         state: dict, actor: str, params: dict,
                         caller_state: dict, call_ctx: dict) -> CallResult:
+        # The ether leaves before the callee runs, whoever the callee is. A
+        # balance that does not cover it means no transfer at all: ``transfer``
+        # reverts the caller, ``call``/``send`` return false.
+        frame = call_ctx.get("params") or params
+        spent = _spend_ether(call, caller_state, actor, frame, call_ctx)
+        if spent is False:
+            if call.op == "transfer":
+                return reverted()
+            return returned(False)
         candidates = self._receiver_candidates(caller_contract, call.receiver)
         if not candidates:
-            if call.receiver in _ACTOR_RECEIVERS:
+            if _may_call_actor(call, params=frame, actor=actor):
                 return self._reenter(call, caller_contract, caller_op, state,
                                      caller_state, actor, params, call_ctx)
             reason = (f"unresolved receiver {call.receiver}.{call.op} "

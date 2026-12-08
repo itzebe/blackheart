@@ -215,12 +215,45 @@ is not offered: the argument is never fabricated. Depth is bounded by
 declines" and the gap is recorded. Acceptance bar:
 `tests/test_reentrancy_model.py`.
 
+Only a low-level `call` is offered a re-entry: `transfer` and `send` forward a
+2300-gas stipend, which cannot pay for a state write, so offering a re-entry
+through them would report a state the chain cannot reach. A helper that pays an
+`address` parameter (`_pay(address to)`) is a callback too when the caller passes
+the actor, so the receiver is resolved through the frame's parameters.
+
+## Value: `msg.value`, the ether ledger, and solvency
+
+`msg.value` is an input, not zero. A payable operation carries `__value__` in its
+domain (a small covering set, `1`, `2`, `100`) and the model credits the
+contract's `__balance__` with it on entry. `address(this).balance` reads that
+slot. A call that carries value debits it **before** the callee runs, and the
+EVM's insufficiency rule is modelled exactly: a balance that does not cover the
+value means **no transfer at all** -- `transfer` reverts the caller,
+`call`/`send` return false. That is why the DAO order is not exploitable on a
+modern, checked-arithmetic vault: the second payout has nothing to pay from, and
+the model says so instead of inventing a theft.
+
+The ledger exists only when a payable operation funds it. A contract that pays
+out but takes no value in has an exogenous balance (donations, a prior
+deployment); inventing it at zero would fail every payout and report states the
+chain never reaches, so the model neither tracks it nor asserts a solvency it
+cannot establish. Reading `address(this).balance` in such a contract is a
+declared gap, not a zero.
+
+When the ledger exists, `synthesize` derives `ether:solvency:<mapping>`: the
+contract's ether must cover the claims it records. A payout that leaves without
+debiting its claim (`sweep()` sending `address(this).balance` and reducing
+nothing) breaks it in two steps: `deposit{value: 1}` then `sweep()`.
+
+Two statement shapes had to be modelled for this to be reachable at all:
+`(bool ok,) = x.call{value: v}("")` (a tuple declaration binds its names) and
+`bool ok = x.call{value: v}("")`. A type cast now keeps its postfix, so
+`address(this).balance` parses.
+
 Still unmodelled: arrays of structs, mapping-to-struct field writes,
 single-contract virtual dispatch, inline assembly, unbounded loops, a callback
-into a receiver that is neither the actor nor a contract in the tree, and the
-ether actually moved by a call (so a modern, checked-arithmetic contract that
-re-enters is not yet a theft witness -- the double debit is, on pre-0.8 code).
-The synthesized target also
+into a receiver that is neither the actor nor a contract in the tree, and ether
+that arrives without a payable entry point. The synthesized target also
 derives an `authorization:<owner>` invariant, so an unguarded write to the owner
 slot is a violation even when no conservation pair exists. A protocol whose
 contract has `convertToShares` also derives

@@ -519,6 +519,17 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   `if (!msg.sender.call.value(x)()) throw;` is now lowered to a
   `require_return` call (and string literals parse), which is what keeps the call
   in its source position. Acceptance bar: `tests/test_reentrancy_model.py`.
+- **Value is part of the model.** `msg.value` is a bounded input (`__value__` on a
+  payable operation's domain), credited to a `__balance__` slot on entry;
+  `address(this).balance` reads it; a value-carrying call debits it before the
+  callee runs. The EVM insufficiency rule is exact -- no transfer, `transfer`
+  reverts, `call`/`send` return false -- so a modern checked-arithmetic vault is
+  reported clean where the DAO order would pay twice, rather than a theft being
+  invented. The ledger exists only when a payable operation funds it; an
+  exogenous balance is not invented at zero, and reading it there is a declared
+  gap. With a funded ledger, `ether:solvency:<mapping>` asserts the contract's
+  ether covers the claims it records, which catches a payout that debits nothing.
+  Acceptance bar: `tests/test_value_flow.py`.
 - **Language coverage is fail-closed.** `blackheart/ingest/coverage.py` compares
   the production languages detected in a tree against the scanner that actually
   ran. `FULL` means every language carrying production code was opened; a tree

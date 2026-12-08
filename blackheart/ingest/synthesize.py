@@ -42,6 +42,13 @@ UINT_DOMAIN = [0, 1, 2, 100]
 #: Pre-0.8 arithmetic wraps, so the maximum values are reachable inputs.
 LEGACY_UINT_DOMAIN = [0, 1, 2, 100, 2 ** 255, 2 ** 256 - 1]
 UINT_MOD = 2 ** 256
+#: The contract's own ether, as a state slot. Materialised only for a contract
+#: that handles value, so a contract with no ether keeps its exact state shape.
+_ETHER = "__balance__"
+#: ``msg.value`` is an input the actor picks: a small covering set, not a range.
+#: Zero is included so a ``require(msg.value == 0)`` path is reachable rather
+#: than silently unexplored.
+VALUE_DOMAIN = [0, 1, 2, 100]
 _MISSING = object()
 _IGNORED = ("emit", "//", "/*")
 
@@ -209,18 +216,20 @@ class _Parser:
             if name == "__sender__":
                 node: tuple = ("sender",)
             elif name == "__value__":
-                node = ("num", 0)
+                # ``msg.value`` is an input the actor chooses on a payable call.
+                # Zero was a silent "this deposit moved nothing".
+                node = ("id", "__value__")
             elif name == "true":
                 node = ("num", 1)
             elif name == "false":
                 node = ("num", 0)
             elif name in _CAST_NAMES and self._peek() == "(":
                 # A type cast is an identity in this model: address(this) is
-                # the contract, uint256(x) is x. The cast is not a call.
+                # the contract, uint256(x) is x. The cast is not a call, and the
+                # result can still be indexed or read: address(this).balance.
                 self._eat("(")
                 node = self._or()
                 self._eat(")")
-                return node
             else:
                 node = ("id", name)
             while True:
@@ -336,6 +345,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         name = node[1]
         if name == "this":
             return "this"
+        if name == "__value__":
+            return params.get("__value__", 0)
         if name in locals_:
             return locals_[name]
         if name in params:
@@ -388,6 +399,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         return base.get(key, 0) if isinstance(base, dict) else 0
     if kind == "member":
         base_node, field = node[1], node[2]
+        if base_node[0] == "id" and base_node[1] == "this" and field == "balance":
+            return state.get(_ETHER, 0)
         if base_node[0] == "id":
             name = base_node[1]
             flat = f"{name}.{field}"
@@ -564,6 +577,9 @@ class _Call:
     require_return: bool = False
     #: An unlinked getter's return: a bounded input, never an assumed value.
     assign_fallback: Optional[tuple] = None
+    #: ``{value: x}`` on a low-level call, or the amount of ``transfer``/``send``:
+    #: ether leaves the caller. ``None`` means the call moves no value.
+    value: Optional[tuple] = None
 
 
 @dataclass
@@ -588,6 +604,9 @@ class OpModel:
     #: A ``nonReentrant`` modifier is a real guard in the model. A recursive
     #: entry is refused instead of being silently unfolded.
     non_reentrant: bool = False
+    #: A payable operation receives ``msg.value``: the model credits the
+    #: contract's ether balance with it.
+    payable: bool = False
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
     #: External-call return values a branch reads. Each is modelled as a declared
@@ -597,6 +616,9 @@ class OpModel:
     #: ``(key, domain)`` per opaque: a narrow declared type must not be
     #: explored at a value it cannot hold.
     opaque_domains: tuple[tuple[str, tuple], ...] = ()
+    #: Names the body declares as locals. A call's return assigned to one of
+    #: these binds in the frame; writing it to ``state`` would invent a slot.
+    locals: tuple[str, ...] = ()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -622,22 +644,25 @@ _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
     r"^(.+?)\.([A-Za-z_]\w*)"
-    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+    r"\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
+#: ``{value: x, gas: g}`` -- only ``value`` moves ether the model tracks.
+_CALL_VALUE_RE = re.compile(r"\bvalue\s*:\s*([^,}]+)")
 #: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
 #: Only treated as a call when the name is a known internal helper.
 _BARE_INTERNAL_CALL_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _CALL_ASSIGN_RE = re.compile(
-    r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\."
+    r"([A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _CALL_ASSIGN_LVALUE_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
     r"(?:\[(?P<index2>[^\]]+)\])?"
     r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*=\s*"
-    r"(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
+    r"(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
 _TUPLE_CALL_ASSIGN_RE = re.compile(
-    r"^\(([^()]*)\)\s*=\s*(?:([A-Za-z_]\w*)(?:\([^()]*\))?\.)?"
-    r"([A-Za-z_]\w*)\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+    r"^\(([^()]*)\)\s*=\s*(?:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\.)?"
+    r"([A-Za-z_]\w*)\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
@@ -650,6 +675,9 @@ _LOCAL_DECL_RE = re.compile(
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
 })
+#: Call options only. A block body has no ``value:``/``gas:`` key, so stripping
+#: these cannot turn a block statement into a simple one.
+_CALL_OPTIONS_RE = re.compile(r"\{(?:[^{}]*\b(?:value|gas)\s*:)[^{}]*\}")
 #: A statement keyword is never a type; ``delete y`` must reach its own rule.
 _KEYWORD_TYPES = frozenset({
     "delete", "return", "emit", "if", "else", "for", "while", "do", "try",
@@ -730,6 +758,30 @@ def _parse_value(text: str) -> tuple:
         return ("struct", tuple((field, parse_expression(value))
                                 for field, value in fields))
     return parse_expression(text)
+
+
+def _declared_call(assign_to: str, text: str, condition,
+                   internal_names: frozenset[str]) -> Optional["_Call"]:
+    """``bool ok = x.call{value: v}("")`` or ``ok = helper(...)`` as a call.
+
+    Only a low-level operation becomes a call here. A getter's return is a
+    bounded input (``assign_fallback``), and routing it as a call would drop
+    that and invent a value.
+    """
+    lowered = _lower_legacy(text.strip())
+    match = _CALL_STMT_RE.match(lowered)
+    if match is not None and match.group(2) in _LOW_LEVEL_OPS:
+        receiver, op, opts, args_text = match.groups()
+        if receiver in _IGNORED_CALL_RECEIVERS:
+            return None
+        try:
+            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            value = _call_value(opts)
+        except ValueError:
+            return None
+        return _Call(receiver, op, args, condition, assign_to=assign_to,
+                     value=value)
+    return _call_assignment(assign_to, text, condition, internal_names)
 
 
 def _call_assignment(assign_to: str, text: str, condition,
@@ -1032,6 +1084,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effects.append(effect)
             ordered.append(effect)
             return True
+        declared_call = (_declared_call(name, value_text, condition,
+                                        internal_names)
+                         if value_text is not None else None)
+        if declared_call is not None:
+            calls.append(declared_call)
+            ordered.append(declared_call)
+            return True
         try:
             value = (parse_expression(value_text) if value_text is not None
                      else ("num", 0))
@@ -1043,9 +1102,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
-    # The brace guard rejects a block, not the `{value: x}` options that
-    # `_lower_legacy` produces for a pre-0.5 call: those are a call statement.
-    if "{" in raw or "}" in raw:
+    # The brace guard rejects a block, not the `{value: x}` options a call
+    # carries: those are part of a call statement.
+    if "{" in _CALL_OPTIONS_RE.sub("", raw) or "}" in _CALL_OPTIONS_RE.sub("", raw):
         unmodelled.append(stmt)
         return False
     m = _REQUIRE_CALL_RE.match(stmt)
@@ -1109,9 +1168,11 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _TUPLE_CALL_ASSIGN_RE.match(stmt)
     if m:
-        targets_text, receiver, op, args_text = m.groups()
+        targets_text, receiver, op, opts, args_text = m.groups()
         receiver = receiver or ""
-        targets = tuple(part.strip() for part in _split_args(targets_text))
+        # ``(bool ok, bytes memory data) = x.call(...)`` declares its targets.
+        # The name is the last token; the type adds nothing the model needs.
+        targets = tuple(_assign_name(part) for part in _split_args(targets_text))
         if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
                 or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
                        for target in targets)):
@@ -1119,10 +1180,18 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return False
         try:
             args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            value = _call_value(opts)
         except ValueError:
             unmodelled.append(stmt)
             return False
-        call = _Call(receiver, op, args, condition, assign_targets=targets)
+        call = _Call(receiver, op, args, condition, assign_targets=targets,
+                     value=value)
+        if local_types is not None:
+            # A target that names a state variable is a write to storage; only a
+            # name the contract does not hold is a local the audit must accept.
+            for target in targets:
+                if target and (state_names is None or target not in state_names):
+                    local_types.setdefault(target, "")
         calls.append(call)
         ordered.append(call)
         return True
@@ -1190,16 +1259,17 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _CALL_STMT_RE.match(stmt)
     if m and "=" not in m.group(1):
-        receiver, op, args_text = m.groups()
+        receiver, op, opts, args_text = m.groups()
         if receiver in _IGNORED_CALL_RECEIVERS:
             unmodelled.append(stmt)
             return False
         try:
             args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            value = _call_value(opts)
         except ValueError:
             unmodelled.append(stmt)
             return False
-        call = _Call(receiver, op, args, condition)
+        call = _Call(receiver, op, args, condition, value=value)
         calls.append(call)
         ordered.append(call)
         return True
@@ -1436,6 +1506,36 @@ def _parse_block(text: str, condition: Optional[tuple],
             ordered.append(reverted_call)
             wrote = True
             continue
+        tested_call = (_call_in_condition(cond_text, condition)
+                       if opaques is not None else None)
+        if tested_call is not None:
+            # ``if (x.call(...)) { body }``: the call happens, and the body runs
+            # only when it succeeds. The outcome is a bounded input, so both
+            # branches are explored -- a declared over-approximation, not a
+            # refusal to model the function.
+            calls.append(tested_call)
+            ordered.append(tested_call)
+            key = f"__opaque_{tested_call.receiver}_{tested_call.op}"
+            opaques.setdefault(key, (0, 1, 10 ** 18))
+            branch = ("opaque", key)
+            combined = (branch if condition is None
+                        else ("bin", "&&", condition, branch))
+            if _parse_block(then, combined, guards, guard_text, effects, calls,
+                            ordered, unmodelled, allow_guards=False,
+                            allow_locals=allow_locals, opaques=opaques,
+                            structs=structs, local_types=local_types,
+                            aliases=aliases, state_names=state_names,
+                            internal_names=internal_names, wrapping=wrapping):
+                wrote = True
+            if otherwise and _parse_block(
+                    otherwise, ("not", combined), guards, guard_text, effects,
+                    calls, ordered, unmodelled, allow_guards=False,
+                    allow_locals=allow_locals, opaques=opaques, structs=structs,
+                    local_types=local_types, aliases=aliases,
+                    state_names=state_names, internal_names=internal_names,
+                    wrapping=wrapping):
+                wrote = True
+            continue
         try:
             cond = parse_expression(cond_text)
         except ValueError:
@@ -1462,6 +1562,26 @@ _LOOP_VAR_RE = re.compile(
 _REVERTS_ONLY_RE = re.compile(r"^(?:revert\s*(?:\([^;]*\))?|throw)\s*;?$")
 
 
+def _call_in_condition(cond_text: str,
+                       condition: Optional[tuple]) -> Optional[_Call]:
+    """The call a bare ``if (<call>)`` condition makes, if the condition is one."""
+    text = cond_text.strip()
+    if text.startswith("!"):
+        return None
+    match = _CALL_STMT_RE.match(_lower_legacy(text))
+    if match is None:
+        return None
+    receiver, op, opts, args_text = match.groups()
+    if receiver in _IGNORED_CALL_RECEIVERS:
+        return None
+    try:
+        args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        value = _call_value(opts)
+    except ValueError:
+        return None
+    return _Call(receiver, op, args, condition, value=value)
+
+
 def _revert_on_failed_call(cond_text: str, then: str, otherwise: str,
                            condition: Optional[tuple]) -> Optional[_Call]:
     """``if (!x.call(...)) revert;`` is a require on the call's success.
@@ -1482,14 +1602,104 @@ def _revert_on_failed_call(cond_text: str, then: str, otherwise: str,
     match = _CALL_STMT_RE.match(_lower_legacy(text[1:].strip()))
     if match is None:
         return None
-    receiver, op, args_text = match.groups()
+    receiver, op, opts, args_text = match.groups()
     if receiver in _IGNORED_CALL_RECEIVERS:
         return None
     try:
         args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+        value = _call_value(opts)
     except ValueError:
         return None
-    return _Call(receiver, op, args, condition, require_return=True)
+    return _Call(receiver, op, args, condition, require_return=True, value=value)
+
+
+#: The actor as a call receiver: its own code, which it may run at the call.
+_ACTOR_NAMES = frozenset({"msg.sender", "__sender__", "tx.origin"})
+_PAYMENT_OPS = frozenset({"call", "transfer", "send"})
+_LOW_LEVEL_OPS = frozenset({"call", "transfer", "send", "delegatecall", "staticcall"})
+
+
+def _is_actor_receiver(call: "_Call", params: dict, actor: str) -> bool:
+    """Whether this call reaches code the actor controls.
+
+    ``msg.sender``/``tx.origin`` are the actor by construction; a payment to an
+    ``address`` parameter is one when the caller passes the actor (``_pay(to)``).
+    """
+    if call.receiver in _ACTOR_NAMES:
+        return True
+    return call.op in _PAYMENT_OPS and params.get(call.receiver) == actor
+
+
+def _assign_name(part: str) -> str:
+    """The local a tuple-declaration target binds: ``bytes memory data`` -> ``data``."""
+    tokens = part.split()
+    return tokens[-1] if tokens else ""
+
+
+def _call_value_expr(call: "_Call", params: dict, actor: str) -> Optional[tuple]:
+    """The ether a call moves.
+
+    ``{value: x}`` is always ether. A bare ``transfer``/``send`` amount is ether
+    only when the receiver is the actor -- ``token.transfer(to, amount)`` moves
+    tokens, and debiting the contract's ether for it would be a fabrication.
+    """
+    if call.value is not None:
+        return call.value
+    if (call.op in ("transfer", "send") and call.args
+            and _is_actor_receiver(call, params, actor)):
+        return call.args[0]
+    return None
+
+
+def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
+                 ctx: dict) -> Optional[bool]:
+    """Move the call's value out of the caller.
+
+    ``None``: the call carries no value. ``True``: it was transferred. ``False``:
+    the balance did not cover it, so the EVM does *not* transfer and the call
+    fails -- ``transfer`` reverts the caller, ``call``/``send`` return false.
+    That distinction is why a modern, checked-arithmetic vault is not exploitable
+    by the DAO order: the second payout has nothing to pay from.
+    """
+    if _ETHER not in state:
+        # No ledger: the contract takes no value in, so its ether is not
+        # something the model can account for. The payout succeeds and no
+        # balance moves -- the pre-value-flow behaviour, kept honest.
+        return None
+    expr = _call_value_expr(call, params, actor)
+    if expr is None:
+        return None
+    value = _eval(expr, state, actor, params, ctx)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"call value is not an amount: {value!r}")
+    balance = state.get(_ETHER, 0)
+    if value > balance:
+        return False
+    state[_ETHER] = balance - value
+    return True
+
+
+def _call_value(opts: Optional[str]) -> Optional[tuple]:
+    """The ``value:`` expression of a call's options, if it carries one."""
+    if not opts:
+        return None
+    match = _CALL_VALUE_RE.search(opts)
+    if match is None:
+        return None
+    return parse_expression(match.group(1))
+
+
+def _mentions_ether(node: Optional[tuple]) -> bool:
+    """Whether an expression reads the contract's ether or ``msg.value``."""
+    if not isinstance(node, tuple):
+        return False
+    if node and node[0] == "id" and node[1] == "__value__":
+        return True
+    if node and node[0] == "member" and node[1] == ("id", "this") and node[2] == "balance":
+        return True
+    return any(_mentions_ether(part) for part in node[1:] if isinstance(part, tuple)) or any(
+        _mentions_ether(item) for part in node[1:] if isinstance(part, (tuple, list))
+        for item in (part if isinstance(part, list) else ()))
 
 
 _LEGACY_CALL_VALUE_RE = re.compile(
@@ -1671,7 +1881,7 @@ def _return_expression(body: str) -> tuple[Optional[tuple], str]:
 
 
 _ENV_BASES = frozenset({"msg", "block", "tx", "abi", "address", "type", "this",
-                        "super"})
+                        "super", "__value__"})
 
 
 def _unknown_refs(node: tuple, scope: frozenset[str]) -> set[str]:
@@ -1804,10 +2014,12 @@ def interpret(func: FunctionSurface, owner_var: str,
         return_names=tuple(_param_name(value) for value in func.returns),
         return_text=return_text,
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
+        payable=func.mutability == "payable",
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
         opaques=tuple(opaques),
         opaque_domains=tuple(opaques.items()),
+        locals=tuple(local_types),
     )
 
 
@@ -1904,7 +2116,16 @@ class SynthesizedTarget(Target, PureState):
         state: dict[str, Any] = {m: {} for m in self._mappings}
         for var in self._scalars:
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
+        if self.uses_ether:
+            state[_ETHER] = 0
         return state
+
+    @property
+    def uses_ether(self) -> bool:
+        """Whether this contract's model touches value: ``msg.value``, its own
+        balance, or a payment. Only then does the state carry an ether slot."""
+        return _models_use_ether(
+            (*self._op_models.values(), *self._helpers.values()))
 
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
@@ -1915,6 +2136,8 @@ class SynthesizedTarget(Target, PureState):
             declared = dict(model.opaque_domains)
             for name in model.opaques:
                 domain[name] = list(declared.get(name, (0, 1, 10 ** 18)))
+            if model.payable:
+                domain["__value__"] = list(VALUE_DOMAIN)
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
@@ -1981,9 +2204,18 @@ class SynthesizedTarget(Target, PureState):
             return False
         stack.add(model.name)
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
-               "on_view": on_view, "locals": {}, "wrap": self._wrap,
-               "legacy": self._wrap}
+               "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
+               # Declared locals live in the frame: a call's return assigned to
+               # one must not be written to the contract's state.
+               "locals": {name: 0 for name in model.locals},
+               # The frame's bindings, so a call handler can resolve a receiver
+               # that is a parameter (`_pay(address to)` calls `to`).
+               "params": params}
         try:
+            if model.payable:
+                # ``msg.value`` arrives with the call, before the first guard:
+                # a revert still rolls it back with the rest of the snapshot.
+                state[_ETHER] = state.get(_ETHER, 0) + params.get("__value__", 0)
             for guard_index, guard in enumerate(model.guards):
                 try:
                     passed = bool(_eval(guard, state, actor, params, ctx))
@@ -2030,11 +2262,37 @@ class SynthesizedTarget(Target, PureState):
                                         candidate[target] = value
                         elif not result:
                             return False
+                    elif item.assign_lvalue is not None:
+                        # An external call with no link is unmodelled: never
+                        # treat an unknown outcome as success.
+                        return False
+                    elif _is_actor_receiver(item, params, actor):
+                        # No handler, but the receiver is the actor: it accepts,
+                        # so the call succeeds and the ether it carries leaves.
+                        spent = _spend_ether(item, candidate, actor, params, ctx)
+                        ok = spent is not False
+                        if not ok and item.op == "transfer":
+                            return False
+                        if item.require_return and not ok:
+                            return False
+                        targets = item.assign_targets or (
+                            (item.assign_to,) if item.assign_to else ())
+                        values = ((ok, "") if len(targets) > 1 else (ok,))
+                        if any(targets[len(values):]):
+                            return False
+                        locals_ = ctx.setdefault("locals", {})
+                        for target, value in zip(targets, values):
+                            if not target:
+                                continue
+                            if target in locals_:
+                                locals_[target] = value
+                            else:
+                                candidate[target] = value
                     elif item.assign_fallback is not None:
                         # An unlinked getter's return is a bounded input.
                         ctx.setdefault("locals", {})[item.assign_to] = _eval(
                             item.assign_fallback, candidate, actor, params, ctx)
-                    elif item.require_return or item.assign_lvalue is not None:
+                    elif item.require_return:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
                         return False
@@ -2113,11 +2371,11 @@ class SynthesizedTarget(Target, PureState):
         model = self._op_models.get(name)
         if model is None or (model.return_expr is None and not model.return_exprs):
             raise ValueError(f"{name!r} has no modelled return")
+        bound = dict(zip(model.params, args))
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "on_view": on_view, "locals": {}, "wrap": self._wrap,
-               "legacy": self._wrap}
-        return _eval_function_values(
-            model, state, actor, dict(zip(model.params, args)), ctx)
+               "legacy": self._wrap, "params": bound}
+        return _eval_function_values(model, state, actor, bound, ctx)
 
 
     def _record_branch(self, op: str, index: int, passed: bool) -> None:
@@ -2465,6 +2723,53 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
     return specs
 
 
+def _models_use_ether(models: tuple["OpModel", ...]) -> bool:
+    """Whether the model can account for the contract's ether.
+
+    Only a payable operation gives the ledger a source the model controls. A
+    contract that pays out but takes no value in has an *exogenous* balance
+    (donations, a prior deployment), so the model neither tracks it nor asserts
+    a solvency it cannot establish -- a ledger invented at zero would fail every
+    payout and report states the chain never reaches.
+    """
+    return any(model.payable for model in models)
+
+
+def _reads_own_balance(model: "OpModel") -> bool:
+    """Whether an operation reads or moves ether the model cannot source."""
+    nodes = [effect.value for effect in model.effects if effect.value is not None]
+    nodes.extend(model.guards)
+    nodes.extend(call.value for call in model.calls if call.value is not None)
+    nodes.extend(arg for call in model.calls for arg in call.args)
+    return any(_mentions_ether(node) for node in nodes)
+
+
+def _ether_solvency_invariants(mappings: tuple[str, ...]) -> list[InvariantSpec]:
+    """The contract's ether must cover the claims it records.
+
+    A payout that leaves without debiting its claim is the bug this catches:
+    ``sweep()`` sends ``address(this).balance`` to the caller and reduces
+    nothing. It is derived only for a contract that handles value at all, and
+    only for a mapping that records what callers are owed.
+    """
+    claims = [m for m in mappings
+              if "balance" in m.lower() or "deposit" in m.lower()
+              or "credit" in m.lower() or "share" in m.lower()]
+    return [InvariantSpec(
+        f"ether:solvency:{mapping}",
+        f"the contract's ether covers sum({mapping})",
+        _make_ether_solvency(mapping),
+        severity_if_broken="high",
+    ) for mapping in claims]
+
+
+def _make_ether_solvency(mapping: str):
+    def check(state: dict) -> bool:
+        claims = state.get(mapping) or {}
+        return state.get(_ETHER, 0) >= sum(claims.values())
+    return check
+
+
 def _authorization_invariants(owner_var: str,
                               scalars: tuple[str, ...]) -> list[InvariantSpec]:
     """The owner slot is a trust root: an unprivileged call must not move it.
@@ -2609,8 +2914,18 @@ def synthesize(contract: ContractSurface, *,
             models.append(interpret(func, owner_var, internal_names,
                                      structs_index, state_names))
 
+    if not _models_use_ether(tuple(models)):
+        for index, model in enumerate(models):
+            if model.modelled and _reads_own_balance(model):
+                models[index] = replace(
+                    model, modelled=False,
+                    unmodelled=model.unmodelled + (
+                        "the contract's ether balance has no modelled source: "
+                        "no payable operation funds it",))
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
+    if _models_use_ether(tuple(models)):
+        invariants.extend(_ether_solvency_invariants(mappings))
     has_unchecked = any(e.wrapping for m in models for e in m.effects)
     if ((wrap or has_unchecked)
             and any(i.inv_id.startswith("conservation:") for i in invariants)):
