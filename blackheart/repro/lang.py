@@ -341,6 +341,11 @@ def run_language_repro(spec: LanguageReproSpec, *, timeout: int = 30) -> LangRep
     return _outcome(spec.language, proc)
 
 
+def parse_repro_output(label: str, proc: Any) -> LangReproOutcome:
+    """Parse a harness's stdout into an outcome (REPRODUCED/FAIL/ERROR/INCOMPLETE)."""
+    return _outcome(label, proc)
+
+
 def _outcome(language: str, proc: Any) -> LangReproOutcome:
     out = (proc.stdout or "").strip()
     err = (proc.stderr or "").strip()
