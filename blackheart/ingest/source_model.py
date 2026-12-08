@@ -81,10 +81,10 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
     if language in ("javascript", "typescript"):
         from .js_ts_synth import synthesize_js_ts
 
-        synthesis = synthesize_js_ts(str(path))
-        if synthesis.target is not None:
+        js_synthesis = synthesize_js_ts(str(path))
+        if js_synthesis.target is not None:
             return _identified(
-                DerivedModel(synthesis.target, synthesis.target.name, language),
+                DerivedModel(js_synthesis.target, js_synthesis.target.name, language),
                 str(path))
         raise ModelNotDerivable(
             "no model: a JavaScript/TypeScript class needs a balances map and a "
@@ -92,10 +92,10 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
     if language == "python":
         from .py_synth import synthesize_python
 
-        synthesis = synthesize_python(str(path))
-        if synthesis.target is not None:
+        py_synthesis = synthesize_python(str(path))
+        if py_synthesis.target is not None:
             return _identified(
-                DerivedModel(synthesis.target, synthesis.target.name, "python"),
+                DerivedModel(py_synthesis.target, py_synthesis.target.name, "python"),
                 str(path))
         raise ModelNotDerivable(
             "no model: a Python class needs a balances map and a value-moving "

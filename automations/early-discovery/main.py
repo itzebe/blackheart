@@ -201,6 +201,57 @@ def fire_callback(status: str = "COMPLETED", error: str | None = None) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# The visible digest: one rolling GitHub issue
+# --------------------------------------------------------------------------- #
+
+ISSUE_LABEL = "early-discovery"
+ISSUE_TITLE = "Early discovery — latest"
+
+
+def _github_request(method: str, url: str, token: str, payload=None, timeout: int = 30):
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "blackheart-early-discovery",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode() or "null")
+
+
+def publish_issue(digest: str, *, token: str, repo: str, request=None) -> str:
+    """Create or update one rolling issue and return its URL.
+
+    One issue, updated in place, is the durable surface the operator reads. A
+    new issue every hour would bury the list in notifications.
+    """
+    call = request or _github_request
+    api = f"https://api.github.com/repos/{repo}"
+    base = f"{api}/issues"
+    body = digest[:60000]
+    try:
+        call("GET", f"{api}/labels/{ISSUE_LABEL}", token)
+    except Exception:  # noqa: BLE001 -- the label is created on first use
+        call("POST", f"{api}/labels", token, {"name": ISSUE_LABEL, "color": "0e8a16"})
+    existing = call("GET", f"{base}?state=open&labels={ISSUE_LABEL}&per_page=5", token)
+    if isinstance(existing, list) and existing:
+        issue = call("PATCH", f"{base}/{existing[0]['number']}", token, {"body": body})
+    else:
+        issue = call("POST", base, token, {
+            "title": ISSUE_TITLE,
+            "body": body,
+            "labels": [ISSUE_LABEL],
+        })
+    return str(issue.get("html_url", ""))
+
+
+# --------------------------------------------------------------------------- #
 # Authorization and engine hand-off
 # --------------------------------------------------------------------------- #
 
@@ -351,8 +402,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="read local files only; a remote URL is refused")
     parser.add_argument("--dry-run", action="store_true",
                         help="discover and report but run no engine and write no state")
+    parser.add_argument("--no-publish", action="store_true",
+                        help="do not create or update the rolling GitHub issue")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    issue_url = ""
 
     try:
         repo_root = bootstrap_engine()
@@ -456,6 +510,29 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001 -- persistence is best-effort
                     print(f"ledger save skipped: {exc}", file=sys.stderr)
 
+            # The visible digest is the point of the run; a test passes
+            # --no-publish so it never touches the operator's issue.
+            if not args.no_publish:
+                token = os.environ.get("GITHUB_TOKEN", "")
+                issue_repo = os.environ.get("BLACKHEART_ISSUE_REPO", "itzebe/blackheart")
+                if token:
+                    try:
+                        stamped = (f"_Updated {report.finished_at or report.cycle_id} UTC_\n\n"
+                                   f"{digest}")
+                        issue_url = publish_issue(stamped, token=token, repo=issue_repo)
+                    except Exception as exc:  # noqa: BLE001 -- no visible digest is a gap
+                        report.gaps.append({
+                            "source": "github-issue",
+                            "reason": f"digest not published: {exc}",
+                        })
+                        report.exit_code = max(report.exit_code, 2)
+                else:
+                    report.gaps.append({
+                        "source": "github-issue",
+                        "reason": "GITHUB_TOKEN unavailable; digest not published",
+                    })
+                    report.exit_code = max(report.exit_code, 2)
+
         if args.json:
             print(json.dumps({
                 "cycle_id": report.cycle_id,
@@ -480,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  engine {run.get('program', '?')}: "
                       f"{'OK' if run.get('ok') else 'FAILED'}")
             if not args.dry_run:
-                print(f"digest -> {out_dir / 'LEADS.md'}")
+                print(f"digest -> {issue_url or (out_dir / 'LEADS.md')}")
         fire_callback("COMPLETED")
         return report.exit_code
     except Exception as exc:  # noqa: BLE001 -- always signal the run result

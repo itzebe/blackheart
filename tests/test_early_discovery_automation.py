@@ -48,6 +48,7 @@ def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch
         "--source", "feed",
         "--feed", f"test={feed}",
         "--no-network",
+        "--no-publish",
         "--authorized", str(auth),
         "--workdir", str(tmp_path / "work"),
         "--out", str(out),
@@ -149,6 +150,7 @@ def test_default_output_is_compact(tmp_path, monkeypatch, capsys):
     auth.write_text(json.dumps({"programs": []}), encoding="utf-8")
     code = module.main([
         "--source", "feed", "--feed", f"test={feed}", "--no-network",
+        "--no-publish",
         "--authorized", str(auth),
         "--workdir", str(tmp_path / "work"), "--out", str(tmp_path / "out"),
     ])
@@ -202,3 +204,34 @@ def test_plugin_manifest_is_a_script_runner_with_an_hourly_trigger():
     assert automation["suggested_trigger"]["type"] == "cron"
     assert automation["suggested_trigger"]["schedule"] == "13 * * * *"
     assert automation["config_schema"]["properties"]["ref"]["default"] == "main"
+
+
+def test_publish_issue_creates_then_updates_one_rolling_issue():
+    module = _load()
+    calls = []
+
+    def created(method, url, token, payload=None, timeout=30):
+        calls.append((method, url, payload))
+        if method == "GET":
+            return []
+        return {"html_url": "https://github.com/itzebe/blackheart/issues/1"}
+
+    url = module.publish_issue("# digest", token="t", repo="itzebe/blackheart",
+                               request=created)
+    assert url.endswith("/issues/1")
+    posts = [call for call in calls if call[0] == "POST"]
+    assert posts and posts[-1][2]["title"] == module.ISSUE_TITLE
+
+    calls.clear()
+
+    def existing(method, url, token, payload=None, timeout=30):
+        calls.append((method, url, payload))
+        if method == "GET":
+            return [{"number": 7}]
+        return {"html_url": "https://github.com/itzebe/blackheart/issues/7"}
+
+    url = module.publish_issue("# digest", token="t", repo="itzebe/blackheart",
+                               request=existing)
+    assert url.endswith("/issues/7")
+    patches = [call for call in calls if call[0] == "PATCH"]
+    assert patches and patches[-1][1].endswith("/issues/7")
