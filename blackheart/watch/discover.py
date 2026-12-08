@@ -732,11 +732,11 @@ class RegistryIndex:
 
 
 _VENUE_POINTS = {
-    "audit_contest": 15,
-    "bug_bounty": 15,
-    "deployment": 8,
-    "protocol": 6,
-    "repository": 3,
+    "audit_contest": 20,
+    "bug_bounty": 20,
+    "deployment": 10,
+    "protocol": 15,
+    "repository": 2,
 }
 
 
@@ -744,27 +744,27 @@ def _freshness_points(age: Optional[float]) -> int:
     if age is None:
         return 0
     if age <= 3:
-        return 30
-    if age <= 7:
-        return 26
-    if age <= 14:
         return 20
-    if age <= 30:
+    if age <= 7:
+        return 16
+    if age <= 14:
         return 12
+    if age <= 30:
+        return 8
     if age <= 90:
-        return 5
+        return 3
     return 0
 
 
 def _tvl_points(tvl: float) -> int:
     if tvl >= 100_000_000:
-        return 20
+        return 34
     if tvl >= 10_000_000:
-        return 15
+        return 26
     if tvl >= 1_000_000:
-        return 10
+        return 18
     if tvl >= 100_000:
-        return 5
+        return 10
     return 0
 
 
@@ -820,8 +820,10 @@ def score_candidate(
         reasons.append(f"venue: {candidate.kind} (+{venue})")
 
     if _is_scannable(candidate.languages):
-        score += 10
-        reasons.append("scannable: " + ", ".join(candidate.languages) + " (+10)")
+        # Feasibility, not opportunity: a random new repository is scannable
+        # too, so this must never outrank money at stake or a live deadline.
+        score += 6
+        reasons.append("scannable: " + ", ".join(candidate.languages) + " (+6)")
 
     return min(100, score), tuple(reasons)
 

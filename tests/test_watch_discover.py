@@ -382,6 +382,19 @@ def test_ranking_is_explainable_and_capped():
     assert weak_score < score
 
 
+def test_funded_protocol_outranks_a_fresh_repository():
+    """Scannability is feasibility; money at stake must lead the queue."""
+    protocol = _candidate(
+        kind="protocol", source="defillama", source_id="acme",
+        created_at=_days_ago(2), tvl_usd=1_000_000.0,
+    )
+    repository = _candidate(
+        kind="repository", source="github", source_id="acme/acme",
+        created_at=_days_ago(1), tvl_usd=0.0, languages=("Solidity",),
+    )
+    assert score_candidate(protocol, now=NOW)[0] > score_candidate(repository, now=NOW)[0]
+
+
 def test_write_discovery_writes_json_and_latest_digest(tmp_path):
     fetch = lambda url: json.dumps([{"name": "Acme", "url": "https://acme.test"}])
     spec = SourceSpec("feed", "feed.json", kind="bug_bounty", venue="feed",
