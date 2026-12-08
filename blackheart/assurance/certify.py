@@ -273,6 +273,23 @@ def _boundary_values(domain: list[Any], cap: int) -> list[Any]:
     return out[:cap]
 
 
+def _freeze(value: Any) -> Any:
+    """A hashable, order-stable image of a parameter value.
+
+    An array parameter (``enterMarkets(address[])``) takes a list as its value,
+    so a tuple of values is not hashable and deduplicating assignments crashed on
+    any contract with one. Freezing keeps the dedupe exact for the scalars the
+    domain normally holds and still works for the containers.
+    """
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(v) for v in value)
+    if isinstance(value, dict):
+        return tuple(sorted((str(k), _freeze(v)) for k, v in value.items()))
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze(v) for v in value)
+    return value
+
+
 def _cap_assignments(names: list[str], value_lists: list[list[Any]],
                      cap: int) -> list[dict[str, Any]]:
     """At most ``cap`` assignments that still cover every value of every parameter.
@@ -293,8 +310,9 @@ def _cap_assignments(names: list[str], value_lists: list[list[Any]],
     while len(out) < cap and step < cap * width:
         combo = tuple(values[step % len(values)]
                       for values in value_lists)
-        if combo not in seen:
-            seen.add(combo)
+        key = tuple(_freeze(v) for v in combo)
+        if key not in seen:
+            seen.add(key)
             out.append(dict(zip(names, combo)))
         step += 1
     return out
@@ -402,13 +420,14 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
             for params in (([directed] if directed else []) + probes + combos):
                 if len(seen) >= limit:
                     break
-                key = tuple(sorted(params.items()))
+                key = tuple((k, _freeze(v)) for k, v in sorted(params.items()))
                 if key in seen:
                     continue
                 seen.add(key)
                 alphabet.append(AlphabetEntry(actor=actor, op=op.name, params=params))
     # Deterministic order (stable, so a run is reproducible and diffable).
-    alphabet.sort(key=lambda e: (e.actor, e.op, tuple(sorted(e.params.items(), key=str))))
+    alphabet.sort(key=lambda e: (e.actor, e.op,
+                                 tuple((k, repr(v)) for k, v in sorted(e.params.items()))))
     return alphabet
 
 

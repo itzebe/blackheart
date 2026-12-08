@@ -8890,6 +8890,62 @@ def cmd_verified_model(args: argparse.Namespace) -> int:
     return 0 if result.status == "CERTIFIED" else 1
 
 
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    """Measured recall over a manifest of cases: list, fetch, run."""
+    from .benchmark import fetch_case, load_manifest, run_all, write_scorecard
+
+    root = Path(args.root)
+    manifest = Path(args.manifest) if args.manifest else root / "manifest.json"
+    try:
+        cases = load_manifest(manifest)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"benchmark: {exc}", file=sys.stderr)
+        return 2
+    if args.only:
+        wanted = {c.strip() for c in args.only.split(",") if c.strip()}
+        cases = [c for c in cases if c.id in wanted]
+        missing = wanted - {c.id for c in cases}
+        if missing:
+            print(f"benchmark: no such case(s): {', '.join(sorted(missing))}", file=sys.stderr)
+            return 2
+    if args.kind:
+        cases = [c for c in cases if c.kind == args.kind]
+    if not cases:
+        print("benchmark: no cases selected", file=sys.stderr)
+        return 2
+
+    if args.action == "list":
+        for case in cases:
+            print(f"{case.id:<28} {case.kind:<10} {case.klass:<16} "
+                  f"{case.contract:<22} depth={case.max_depth} budget={case.budget}")
+        return 0
+
+    if args.action == "fetch":
+        failures = 0
+        for case in cases:
+            try:
+                where = fetch_case(case, root)
+                print(f"{case.id:<28} {where}")
+            except Exception as exc:
+                failures += 1
+                print(f"{case.id:<28} FAILED {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1 if failures else 0
+
+    scorecard = run_all(cases, root, progress=not args.json)
+    payload = write_scorecard(
+        scorecard,
+        json_path=Path(args.out) if args.out else root / "scorecard.json",
+        md_path=None if args.json else (Path(args.out).with_suffix(".md")
+                                        if args.out else root / "scorecard.md"),
+        title=args.title,
+    )
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"\n{scorecard.hits} of {scorecard.total()} cases reproduced")
+    return 0 if scorecard.total() else 2
+
+
 def cmd_mission(args: argparse.Namespace) -> int:
     """Run the source pipeline and leave a resumable mission artifact."""
     from .mission import run_mission
@@ -12787,6 +12843,24 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, record an explicit partial-coverage exception "
                          "for LANG (repeatable)")
     pl.set_defaults(func=cmd_pipeline)
+
+    bm = sub.add_parser(
+        "benchmark",
+        help="measured recall over a manifest of historical and training cases",
+    )
+    bm.add_argument("action", choices=("list", "fetch", "run"),
+                    help="list the cases, materialise their pinned sources, or run them")
+    bm.add_argument("--root", default="benchmarks/historical",
+                    help="benchmark directory holding manifest.json (default: benchmarks/historical)")
+    bm.add_argument("--manifest", default="",
+                    help="explicit manifest path (default: <root>/manifest.json)")
+    bm.add_argument("--only", default="", help="comma-separated case ids")
+    bm.add_argument("--kind", default="", choices=("", "historical", "training"),
+                    help="restrict to one kind of case")
+    bm.add_argument("--out", default="", help="scorecard path (.json; a .md is written beside it)")
+    bm.add_argument("--title", default="Historical recall")
+    bm.add_argument("--json", action="store_true", help="print the scorecard as JSON")
+    bm.set_defaults(func=cmd_benchmark)
 
     cl = sub.add_parser(
         "closure",

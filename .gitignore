@@ -101,3 +101,10 @@ research/bounty-monitor/discovery/
 report/
 # Agent working tree (target clones, PoCs, node_modules) — never commit.
 .agent_tmp/
+
+# Recall benchmark: fetched third-party sources, per-run artifacts, and the
+# generated scorecard are re-created by `blackheart benchmark`, never committed.
+benchmarks/*/vendor/
+benchmarks/*/runs/
+benchmarks/*/scorecard.json
+benchmarks/*/scorecard.md

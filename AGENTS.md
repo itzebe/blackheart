@@ -1527,6 +1527,25 @@ Acceptance bar: `tests/test_research_wiring.py`.
   record without a verified policy snapshot is `F_NOT_ASSESSED`, never "probably
   fine". `tests/test_bounty_gate.py` fails if the gate starts reading a score.
 
+## Measured recall (`blackheart benchmark`)
+
+- A capability claim is worth what it scores on code the tool did not write.
+  `benchmarks/historical/manifest.json` declares each case (source, pinned
+  commit, the contract the incident was about, the shape of a correct witness);
+  `blackheart benchmark fetch` materialises the pinned sources into the
+  git-ignored `vendor/`, and `blackheart benchmark run` writes the scorecard.
+- A case counts as reproduced **only** when the violated invariant names one of
+  the case's `expect_contracts`. A witness elsewhere is `HIT_ELSEWHERE` and is
+  not counted; a search that stopped at its budget is `BUDGET_EXHAUSTED`, never
+  `NO_VIOLATION`; a patched twin (`expect_safe`) that reports a violation is not
+  a pass.
+- `kind: historical` and `kind: training` are reported separately. Finding a bug
+  in Damn Vulnerable DeFi is not evidence of generalisation, and the scorecard
+  must never let it look like it is.
+- When a fix lands, re-run the benchmark and quote both numbers (before, after).
+  `docs/BENCHMARK.md` carries the current baseline and the failure taxonomy that
+  chose the next task. Acceptance bar: `tests/test_benchmark_corpus.py`.
+
 ## Program engagement (`blackheart engage`)
 
 The **workflow** layer around the existing engines lives in `blackheart/engage/`
