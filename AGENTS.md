@@ -1061,7 +1061,8 @@ Acceptance bar: `tests/test_mission.py`.
 - **Universal intake** (`blackheart/intake/`, `blackheart intake`) walks *any* tree — old,
   huge, mixed, malformed, binary, oversized, symlinked — without crashing, detects the
   language of every file by extension then shebang/content, opens the languages that have
-  a scanner (Solidity, Vyper, Rust/Substrate+Anchor, Go/Cosmos), and names every language
+  a scanner (Solidity, Vyper, Rust/Substrate+Anchor, Go/Cosmos, and
+  JavaScript/TypeScript via the `blackheart/scan` rule pack), and names every language
   it cannot open as a gap. Statuses are `COMPLETE` / `PARTIAL` (an explicitly allowed
   language) / `INCOMPLETE` / `BLOCKED` / `EMPTY`; only `COMPLETE` is a clean pass, and the
   command exits 2 otherwise. A production file that is binary, oversized or unreadable is

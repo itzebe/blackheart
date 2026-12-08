@@ -37,7 +37,9 @@ PRODUCTION: frozenset[str] = frozenset({
 })
 
 #: Languages this build can open with a scanner.
-SCANNED: frozenset[str] = frozenset({"solidity", "vyper", "rust", "go"})
+SCANNED: frozenset[str] = frozenset({
+    "solidity", "vyper", "rust", "go", "javascript", "typescript",
+})
 
 
 def detect_language(name: str, text: str) -> str:
