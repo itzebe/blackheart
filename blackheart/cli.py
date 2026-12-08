@@ -899,7 +899,20 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     except CompatibilityError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    repro = None
+    if (source and getattr(args, "repro", False) and derived
+            and derived.kind in ("javascript", "typescript")):
+        from .ingest.js_ts_repro import run_js_ts_repro
+
+        witness = None
+        for item in (*result.certified, *result.reproduced, *result.verified):
+            if item.get("minimal_sequence") or item.get("witness"):
+                witness = item
+                break
+        repro = run_js_ts_repro(derived, witness, source_path=source)
     payload = result.to_dict()
+    if repro is not None:
+        payload["reproduction"] = repro.to_dict()
     if args.out:
         Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -921,6 +934,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
           f"verified={len(result.verified)} reproduced={len(result.reproduced)} "
           f"recalled_seeds={result.recalled_seeds} remembered={result.remembered}")
     print(result.verdict_line())
+    if repro is not None:
+        print(f"  reproduction: {repro.status}"
+              + (f" -- {repro.detail}" if repro.detail else ""))
     for v in result.verified:
         acct = v.get("economic") or {}
         print(f"  + VERIFIED {v['invariant_id']} profit={acct.get('attacker_profit', '?')} "
@@ -10833,6 +10849,9 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--contract", default="",
                     help="with --source on a Solidity tree, compose this contract "
                          "(default: every contract in the tree)")
+    hn.add_argument("--repro", action="store_true",
+                    help="with --source on a JavaScript/TypeScript tree, replay the "
+                         "found witness on the real source through Node")
     hn.add_argument("--stages", default="",
                     help="comma-separated subset of "
                          "recall,search,certify,verify,order,remember (default: all)")

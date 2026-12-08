@@ -1147,13 +1147,16 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
     ),
     Diagnosis(
         "Execution-level reproduction outside the four deep languages",
-        "The static triage classifies a lead but does not execute it. Reproducing a "
-        "Java, PHP, Ruby, C#, Move or Cairo lead as a runnable PoC still needs a "
-        "language runtime and harness the engine does not drive.",
+        "The static triage classifies a lead but does not execute it. JS/TS now has "
+        "an adapter; reproducing a Java, PHP, Ruby, C#, Move or Cairo lead as a "
+        "runnable PoC still needs a language runtime and harness the engine does not "
+        "drive.",
         "open",
-        "Add a per-language reproduction adapter behind the compatibility gate so a "
-        "triaged lead can be executed, not only classified; until then a triaged lead "
-        "is still a lead and a human owns the reproduction.",
+        "`hunt --source --repro` replays a JS/TS witness on the real source through "
+        "Node (`ingest/js_ts_repro.py`), returning REPRODUCED / FAIL / UNAVAILABLE / "
+        "UNMODELLED. Add the same per-language adapter behind the compatibility gate "
+        "for Java, PHP, Ruby, C#, Move and Cairo; until then a triaged lead there is "
+        "still a lead and a human owns the reproduction.",
     ),
 )
 

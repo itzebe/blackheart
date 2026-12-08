@@ -726,8 +726,12 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   guessed at or reported clean. A local tree is identified by its path and
   content digest, so the compatibility record says what ran instead of borrowing
   a repository name the target does not own. A `VERIFIED` here means the model
-  and its guarded twin -- not a deployed program. Acceptance bars:
-  `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`.
+  and its guarded twin -- not a deployed program. A JS/TS witness can be replayed
+  on the real source with `--repro` (`ingest/js_ts_repro.py`, through Node):
+  `REPRODUCED` means the actual class broke conservation, `FAIL` means the model
+  witness did not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. Acceptance
+  bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
+  `tests/test_js_ts_repro.py`.
 - **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
   cites the actual failed verifier check (`control_integrity`,
   `scope_and_authorization`, `independent_engine`) instead of assuming a missing
