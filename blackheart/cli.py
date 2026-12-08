@@ -963,6 +963,38 @@ def cmd_lang_repro(args: argparse.Namespace) -> int:
     """Execute a declarative reproduction in a breadth language's runtime."""
     from .repro.lang import LanguageReproSpec, run_language_repro
 
+    if args.spec_dir:
+        results = []
+        for path in sorted(Path(args.spec_dir).glob("*.json")):
+            try:
+                spec = LanguageReproSpec.from_dict(
+                    json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                results.append({"spec": str(path), "status": "UNMODELLED",
+                                "detail": str(exc), "observed": {}})
+                continue
+            results.append({"spec": str(path), **run_language_repro(spec).to_dict()})
+        if not results:
+            print(f"lang-repro: no *.json specs in {args.spec_dir}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(results, indent=2))
+        else:
+            for item in results:
+                line = f"{Path(item['spec']).name}: {item['status']}"
+                if item.get("detail"):
+                    line += f" -- {item['detail']}"
+                print(line)
+            counts: dict[str, int] = {}
+            for item in results:
+                counts[item["status"]] = counts.get(item["status"], 0) + 1
+            print("summary: " + ", ".join(
+                f"{k}={v}" for k, v in sorted(counts.items())))
+        return 0
+
+    if not args.spec:
+        print("lang-repro: pass --spec FILE or --spec-dir DIR", file=sys.stderr)
+        return 2
     try:
         payload = json.loads(Path(args.spec).read_text(encoding="utf-8"))
         spec = LanguageReproSpec.from_dict(payload)
@@ -10913,9 +10945,11 @@ def build_parser() -> argparse.ArgumentParser:
     lrp = sub.add_parser(
         "lang-repro",
         help="execute a declarative reproduction in a breadth language's own "
-             "runtime (python/ruby/php)")
-    lrp.add_argument("--spec", required=True,
+             "runtime (python/ruby/php/java/csharp)")
+    lrp.add_argument("--spec",
                      help="JSON spec: language, source, class_name, steps")
+    lrp.add_argument("--spec-dir",
+                     help="run every *.json spec in a directory and summarise")
     lrp.add_argument("--json", action="store_true")
     lrp.set_defaults(func=cmd_lang_repro)
 

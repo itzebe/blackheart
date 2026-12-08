@@ -1155,10 +1155,12 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "`hunt --source --repro` replays a JS/TS witness on the real source through "
         "Node (`ingest/js_ts_repro.py`); `lang-repro --spec` replays a declarative "
         "spec in python/ruby/php/java/csharp (`repro/lang.py`, compiling Java with "
-        "javac and C# with mcs+mono), returning REPRODUCED / FAIL / UNAVAILABLE / "
-        "UNMODELLED. Add the same adapter behind the compatibility gate for Move and "
-        "Cairo; until then a triaged lead there is still a lead and a human owns the "
-        "reproduction.",
+        "javac and C# with mcs+mono), and `--spec-dir` runs a corpus, returning "
+        "REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED. Move and Cairo stay open "
+        "because their toolchains (`aptos`/`sui`/`move`, `scarb`) are absent and "
+        "installing one needs a curl-to-interpreter the policy forbids running "
+        "unreviewed; a render-only adapter that never compiled would be decorative, "
+        "so it is not added. A triaged lead there is still a lead.",
     ),
 )
 
