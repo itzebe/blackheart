@@ -365,6 +365,7 @@ class DiscoveryConfig:
     now: str = ""
     live: bool = True
     dry_run: bool = False
+    reseed: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -1034,7 +1035,7 @@ def run_discovery(
     index = RegistryIndex.from_targets(registry)
 
     ledger = ledger or CandidateLedger(config.ledger_path)
-    seen = ledger.seen_keys()
+    seen = set() if config.reseed else ledger.seen_keys()
     first_seen = ledger.first_seen()
 
     specs = [s for s in config.sources if s.enabled]

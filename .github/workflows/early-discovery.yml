@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "13 * * * *"
   workflow_dispatch:
+    inputs:
+      reseed:
+        description: "Re-report the current set once to fill the queue"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +33,7 @@ jobs:
       # ephemeral runners. The newest key wins, older caches age out.
       - uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ed/state/ledger.jsonl
+          path: ${{ runner.temp }}/ed/state/
           key: early-discovery-${{ github.run_id }}
           restore-keys: |
             early-discovery-
@@ -37,9 +42,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          EXTRA=""
+          if [ "${{ inputs.reseed }}" = "true" ]; then EXTRA="--reseed"; fi
           python3 automations/early-discovery/main.py \
             --workdir "$RUNNER_TEMP/ed" \
-            --out "$RUNNER_TEMP/ed/out"
+            --out "$RUNNER_TEMP/ed/out" $EXTRA
 
       - uses: actions/upload-artifact@v4
         if: always()
