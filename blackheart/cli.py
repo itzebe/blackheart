@@ -959,6 +959,25 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                  or result.ordering) else 1
 
 
+def cmd_lang_repro(args: argparse.Namespace) -> int:
+    """Execute a declarative reproduction in a breadth language's runtime."""
+    from .repro.lang import LanguageReproSpec, run_language_repro
+
+    try:
+        payload = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        spec = LanguageReproSpec.from_dict(payload)
+    except (OSError, ValueError) as exc:
+        print(f"lang-repro: cannot read spec: {exc}", file=sys.stderr)
+        return 2
+    outcome = run_language_repro(spec)
+    if args.json:
+        print(json.dumps(outcome.to_dict(), indent=2))
+    else:
+        print(f"lang-repro {spec.language}: {outcome.status}"
+              + (f" -- {outcome.detail}" if outcome.detail else ""))
+    return 0 if outcome.status in ("REPRODUCED", "FAIL") else 1
+
+
 def cmd_crew(args: argparse.Namespace) -> int:
     """One supervisor, many bounded units: plan the DAG or run it.
 
@@ -10890,6 +10909,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="language-aware compatibility record (JSON) for this target; "
                          "required unless an enclosing run already authorised it")
     hn.set_defaults(func=cmd_hunt)
+
+    lrp = sub.add_parser(
+        "lang-repro",
+        help="execute a declarative reproduction in a breadth language's own "
+             "runtime (python/ruby/php)")
+    lrp.add_argument("--spec", required=True,
+                     help="JSON spec: language, source, class_name, steps")
+    lrp.add_argument("--json", action="store_true")
+    lrp.set_defaults(func=cmd_lang_repro)
 
     crew_parser = sub.add_parser(
         "crew",
