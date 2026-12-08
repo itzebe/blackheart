@@ -1,0 +1,11 @@
+{
+  "$comment": "Programs you have already decided you are authorized to work. Discovery only opens a repository or address that appears here. Copy to authorized.json and edit. An empty list is a valid, honest default: discovery then notifies and opens nothing.",
+  "programs": [
+    {
+      "name": "Example Program",
+      "repo": "https://github.com/owner/repo",
+      "policy_url": "https://program.example/security",
+      "severity_floor": "medium"
+    }
+  ]
+}

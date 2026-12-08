@@ -13,6 +13,10 @@ lead, or just a change?
 It is not a dashboard. It is a detector, a classifier and an evidence store. A
 change is a lead; a lead is not a vulnerability. A commit is not a deployment.
 
+To find a target **before** it is popular, use `blackheart watch discover`; see
+[`EARLY_DISCOVERY.md`](EARLY_DISCOVERY.md). The watchtower then monitors the
+targets discovery surfaces.
+
 ## Non-goals and safety floor
 
 - No transaction is sent, ever. The engine has no signing path and no write RPC.

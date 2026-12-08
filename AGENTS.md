@@ -972,6 +972,28 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   is in `automations/bounty-watch/`. Acceptance bars: `tests/test_watch.py`,
   `tests/test_watch_actions.py`.
   See `docs/BOUNTY_WATCH.md`.
+- **Early target discovery** lives in `blackheart/watch/discover.py` and is
+  driven by `blackheart watch discover`. The watchtower only watches targets you
+  already know, which is why researchers arrive late and get duplicates; this
+  layer reads the signals that exist *before* a target trends — DeFiLlama's first
+  listing (`listedAt`/`tvl`, verified live at `api.llama.fi/protocols`), new
+  GitHub repositories in a scannable language (verified live at
+  `api.github.com/search/repositories`), and operator-supplied JSON/RSS contest
+  feeds (no contest API is invented). It deduplicates against the watchlist and a
+  hash-chained ledger into `NEW` / `SEEN` / `REGISTERED`, collapses a cross-source
+  duplicate to the more specific kind, and ranks with explicit components
+  (freshness, deadline, TVL, venue, scannability). Three rules are load-bearing:
+  a candidate's verdict is `CANDIDATE` (a lead, never a finding), its
+  `authorization` is a hint to check (`contest_rules` / `policy_required` /
+  `operator_only`) and never a gate, and a failed source is a **gap** with exit
+  2, never "nothing new". Ranking is prioritisation metadata the bounty gate
+  never reads. The hourly OpenHands automation `automations/early-discovery/`
+  (plugin-spec `script` runner, cron `13 * * * *`) opens **only** repositories or
+  addresses listed in the operator's `authorized.json` through `engage run`
+  (read-only clone, `scan`, `ingest`) and treats everything else as notify-only;
+  it never tests a live target, contacts a program, submits, or sends a
+  transaction. Acceptance bars: `tests/test_watch_discover.py`,
+  `tests/test_early_discovery_automation.py`; see `docs/EARLY_DISCOVERY.md`.
 - **Adversary emulation** lives in `blackheart/adversary/` and is driven by
   `blackheart adversary {profiles,plan,search}`. It is the layer that turns "what
   is reachable" into "what would this actor actually run": a campaign is planned

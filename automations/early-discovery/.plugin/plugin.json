@@ -1,0 +1,28 @@
+{
+  "name": "early-discovery",
+  "version": "0.1.0",
+  "description": "Hourly early target discovery: find new protocols, repositories and contest feeds before they trend, rank them, and run the read-only scan/ingest engines only for repositories the operator has already authorized. Notify-only otherwise; never submits and never sends a transaction.",
+  "automation": {
+    "schema_version": "openhands.automation.plugin.v1",
+    "entrypoint": {
+      "runner": "script",
+      "command": "python3 main.py"
+    },
+    "suggested_trigger": {
+      "type": "cron",
+      "schedule": "13 * * * *",
+      "timezone": "UTC"
+    },
+    "config_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "default": "main",
+          "description": "Git ref of BLACKHEART to bootstrap the engine from. Keep it equal to the plugin ref."
+        }
+      }
+    }
+  }
+}

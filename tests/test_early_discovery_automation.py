@@ -1,0 +1,204 @@
+"""Acceptance tests for the early-discovery OpenHands automation.
+
+The automation is a thin wrapper around the real discovery module, so these
+tests check the three things that matter and nothing else:
+
+* authorization is exact (a name similarity is never a match);
+* only an authorized candidate is handed to an engine;
+* the wrapper is zero-dependency and has no submission or transaction path.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MAIN = REPO_ROOT / "automations" / "early-discovery" / "main.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("early_discovery_main", MAIN)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _feed(tmp_path: Path, records: list[dict]) -> Path:
+    path = tmp_path / "feed.json"
+    path.write_text(json.dumps(records), encoding="utf-8")
+    return path
+
+
+def _run(module, tmp_path: Path, feed: Path, authorized: list[dict], monkeypatch=None):
+    auth = tmp_path / "authorized.json"
+    auth.write_text(json.dumps({"programs": authorized}), encoding="utf-8")
+    calls: list[dict] = []
+    if monkeypatch is not None:
+        def fake(program, candidate, *, repo_root, workdir, timeout):
+            calls.append({"program": program, "candidate": candidate})
+            return {"ok": True, "program": program.get("name", "")}
+
+        monkeypatch.setattr(module, "run_engage", fake)
+    out = tmp_path / "out"
+    code = module.main([
+        "--source", "feed",
+        "--feed", f"test={feed}",
+        "--no-network",
+        "--authorized", str(auth),
+        "--workdir", str(tmp_path / "work"),
+        "--out", str(out),
+        "--json",
+    ])
+    return code, calls, out
+
+
+def test_authorized_file_is_read_and_malformed_is_empty(tmp_path):
+    module = _load()
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"programs": [{"name": "A", "repo": "https://github.com/a/b"}]}))
+    assert module.load_authorized(good) == [{"name": "A", "repo": "https://github.com/a/b"}]
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert module.load_authorized(bad) == []
+    assert module.load_authorized(tmp_path / "missing.json") == []
+
+
+def test_match_program_requires_an_exact_repository_or_address():
+    module = _load()
+    candidate = SimpleNamespace(
+        repo_url="https://github.com/acme/vault", address="", name="Acme Vault"
+    )
+    programs = [
+        {"name": "Acme by name only", "repo": "https://github.com/acme/other"},
+        {"name": "Acme exact", "repo": "https://github.com/acme/vault"},
+    ]
+    match = module.match_program(candidate, programs)
+    assert match is not None and match["name"] == "Acme exact"
+
+    assert module.match_program(
+        SimpleNamespace(repo_url="https://github.com/acme/unknown", address="", name="Acme"),
+        programs,
+    ) is None
+
+
+def test_unauthorized_candidate_is_never_opened(tmp_path, monkeypatch):
+    module = _load()
+    feed = _feed(tmp_path, [{
+        "name": "Acme Vault",
+        "repo_url": "https://github.com/acme/vault",
+        "url": "https://acme.test",
+    }])
+    code, calls, out = _run(module, tmp_path, feed, authorized=[], monkeypatch=monkeypatch)
+    assert code == 0
+    assert calls == []
+    assert (out / "LEADS.md").is_file()
+    assert "Only repositories you listed" in (out / "LEADS.md").read_text()
+
+
+def test_authorized_candidate_runs_the_engine_once(tmp_path, monkeypatch):
+    module = _load()
+    feed = _feed(tmp_path, [{
+        "name": "Acme Vault",
+        "repo_url": "https://github.com/acme/vault",
+        "url": "https://acme.test",
+    }])
+    code, calls, out = _run(
+        module, tmp_path, feed,
+        authorized=[{"name": "Acme", "repo": "https://github.com/acme/vault"}],
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert len(calls) == 1
+    assert calls[0]["program"]["name"] == "Acme"
+    digest = (out / "LEADS.md").read_text()
+    assert "Opened by an authorized program" in digest
+    assert "Acme: OK" in digest
+
+
+def test_digest_always_carries_the_lead_boundary_and_gaps():
+    module = _load()
+    report = SimpleNamespace(new=[], gaps=[{"source": "defillama", "reason": "503"}])
+    digest = module.render_digest(report, [], [])
+    assert "lead, never a finding" in digest
+    assert "not a clean sweep" in digest
+    assert "defillama: 503" in digest
+
+
+def test_wrapper_is_zero_dependency_and_has_no_submission_path():
+    text = MAIN.read_text(encoding="utf-8")
+    assert "pip install" not in text
+    assert "eth_sendRawTransaction" not in text
+    assert "sendTransaction" not in text
+    assert "subprocess.run" in text  # the engine hand-off is explicit
+
+
+def test_default_output_is_compact(tmp_path, monkeypatch, capsys):
+    """The runner forwards stdout in its callback, so it must stay small."""
+    module = _load()
+    feed = _feed(tmp_path, [{
+        "name": f"Repo {i}",
+        "repo_url": f"https://github.com/acme/repo-{i}",
+        "url": f"https://acme.test/{i}",
+    } for i in range(50)])
+    auth = tmp_path / "authorized.json"
+    auth.write_text(json.dumps({"programs": []}), encoding="utf-8")
+    code = module.main([
+        "--source", "feed", "--feed", f"test={feed}", "--no-network",
+        "--authorized", str(auth),
+        "--workdir", str(tmp_path / "work"), "--out", str(tmp_path / "out"),
+    ])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert len(out) < 2000
+    assert "early-discovery" in out and "45 more" in out
+
+
+def test_kv_blob_round_trips_in_chunks(monkeypatch):
+    """A single KV value has a size limit; the ledger must be chunked."""
+    module = _load()
+    store: dict = {}
+
+    def fake_set(key, value):
+        store[key] = value
+
+    def fake_get(key):
+        if key not in store:
+            raise module.urllib.error.HTTPError(key, 404, "not found", None, None)
+        return store[key]
+
+    monkeypatch.setattr(module, "kv_set", fake_set)
+    monkeypatch.setattr(module, "kv_get", fake_get)
+    text = "x" * (module.KV_CHUNK * 2 + 123)
+    module.kv_set_blob("ledger", text)
+    assert store["ledger:meta"]["chunks"] == 3
+    assert all(len(json.dumps(v)) < module.KV_CHUNK + 200 for v in store.values())
+    assert module.kv_get_blob("ledger") == text
+
+
+def test_configured_ref_reads_the_service_config(tmp_path, monkeypatch):
+    module = _load()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"ref": "feat/early-discovery"}), encoding="utf-8")
+    monkeypatch.setenv("AUTOMATION_CONFIG_PATH", str(config))
+    assert module.configured_ref() == "feat/early-discovery"
+    monkeypatch.setenv("AUTOMATION_CONFIG_PATH", str(tmp_path / "missing.json"))
+    monkeypatch.delenv("BLACKHEART_REF", raising=False)
+    assert module.configured_ref() == "main"
+
+
+def test_plugin_manifest_is_a_script_runner_with_an_hourly_trigger():
+    manifest = json.loads(
+        (MAIN.parent / ".plugin" / "plugin.json").read_text(encoding="utf-8")
+    )
+    automation = manifest["automation"]
+    assert automation["schema_version"] == "openhands.automation.plugin.v1"
+    assert automation["entrypoint"]["runner"] == "script"
+    assert automation["entrypoint"]["command"] == "python3 main.py"
+    assert automation["suggested_trigger"]["type"] == "cron"
+    assert automation["suggested_trigger"]["schedule"] == "13 * * * *"
+    assert automation["config_schema"]["properties"]["ref"]["default"] == "main"

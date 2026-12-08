@@ -91,6 +91,8 @@ nohup.out
 
 # Bounty watch: the lock is process-local and is never committed.
 research/bounty-monitor/state/state.lock
+# Early discovery: generated reports and the dedupe ledger are run output.
+research/bounty-monitor/discovery/
 .ruff_cache/
 .pytest_cache/
 

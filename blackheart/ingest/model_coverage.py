@@ -448,10 +448,10 @@ def _coverage_for_contract(
                     # The declared type names a contract in this tree: a single
                     # contract cannot move its state, but the composition can, so
                     # the edge is resolvable and says which contract resolves it.
-                    linked = receivers[edge.callee]
+                    linked_name = receivers[edge.callee]
                     edge = replace(
-                        edge, status=LINKED, kind="link", callee=linked,
-                        evidence=f"{contract.name}.{func.name} -> {linked}.{edge.callee_op}",
+                        edge, status=LINKED, kind="link", callee=linked_name,
+                        evidence=f"{contract.name}.{func.name} -> {linked_name}.{edge.callee_op}",
                         reason=("the receiver's declared type is this contract; the "
                                 "protocol composition models the call, a single-contract "
                                 "search does not"))
