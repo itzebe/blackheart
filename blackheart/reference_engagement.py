@@ -144,6 +144,12 @@ def run_reference_engagement(root: str | Path) -> dict:
         ),
         commands=[poc.command, inv.command, safe_inv.command],
         evidence_ids=[e for e in [poc.evidence_id, inv.evidence_id, safe_inv.evidence_id] if e],
+        deployment_status="SOURCE_ONLY",
+        source_only_authorized=True,
+        source_only_policy=(
+            "local reference target (engine validation); this is not a live "
+            "deployment and is never submitted as a bounty finding"
+        ),
         limitations=[
             "Reference target, not a live protocol: this proves the engine and the "
             "attack class, not a bounty finding.",

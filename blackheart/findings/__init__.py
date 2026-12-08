@@ -879,6 +879,8 @@ def record_from_finding(finding: "Finding") -> FindingRecord:
         status=verdict.value,
         deployment_truth=dict(finding.deployment_truth or {}),
         deployment_status=finding.deployment_status,
+        source_only_authorized=bool(getattr(finding, "source_only_authorized", False)),
+        source_only_policy=str(getattr(finding, "source_only_policy", "") or ""),
     )
     # ``root_cause`` is free text on the Finding; keep it whole rather than
     # guessing at file/location splits.

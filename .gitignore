@@ -18,6 +18,8 @@ cache/
 __pycache__/
 *.pyc
 *.egg-info/
+.coverage
+.coverage.*
 .venv/
 venv/
 

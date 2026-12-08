@@ -7,7 +7,6 @@ import pytest
 
 from blackheart.control import load_source_tree
 from blackheart.engines.harnessgen import (
-    HarnessError,
     generate_harness,
     write_harness,
 )
@@ -36,9 +35,9 @@ def test_openzeppelin_dependency_and_initializer_are_resolved(tmp_path: Path) ->
 
 def test_the_real_aave_tree_resolves_its_openzeppelin_dependency() -> None:
     vendor = ROOT / "harnesses/twyne-aave-wrapper/vendor"
-    with pytest.raises(HarnessError) as exc:
-        generate_harness(
-            load_source_tree(vendor), "AaveV3ATokenWrapper", project_root=vendor)
-    # The dependency is resolved; the remaining blocker is the four-interface
-    # constructor (or the inherited ERC4626 surface), never the import.
-    assert "@openzeppelin" not in str(exc.value)
+    if not vendor.is_dir():
+        pytest.skip("the vendored Aave tree is not checked out")
+    plan = generate_harness(
+        load_source_tree(vendor), "AaveV3ATokenWrapper", project_root=vendor)
+    assert plan.template == "aave:stata-wrapper"
+    assert "ERC1967Proxy.sol" in plan.solidity

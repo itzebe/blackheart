@@ -438,6 +438,11 @@ class Finding:
     #: is a lead, never a confirmed live vulnerability.
     deployment_truth: dict = field(default_factory=dict)
     deployment_status: str = ""
+    #: Explicit exception for a source-only target. Both the flag and a policy
+    #: citation are required; a bare flag cannot turn a source witness into a
+    #: live vulnerability. Declared last for positional safety.
+    source_only_authorized: bool = False
+    source_only_policy: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)

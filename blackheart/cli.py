@@ -3236,6 +3236,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+@_fixture_command
 def cmd_engagement(args: argparse.Namespace) -> int:
     from .evidence import EvidenceStore
     from .findings import FindingRepository, document_finding

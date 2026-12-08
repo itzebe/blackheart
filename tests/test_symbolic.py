@@ -260,6 +260,7 @@ def test_struct_fields_and_array_push_are_symbolically_executable():
     target, _ = synthesize(contracts["Shapes"], registry=contracts)
     ops, unsupported = from_op_models(target.op_models())
     assert unsupported == []
+    {"acct.bal": Const(0), "arr.__len__": Const(0)}
     result = execute(ops, invariant=eq(Var("acct.bal"), Const(0)),
                      domains={"a": (0, 5)}, max_depth=1)
     assert result.violations

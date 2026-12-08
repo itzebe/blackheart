@@ -506,7 +506,7 @@ def _render_token_conservation(files: dict[str, str], contract: str,
     contract_import = _import_path(files, contract)
     actions: list[str] = []
     skipped: list[str] = []
-    for index, fn in enumerate(surface.functions):
+    for fn in surface.functions:
         if not fn.externally_callable or not fn.state_changing:
             continue
         if fn.name in ("constructor", "receive", "fallback"):
@@ -537,7 +537,7 @@ def _render_token_conservation(files: dict[str, str], contract: str,
             continue
         arg_suffix = f", {', '.join(args)}" if args else ""
         actions.append(
-            f"    function action_{fn.name}_{index}({', '.join(params)}) public {{\n"
+            f"    function action_{fn.name}_{len(actions)}({', '.join(params)}) public {{\n"
             f"        caller.call(address(token), abi.encodeWithSelector(\n"
             f"            token.{fn.name}.selector{arg_suffix}));\n"
             f"    }}")
