@@ -62,7 +62,10 @@ Name matching is a lower-cased **substring**, so `balance`/`balances` and
 - `unbacked_liability` — claims a broken **solvency** invariant leaves unpayable
   (`sum(claims) - ether held`). This is impact in its own right: a bank that owes
   2 and holds 0 has lost its creditors 2 even when no tracked transfer moved
-  between two actors.
+  between two actors. Every payout the model can see feeds this number, not
+  only a low-level `call{value:}`: `payable(x).transfer(v)` and `x.send(v)`
+  debit the contract and credit `x`, so a `claim()` that pays without zeroing
+  its reward is insolvent after one call.
 - `actor_profit` — net capital change per actor. The account the fixture calls
   `attacker` is a role, not a privilege: any unprivileged account can play it, so
   the whole split is reported and the earner is named when it is not the attacker.

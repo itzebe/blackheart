@@ -1150,7 +1150,12 @@ def _source_identity(files: dict[str, str], contract, path: str) -> ExecutionTar
 
 
 def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
-    """Pick the violation with the strongest priced consequence, deterministically."""
+    """Pick the violation with the strongest priced consequence, deterministically.
+
+    Ordered by: financial impact, an authorization break, whether the attacker
+    triggers the break, the attacker's profit, the victim's loss, and finally the
+    shortest sequence.
+    """
     best = None
     for violation in cert.violations:
         steps = [AttackStep(**step) for step in violation.get("minimal_sequence", [])]
@@ -1161,13 +1166,18 @@ def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
                 target, steps, invariant_id=violation.get("invariant_id", "")).to_dict()
         except Exception as exc:  # noqa: BLE001 -- pricing is not a gate
             priced = {"error": f"{type(exc).__name__}: {exc}"}
+        # The attacker must *trigger* the break: a witness whose last step is
+        # another account's is a true bug but not the attack, and it used to win
+        # on a higher ``victim_loss``.
+        triggered = 1 if steps[-1].actor == "attacker" else 0
         score = (
             1 if priced.get("financial_impact_established") else 0,
             1 if str(violation.get("invariant_id", "")).startswith("authorization:") else 0,
+            triggered,
             int(priced.get("attacker_profit", 0) or 0),
             int(priced.get("victim_loss", 0) or 0),
             int(priced.get("value_created", 0) or 0),
-            len(steps),
+            -len(steps),
         )
         candidate = (score, violation, steps, priced)
         if best is None or candidate[0] > best[0]:

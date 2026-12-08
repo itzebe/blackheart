@@ -539,9 +539,14 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   reported clean where the DAO order would pay twice, rather than a theft being
   invented. The ledger exists only when a payable operation funds it; an
   exogenous balance is not invented at zero, and reading it there is a declared
-  gap. With a funded ledger, `ether:solvency:<mapping>` asserts the contract's
-  ether covers the claims it records, which catches a payout that debits nothing.
-  Acceptance bar: `tests/test_value_flow.py`.
+  gap. A native payout is a payment whichever spelling it uses: `payable(x).transfer(v)`
+  and `x.send(v)` take one argument, so the model debits the contract and credits
+  the address `x` names (arity, not the receiver's name, separates them from
+  `token.transfer(to, amount)`, which takes two and stays an external call).
+  With a funded ledger, `ether:solvency:<mapping>` asserts the contract's ether
+  covers the claims it records -- including `rewards`/`owed` mappings -- which
+  catches a payout that debits nothing or a `claim()` that never zeroes what it
+  paid. Acceptance bar: `tests/test_value_flow.py`, `tests/test_native_transfer.py`.
 - **Source forms are read exactly.** `1e18`/`1_000_000e18` are integers (via
   `Decimal`, never a float), `0x` literals are hex, `type(uint8).max` is 255, and a cast
   (`address(uint160(x))`, `IERC20(x)`, `payable(x)`) is identity -- including around a call

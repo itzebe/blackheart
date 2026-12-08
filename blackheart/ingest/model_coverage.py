@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
+from .synthesize import is_native_transfer
 
 MODELLED = "MODELLED"
 UNMODELLED = "UNMODELLED"
@@ -436,7 +437,18 @@ def _coverage_for_contract(
                     evidence=f"{contract.name}.{func.name} -> {call.receiver}.{call.op}",
                     kind="external",
                 )
-                if _is_actor_callback(edge):
+                if _is_native_transfer(call, tree, receivers):
+                    # ``payable(x).transfer(v)`` / ``x.send(v)`` to an address that
+                    # holds no contract in the tree runs no code the model could
+                    # miss: the value leaves the contract and the model moves it.
+                    # Reporting it as an unresolved external call made every
+                    # contract that pays ether with ``transfer`` look incomplete.
+                    edge = replace(
+                        edge, status=MODELLED, kind="native-transfer",
+                        reason=("native ether transfer to a non-contract address: "
+                                "the model debits the contract and credits the "
+                                "recipient, and no callee code runs"))
+                elif _is_actor_callback(edge):
                     # The actor chooses the code at the other end; the model
                     # explores a bounded re-entry and moves the value, so the
                     # edge is covered even though no contract is named.
@@ -581,6 +593,22 @@ _ACTOR_RECEIVERS = frozenset({"msg.sender", "tx.origin", "__sender__", "sender"}
 #: Low-level sends whose target the actor picks; a ``delegatecall`` is not one
 #: of them, because it runs the callee's code in this contract's storage.
 _ACTOR_CALL_OPS = frozenset({"call", "transfer", "send"})
+
+
+def _is_native_transfer(call: Any, tree: Mapping[str, Any],
+                        receivers: Mapping[str, Any]) -> bool:
+    """A native ``transfer``/``send`` whose receiver holds no contract in the tree.
+
+    ``token.transfer(to, amount)`` takes two arguments and stays an unresolved
+    external call; ``payable(x).transfer(amount)`` takes one and is fully modelled
+    as a payment. A receiver that *is* a contract in the tree keeps its edge,
+    because its ``receive``/``fallback`` is real code the single-contract model
+    does not run.
+    """
+    receiver = str(getattr(call, "receiver", ""))
+    return (is_native_transfer(call)
+            and receiver not in tree
+            and receiver not in receivers)
 
 
 def _is_actor_callback(edge: Any) -> bool:

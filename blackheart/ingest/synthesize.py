@@ -1774,6 +1774,15 @@ _PAYMENT_OPS = frozenset({"call", "transfer", "send"})
 _LOW_LEVEL_OPS = frozenset({"call", "transfer", "send", "delegatecall", "staticcall"})
 
 
+def is_native_transfer(call: "_Call") -> bool:
+    """True for ``x.transfer(amount)`` / ``x.send(amount)``: one argument, ether.
+
+    ``token.transfer(to, amount)`` takes two arguments and is an external token
+    call, not a payment.
+    """
+    return call.op in ("transfer", "send") and len(call.args) == 1
+
+
 def _is_actor_receiver(call: "_Call", params: dict, actor: str) -> bool:
     """Whether this call reaches code the actor controls.
 
@@ -1795,19 +1804,41 @@ def _call_value_expr(call: "_Call", params: dict, actor: str) -> Optional[tuple]
     """The ether a call moves.
 
     ``{value: x}`` is always ether. A bare ``transfer``/``send`` amount is ether
-    only when the receiver is the actor -- ``token.transfer(to, amount)`` moves
-    tokens, and debiting the contract's ether for it would be a fabrication.
+    when the call takes **one** argument: the native form is
+    ``payable(x).transfer(amount)``, while ``token.transfer(to, amount)`` takes two
+    and moves tokens, so debiting the contract's ether for it would be a
+    fabrication. Arity, not the receiver's name, is what distinguishes them -- a
+    ``transfer`` to a fixed address (``payable(owner).transfer(x)``) is a payment
+    like any other, and leaving it out of the ledger hid every payout a contract
+    makes with ``transfer`` instead of a low-level ``call``.
     """
     if call.value is not None:
         return call.value
-    if (call.op in ("transfer", "send") and call.args
-            and _is_actor_receiver(call, params, actor)):
+    if call.op in ("transfer", "send") and len(call.args) == 1:
         return call.args[0]
     return None
 
 
+def _transfer_recipient(call: "_Call", state: dict, actor: str, params: dict,
+                        ctx: dict) -> Optional[str]:
+    """Who the ether lands with, when the model can name them.
+
+    ``msg.sender``/``tx.origin`` is the actor; a state variable that holds an
+    address name (``owner`` -> ``"admin"``) resolves to that name. A receiver the
+    model cannot name credits nobody rather than inventing a beneficiary.
+    """
+    receiver = str(call.receiver)
+    if receiver in ("msg.sender", "tx.origin", "__sender__", "sender"):
+        return actor
+    try:
+        value = _eval(("id", receiver), state, actor, params, ctx)
+    except (ValueError, TypeError, KeyError):
+        return None
+    return value if isinstance(value, str) else None
+
+
 def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
-                 ctx: dict) -> Optional[bool]:
+                 ctx: dict, recipient: Optional[str] = None) -> Optional[bool]:
     """Move the call's value out of the caller.
 
     ``None``: the call carries no value. ``True``: it was transferred. ``False``:
@@ -1831,11 +1862,12 @@ def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
     if value > balance:
         return False
     state[_ETHER] = balance - value
-    if value and _ETHER_FLOW in state:
-        # The recipient is the actor at the call point (``msg.sender``): the cash
-        # is theirs, and the ledger says so instead of letting it leave unowned.
+    payee = recipient if recipient is not None else actor
+    if value and _ETHER_FLOW in state and payee:
+        # The cash is the recipient's, and the ledger says so instead of letting
+        # it leave unowned. A receiver the model cannot name is not credited.
         flow = state[_ETHER_FLOW]
-        flow[actor] = flow.get(actor, 0) + value
+        flow[payee] = flow.get(payee, 0) + value
     return True
 
 
@@ -2407,6 +2439,14 @@ class SynthesizedTarget(Target, PureState):
                     elif on_call is not None:
                         result = on_call(item, candidate, ctx)
                         if isinstance(result, CallResult):
+                            if result.unmodelled and is_native_transfer(item):
+                                # The handler could not resolve the receiver, but a
+                                # native payment needs no callee code: it pays, and
+                                # the model moves the ether to the named address.
+                                if not self._pay_native(item, candidate, actor,
+                                                        params, ctx):
+                                    return False
+                                continue
                             if not result.returned:
                                 return False
                             if item.require_return:
@@ -2433,33 +2473,25 @@ class SynthesizedTarget(Target, PureState):
                                     else:
                                         candidate[target] = value
                         elif not result:
-                            return False
+                            # The handler declined: a native payment still moves
+                            # its ether; anything else is an unresolved call.
+                            if not is_native_transfer(item):
+                                return False
+                            if not self._pay_native(item, candidate, actor,
+                                                    params, ctx):
+                                return False
                     elif item.assign_lvalue is not None:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
                         return False
-                    elif _is_actor_receiver(item, params, actor):
-                        # No handler, but the receiver is the actor: it accepts,
-                        # so the call succeeds and the ether it carries leaves.
-                        spent = _spend_ether(item, candidate, actor, params, ctx)
-                        ok = spent is not False
-                        if not ok and item.op == "transfer":
+                    elif (_is_actor_receiver(item, params, actor)
+                          or is_native_transfer(item)):
+                        # No handler: the actor's own account accepts, and a
+                        # native ``transfer``/``send`` to a fixed address runs no
+                        # code the model needs -- either way the ether leaves and
+                        # lands with whoever the receiver names.
+                        if not self._pay_native(item, candidate, actor, params, ctx):
                             return False
-                        if item.require_return and not ok:
-                            return False
-                        targets = item.assign_targets or (
-                            (item.assign_to,) if item.assign_to else ())
-                        values = ((ok, "") if len(targets) > 1 else (ok,))
-                        if any(targets[len(values):]):
-                            return False
-                        locals_ = ctx.setdefault("locals", {})
-                        for target, value in zip(targets, values):
-                            if not target:
-                                continue
-                            if target in locals_:
-                                locals_[target] = value
-                            else:
-                                candidate[target] = value
                     elif item.assign_fallback is not None:
                         # An unlinked getter's return is a bounded input.
                         ctx.setdefault("locals", {})[item.assign_to] = _eval(
@@ -2488,6 +2520,35 @@ class SynthesizedTarget(Target, PureState):
             return True
         finally:
             stack.discard(model.name)
+
+    def _pay_native(self, item: "_Call", candidate: dict, actor: str,
+                    params: dict, ctx: dict) -> bool:
+        """Move a native payment's ether and bind its boolean result.
+
+        ``transfer`` reverts when the balance is short and ``send`` returns
+        ``false``; a ``require(x.transfer(...))`` therefore fails the operation.
+        """
+        spent = _spend_ether(
+            item, candidate, actor, params, ctx,
+            recipient=_transfer_recipient(item, candidate, actor, params, ctx))
+        ok = spent is not False
+        if not ok and item.op == "transfer":
+            return False
+        if item.require_return and not ok:
+            return False
+        targets = item.assign_targets or ((item.assign_to,) if item.assign_to else ())
+        values = ((ok, "") if len(targets) > 1 else (ok,))
+        if any(targets[len(values):]):
+            return False
+        locals_ = ctx.setdefault("locals", {})
+        for target, value in zip(targets, values):
+            if not target:
+                continue
+            if target in locals_:
+                locals_[target] = value
+            else:
+                candidate[target] = value
+        return True
 
     def _apply_internal(self, state: dict, call: _Call, actor: str,
                         params: dict, ctx: dict, on_call: Optional[Any],
@@ -2916,6 +2977,22 @@ def _reads_own_balance(model: "OpModel") -> bool:
     return any(_mentions_ether(node) for node in nodes)
 
 
+#: Mapping names that record what a caller is owed *in ether*. A contract that
+#: models ether and keeps one of these owes its balance against it, so a payout
+#: that leaves without debiting the claim breaks solvency -- the shape of a
+#: ``claim()`` that forgets to zero the reward, or a sweep that pays twice.
+ETHER_CLAIM_HINTS = (
+    "balance", "deposit", "credit", "share", "stake", "reward", "owed",
+)
+#: The same names for a claim on a *token* the contract holds. ``share`` is
+#: excluded (a share balance is denominated in shares, not assets), and the
+#: collateral-style names are added.
+TOKEN_CLAIM_HINTS = (
+    "balance", "deposit", "credit", "principal", "collateral", "locked", "stake",
+    "reward", "owed",
+)
+
+
 def _ether_solvency_invariants(mappings: tuple[str, ...]) -> list[InvariantSpec]:
     """The contract's ether must cover the claims it records.
 
@@ -2925,8 +3002,7 @@ def _ether_solvency_invariants(mappings: tuple[str, ...]) -> list[InvariantSpec]
     only for a mapping that records what callers are owed.
     """
     claims = [m for m in mappings
-              if "balance" in m.lower() or "deposit" in m.lower()
-              or "credit" in m.lower() or "share" in m.lower()]
+              if any(hint in m.lower() for hint in ETHER_CLAIM_HINTS)]
     return [InvariantSpec(
         f"ether:solvency:{mapping}",
         f"the contract's ether covers sum({mapping})",

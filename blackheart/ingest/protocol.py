@@ -28,20 +28,22 @@ from .callgraph import CallGraph, infer_calls
 from .semantics import REVERTED, UNMODELLED, CallResult, returned, reverted, unmodelled
 from .solidity import ContractSurface
 from .synthesize import (
+    TOKEN_CLAIM_HINTS,
     SynthesisReport,
     SynthesizedTarget,
     _eval,
     _spend_ether,
+    _transfer_recipient,
+    is_native_transfer,
     synthesize,
 )
 
 
 #: Per-actor state mappings that can represent a claim on a token the contract
 #: holds. ``share`` is deliberately excluded: a share balance is denominated in
-#: shares, not assets, so it must not be compared to a token balance.
-_CLAIM_MAPPING_HINTS = (
-    "balance", "deposit", "credit", "principal", "collateral", "locked", "stake",
-)
+#: shares, not assets, so it must not be compared to a token balance. The list
+#: lives beside the ether one so the two cannot drift.
+_CLAIM_MAPPING_HINTS = TOKEN_CLAIM_HINTS
 #: Scalar state variables that record how many assets the contract believes it
 #: holds. A contract with one of these and a linked token keeps a claim ledger.
 _ASSET_TOTAL_HINTS = (
@@ -483,7 +485,9 @@ class ProtocolTarget(Target, PureState):
         # balance that does not cover it means no transfer at all: ``transfer``
         # reverts the caller, ``call``/``send`` return false.
         frame = call_ctx.get("params") or params
-        spent = _spend_ether(call, caller_state, actor, frame, call_ctx)
+        spent = _spend_ether(call, caller_state, actor, frame, call_ctx,
+                             recipient=_transfer_recipient(call, caller_state,
+                                                           actor, frame, call_ctx))
         if spent is False:
             if call.op == "transfer":
                 return reverted()
@@ -493,6 +497,10 @@ class ProtocolTarget(Target, PureState):
             if _may_call_actor(call, params=frame, actor=actor):
                 return self._reenter(call, caller_contract, caller_op, state,
                                      caller_state, actor, params, call_ctx)
+            if is_native_transfer(call):
+                # The ether already moved; a native payment runs no callee code
+                # the model needs, so the call returns instead of being a gap.
+                return returned(True)
             reason = (f"unresolved receiver {call.receiver}.{call.op} "
                       f"in {caller_contract}.{caller_op}")
             self._record_unmodelled(reason)

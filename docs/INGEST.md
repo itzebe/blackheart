@@ -162,12 +162,20 @@ call as an unknown. Any reachable gap makes the result
 `INCOMPLETE MODEL COVERAGE`; a clean search is never reported as a clean target.
 See `docs/CLOSURE.md` for the full contract.
 
-Two things are deliberately *not* gaps. A callback whose receiver the actor
+Three things are deliberately *not* gaps. A callback whose receiver the actor
 chooses -- `msg.sender.call{value: v}("")`, `payable(msg.sender).transfer(v)` --
 is modelled: the certifier explores a bounded re-entry into the protocol's own
 operations and moves the value, so the edge is `MODELLED` as an
-actor-controlled callback. A `delegatecall` to an unknown receiver stays a gap,
-because it runs foreign code against this contract's storage. And a discarded
+actor-controlled callback. A **native payment** to any address --
+`payable(owner).transfer(x)`, `to.send(x)` -- is `MODELLED` as a
+`native-transfer`: one argument means ether, so the model debits the contract
+and credits the address the receiver names, and no callee code needs running. The
+argument count is what separates it from `token.transfer(to, amount)`, which
+takes two and stays an unresolved external call. Without that rule every contract
+that paid out with `transfer` instead of a low-level `call` was reported
+incomplete *and* its payouts were missing from the ether ledger. A `delegatecall`
+to an unknown receiver stays a gap, because it runs foreign code against this
+contract's storage. And a discarded
 expression statement -- `owner_;`, `x + 1;` -- is a no-op in Solidity, so it is
 skipped rather than reported as a statement the parser refused.
 
