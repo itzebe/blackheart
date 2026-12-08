@@ -54,7 +54,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "source-ingestion",
         "yes",
-        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites. "
+        "Scans a real .sol repository into contracts, functions (including `receive`/`fallback`), modifiers, state vars and call sites. "
         "`pipeline --source` and `mission --source` compile first and use the solc AST by default "
         "(`--scanner` forces the lexer); a supplied `--ast` or combined-json payload also works. "
         "The AST path uses the compiler's resolved parameter/return types, struct fields, modifier "
@@ -215,7 +215,10 @@ CAPABILITIES: tuple[Capability, ...] = (
         "direct `revert()` and an early `return` that halts later writes) with "
         "atomic rollback, statement-level external calls, internal calls, and a view "
         "function's return paths folded into one conditional expression (locals "
-        "substituted, ternaries composed). A protocol composition resolves "
+        "substituted, ternaries composed); `abi.encode*` calldata is a bounded "
+        "opaque input, and a typed tuple return from a low-level call keeps its "
+        "declared targets while an unresolved callee stays unmodelled. A protocol "
+        "composition resolves "
         "external reads, an interface/base-typed receiver with exactly one "
         "concrete implementation, and an ERC20-like callee by shape. It is still a "
         "subset: arrays of structs, mapping-to-struct writes, single-contract "
@@ -1160,7 +1163,7 @@ def as_dict() -> dict:
         "can_find_payable_bug_unaided": False,
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 27 of 30 objective categories, "
-            "scans any tree with a fail-closed rule pack for 14 languages, "
+            "scans any tree with a fail-closed rule pack for 23 languages, "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
             "source-ordered requires, bounded loop unrolling, statement-level external "
@@ -1203,7 +1206,7 @@ def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, scan any tree with a fail-closed rule pack for 14 languages, search "
+        "classes, scan any tree with a fail-closed rule pack for 23 languages, search "
         "state machines, read real source, synthesise a model for a common "
         "statement subset (branches, struct fields, arrays, inheritance, source-ordered "
         "requires, bounded loops, statement-level external calls), bind a recompilation "

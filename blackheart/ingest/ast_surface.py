@@ -117,6 +117,10 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     returns = tuple(_type_string(p) for p in (returns_node.get("parameters") or [])
                     if isinstance(p, dict))
     visibility = str(node.get("visibility") or "public")
+    raw = _slice(text, node.get("src")) or ""
+    declaration_only = (node.get("implemented") is False
+                        or (not isinstance(node.get("body"), dict)
+                            and "{" not in raw))
     if node.get("stateMutability"):
         mutability = str(node["stateMutability"])
     elif node.get("constant"):
@@ -137,6 +141,7 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
         body=_body(text, node),
         line=_line(text, node.get("src")),
         returns=returns,
+        declaration_only=declaration_only,
     )
 
 

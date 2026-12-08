@@ -79,6 +79,14 @@ def test_markdown_carries_the_same_answer():
     assert "Can it find a payable bug unaided? **No.**" in md
 
 
+def test_the_language_count_matches_the_scan_packs():
+    """A capability summary that undercounts its own packs is a false limit."""
+    from blackheart.scan.packs import SUPPORTED_LANGUAGES
+
+    text = capability.as_dict()["verdict"] + capability.render_markdown()
+    assert f"{len(SUPPORTED_LANGUAGES)} languages" in text
+
+
 def test_cli_capability_matches_the_module():
     proc = subprocess.run(
         [sys.executable, "-m", "blackheart", "capability", "--json"],

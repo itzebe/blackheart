@@ -119,3 +119,44 @@ def test_an_unresolvable_body_stays_empty_instead_of_guessed():
     ast["nodes"][1]["nodes"][3]["src"] = "999999:10:0"
     vault = surfaces_from_ast(ast, {"Vault.sol": SOURCE})[1]
     assert next(f for f in vault.functions if f.name == "deposit").body == ""
+
+
+INTERFACE_SOURCE = """interface I {
+    function ping() external;
+    receive() external payable;
+}
+"""
+
+
+def _interface_ast():
+    def span(text: str) -> str:
+        start = INTERFACE_SOURCE.index(text)
+        return f"{start}:{len(text)}:0"
+
+    return {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "I",
+        "contractKind": "interface",
+        "src": span(INTERFACE_SOURCE.strip()),
+        "baseContracts": [],
+        "nodes": [
+            {"nodeType": "FunctionDefinition", "name": "ping",
+             "kind": "function", "visibility": "external",
+             "stateMutability": "nonpayable", "implemented": False,
+             "src": span("function ping() external;"),
+             "parameters": {"parameters": []},
+             "returnParameters": {"parameters": []}, "modifiers": []},
+            {"nodeType": "FunctionDefinition", "name": "",
+             "kind": "receive", "visibility": "external",
+             "stateMutability": "payable", "implemented": False,
+             "src": span("receive() external payable;"),
+             "parameters": {"parameters": []},
+             "returnParameters": {"parameters": []}, "modifiers": []},
+        ],
+    }]}
+
+
+def test_an_ast_declaration_without_a_body_is_not_a_modelled_operation():
+    interface = surfaces_from_ast(_interface_ast(), {"I.sol": INTERFACE_SOURCE})[0]
+    by_name = {f.name: f for f in interface.functions}
+    assert set(by_name) == {"ping", "receive"}
+    assert all(f.declaration_only for f in by_name.values())

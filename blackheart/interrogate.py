@@ -153,6 +153,11 @@ def _solidity_claims(report) -> list[Verdict]:
                 # an interface or abstract declaration reaches no sink; a claim
                 # about it is noise, not a lead
                 continue
+            if func.name in ("receive", "fallback"):
+                # receive/fallback are deliberately callable by anyone, so an
+                # authorization claim on them is noise. Their value path is
+                # covered by the function/flow plans.
+                continue
             location = f"{contract.path}:{func.line}"
             guarded = _solidity_guard(func)
             claim = Claim(

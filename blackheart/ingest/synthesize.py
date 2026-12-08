@@ -987,6 +987,50 @@ def _parse_statements(text: str) -> list[tuple]:
     return out
 
 
+_ABI_ENCODE_RE = re.compile(
+    r"\babi\s*\.\s*(?:encode|encodePacked|encodeWithSignature|"
+    r"encodeWithSelector|encodeCall)\s*\(")
+
+
+def _is_encoded_calldata(text: str) -> bool:
+    """True when ``text`` is exactly one ``abi.encode*`` call.
+
+    A nested use (``keccak256(abi.encode(x))``) is a deterministic hash, not
+    free calldata; treating it as an arbitrary opaque value would invent keys.
+    """
+    text = text.strip()
+    match = _ABI_ENCODE_RE.match(text)
+    if match is None:
+        return False
+    depth = 0
+    for i in range(match.end() - 1, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i == len(text) - 1
+    return False
+
+
+def _parse_arg(text: str, opaques: Optional[dict[str, tuple]]) -> tuple:
+    """Parse a call argument; encoded calldata is a bounded opaque value.
+
+    ``abi.encode*`` builds bytes the model does not interpret. Treating it as an
+    opaque input keeps the surrounding external call modelled (its outcome is
+    already unknown) instead of refusing the whole operation.
+    """
+    if _is_encoded_calldata(text):
+        if opaques is None:
+            raise ValueError("encoded calldata without an opaque context")
+        key = "__opaque_calldata"
+        while key in opaques:
+            key += "_"
+        opaques[key] = (0, 1)
+        return ("opaque", key)
+    return parse_expression(text)
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -1092,7 +1136,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             ordered.append(declared_call)
             return True
         try:
-            value = (parse_expression(value_text) if value_text is not None
+            value = (_parse_arg(value_text, opaques) if value_text is not None
                      else ("num", 0))
         except ValueError:
             unmodelled.append(stmt)
@@ -1110,7 +1154,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     m = _REQUIRE_CALL_RE.match(stmt)
     if m and m.group("receiver") not in _IGNORED_CALL_RECEIVERS:
         try:
-            args = tuple(parse_expression(arg) for arg in _split_args(m.group("args")))
+            args = tuple(_parse_arg(arg, opaques) for arg in _split_args(m.group("args")))
         except ValueError:
             unmodelled.append(stmt)
             return False
@@ -1179,7 +1223,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            args = tuple(_parse_arg(arg, opaques) for arg in _split_args(args_text))
             value = _call_value(opts)
         except ValueError:
             unmodelled.append(stmt)
@@ -1216,7 +1260,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            args = tuple(_parse_arg(arg, opaques) for arg in _split_args(args_text))
         except ValueError:
             unmodelled.append(stmt)
             return False
@@ -1237,7 +1281,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if m:
         assign_to, op, args_text = m.groups()
         try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            args = tuple(_parse_arg(arg, opaques) for arg in _split_args(args_text))
         except ValueError:
             unmodelled.append(stmt)
             return False
@@ -1249,7 +1293,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if m:
         target, value_text = m.groups()
         try:
-            value = parse_expression(_first_arg(value_text))
+            value = _parse_arg(_first_arg(value_text), opaques)
         except ValueError:
             unmodelled.append(stmt)
             return False
@@ -1264,7 +1308,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            args = tuple(_parse_arg(arg, opaques) for arg in _split_args(args_text))
             value = _call_value(opts)
         except ValueError:
             unmodelled.append(stmt)
@@ -1308,7 +1352,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         try:
-            args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+            args = tuple(_parse_arg(arg, opaques) for arg in _split_args(args_text))
             index = parse_expression(index_text) if index_text else None
             index2 = parse_expression(index2_text) if index2_text else None
         except ValueError:
@@ -1323,7 +1367,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         bare = _BARE_INTERNAL_CALL_RE.match(stmt)
         if bare is not None and bare.group(1) in internal_names:
             try:
-                args = tuple(parse_expression(arg)
+                args = tuple(_parse_arg(arg, opaques)
                              for arg in _split_args(bare.group(2)))
             except ValueError:
                 unmodelled.append(stmt)
@@ -1338,7 +1382,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         target = base if (index_text or index2_text) else (
             f"{base}.{member}" if member else base)
         try:
-            value = parse_expression(value_text)
+            value = _parse_arg(value_text, opaques)
             index = parse_expression(index_text) if index_text else None
             index2 = parse_expression(index2_text) if index2_text else None
         except ValueError:

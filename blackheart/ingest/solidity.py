@@ -29,6 +29,10 @@ _CONTRACT_RE = re.compile(
     r"([^{;]*)\{"
 )
 _FUNCTION_RE = re.compile(r"\bfunction\s+([A-Za-z_]\w*)\s*\(")
+#: ``receive()``/``fallback()`` are keywords, not ``function`` declarations.
+_SPECIAL_FUNCTION_RE = re.compile(r"\b(receive|fallback)\s*(?P<paren>\()")
+#: A pre-0.6 fallback has no name: ``function () public payable { ... }``.
+_UNNAMED_FALLBACK_RE = re.compile(r"\bfunction\s*(?P<paren>\()\s*\)")
 _MODIFIER_RE = re.compile(r"\bmodifier\s+([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*\{")
 _STATE_RE = re.compile(
     r"((?:mapping\s*\([^;]*\)|[A-Za-z_][\w\.\[\]]*))\s+"
@@ -258,20 +262,54 @@ def _looks_pre_05(src: str, contract: str = "") -> bool:
         rf"\bfunction\s+{re.escape(contract)}\s*\(", src))
 
 
+def _function_heads(region: str) -> list[tuple[int, str, int, bool]]:
+    """Every function head in source order: ``(start, name, paren, unnamed)``.
+
+    ``receive``/``fallback`` and an unnamed legacy fallback are only accepted at
+    contract-body level. The same words inside a parameter list are function
+    types (``function () external cb``), not entry points.
+    """
+    heads: list[tuple[int, str, int, bool]] = []
+    for m in _FUNCTION_RE.finditer(region):
+        heads.append((m.start(), m.group(1), m.end() - 1, False))
+    for m in _SPECIAL_FUNCTION_RE.finditer(region):
+        heads.append((m.start(), m.group(1), m.start("paren"), False))
+    for m in _UNNAMED_FALLBACK_RE.finditer(region):
+        heads.append((m.start(), "fallback", m.start("paren"), True))
+    heads.sort()
+    depths: list[tuple[int, int]] = []
+    paren = brace = 0
+    for char in region:
+        depths.append((paren, brace))
+        if char == "(":
+            paren += 1
+        elif char == ")":
+            paren -= 1
+        elif char == "{":
+            brace += 1
+        elif char == "}":
+            brace -= 1
+    return [head for head in heads
+            if head[1] not in ("receive", "fallback")
+            or depths[head[0]] == (0, 0)]
+
+
 def _scan_functions(
     stripped: str, contract: str, body_start: int, body_end: int,
     *, legacy_constructor: bool = False,
 ) -> Iterator[FunctionSurface]:
     region = stripped[body_start:body_end]
-    for m in _FUNCTION_RE.finditer(region):
-        name = m.group(1)
-        paren_open = body_start + m.end() - 1
+    for start, name, paren_open, unnamed in _function_heads(region):
+        paren_open += body_start
         paren_close = _match_paren(stripped, paren_open)
         params = _split_params(stripped[paren_open + 1:paren_close])
         header_start = paren_close + 1
         brace = stripped.find("{", header_start)
         semi = stripped.find(";", header_start)
         declaration_only = brace == -1 or (semi != -1 and semi < brace)
+        if unnamed and declaration_only:
+            # A function type (``function () external;``) is not a fallback.
+            continue
         header_end = semi if declaration_only else brace
         if header_end == -1:
             continue
@@ -289,7 +327,7 @@ def _scan_functions(
             modifiers=modifiers,
             params=params,
             body=body,
-            line=line_of(stripped, body_start + m.start()),
+            line=line_of(stripped, body_start + start),
             returns=returns,
             declaration_only=declaration_only,
             is_constructor=(legacy_constructor and name == contract

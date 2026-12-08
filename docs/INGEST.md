@@ -18,7 +18,9 @@ python3 -m blackheart capability                     # what the engine can/canno
    default; `include_tests=True` to include them).
 2. **Extracts** contracts, libraries and interfaces; for each, its functions with
    visibility, mutability, modifiers, parameters, source line, and body; its
-   state variables; and its declared modifiers.
+   state variables; and its declared modifiers. `receive()`, `fallback()` and a
+   pre-0.6 unnamed `function ()` fallback are entry points too, so the lexer
+   records them even when the source has no compiler AST.
 3. **Matches** twelve rules against every function and emits a `CandidateFlag`
    per hit, each carrying the exact source line as evidence.
 4. **Renders** a triage sheet and a JSON payload.
@@ -172,7 +174,12 @@ declared return value: locals are substituted, each `return` becomes a condition
 and the paths fold into nested ternaries. A tuple return such as
 `returns (uint256, uint256)` is therefore preserved, and `(x, y) = callee()`
 binds both values. That is what lets `convertToShares`/`convertToAssets` be
-modelled instead of reported unmodelled. A call to another function in the same
+modelled instead of reported unmodelled. An `abi.encode*` argument is a bounded
+opaque input rather than interpreted calldata, and a typed tuple return from a
+low-level `call`/`send` keeps its declared targets; an unresolved callee stays
+unmodelled rather than being assumed to succeed, so
+`(bool ok,) = target.call(abi.encodeWithSignature("ping()")); require(ok);`
+parses without refusing the whole function. A call to another function in the same
 contract is an internal call; a call through a declared state variable is an
 external call resolved by `closure protocol`; a receiver typed as an interface
 or base contract resolves to the one concrete implementation supplied to the

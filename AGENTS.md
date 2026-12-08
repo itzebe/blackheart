@@ -425,7 +425,8 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   `sources[path][*].source_file.ast`; older flat artifact shapes are still read.
   Acceptance bars: `tests/test_ast_surface.py`, `tests/test_ingest_compile.py`.
   Ingestion removes the hand-transcription step that opened every earlier mission: a lexer-grade Solidity scanner recovers contracts,
-  functions (visibility, mutability, modifiers, params, line, body), state
+  functions (visibility, mutability, modifiers, params, line, body; `receive`,
+  `fallback` and a pre-0.6 unnamed fallback are entry points), state
   variables and declared modifiers, then twelve rules emit `CandidateFlag`s with
   the exact `file:line` as evidence. Every rule maps to a category in
   `objectives._OBJECTIVE_CATALOG` and the mapping is validated at import, so the
@@ -440,8 +441,10 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   in source order, an early `return` that halts later writes, inherited
   functions/state, literal-bound loops, statement-level external calls in source
   order (including a return assigned to a scalar or mapping element, and
-  `require(token.transfer(...))` as a gated call), and a single unconditional
-  call return value; anything else is marked
+  `require(token.transfer(...))` as a gated call), a single unconditional
+  call return value, a typed tuple return from a low-level call (its declared
+  targets are preserved; an unresolved callee stays unmodelled), and
+  `abi.encode*` calldata (opaque bytes, never interpreted); anything else is marked
   unmodelled and not simulated) and runs the certifier on it — scoped to unprivileged
   actors only, so a guarded function is unreachable until an unguarded one takes
   the owner slot. It derives conservation and `authorization:<owner>`
