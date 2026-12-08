@@ -254,6 +254,12 @@ Every item is classified as one of:
   does not weaken a clean result;
 - `EXTERNAL` -- an external call a single-contract model cannot apply; a
   protocol link may resolve it to `MODELLED`;
+- `MODELLED` (assumed token) -- the receiver's declared type is an ERC20-shaped
+  interface with no implementation in the tree, so the composition substitutes a
+  canonical standard ERC20 under the interface's name and the edge resolves to a
+  modelled operation. The assumption is named in `ProtocolReport.notes` and in
+  the pipeline's model line; it is never silent, and a tree that ships its own
+  implementation is never overridden;
 - `LINKED` -- the receiver's declared type is a contract in the same tree, so the
   edge is *resolvable* rather than unknown: a single-contract search cannot move
   the callee's state, and the protocol composition can. The edge names the

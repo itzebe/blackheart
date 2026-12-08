@@ -175,7 +175,27 @@ takes two and stays an unresolved external call. Without that rule every contrac
 that paid out with `transfer` instead of a low-level `call` was reported
 incomplete *and* its payouts were missing from the ether ledger. A `delegatecall`
 to an unknown receiver stays a gap, because it runs foreign code against this
-contract's storage. And a discarded
+contract's storage.
+
+An **ERC20 the tree declares but never implements** is composed rather than
+reported as a gap. `interface IERC20 { transfer; transferFrom; balanceOf }` is
+how almost every DeFi contract types its token, and a tree rarely ships the
+implementation: the call was `EXTERNAL`, the composition was `INCOMPLETE`, and
+the token movement -- what the contract's invariants are about -- never entered
+the model. `blackheart/ingest/token_interface.py` replaces such an interface with
+a canonical, fee-free, hook-free, mintable standard ERC20 under the interface's
+own name, so `token.transfer` resolves to a modelled operation and the contract's
+`token.balanceOf(address(this))` covers `sum(balances)` oracle is derived. The
+assumption is narrow (only the ERC20 core is required, only when no concrete
+implementation exists, and only when the interface is actually used as a declared
+type) and it is **named in the report** and in the pipeline's model line. A
+non-ERC20 interface, or an ERC20 the tree implements, is untouched.
+
+One limitation follows from the assumption: the substituted token is *mintable*,
+which is how an actor holds tokens at all. A witness that reaches a violation
+*through* `IERC20.mint` is therefore a modelling artefact -- the real token may
+not be mintable -- and must be checked against the token's own source before it
+is believed. And a discarded
 expression statement -- `owner_;`, `x + 1;` -- is a no-op in Solidity, so it is
 skipped rather than reported as a statement the parser refused.
 

@@ -547,6 +547,19 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   covers the claims it records -- including `rewards`/`owed` mappings -- which
   catches a payout that debits nothing or a `claim()` that never zeroes what it
   paid. Acceptance bar: `tests/test_value_flow.py`, `tests/test_native_transfer.py`.
+- **A declared token is composed, not assumed away.** An ERC20-shaped interface
+  with no implementation in the tree (`interface IERC20 { transfer; transferFrom;
+  balanceOf }`) is replaced by a canonical standard ERC20 under the interface's
+  own name (`ingest/token_interface.py`), so `token.transfer` resolves to a
+  modelled operation and `token.balanceOf(address(this)) >= sum(balances)` is
+  derived. Without it every DeFi contract was `INCOMPLETE` on the call *and* its
+  token movement was invisible. The assumption is narrow (ERC20 core only, never
+  over a concrete implementation, only when the interface is a declared type) and
+  it is named in the report and in the pipeline's model line. A state-changing
+  call inside an expression -- `require(token.transferFrom(...))`, the most
+  common DeFi idiom -- now *runs* the callee instead of reading a return value
+  from a view, which is what makes the token actually move. Acceptance bar:
+  `tests/test_token_interface.py`.
 - **Source forms are read exactly.** `1e18`/`1_000_000e18` are integers (via
   `Decimal`, never a float), `0x` literals are hex, `type(uint8).max` is 255, and a cast
   (`address(uint160(x))`, `IERC20(x)`, `payable(x)`) is identity -- including around a call

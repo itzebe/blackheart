@@ -1123,6 +1123,24 @@ def _calls_back_to_actor(target) -> bool:
     return False
 
 
+def _declared_token_reason(contract, contracts) -> str:
+    """Why a contract holding a declared token must be composed, not searched alone.
+
+    A single-contract model cannot move a token's balances, so a clean result
+    over one says nothing about the contract's token invariants. Naming the
+    assumption here is what keeps that from being reported as a clean target.
+    """
+    from .ingest.token_interface import is_erc20_interface
+
+    by_name = {getattr(item, "name", ""): item for item in contracts or ()}
+    for _name, typ in dict(getattr(contract, "state_types", ()) or ()).items():
+        surface = by_name.get(typ)
+        if surface is not None and is_erc20_interface(surface):
+            return (f"composed with a standard ERC20 assumed for interface {typ} "
+                    f"(declared, never implemented), so token movement is modelled")
+    return ""
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
         return next((c for c in contracts if c.name == name), None)
@@ -1775,16 +1793,23 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "ERROR", result.reasons[0])
         return result
 
-    if _calls_back_to_actor(target):
-        # The single-contract engine has no re-entry, so a search over this model
-        # would be clean over a model that cannot express the attack (a DAO
-        # withdrawal is exactly this). Compose the contract with itself: same
-        # engine, and the callback becomes a bounded re-entry.
+    token_reason = _declared_token_reason(contract, contracts)
+    if _calls_back_to_actor(target) or token_reason:
+        # The single-contract engine has no re-entry and cannot move a callee's
+        # state, so a search over this model would be clean over a model that
+        # cannot express the attack (a DAO withdrawal, or any token movement).
+        # Compose the contract: same engine, and the callback becomes a bounded
+        # re-entry and the token becomes a modelled contract.
+        reasons = []
+        if _calls_back_to_actor(target):
+            reasons.append("composed with itself to model the actor callback "
+                           "as a re-entry")
+        if token_reason:
+            reasons.append(token_reason)
         return _run_protocol_source_pipeline(
             config, result, files, contracts,
             "scanner" if surface_source == "ast" else surface_source,
-            (ast_reason + "; " if ast_reason else "")
-            + "composed with itself to model the actor callback as a re-entry",
+            (ast_reason + "; " if ast_reason else "") + "; ".join(reasons),
             roots=(contract.name,))
 
     from .ingest.model_coverage import coverage_for_contract

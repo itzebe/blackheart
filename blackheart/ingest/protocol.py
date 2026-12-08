@@ -31,12 +31,14 @@ from .synthesize import (
     TOKEN_CLAIM_HINTS,
     SynthesisReport,
     SynthesizedTarget,
+    _Call,
     _eval,
     _spend_ether,
     _transfer_recipient,
     is_native_transfer,
     synthesize,
 )
+from .token_interface import assume_standard_erc20
 
 
 #: Per-actor state mappings that can represent a claim on a token the contract
@@ -315,6 +317,11 @@ class ProtocolTarget(Target, PureState):
         callee_name = candidates[0] if candidates else ""
         callee = self.targets.get(callee_name)
         if callee is not None:
+            moved = self._call_in_expression(
+                caller, callee_name, callee, receiver, method, args, state,
+                "attacker", state.get(caller) or {})
+            if moved is not None:
+                return moved
             try:
                 return callee.view_call(
                     state[callee_name], method, "attacker", tuple(args),
@@ -450,7 +457,8 @@ class ProtocolTarget(Target, PureState):
         if self._call_stack:
             self._call_stack = self._call_stack[:-1]
 
-    def _make_on_view(self, contract: str, state: dict, actor: str):
+    def _make_on_view(self, contract: str, state: dict, actor: str,
+                      op: str = ""):
         def on_view(receiver: str, method: str, args: tuple,
                     caller_state: dict) -> Any:
             candidates = self._receiver_candidates(contract, receiver)
@@ -464,6 +472,11 @@ class ProtocolTarget(Target, PureState):
             callee = self.targets.get(callee_name)
             normalized = tuple(contract if a == "this" else a for a in args)
             if callee is not None:
+                moved = self._call_in_expression(
+                    contract, callee_name, callee, receiver, method, normalized,
+                    state, actor, caller_state, caller_op=op)
+                if moved is not None:
+                    return moved
                 try:
                     return callee.view_call(
                         state[callee_name], method, actor, normalized,
@@ -478,9 +491,33 @@ class ProtocolTarget(Target, PureState):
             raise ValueError(f"no modelled view for {receiver}.{method}")
         return on_view
 
+    def _call_in_expression(self, caller: str, callee_name: str, callee: Any,
+                            receiver: str, method: str, args: tuple,
+                            state: dict, actor: str, caller_state: dict,
+                            caller_op: str = "") -> Any:
+        """Run a state-changing call that appears inside an expression.
+
+        ``require(token.transferFrom(...))`` is the most common DeFi idiom, and
+        evaluating it as a view returned a value while the token never moved.
+        Returns ``None`` when the callee operation is a genuine view, so the
+        caller falls back to the view path.
+        """
+        model = callee.op_model(method)
+        if model is None or not model.modelled:
+            return None
+        if not (model.effects or model.calls):
+            return None
+        result = self._execute_callee(
+            caller, caller_op, _Call(receiver=receiver, op=method), state, actor,
+            {}, caller_state, {}, arg_values=args)
+        if not result.returned:
+            raise ValueError(f"{receiver}.{method} reverted")
+        return result.values[0] if result.values else True
+
     def _execute_callee(self, caller_contract: str, caller_op: str, call,
                         state: dict, actor: str, params: dict,
-                        caller_state: dict, call_ctx: dict) -> CallResult:
+                        caller_state: dict, call_ctx: dict,
+                        arg_values: Optional[tuple] = None) -> CallResult:
         # The ether leaves before the callee runs, whoever the callee is. A
         # balance that does not cover it means no transfer at all: ``transfer``
         # reverts the caller, ``call``/``send`` return false.
@@ -518,7 +555,7 @@ class ProtocolTarget(Target, PureState):
             self._record_unmodelled(reason)
             return unmodelled(reason)
         try:
-            args = tuple(
+            args = arg_values if arg_values is not None else tuple(
                 caller_contract if value == "this" else value
                 for value in (_eval(arg, caller_state, actor, params, call_ctx)
                               for arg in call.args)
@@ -712,7 +749,8 @@ class ProtocolTarget(Target, PureState):
                     state[link.callee], callee_model, actor, callee_params,
                     on_call=self._make_on_call(link.callee, link.callee_op,
                                                callee_params, state, actor),
-                    on_view=self._make_on_view(link.callee, state, actor)):
+                    on_view=self._make_on_view(link.callee, state, actor,
+                                               link.callee_op)):
                 if self.last_outcome == UNMODELLED:
                     return unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
                 return reverted(f"{link.callee}.{link.callee_op} reverted")
@@ -797,7 +835,7 @@ class ProtocolTarget(Target, PureState):
                 ok = target.apply_ordered(
                     state[contract], model, actor, params,
                     on_call=self._make_on_call(contract, func, params, state, actor),
-                    on_view=self._make_on_view(contract, state, actor),
+                    on_view=self._make_on_view(contract, state, actor, func),
                 )
                 if not ok:
                     state.clear()
@@ -953,6 +991,8 @@ def build_protocol(
     how a named target is investigated without every unrelated sibling in the
     tree inflating the search; empty composes every supplied contract.
     """
+    all_contracts = dict(contracts)
+    contracts, assumed_notes = assume_standard_erc20(all_contracts)
     graph_supplied = graph is not None
     if graph is None:
         graph = infer_calls(contracts) if infer_links else CallGraph()
@@ -969,6 +1009,7 @@ def build_protocol(
         targets[contract_name] = target
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
+    notes: list[str] = list(assumed_notes)
     known = set(targets)
     selected: list[Link] = list(links)
     seen = {(l.caller, l.caller_op, l.callee, l.callee_op) for l in selected}
@@ -977,7 +1018,7 @@ def build_protocol(
         if key not in seen:
             seen.add(key)
             selected.append(Link(*key))
-    notes: list[str] = list(graph.notes)
+    notes.extend(graph.notes)
     for link in selected:
         if link.caller not in known or link.callee not in known:
             notes.append(f"link {link.caller}.{link.caller_op} -> "
