@@ -503,6 +503,22 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   public build that omits a module is reported as a stub, never as the full
   build's implementation. `ingest/golang_flags.py` turns the reachable surface
   into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
+- **A call back to the actor is a callback, not a gap.** `ingest/protocol.py`
+  treats a call whose receiver is `msg.sender`/`tx.origin` as code the actor
+  controls: the composed target adds a `__reenter__` parameter to that
+  operation's domain (`none` plus every modelled operation whose parameters the
+  caller already carries), and the selected operation executes at the call point
+  against the caller's **live** state. Writes before the call are visible to the
+  re-entered operation and its writes are visible to the caller's continuation,
+  which is the DAO withdrawal: one deposit, two debits. `none` means the actor
+  accepts the call and it succeeds (always reachable); a re-entry needing a
+  parameter the caller does not carry is not offered, because fabricating an
+  argument invents a state change. Depth is bounded by `reentrancy_limit`; at the
+  limit the branch continues on "the actor declines" and the gap is recorded, so
+  a run reports incomplete coverage rather than a clean verdict. `withdraw`'s
+  `if (!msg.sender.call.value(x)()) throw;` is now lowered to a
+  `require_return` call (and string literals parse), which is what keeps the call
+  in its source position. Acceptance bar: `tests/test_reentrancy_model.py`.
 - **Language coverage is fail-closed.** `blackheart/ingest/coverage.py` compares
   the production languages detected in a tree against the scanner that actually
   ran. `FULL` means every language carrying production code was opened; a tree

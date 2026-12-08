@@ -44,6 +44,15 @@ _ASSET_TOTAL_HINTS = (
 )
 
 
+#: A call whose receiver is the calling actor is a call into code that actor
+#: controls, so the actor may run any operation at that point. These are the
+#: receiver spellings the statement parser produces for it.
+_ACTOR_RECEIVERS = frozenset({"msg.sender", "__sender__", "tx.origin"})
+#: The alphabet parameter that selects which operation the actor re-enters
+#: with. ``none`` is the actor simply accepting the call.
+_REENTER_PARAM = "__reenter__"
+
+
 def _is_erc20_state(reset: dict) -> bool:
     """A token-shaped sub-state: a per-account balance mapping and a supply."""
     return isinstance(reset.get("balanceOf"), dict) and "totalSupply" in reset
@@ -126,12 +135,45 @@ class ProtocolTarget(Target, PureState):
                     if "attacker" in values:
                         domain[name] = ([c for c in addresses if c not in values]
                                         + values)
+                reentries = self._reentry_candidates(contract, op.name)
+                if reentries:
+                    domain[_REENTER_PARAM] = ["none", *reentries]
                 out.append(OpSpec(
                     f"{contract}.{op.name}", list(op.actors), domain,
                     weight=op.weight,
                     description=f"{contract}: {op.description}",
                 ))
         return out
+
+    def _reentry_candidates(self, contract: str, op_name: str) -> tuple[str, ...]:
+        """Operations the actor may run when ``contract.op_name`` calls back.
+
+        Only an operation that calls the actor itself can be re-entered, and
+        only with operations whose parameters the caller already carries: a
+        re-entry is a choice of *which* function, never a fabricated argument.
+        """
+        target = self.targets.get(contract)
+        model = target.op_model(op_name) if target is not None else None
+        if model is None:
+            return ()
+        models = [model]
+        for helper in getattr(target, "helpers", ()):
+            helper_model = target.op_model(getattr(helper, "name", ""))
+            if helper_model is not None:
+                models.append(helper_model)
+        if not any(call.receiver in _ACTOR_RECEIVERS
+                   for candidate in models for call in candidate.calls):
+            return ()
+        available = set(model.params)
+        out: list[str] = []
+        for name, other in self.targets.items():
+            for candidate in other.op_models():
+                if not candidate.modelled:
+                    continue
+                if any(param not in available for param in candidate.params):
+                    continue
+                out.append(f"{name}.{candidate.name}")
+        return tuple(sorted(set(out))[:8])
 
     def invariants(self) -> list[InvariantSpec]:
         out: list[InvariantSpec] = []
@@ -380,6 +422,9 @@ class ProtocolTarget(Target, PureState):
                         caller_state: dict, call_ctx: dict) -> CallResult:
         candidates = self._receiver_candidates(caller_contract, call.receiver)
         if not candidates:
+            if call.receiver in _ACTOR_RECEIVERS:
+                return self._reenter(call, caller_contract, caller_op, state,
+                                     caller_state, actor, params, call_ctx)
             reason = (f"unresolved receiver {call.receiver}.{call.op} "
                       f"in {caller_contract}.{caller_op}")
             self._record_unmodelled(reason)
@@ -470,6 +515,74 @@ class ProtocolTarget(Target, PureState):
             return returned()
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"cannot apply {callee_name}.{call.op}: {exc}"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        finally:
+            self._pop_frame()
+
+    def _reenter(self, call, caller_contract: str, caller_op: str, state: dict,
+                 caller_state: dict, actor: str, params: dict,
+                 call_ctx: dict) -> CallResult:
+        """The actor's callback, executed at the call point on the live state.
+
+        The caller's writes *before* the call are visible to the re-entered
+        operation, and its writes are visible to the caller's continuation.
+        That interleaving is the whole bug class: a balance debited after the
+        call is debited twice.
+        """
+        where = f"{caller_contract}.{caller_op} -> {call.receiver}.{call.op}"
+        choice = params.get(_REENTER_PARAM)
+        if not choice or choice == "none":
+            # The actor may always decline and let the call succeed; that is a
+            # reachable path, not a gap.
+            return returned(True)
+        contract, _, op_name = choice.partition(".")
+        callee = self.targets.get(contract)
+        model = callee.op_model(op_name) if callee is not None else None
+        if callee is None or model is None or not model.modelled:
+            reason = f"{where}: re-entry target {choice} is not modelled"
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        callee_params = {name: params[name] for name in model.params
+                         if name in params}
+        missing = [name for name in model.params if name not in callee_params]
+        if missing:
+            reason = (f"{where}: re-entry {choice} needs {', '.join(missing)}, "
+                      "which the calling operation does not carry")
+            self._record_unmodelled(reason)
+            return unmodelled(reason)
+        entered = self._enter_frame(contract, op_name, model)
+        if entered is not None:
+            if entered.status == UNMODELLED:
+                # The depth bound is a gap, but declining the callback is always
+                # available to the actor, so the path continues on that branch.
+                self._record_unmodelled(f"{entered.reason}; the actor declines")
+                return returned(True)
+            return entered
+        # A view inside the re-entered operation must read the caller's live
+        # state, not the pre-call snapshot.
+        live = dict(state)
+        live[caller_contract] = caller_state
+        target_state = (caller_state if contract == caller_contract
+                        else state[contract])
+        nested = dict(callee_params)
+        if _REENTER_PARAM in params:
+            nested[_REENTER_PARAM] = params[_REENTER_PARAM]
+        try:
+            self.last_outcome = "COMPLETED"
+            ok = callee.apply_ordered(
+                target_state, model, actor, nested,
+                on_call=self._make_on_call(contract, op_name, nested, live, actor),
+                on_view=self._make_on_view(contract, live, actor),
+            )
+            if not ok:
+                if self.last_outcome == UNMODELLED:
+                    return unmodelled(f"nested call in re-entry {choice} is unmodelled")
+                return reverted(f"re-entry {choice} reverted")
+            self._fired.add((caller_contract, caller_op, contract, op_name))
+            return returned(True)
+        except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+            reason = f"{where}: cannot apply re-entry {choice}: {exc}"
             self._record_unmodelled(reason)
             return unmodelled(reason)
         finally:

@@ -198,9 +198,29 @@ recursive entry. An unguarded recursive call stops at a named depth limit rather
 than looping or reporting a clean result. Acceptance bar:
 `tests/test_protocol_semantics.py`.
 
+A call whose receiver is the actor itself (`msg.sender.call{value: x}("")`,
+`tx.origin.call(...)`) is a callback: the actor controls that code, so it may run
+any operation of the protocol at that point. The choice is carried by the
+`__reenter__` parameter the composed target adds to the calling operation's
+domain (`none` plus every modelled operation whose parameters the caller already
+carries), so the bounded search enumerates it like any other input. The
+re-entered operation runs against the caller's **live** state: writes before the
+call are visible to it, and its writes are visible to the caller's continuation.
+That interleaving is what makes the DAO withdrawal a witness -- one deposit, two
+debits -- while the checks-effects-interactions twin reverts and the guarded twin
+refuses the entry. `none` means the actor accepts the call and it succeeds,
+which is always reachable. A re-entry whose parameters the caller does not carry
+is not offered: the argument is never fabricated. Depth is bounded by
+`reentrancy_limit`; at the limit the callback branch continues on "the actor
+declines" and the gap is recorded. Acceptance bar:
+`tests/test_reentrancy_model.py`.
+
 Still unmodelled: arrays of structs, mapping-to-struct field writes,
-single-contract virtual dispatch, inline assembly, unbounded loops and arbitrary
-callback reentrancy. The synthesized target also
+single-contract virtual dispatch, inline assembly, unbounded loops, a callback
+into a receiver that is neither the actor nor a contract in the tree, and the
+ether actually moved by a call (so a modern, checked-arithmetic contract that
+re-enters is not yet a theft witness -- the double debit is, on pre-0.8 code).
+The synthesized target also
 derives an `authorization:<owner>` invariant, so an unguarded write to the owner
 slot is a violation even when no conservation pair exists. A protocol whose
 contract has `convertToShares` also derives

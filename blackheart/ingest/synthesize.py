@@ -52,6 +52,7 @@ _IGNORED = ("emit", "//", "/*")
 
 _TOKEN_RE = re.compile(
     r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
+    r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|[-+*/%<>!\[\](),.&|^~])")
 _CAST_NAMES = frozenset({
     "address", "payable", "uint", "uint8", "uint16", "uint32", "uint64",
@@ -201,6 +202,8 @@ class _Parser:
             return node
         if tok.isdigit():
             return ("num", int(self._eat()))
+        if tok[0] in "\"'":
+            return ("str", self._eat())
         if re.fullmatch(r"[A-Za-z_]\w*", tok):
             name = self._eat()
             if name == "__sender__":
@@ -324,6 +327,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             return params[key]
         raise ValueError(f"opaque read {key!r} has no supplied value")
     if kind == "num":
+        return node[1]
+    if kind == "str":
         return node[1]
     if kind == "sender":
         return actor
@@ -950,6 +955,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     and a failure must roll the whole call back. That distinction is what makes
     ``x += 1; require(x < 5);`` mean what Solidity means.
     """
+    raw = stmt
     stmt = _lower_legacy(stmt)
     stmt = " ".join(stmt.split())
     if not stmt or stmt.startswith(_IGNORED):
@@ -1037,7 +1043,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
-    if "{" in stmt or "}" in stmt:
+    # The brace guard rejects a block, not the `{value: x}` options that
+    # `_lower_legacy` produces for a pre-0.5 call: those are a call statement.
+    if "{" in raw or "}" in raw:
         unmodelled.append(stmt)
         return False
     m = _REQUIRE_CALL_RE.match(stmt)
@@ -1421,6 +1429,13 @@ def _parse_block(text: str, condition: Optional[tuple],
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
+        reverted_call = _revert_on_failed_call(cond_text, then, otherwise,
+                                               condition)
+        if reverted_call is not None:
+            calls.append(reverted_call)
+            ordered.append(reverted_call)
+            wrote = True
+            continue
         try:
             cond = parse_expression(cond_text)
         except ValueError:
@@ -1444,9 +1459,41 @@ def _parse_block(text: str, condition: Optional[tuple],
 _LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
 _LOOP_VAR_RE = re.compile(
     r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=")
+_REVERTS_ONLY_RE = re.compile(r"^(?:revert\s*(?:\([^;]*\))?|throw)\s*;?$")
 
 
-_LEGACY_CALL_VALUE_RE = re.compile(r"\.call\.value\s*\(([^)]*)\)\s*\(\s*\)")
+def _revert_on_failed_call(cond_text: str, then: str, otherwise: str,
+                           condition: Optional[tuple]) -> Optional[_Call]:
+    """``if (!x.call(...)) revert;`` is a require on the call's success.
+
+    The pre-0.8 idiom wraps the low-level call in a condition, so the call is
+    not a statement of its own. Left alone it makes the whole function
+    unmodelled -- and that is the exact shape of the DAO withdrawal. Lowering it
+    to a ``require_return`` call keeps the call's position in the effect order,
+    which is what a re-entrancy model needs.
+    """
+    if otherwise.strip():
+        return None
+    if not _REVERTS_ONLY_RE.match(" ".join(then.split())):
+        return None
+    text = cond_text.strip()
+    if not text.startswith("!"):
+        return None
+    match = _CALL_STMT_RE.match(_lower_legacy(text[1:].strip()))
+    if match is None:
+        return None
+    receiver, op, args_text = match.groups()
+    if receiver in _IGNORED_CALL_RECEIVERS:
+        return None
+    try:
+        args = tuple(parse_expression(arg) for arg in _split_args(args_text))
+    except ValueError:
+        return None
+    return _Call(receiver, op, args, condition, require_return=True)
+
+
+_LEGACY_CALL_VALUE_RE = re.compile(
+    r"\.call(?:\.gas\s*\([^)]*\))?\.value\s*\(([^)]*)\)\s*\(([^)]*)\)")
 
 
 def _lower_legacy(stmt: str) -> str:
@@ -1458,7 +1505,7 @@ def _lower_legacy(stmt: str) -> str:
     text = re.sub(r"\bsha3\s*\(", "keccak256(", text)
     text = re.sub(r"\bmsg\.gas\b", "gasleft()", text)
     text = re.sub(r"\bnow\b", "block.timestamp", text)
-    text = _LEGACY_CALL_VALUE_RE.sub(r'.call{value: \1}("")', text)
+    text = _LEGACY_CALL_VALUE_RE.sub(r'.call{value: \1}(\2)', text)
     return text
 _BOUND_RE = re.compile(r"<\s*(\d+)")
 MAX_UNROLL = 8
@@ -1638,7 +1685,7 @@ def _unknown_refs(node: tuple, scope: frozenset[str]) -> set[str]:
     kind = node[0]
     if kind == "id":
         return set() if node[1] in scope or node[1] in _ENV_BASES else {node[1]}
-    if kind in ("num", "sender", "opaque"):
+    if kind in ("num", "sender", "opaque", "str"):
         return set()
     if kind == "member":
         base = node[1]
