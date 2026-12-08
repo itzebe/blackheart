@@ -346,3 +346,38 @@ def test_source_pipeline_prefers_a_production_contract_over_a_harness(tmp_path):
         evidence_root=str(tmp_path / "evidence"),
     ))
     assert result.model["contract"] == "Vault", result.to_dict()
+
+
+DAO = """
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+    function deposit() external payable { balanceOf[msg.sender] += msg.value; }
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0, "nothing to withdraw");
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+        balanceOf[msg.sender] = 0;
+    }
+    receive() external payable {}
+}
+"""
+
+
+def test_the_pipeline_models_an_actor_callback_as_a_reentry(tmp_path):
+    """A clean search over a model with no re-entry is not a clean target.
+
+    The single-contract engine records ``msg.sender.call`` but cannot re-enter,
+    so it reported this DAO-shaped bank as NO_VIOLATION. The pipeline now
+    composes the contract with itself, which gives the callback a bounded
+    re-entry, and the drain is found without ``--protocol``.
+    """
+    path = tmp_path / "Bank.sol"
+    path.write_text(DAO, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path), contract_name="Bank", max_depth=3,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert "ether:solvency" in result.invariant_id
+    assert "re-entry" in " ".join(result.model.get("reasons") or []), result.model

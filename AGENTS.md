@@ -516,7 +516,13 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   caller already carries), and the selected operation executes at the call point
   against the caller's **live** state. Writes before the call are visible to the
   re-entered operation and its writes are visible to the caller's continuation,
-  which is the DAO withdrawal: one deposit, two debits. `none` means the actor
+  which is the DAO withdrawal: one deposit, two debits. The **source pipeline
+  composes a contract with itself** when its model calls back to the actor, so
+  the single-contract path is not a false clean: the scanner-only model has no
+  re-entry, and `pipeline --source --contract Bank` used to report a DAO-shaped
+  bank `NO_VIOLATION`. Acceptance bar:
+  `tests/test_pipeline_source.py::test_the_pipeline_models_an_actor_callback_as_a_reentry`.
+  `none` means the actor
   accepts the call and it succeeds (always reachable); a re-entry needing a
   parameter the caller does not carry is not offered, because fabricating an
   argument invents a state change. Depth is bounded by `reentrancy_limit`; at the

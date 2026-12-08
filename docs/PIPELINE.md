@@ -87,6 +87,13 @@ composition cannot resolve is `UNMODELLED` and aborts the path. The model
 coverage ledger is aggregated across contracts, so an unresolved external call
 is a named gap rather than a silent no-op.
 
+A contract whose model calls code the actor controls (`msg.sender.call`,
+`payable(msg.sender).transfer`) is **composed with itself**, even without
+`--protocol`. The single-contract engine records the call but has no re-entry,
+so a search over it would be clean over a model that cannot express the attack --
+a DAO-shaped bank reported `NO_VIOLATION`. The composition gives the callback a
+bounded `__reenter__` parameter and the drain is found; the model line says so.
+
 The source trace names the **owning contract** of each step, not the composed
 target. `--poc` renders a multi-contract Foundry test that deploys each called
 contract and routes each step to its contract; only the four supported invariant

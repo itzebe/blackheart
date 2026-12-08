@@ -1102,6 +1102,22 @@ def _is_harness_path(path: str) -> bool:
     return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith((".t.sol", ".s.sol"))
 
 
+def _calls_back_to_actor(target) -> bool:
+    """True when a modelled operation calls code the actor controls.
+
+    The single-contract engine records such a call but has no re-entry, so a
+    search over it is a clean search over a model that cannot express the
+    attack. The composer gives the callback a ``__reenter__`` parameter; this is
+    how the pipeline decides to use it.
+    """
+    for op in getattr(target, "op_models", lambda: ())():
+        for call in getattr(op, "calls", ()):
+            receiver = str(getattr(call, "receiver", "") or "")
+            if "msg.sender" in receiver or "tx.origin" in receiver:
+                return True
+    return False
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
         return next((c for c in contracts if c.name == name), None)
@@ -1218,6 +1234,7 @@ def _run_protocol_source_pipeline(
     contracts: tuple[Any, ...],
     surface_source: str,
     ast_reason: str,
+    roots: tuple[str, ...] | None = None,
 ) -> PipelineResult:
     """The source loop over a composed protocol, not one contract at a time.
 
@@ -1237,7 +1254,8 @@ def _run_protocol_source_pipeline(
         files, f"ingest:{protocol_name}", config.source_path)
     # A named target is composed with its link closure, not every sibling in the
     # tree, so an unrelated contract cannot inflate the search or the alphabet.
-    roots = (config.contract_name,) if config.contract_name in surfaces else ()
+    if roots is None:
+        roots = (config.contract_name,) if config.contract_name in surfaces else ()
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
@@ -1743,6 +1761,18 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = [f"{type(exc).__name__}: {exc}"]
         _stage(result, "model", "ERROR", result.reasons[0])
         return result
+
+    if _calls_back_to_actor(target):
+        # The single-contract engine has no re-entry, so a search over this model
+        # would be clean over a model that cannot express the attack (a DAO
+        # withdrawal is exactly this). Compose the contract with itself: same
+        # engine, and the callback becomes a bounded re-entry.
+        return _run_protocol_source_pipeline(
+            config, result, files, contracts,
+            "scanner" if surface_source == "ast" else surface_source,
+            (ast_reason + "; " if ast_reason else "")
+            + "composed with itself to model the actor callback as a re-entry",
+            roots=(contract.name,))
 
     from .ingest.model_coverage import coverage_for_contract
 
