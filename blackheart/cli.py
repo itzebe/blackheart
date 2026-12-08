@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -961,7 +962,26 @@ def cmd_hunt(args: argparse.Namespace) -> int:
 
 def cmd_lang_repro(args: argparse.Namespace) -> int:
     """Execute a declarative reproduction in a breadth language's runtime."""
-    from .repro.lang import LanguageReproSpec, run_language_repro
+    from .repro.lang import (LanguageReproSpec, parse_repro_output,
+                             run_language_repro)
+
+    if args.cmd:
+        from .ingest.source_model import source_authority
+        with source_authority():
+            try:
+                proc = subprocess.run(args.cmd, shell=True, capture_output=True,
+                                      text=True, timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                print(f"lang-repro: command timed out after {args.timeout}s",
+                      file=sys.stderr)
+                return 1
+        outcome = parse_repro_output("cmd", proc)
+        if args.json:
+            print(json.dumps(outcome.to_dict(), indent=2))
+        else:
+            print(f"lang-repro cmd: {outcome.status}"
+                  + (f" -- {outcome.detail}" if outcome.detail else ""))
+        return 0 if outcome.status in ("REPRODUCED", "FAIL") else 1
 
     if args.spec_dir:
         results = []
@@ -10950,6 +10970,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="JSON spec: language, source, class_name, steps")
     lrp.add_argument("--spec-dir",
                      help="run every *.json spec in a directory and summarise")
+    lrp.add_argument("--cmd",
+                     help="run an operator-supplied harness command and parse "
+                          "REPRODUCED/FAIL from its stdout (any language)")
+    lrp.add_argument("--timeout", type=int, default=60,
+                     help="seconds before --cmd is stopped (default 60)")
     lrp.add_argument("--json", action="store_true")
     lrp.set_defaults(func=cmd_lang_repro)
 

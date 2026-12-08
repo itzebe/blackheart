@@ -256,3 +256,19 @@ def test_cli_lang_repro_spec_dir_summarises(tmp_path: Path):
     statuses = sorted(item["status"] for item in json.loads(proc.stdout))
     assert statuses == ["FAIL", "REPRODUCED"]
 
+
+@needs_python
+def test_cli_lang_repro_cmd_parses_output(tmp_path: Path):
+    harness = tmp_path / "harness.py"
+    harness.write_text(
+        'print(\'REPRODUCED {"before": 200, "after": 201, "total": 200}\')\n',
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "lang-repro",
+         "--cmd", f"{sys.executable} {harness}", "--json"],
+        capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "REPRODUCED"
+    assert payload["observed"]["after"] == 201
+

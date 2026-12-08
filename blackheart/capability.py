@@ -1155,12 +1155,13 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "`hunt --source --repro` replays a JS/TS witness on the real source through "
         "Node (`ingest/js_ts_repro.py`); `lang-repro --spec` replays a declarative "
         "spec in python/ruby/php/java/csharp (`repro/lang.py`, compiling Java with "
-        "javac and C# with mcs+mono), and `--spec-dir` runs a corpus, returning "
-        "REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED. Move and Cairo stay open "
-        "because their toolchains (`aptos`/`sui`/`move`, `scarb`) are absent and "
-        "installing one needs a curl-to-interpreter the policy forbids running "
-        "unreviewed; a render-only adapter that never compiled would be decorative, "
-        "so it is not added. A triaged lead there is still a lead.",
+        "javac and C# with mcs+mono), `--spec-dir` runs a corpus, and `--cmd` runs "
+        "an operator-supplied harness in any language (Move/Cairo included) and "
+        "parses REPRODUCED/FAIL from its stdout, returning REPRODUCED / FAIL / "
+        "UNAVAILABLE / UNMODELLED. Move and Cairo still lack a built-in adapter "
+        "because their toolchains are absent and installing one needs a "
+        "curl-to-interpreter the policy forbids running unreviewed; the `--cmd` "
+        "path is the honest way to run them where the operator has the toolchain.",
     ),
 )
 
