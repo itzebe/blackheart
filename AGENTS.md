@@ -732,7 +732,8 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   witness did not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
   adapter exists declaratively for the other interpreted breadth languages:
   `blackheart lang-repro --spec FILE` (`repro/lang.py`) replays a spec in
-  python/ruby/php/java and returns REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED.
+  python/ruby/php/java/csharp and returns REPRODUCED / FAIL / UNAVAILABLE /
+  UNMODELLED.
   Acceptance bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
   `tests/test_js_ts_repro.py`, `tests/test_lang_repro.py`.
 - **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
