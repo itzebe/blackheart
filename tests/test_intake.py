@@ -49,11 +49,27 @@ def test_walks_a_mixed_tree_and_names_every_gap(tmp_path: Path):
     assert {"solidity", "vyper", "rust", "go", "python", "javascript"} <= set(result.languages)
     statuses = {r.language: r.status for r in result.reports}
     assert statuses["python"] == "UNSCANNED"
-    assert statuses["javascript"] == "UNSCANNED"
+    assert statuses["javascript"] == "SCANNED"
     assert statuses["solidity"] == "SCANNED"
     assert "big.sol" in result.oversized
     assert "loop" in result.skipped_dirs
     assert any("no scanner" in reason for reason in result.reasons)
+
+
+def test_javascript_is_scanned(tmp_path: Path):
+    (tmp_path / "f.js").write_text("function f() {}\n", encoding="utf-8")
+    result = intake(tmp_path)
+    assert result.status == "COMPLETE", result.to_dict()
+    statuses = {r.language: r.status for r in result.reports}
+    assert statuses["javascript"] == "SCANNED"
+
+
+def test_typescript_is_scanned(tmp_path: Path):
+    (tmp_path / "f.ts").write_text("const f = (): number => 1;\n", encoding="utf-8")
+    result = intake(tmp_path)
+    assert result.status == "COMPLETE", result.to_dict()
+    statuses = {r.language: r.status for r in result.reports}
+    assert statuses["typescript"] == "SCANNED"
 
 
 def test_complete_when_only_a_scanned_language(tmp_path: Path):

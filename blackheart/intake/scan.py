@@ -114,11 +114,23 @@ def _scan_go(root: str) -> tuple[int, list[str]]:
     return len(report.packages), list(report.errors)
 
 
+def _scan_js_ts(root: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={"JavaScript/TypeScript"})
+    units = sum(
+        c.files for c in report.coverage if c.language == "JavaScript/TypeScript"
+    )
+    return units, []
+
+
 _SCANNERS = {
     "solidity": ("scan_source", _scan_solidity),
     "vyper": ("scan_vyper", _scan_vyper),
     "rust": ("ingest_rust", _scan_rust),
     "go": ("ingest_go", _scan_go),
+    "javascript": ("scan_tree", _scan_js_ts),
+    "typescript": ("scan_tree", _scan_js_ts),
 }
 
 
