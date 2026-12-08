@@ -150,6 +150,7 @@ def test_default_output_is_compact(tmp_path, monkeypatch, capsys):
     auth.write_text(json.dumps({"programs": []}), encoding="utf-8")
     code = module.main([
         "--source", "feed", "--feed", f"test={feed}", "--no-network",
+        "--no-publish",
         "--authorized", str(auth),
         "--workdir", str(tmp_path / "work"), "--out", str(tmp_path / "out"),
     ])
