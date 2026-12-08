@@ -107,21 +107,32 @@ def detect_language(path: str) -> str:
 
     root = Path(path).expanduser()
     if root.is_file():
-        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go"}.get(
-            root.suffix.lstrip("."), "unknown")
+        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go",
+                "js": "javascript", "mjs": "javascript", "cjs": "javascript",
+                "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
+                }.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
-    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0}
+    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0,
+              "javascript": 0, "typescript": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
         counts["go"] += 100
+    if (root / "package.json").is_file():
+        counts["javascript"] += 100
+    if (root / "tsconfig.json").is_file():
+        counts["typescript"] += 100
     for candidate in root.rglob("*"):
         if any(part in skip for part in candidate.parts):
             continue
-        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go"}.get(candidate.suffix)
+        language = {
+            ".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go",
+            ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+            ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+        }.get(candidate.suffix)
         if language:
             counts[language] += 1
     present = {k: v for k, v in counts.items() if v > 0}
