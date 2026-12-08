@@ -1,0 +1,20 @@
+{
+  "$comment": "Authorized program list for the autonomous bounty runner. A program is only touched after its official policy is captured and verified; submission is always human. This brief promotes Somm (self-hosted bounty, bounty@peggy.cool), whose policy snapshot and working source tree are already present in this workspace.",
+  "programs": [
+    {
+      "name": "Somm",
+      "report_to": "bounty@peggy.cool",
+      "policy_url": "https://somm.finance/bug-bounty",
+      "policy_text_file": "research/private/autonomous-bounty/somm/policy.txt",
+      "environments": [
+        "local_fork",
+        "devnet"
+      ],
+      "source_paths": [
+        "/tmp/somm-cellar/src/base/permutations/advanced/CellarWithOracleWithBalancerFlashLoansWithMultiAssetDeposit.sol"
+      ],
+      "contracts": [],
+      "severity_floor": "medium"
+    }
+  ]
+}
