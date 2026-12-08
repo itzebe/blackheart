@@ -158,6 +158,28 @@ def test_default_output_is_compact(tmp_path, monkeypatch, capsys):
     assert "early-discovery" in out and "45 more" in out
 
 
+def test_kv_blob_round_trips_in_chunks(monkeypatch):
+    """A single KV value has a size limit; the ledger must be chunked."""
+    module = _load()
+    store: dict = {}
+
+    def fake_set(key, value):
+        store[key] = value
+
+    def fake_get(key):
+        if key not in store:
+            raise module.urllib.error.HTTPError(key, 404, "not found", None, None)
+        return store[key]
+
+    monkeypatch.setattr(module, "kv_set", fake_set)
+    monkeypatch.setattr(module, "kv_get", fake_get)
+    text = "x" * (module.KV_CHUNK * 2 + 123)
+    module.kv_set_blob("ledger", text)
+    assert store["ledger:meta"]["chunks"] == 3
+    assert all(len(json.dumps(v)) < module.KV_CHUNK + 200 for v in store.values())
+    assert module.kv_get_blob("ledger") == text
+
+
 def test_configured_ref_reads_the_service_config(tmp_path, monkeypatch):
     module = _load()
     config = tmp_path / "config.json"

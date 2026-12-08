@@ -152,6 +152,31 @@ def kv_set(key: str, value) -> None:
         response.read()
 
 
+#: A single KV value has a server-side size limit (a full ledger exceeded it
+#: with HTTP 413), so a blob is stored in small chunks.
+KV_CHUNK = 4000
+
+
+def kv_set_blob(key: str, text: str) -> None:
+    chunks = [text[i:i + KV_CHUNK] for i in range(0, len(text), KV_CHUNK)] or [""]
+    kv_set(f"{key}:meta", {"chunks": len(chunks)})
+    for index, chunk in enumerate(chunks):
+        kv_set(f"{key}:{index}", {"text": chunk})
+
+
+def kv_get_blob(key: str) -> str | None:
+    meta = kv_get(f"{key}:meta")
+    if not isinstance(meta, dict):
+        return None
+    parts = []
+    for index in range(int(meta.get("chunks", 0))):
+        part = kv_get(f"{key}:{index}")
+        if not isinstance(part, dict):
+            return None
+        parts.append(str(part.get("text", "")))
+    return "".join(parts)
+
+
 def fire_callback(status: str = "COMPLETED", error: str | None = None) -> None:
     url = os.environ.get("AUTOMATION_CALLBACK_URL", "")
     if not url:
@@ -357,9 +382,12 @@ def main(argv: list[str] | None = None) -> int:
         ledger_path = state_dir / "ledger.jsonl"
 
         if kv_available() and not args.dry_run:
-            doc = kv_get(LEDGER_KEY)
-            if isinstance(doc, dict) and doc.get("ledger"):
-                ledger_path.write_text(str(doc["ledger"]), encoding="utf-8")
+            try:
+                previous = kv_get_blob(LEDGER_KEY)
+                if previous:
+                    ledger_path.write_text(previous, encoding="utf-8")
+            except Exception as exc:  # noqa: BLE001 -- persistence is best-effort
+                print(f"ledger restore skipped: {exc}", file=sys.stderr)
 
         specs: list[SourceSpec] = list(DEFAULT_SOURCES)
         for feed in args.feed:
@@ -417,13 +445,16 @@ def main(argv: list[str] | None = None) -> int:
             digest = render_digest(report, runs, programs)
             (out_dir / "LEADS.md").write_text(digest, encoding="utf-8")
             if kv_available():
-                kv_set(LEDGER_KEY, {"ledger": ledger_path.read_text(encoding="utf-8")})
-                kv_set(REPORT_KEY, {
-                    "cycle_id": report.cycle_id,
-                    "finished_at": report.finished_at,
-                    "counts": report.counts(),
-                    "markdown": digest,
-                })
+                try:
+                    kv_set_blob(LEDGER_KEY, ledger_path.read_text(encoding="utf-8"))
+                    kv_set_blob(REPORT_KEY, json.dumps({
+                        "cycle_id": report.cycle_id,
+                        "finished_at": report.finished_at,
+                        "counts": report.counts(),
+                        "markdown": digest,
+                    }, sort_keys=True))
+                except Exception as exc:  # noqa: BLE001 -- persistence is best-effort
+                    print(f"ledger save skipped: {exc}", file=sys.stderr)
 
         if args.json:
             print(json.dumps({
