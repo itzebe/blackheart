@@ -729,9 +729,12 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   and its guarded twin -- not a deployed program. A JS/TS witness can be replayed
   on the real source with `--repro` (`ingest/js_ts_repro.py`, through Node):
   `REPRODUCED` means the actual class broke conservation, `FAIL` means the model
-  witness did not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. Acceptance
-  bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
-  `tests/test_js_ts_repro.py`.
+  witness did not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
+  adapter exists declaratively for the other interpreted breadth languages:
+  `blackheart lang-repro --spec FILE` (`repro/lang.py`) replays a spec in
+  python/ruby/php and returns REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED.
+  Acceptance bars: `tests/test_hunt_source.py`, `tests/test_js_ts_model.py`,
+  `tests/test_js_ts_repro.py`, `tests/test_lang_repro.py`.
 - **A reproduced candidate names the check it failed.** `HuntResult.verdict_line`
   cites the actual failed verifier check (`control_integrity`,
   `scope_and_authorization`, `independent_engine`) instead of assuming a missing
