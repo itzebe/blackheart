@@ -137,6 +137,27 @@ def test_wrapper_is_zero_dependency_and_has_no_submission_path():
     assert "subprocess.run" in text  # the engine hand-off is explicit
 
 
+def test_default_output_is_compact(tmp_path, monkeypatch, capsys):
+    """The runner forwards stdout in its callback, so it must stay small."""
+    module = _load()
+    feed = _feed(tmp_path, [{
+        "name": f"Repo {i}",
+        "repo_url": f"https://github.com/acme/repo-{i}",
+        "url": f"https://acme.test/{i}",
+    } for i in range(50)])
+    auth = tmp_path / "authorized.json"
+    auth.write_text(json.dumps({"programs": []}), encoding="utf-8")
+    code = module.main([
+        "--source", "feed", "--feed", f"test={feed}", "--no-network",
+        "--authorized", str(auth),
+        "--workdir", str(tmp_path / "work"), "--out", str(tmp_path / "out"),
+    ])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert len(out) < 2000
+    assert "early-discovery" in out and "45 more" in out
+
+
 def test_configured_ref_reads_the_service_config(tmp_path, monkeypatch):
     module = _load()
     config = tmp_path / "config.json"

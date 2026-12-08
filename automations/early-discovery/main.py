@@ -336,7 +336,6 @@ def main(argv: list[str] | None = None) -> int:
             DEFAULT_SOURCES,
             DiscoveryConfig,
             SourceSpec,
-            render_discovery,
             run_discovery,
             write_discovery,
         )
@@ -436,9 +435,18 @@ def main(argv: list[str] | None = None) -> int:
                 "gaps": report.gaps,
             }, indent=2, sort_keys=True))
         else:
-            print(render_discovery(report))
+            # Keep stdout small: the runner forwards it in its completion
+            # callback, and a full report is too large for that payload.
+            print(f"early-discovery {report.cycle_id}: {report.counts()}")
+            for record in report.new[:5]:
+                print(f"  NEW {record.rank:3d} {record.candidate.name} "
+                      f"({record.candidate.kind})")
+            if len(report.new) > 5:
+                print(f"  ... {len(report.new) - 5} more in LEADS.md")
+            for gap in report.gaps:
+                print(f"  GAP {gap['source']}: {gap['reason']}")
             for run in runs:
-                print(f"engine {run.get('program', '?')}: "
+                print(f"  engine {run.get('program', '?')}: "
                       f"{'OK' if run.get('ok') else 'FAILED'}")
             if not args.dry_run:
                 print(f"digest -> {out_dir / 'LEADS.md'}")
