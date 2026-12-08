@@ -233,3 +233,26 @@ def test_csharp_missing_toolchain_is_unavailable(tmp_path: Path, monkeypatch):
     outcome = run_language_repro(_spec(path, ["alice", "alice", 1], language="csharp"))
     assert outcome.status == "UNAVAILABLE"
 
+
+@needs_python
+def test_cli_lang_repro_spec_dir_summarises(tmp_path: Path):
+    vuln = _write(tmp_path, "token_vuln.py", VULNERABLE_PY)
+    guard = _write(tmp_path, "token_guard.py", GUARDED_PY)
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    (specs / "vuln.json").write_text(json.dumps({
+        "language": "python", "source": str(vuln), "class_name": "Token",
+        "steps": [{"action": "transfer", "args": ["alice", "alice", 1]}],
+    }), encoding="utf-8")
+    (specs / "guard.json").write_text(json.dumps({
+        "language": "python", "source": str(guard), "class_name": "Token",
+        "steps": [{"action": "transfer", "args": ["bob", "alice", 1]}],
+    }), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "lang-repro",
+         "--spec-dir", str(specs), "--json"],
+        capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    statuses = sorted(item["status"] for item in json.loads(proc.stdout))
+    assert statuses == ["FAIL", "REPRODUCED"]
+
