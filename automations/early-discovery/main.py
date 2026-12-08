@@ -427,6 +427,14 @@ def process_queue(queue: dict, programs: list[dict], auto: dict | None, *,
                   repo_root: Path, work: Path, timeout: int, max_runs: int) -> list[dict]:
     """Hand every pending, authorized candidate to the engine, once."""
     runs: list[dict] = []
+    # A candidate the feed gives no repository for can never be opened; mark
+    # every one up front so the queue reflects it even when the run cap stops
+    # the engine early.
+    for item in queue.get("items", []):
+        if item.get("status") == "PENDING" and not (item.get("repo_url") or item.get("address")):
+            item["status"] = "SKIPPED"
+            item["verdict"] = "no repository or address in the feed"
+            item["updated_at"] = datetime.now(timezone.utc).isoformat()
     for item in queue.get("items", []):
         if len(runs) >= max_runs:
             break
@@ -435,11 +443,7 @@ def process_queue(queue: dict, programs: list[dict], auto: dict | None, *,
         candidate = _queue_candidate(item)
         program = match_program(candidate, programs, auto)
         if program is None:
-            if not (item.get("repo_url") or item.get("address")):
-                item["status"] = "SKIPPED"
-                item["verdict"] = "no repository or address in the feed"
-            else:
-                item["verdict"] = "awaiting authorization"
+            item["verdict"] = "awaiting authorization"
             item["updated_at"] = datetime.now(timezone.utc).isoformat()
             continue
         workdir = work / "engage" / str(program.get("name", "program")).replace(" ", "-")
@@ -479,6 +483,20 @@ def render_queue(queue: dict) -> str:
 
     def _cell(value: str) -> str:
         return value.replace("|", "/").replace("\n", " ")[:60]
+
+    bounties = [item for item in items if item.get("kind") == "bug_bounty"]
+    if bounties:
+        lines += [f"## Bounty programs ({len(bounties)})", "",
+                  "| status | name | venue | verdict |",
+                  "| --- | --- | --- | --- |"]
+        for item in bounties[:40]:
+            lines.append(
+                f"| {item.get('status', '?')} | [{item.get('name', '?')}]({item.get('url', '')}) "
+                f"| {item.get('venue', '')} | {_cell(item.get('verdict') or '')} |"
+            )
+        if len(bounties) > 40:
+            lines.append(f"\n_{len(bounties) - 40} more bounty programs in LEADS.json._")
+        lines.append("")
 
     lines += ["## Open", "", "| status | name | venue | kind | first seen |",
               "| --- | --- | --- | --- | --- |"]

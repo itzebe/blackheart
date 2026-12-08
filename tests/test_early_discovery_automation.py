@@ -363,3 +363,28 @@ def test_render_queue_lists_open_items_first():
     ]}
     body = module.render_queue(queue)
     assert body.index("Open") < body.index("Done")
+
+
+def test_queue_marks_every_no_repo_candidate_skipped(tmp_path):
+    module = _load()
+    queue = {"version": 1, "items": [
+        {"key": "a", "name": "A", "repo_url": "", "address": "",
+         "status": "PENDING", "verdict": ""},
+        {"key": "b", "name": "B", "repo_url": "", "address": "",
+         "status": "PENDING", "verdict": ""},
+    ]}
+    module.process_queue(queue, [], None, repo_root=tmp_path, work=tmp_path,
+                         timeout=1, max_runs=1)
+    assert all(item["status"] == "SKIPPED" for item in queue["items"])
+
+
+def test_render_queue_shows_bounty_programs():
+    module = _load()
+    queue = {"version": 1, "items": [
+        {"key": "a", "name": "Acme Bounty", "url": "https://acme",
+         "kind": "bug_bounty", "venue": "bugcrowd", "status": "SKIPPED",
+         "verdict": "no repository or address in the feed"},
+    ]}
+    body = module.render_queue(queue)
+    assert "## Bounty programs" in body
+    assert "Acme Bounty" in body
