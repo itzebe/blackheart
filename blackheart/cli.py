@@ -911,6 +911,27 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                 witness = item
                 break
         repro = run_js_ts_repro(derived, witness, source_path=source)
+    elif (source and getattr(args, "repro", False) and derived
+            and derived.kind == "python"):
+        from .ingest.js_ts_repro import _ops_payload, _steps
+        from .repro.lang import LanguageReproSpec, run_language_repro
+
+        witness = None
+        for item in (*result.certified, *result.reproduced, *result.verified):
+            if item.get("minimal_sequence") or item.get("witness"):
+                witness = item
+                break
+        try:
+            ops = _ops_payload(derived, _steps(witness))
+            repro = run_language_repro(LanguageReproSpec(
+                language="python",
+                source=derived.target.source_path or source,
+                class_name=derived.target.name.split(":")[-1],
+                steps=tuple({"action": o["action"], "args": o["args"]}
+                            for o in ops),
+            ))
+        except (ValueError, TypeError):
+            repro = None
     payload = result.to_dict()
     if repro is not None:
         payload["reproduction"] = repro.to_dict()

@@ -44,7 +44,7 @@ class DerivedModel:
 
     @property
     def language(self) -> str:
-        if self.kind in ("javascript", "typescript"):
+        if self.kind in ("javascript", "typescript", "python"):
             return self.kind
         return "rust" if self.kind in ("pallet", "anchor") else "solidity"
 
@@ -89,11 +89,22 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
         raise ModelNotDerivable(
             "no model: a JavaScript/TypeScript class needs a balances map and a "
             "value-moving method")
+    if language == "python":
+        from .py_synth import synthesize_python
+
+        synthesis = synthesize_python(str(path))
+        if synthesis.target is not None:
+            return _identified(
+                DerivedModel(synthesis.target, synthesis.target.name, "python"),
+                str(path))
+        raise ModelNotDerivable(
+            "no model: a Python class needs a balances map and a value-moving "
+            "method")
     if language != "rust":
         raise ModelNotDerivable(
             f"source language is {language!r}: a Solidity tree, an Anchor program, "
-            "a Substrate pallet and a JavaScript/TypeScript token have a model "
-            "today; nothing else is derived")
+            "a Substrate pallet, a JavaScript/TypeScript token and a Python token "
+            "have a model today; nothing else is derived")
     return _identified(_rust_model(str(path)), str(path))
 
 

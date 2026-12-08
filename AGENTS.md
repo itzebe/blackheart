@@ -720,16 +720,19 @@ does not pay a severity outranks an asserted reward). Acceptance bar:
   into one protocol target (`--contract NAME` for a single root's link closure),
   or a JavaScript/TypeScript token balance-accounting model
   (`ingest/js_ts_synth.py`: a class with a `balances` map whose methods move
-  value). Composition is the point: a per-contract model cannot see a call edge,
+  value), or a Python token balance-accounting model (`ingest/py_synth.py`,
+  which reuses the JS/TS statement grammar after an indentation normalisation).
+  Composition is the point: a per-contract model cannot see a call edge,
   so the cross-contract invariant would be missing. A tree that yields no model
   is refused (`ModelNotDerivable`) with the shapes it looked for; it is never
   guessed at or reported clean. A local tree is identified by its path and
   content digest, so the compatibility record says what ran instead of borrowing
   a repository name the target does not own. A `VERIFIED` here means the model
-  and its guarded twin -- not a deployed program. A JS/TS witness can be replayed
-  on the real source with `--repro` (`ingest/js_ts_repro.py`, through Node):
-  `REPRODUCED` means the actual class broke conservation, `FAIL` means the model
-  witness did not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
+  and its guarded twin -- not a deployed program. A JS/TS or Python witness can
+  be replayed on the real source with `--repro` (`ingest/js_ts_repro.py` through
+  Node, `ingest/py_synth.py` + `repro/lang.py` through python3): `REPRODUCED`
+  means the actual class broke conservation, `FAIL` means the model witness did
+  not transfer, and `UNAVAILABLE`/`UNMODELLED` say why. The same
   adapter exists declaratively for the other interpreted breadth languages:
   `blackheart lang-repro --spec FILE` (`repro/lang.py`) replays a spec in
   python/ruby/php/java/csharp, `--spec-dir` runs a corpus, and `--cmd` runs an
