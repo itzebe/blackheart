@@ -471,18 +471,35 @@ def render_queue(queue: dict) -> str:
         "",
         f"Open: {len(pending)} · processed: {len(done)}",
         "",
-        "| status | name | venue | kind | first seen | verdict |",
-        "| --- | --- | --- | --- | --- | --- |",
     ]
-    for item in (pending + done)[:60]:
-        verdict = (item.get("verdict") or "").replace("|", "/").replace("\n", " ")[:60]
+    scanned = sum(1 for item in done if item.get("status") == "SCANNED")
+    failed = sum(1 for item in done if item.get("status") == "FAILED")
+    skipped = sum(1 for item in done if item.get("status") == "SKIPPED")
+    lines += [f"Engine: {scanned} scanned · {failed} failed · {skipped} skipped", ""]
+
+    def _cell(value: str) -> str:
+        return value.replace("|", "/").replace("\n", " ")[:60]
+
+    lines += ["## Open", "", "| status | name | venue | kind | first seen |",
+              "| --- | --- | --- | --- | --- |"]
+    for item in pending[:40]:
         lines.append(
             f"| {item.get('status', '?')} | [{item.get('name', '?')}]({item.get('url', '')}) "
             f"| {item.get('venue', '')} | {item.get('kind', '')} "
-            f"| {str(item.get('first_seen', ''))[:10]} | {verdict} |"
+            f"| {str(item.get('first_seen', ''))[:10]} |"
         )
-    if len(items) > 60:
-        lines.append(f"\n_{len(items) - 60} older items omitted; the full queue is in LEADS.json._")
+    lines += ["", "## Processed", "", "| status | name | venue | verdict |",
+              "| --- | --- | --- | --- |"]
+    for item in done[:40]:
+        lines.append(
+            f"| {item.get('status', '?')} | [{item.get('name', '?')}]({item.get('url', '')}) "
+            f"| {item.get('venue', '')} | {_cell(item.get('verdict') or '')} |"
+        )
+    if len(pending) > 40 or len(done) > 40:
+        lines.append(
+            f"\n_{max(0, len(pending) - 40)} open and {max(0, len(done) - 40)} processed "
+            "items omitted; the full queue is in LEADS.json._"
+        )
     engine_runs = [item for item in done if item.get("status") in ("SCANNED", "FAILED")]
     if engine_runs:
         lines += ["", "## Engine runs", ""]
