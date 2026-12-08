@@ -1160,8 +1160,9 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "open",
         "`hunt --source --repro` replays a JS/TS witness on the real source through "
         "Node (`ingest/js_ts_repro.py`) and a Python witness through python3 "
-        "(`ingest/py_synth.py` + `repro/lang.py`); the Python and JS/TS harnesses "
-        "construct a class whose `__init__`/constructor requires arguments and assert "
+        "(`ingest/py_synth.py` + `repro/lang.py`); every harness (Python, JS/TS, "
+        "Ruby, PHP, Java, C#) constructs a class whose `__init__`/constructor requires "
+        "arguments, auto-detects the total field, and asserts "
         "the invariant that fired (conservation or supply-authorization). `lang-repro --spec` replays a declarative "
         "spec in python/ruby/php/java/csharp/cairo/move (`repro/lang.py`, compiling "
         "Java with javac, C# with mcs+mono, Cairo with `scarb cairo-test` via "

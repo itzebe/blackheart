@@ -4,14 +4,17 @@ The JS/TS path derives a model and a witness; the other breadth languages get a
 *declarative* reproduction instead (the shape ``fork-repro`` already uses): the
 operator supplies the source, the class and the steps, and this adapter renders
 a harness in the language's own runtime, runs it, and reports whether the
-conservation invariant (``sum(balances) == total``) breaks.
+invariant that fired (``sum(balances) == total`` for ``conservation``, or supply
+inflation for ``supply-authorization``) breaks. A class whose constructor
+requires arguments is constructed with defaults, and the total field is
+auto-detected (``total``/``total_supply``/``totalSupply``/``supply``).
 
 It is honest about every way it can fail:
 
 * ``UNAVAILABLE``  -- the language runtime is not installed on this host.
 * ``UNMODELLED``   -- the source is missing or the spec names no class.
 * ``INCOMPLETE``   -- the runtime ran but produced no verdict.
-* ``REPRODUCED``   -- the real class broke ``sum(balances) == total``.
+* ``REPRODUCED``   -- the real class broke the invariant that fired.
 * ``FAIL``         -- the real class held the invariant.
 
 A ``REPRODUCED`` here is a reproduction on the source, not a priced finding.
@@ -169,31 +172,58 @@ require __SOURCE__
 Cls = Object.const_get(__CLASS__)
 BAL = __BAL__
 TOT = __TOT__
+INVARIANT = __INVARIANT__
 ACCOUNTS = __ACCOUNTS__
 INITIAL = __INITIAL__
 STEPS = __STEPS__
-inst = Cls.new
-b = inst.instance_variable_get(BAL)
+
+TOTAL_CANDIDATES = [TOT, "total", "total_supply", "totalSupply", "supply"]
+
+def ivar(inst, name)
+  inst.instance_variable_defined?("@#{name}") ? inst.instance_variable_get("@#{name}") : nil
+end
+
+def total_field(inst)
+  TOTAL_CANDIDATES.each do |f|
+    return f if inst.instance_variable_defined?("@#{f}")
+  end
+  nil
+end
+
+inst = begin
+  Cls.new
+rescue ArgumentError
+  begin
+    Cls.new("", 0, 0)
+  rescue ArgumentError
+    Cls.new("", 0)
+  end
+end
+b = ivar(inst, BAL)
 if b.nil?
   puts "ERROR no reachable balances field"
   exit 3
 end
 ACCOUNTS.each { |a| b[a] = INITIAL }
-begin
-  inst.instance_variable_set(TOT, INITIAL * ACCOUNTS.length)
-rescue StandardError
-end
+tf = total_field(inst)
+inst.instance_variable_set("@#{tf}", INITIAL * ACCOUNTS.length) unless tf.nil?
 before = b.values.sum
+before_total = tf.nil? ? nil : ivar(inst, tf)
 STEPS.each do |op|
   begin
     inst.send(op["action"], *op["args"])
   rescue StandardError
   end
 end
-after = inst.instance_variable_get(BAL).values.sum
-total = inst.instance_variable_get(TOT) || INITIAL * ACCOUNTS.length
-payload = JSON.generate({"before" => before, "after" => after, "total" => total})
-puts((after != total ? "REPRODUCED " : "FAIL ") + payload)
+after = ivar(inst, BAL).values.sum
+after_total = tf.nil? ? nil : ivar(inst, tf)
+if INVARIANT.start_with?("supply")
+  broke = !after_total.nil? && !before_total.nil? && after_total != before_total
+else
+  broke = !after_total.nil? && after != after_total
+end
+payload = JSON.generate({"before" => before, "after" => after, "total" => after_total, "invariant" => INVARIANT})
+puts((broke ? "REPRODUCED " : "FAIL ") + payload)
 """
 
 _PHP = """\
@@ -202,10 +232,31 @@ require __SOURCE__;
 $cls = __CLASS__;
 $bal = __BAL__;
 $tot = __TOT__;
+$invariant = __INVARIANT__;
 $accounts = __ACCOUNTS__;
 $initial = __INITIAL__;
 $steps = __STEPS__;
-$inst = new $cls();
+
+function total_field($inst, $tot) {
+    foreach (array($tot, "total", "total_supply", "totalSupply", "supply") as $f) {
+        if (property_exists($inst, $f)) return $f;
+    }
+    return null;
+}
+
+$rc = new ReflectionClass($cls);
+$ctor = $rc->getConstructor();
+if ($ctor !== null && $ctor->getNumberOfRequiredParameters() > 0) {
+    $args = array();
+    foreach ($ctor->getParameters() as $p) {
+        if ($p->isOptional()) continue;
+        $t = $p->hasType() ? (string) $p->getType() : "";
+        $args[] = ($t === "string") ? "" : 0;
+    }
+    $inst = $rc->newInstanceArgs($args);
+} else {
+    $inst = $rc->newInstance();
+}
 if (!property_exists($inst, $bal)) {
     echo "ERROR no reachable balances field\\n";
     exit(3);
@@ -214,10 +265,12 @@ $inst->$bal = array();
 foreach ($accounts as $a) {
     $inst->$bal[$a] = $initial;
 }
-if (property_exists($inst, $tot)) {
-    $inst->$tot = $initial * count($accounts);
+$tf = total_field($inst, $tot);
+if ($tf !== null) {
+    $inst->$tf = $initial * count($accounts);
 }
 $before = array_sum($inst->$bal);
+$before_total = $tf === null ? null : $inst->$tf;
 foreach ($steps as $op) {
     try {
         call_user_func_array(array($inst, $op["action"]), $op["args"]);
@@ -225,9 +278,14 @@ foreach ($steps as $op) {
     }
 }
 $after = array_sum($inst->$bal);
-$total = property_exists($inst, $tot) ? $inst->$tot : $initial * count($accounts);
-$payload = json_encode(array("before" => $before, "after" => $after, "total" => $total));
-echo ($after !== $total ? "REPRODUCED " : "FAIL ") . $payload . "\\n";
+$after_total = $tf === null ? null : $inst->$tf;
+if (strpos($invariant, "supply") === 0) {
+    $broke = $after_total !== null && $before_total !== null && $after_total != $before_total;
+} else {
+    $broke = $after_total !== null && $after != $after_total;
+}
+$payload = json_encode(array("before" => $before, "after" => $after, "total" => $after_total, "invariant" => $invariant));
+echo ($broke ? "REPRODUCED " : "FAIL ") . $payload . "\\n";
 """
 
 
@@ -303,11 +361,11 @@ def render_harness(spec: LanguageReproSpec) -> str:
     class_lit = json.dumps(spec.class_name)
     common = dict(SOURCE=source_lit, CLASS=class_lit, INITIAL=str(spec.initial),
                   BAL=json.dumps(spec.balances_field),
-                  TOT=json.dumps(spec.total_field))
+                  TOT=json.dumps(spec.total_field),
+                  INVARIANT=json.dumps(spec.invariant))
     if spec.language == "python":
         return _render(_PY, ACCOUNTS=json.dumps(list(spec.accounts)),
-                       STEPS=json.dumps(list(spec.steps)),
-                       INVARIANT=json.dumps(spec.invariant), **common)
+                       STEPS=json.dumps(list(spec.steps)), **common)
     if spec.language == "ruby":
         return _render(_RB, ACCOUNTS=json.dumps(list(spec.accounts)),
                        STEPS=_ruby_steps(spec.steps), **common)
@@ -515,6 +573,7 @@ import java.util.*;
 public class Repro {
     static final String[] ACCOUNTS = __ACCOUNTS__;
     static final long INITIAL = __INITIAL__;
+    static final String INVARIANT = __INVARIANT__;
     static final Object[][] OPS = __OPS__;
 
     static long sum(Object b) {
@@ -551,10 +610,52 @@ public class Repro {
         return out;
     }
 
+    static Object construct(Class<?> cls) throws Exception {
+        try {
+            return cls.getDeclaredConstructor().newInstance();
+        } catch (NoSuchMethodException e) {
+            Constructor<?> ctor = cls.getDeclaredConstructors()[0];
+            ctor.setAccessible(true);
+            Class<?>[] types = ctor.getParameterTypes();
+            Object[] args = new Object[types.length];
+            for (int i = 0; i < types.length; i++) {
+                if (types[i] == String.class) args[i] = "";
+                else if (types[i] == long.class || types[i] == Long.class) args[i] = 0L;
+                else if (types[i] == double.class || types[i] == Double.class) args[i] = 0.0;
+                else if (types[i] == boolean.class || types[i] == Boolean.class) args[i] = false;
+                else args[i] = 0;
+            }
+            return ctor.newInstance(args);
+        }
+    }
+
+    static Field totalField(Class<?> cls) {
+        for (String cand : new String[]{__TOT__, "total", "total_supply", "totalSupply", "supply"}) {
+            try {
+                Field f = cls.getDeclaredField(cand);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) {
+            }
+        }
+        return null;
+    }
+
+    static void seed(Field f, Object inst) throws Exception {
+        if (f == null) return;
+        Class<?> t = f.getType();
+        if (t == long.class || t == Long.class) f.set(inst, (long) (INITIAL * ACCOUNTS.length));
+        else f.set(inst, (int) (INITIAL * ACCOUNTS.length));
+    }
+
+    static long read(Field f, Object inst) throws Exception {
+        return f == null ? Long.MIN_VALUE : ((Number) f.get(inst)).longValue();
+    }
+
     @SuppressWarnings("unchecked")
     public static void main(String[] a) throws Exception {
         Class<?> cls = Class.forName(__CLASS__);
-        Object inst = cls.getDeclaredConstructor().newInstance();
+        Object inst = construct(cls);
         Field bf = cls.getDeclaredField(__BAL__);
         bf.setAccessible(true);
         Object b = bf.get(inst);
@@ -564,15 +665,10 @@ public class Repro {
         }
         Map<Object, Object> m = (Map<Object, Object>) b;
         for (String acc : ACCOUNTS) m.put(acc, (int) INITIAL);
-        Field tf = null;
-        try {
-            tf = cls.getDeclaredField(__TOT__);
-            tf.setAccessible(true);
-            tf.set(inst, (int) (INITIAL * ACCOUNTS.length));
-        } catch (NoSuchFieldException e) {
-            tf = null;
-        }
+        Field tf = totalField(cls);
+        seed(tf, inst);
         long before = sum(b);
+        long beforeTotal = read(tf, inst);
         for (Object[] op : OPS) {
             String name = (String) op[0];
             Object[] args = (Object[]) op[1];
@@ -587,10 +683,17 @@ public class Repro {
             }
         }
         long after = sum(b);
-        long total = (tf != null) ? ((Number) tf.get(inst)).longValue() : INITIAL * ACCOUNTS.length;
+        long afterTotal = read(tf, inst);
+        boolean broke;
+        if (INVARIANT.startsWith("supply")) {
+            broke = tf != null && afterTotal != beforeTotal;
+        } else {
+            broke = tf != null && after != afterTotal;
+        }
         String payload = "{\\"before\\":" + before + ",\\"after\\":" + after
-                + ",\\"total\\":" + total + "}";
-        System.out.println((after != total ? "REPRODUCED " : "FAIL ") + payload);
+                + ",\\"total\\":" + (tf != null ? String.valueOf(afterTotal) : "null")
+                + ",\\"invariant\\":\\"" + INVARIANT + "\\"}";
+        System.out.println((broke ? "REPRODUCED " : "FAIL ") + payload);
     }
 }
 """
@@ -603,6 +706,7 @@ using System.Reflection;
 public class Repro {
     static readonly string[] ACCOUNTS = __ACCOUNTS__;
     static readonly long INITIAL = __INITIAL__;
+    static readonly string INVARIANT = __INVARIANT__;
     static readonly object[][] OPS = __OPS__;
 
     static long Sum(object b) {
@@ -634,13 +738,40 @@ public class Repro {
         return outp;
     }
 
+    static object Construct(Type cls) {
+        try { return Activator.CreateInstance(cls); }
+        catch (Exception) {
+            ConstructorInfo ctor = null;
+            foreach (ConstructorInfo c in cls.GetConstructors()) { ctor = c; break; }
+            ParameterInfo[] ps = ctor.GetParameters();
+            object[] args = new object[ps.Length];
+            for (int i = 0; i < ps.Length; i++) {
+                Type t = ps[i].ParameterType;
+                if (t == typeof(string)) args[i] = "";
+                else if (t == typeof(long)) args[i] = 0L;
+                else if (t == typeof(double)) args[i] = 0.0;
+                else args[i] = 0;
+            }
+            return ctor.Invoke(args);
+        }
+    }
+
+    static FieldInfo TotalField(Type cls) {
+        foreach (string cand in new string[] { __TOT__, "total", "total_supply", "totalSupply", "supply" }) {
+            FieldInfo f = cls.GetField(cand,
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (f != null) return f;
+        }
+        return null;
+    }
+
     public static void Main() {
         Type cls = Type.GetType(__CLASS__);
         if (cls == null) {
             Console.WriteLine("ERROR class " + __CLASS__ + " is not exported");
             Environment.Exit(3);
         }
-        object inst = Activator.CreateInstance(cls);
+        object inst = Construct(cls);
         FieldInfo bf = cls.GetField(__BAL__,
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
         if (bf == null) {
@@ -654,13 +785,13 @@ public class Repro {
         }
         IDictionary dict = (IDictionary)b;
         foreach (string acc in ACCOUNTS) dict[acc] = (int)INITIAL;
-        FieldInfo tf = cls.GetField(__TOT__,
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        FieldInfo tf = TotalField(cls);
         if (tf != null) {
             try { tf.SetValue(inst, (int)(INITIAL * ACCOUNTS.Length)); }
             catch (Exception) {}
         }
         long before = Sum(b);
+        long beforeTotal = tf != null ? Convert.ToInt64(tf.GetValue(inst)) : long.MinValue;
         foreach (object[] op in OPS) {
             string name = (string)op[0];
             object[] args = (object[])op[1];
@@ -673,11 +804,17 @@ public class Repro {
             catch (TargetInvocationException) {}
         }
         long after = Sum(b);
-        long total = (tf != null) ? Convert.ToInt64(tf.GetValue(inst))
-                                  : INITIAL * ACCOUNTS.Length;
+        long afterTotal = tf != null ? Convert.ToInt64(tf.GetValue(inst)) : long.MinValue;
+        bool broke;
+        if (INVARIANT.StartsWith("supply")) {
+            broke = tf != null && afterTotal != beforeTotal;
+        } else {
+            broke = tf != null && after != afterTotal;
+        }
         string payload = "{\\"before\\":" + before + ",\\"after\\":" + after
-                + ",\\"total\\":" + total + "}";
-        Console.WriteLine((after != total ? "REPRODUCED " : "FAIL ") + payload);
+                + ",\\"total\\":" + (tf != null ? afterTotal.ToString() : "null")
+                + ",\\"invariant\\":\\"" + INVARIANT + "\\"}";
+        Console.WriteLine((broke ? "REPRODUCED " : "FAIL ") + payload);
     }
 }
 """
