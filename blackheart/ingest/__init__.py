@@ -110,13 +110,14 @@ def detect_language(path: str) -> str:
         return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go",
                 "js": "javascript", "mjs": "javascript", "cjs": "javascript",
                 "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
+                "py": "python",
                 }.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
     counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0,
-              "javascript": 0, "typescript": 0}
+              "javascript": 0, "typescript": 0, "python": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
@@ -132,6 +133,7 @@ def detect_language(path: str) -> str:
             ".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go",
             ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
             ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+            ".py": "python",
         }.get(candidate.suffix)
         if language:
             counts[language] += 1
