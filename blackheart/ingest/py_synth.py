@@ -97,6 +97,7 @@ def _to_js(method_body: list[str]) -> str:
     i = 0
     while i < len(lines):
         line = re.sub(r"\bself\.", "", lines[i].strip())
+        line = re.sub(r"\btotal_?[Ss]upply\b(\s*[-+]?=)", r"total\1", line)
         if not line or line.startswith("#"):
             i += 1
             continue

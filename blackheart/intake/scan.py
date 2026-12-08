@@ -124,6 +124,14 @@ def _scan_js_ts(root: str) -> tuple[int, list[str]]:
     return units, []
 
 
+def _scan_python(root: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={"Python"})
+    units = sum(c.files for c in report.coverage if c.language == "Python")
+    return units, []
+
+
 _SCANNERS = {
     "solidity": ("scan_source", _scan_solidity),
     "vyper": ("scan_vyper", _scan_vyper),
@@ -131,6 +139,7 @@ _SCANNERS = {
     "go": ("ingest_go", _scan_go),
     "javascript": ("scan_tree", _scan_js_ts),
     "typescript": ("scan_tree", _scan_js_ts),
+    "python": ("scan_tree", _scan_python),
 }
 
 

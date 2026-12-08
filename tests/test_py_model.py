@@ -73,6 +73,43 @@ needs_python = pytest.mark.skipif(shutil.which("python3") is None,
                                   reason="python3 is not installed")
 
 
+TOTAL_SUPPLY = '''
+class Token:
+    def __init__(self):
+        self.balances = {}
+        self.total_supply = 0
+
+    def mint(self, to, amount):
+        self.balances[to] += amount
+        self.total_supply += amount
+'''
+
+TOTAL_SUPPLY_VULNERABLE = '''
+class Token:
+    def __init__(self):
+        self.balances = {}
+        self.total_supply = 0
+
+    def transfer(self, sender, to, amount):
+        self.balances[to] += amount
+'''
+
+
+def test_python_total_supply_is_modelled_as_total(tmp_path: Path):
+    from blackheart.ingest.py_synth import synthesize_python
+
+    synthesis = synthesize_python(_write(tmp_path, "token.py", TOTAL_SUPPLY))
+    assert synthesis.target is not None
+    assert "mint" in synthesis.modelled
+    assert not any(name == "mint" for name, _ in synthesis.unmodelled)
+
+
+def test_python_total_supply_conservation_break_is_caught(tmp_path: Path):
+    model = derive_model_target(str(_write(tmp_path, "token.py", TOTAL_SUPPLY_VULNERABLE)))
+    cert = certify(model.target, CertifyConfig(max_depth=3, max_sequences=200000))
+    assert cert.broke
+
+
 @needs_python
 def test_hunt_source_repro_python(tmp_path: Path):
     _write(tmp_path, "token.py", VULNERABLE)
