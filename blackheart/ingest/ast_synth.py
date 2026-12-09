@@ -207,15 +207,31 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
     if re.search(rf"\b{re.escape(variable)}\b", body_text):
         unmodelled.append("for loop body reads its index")
         return False
-    if re.search(r"\b(break|continue)\b", body_text):
-        unmodelled.append("for loop contains break/continue")
-        return False
+    statements = (body.get("statements")
+                  if isinstance(body, dict) and body.get("nodeType") == "Block"
+                  else [body])
+    # A break/continue nested inside an if is control flow this unroll cannot
+    # follow; refuse it rather than silently continuing past it. A top-level
+    # break/continue is handled below and is sound.
+    for stmt in statements:
+        kind = stmt.get("nodeType") if isinstance(stmt, dict) else None
+        if kind in ("Break", "Continue"):
+            continue
+        if re.search(r"\b(break|continue)\b", _slice(text, stmt.get("src"))):
+            unmodelled.append("for loop contains a nested break/continue")
+            return False
     wrote = False
     for iteration in range(bound):
-        if _walk(body, condition, allow_guard and iteration == 0 and not wrote,
-                 allow_locals, guards, guard_text, effects, calls, ordered,
-                 unmodelled, opaques, text, wrapping=wrapping):
-            wrote = True
+        for stmt in statements:
+            kind = stmt.get("nodeType") if isinstance(stmt, dict) else None
+            if kind == "Break":
+                return wrote
+            if kind == "Continue":
+                break
+            if _walk(stmt, condition, allow_guard and iteration == 0 and not wrote,
+                     allow_locals, guards, guard_text, effects, calls, ordered,
+                     unmodelled, opaques, text, wrapping=wrapping):
+                wrote = True
     return wrote
 
 

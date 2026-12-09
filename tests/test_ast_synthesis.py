@@ -229,3 +229,88 @@ def test_cli_ast_synth(tmp_path: Path):
     payload = json.loads(run.stdout)
     assert payload["modelled_ops"] == ["bump"]
     assert payload["unmodelled_ops"] == []
+
+
+BREAK_SOURCE = """contract Loop {
+    uint256 public total;
+    function bump() external {
+        for (uint256 i = 0; i < 3; i++) {
+            total += 1;
+            break;
+        }
+    }
+}
+"""
+
+CONTINUE_SOURCE = """contract Loop {
+    uint256 public total;
+    function bump() external {
+        for (uint256 i = 0; i < 3; i++) {
+            total += 1;
+            continue;
+            total += 2;
+        }
+    }
+}
+"""
+
+
+def _loop_control_ast(source: str, statements: list[dict]) -> dict:
+    contract_text = source[source.index("contract Loop"):].rstrip()
+    loop_start = source.index("for (")
+    loop_text = source[loop_start:source.index("}", loop_start) + 1]
+    function_text = source[source.index("function bump"):source.rindex("}") + 1]
+    loop = {
+        "nodeType": "ForStatement",
+        "src": _span(source, loop_text),
+        "condition": {"nodeType": "BinaryOperation", "operator": "<",
+                      "src": _span(source, "i < 3"),
+                      "left": {"nodeType": "Identifier", "name": "i"},
+                      "right": {"nodeType": "Literal", "value": "3"}},
+        "body": {"nodeType": "Block", "src": "0:0:0", "statements": statements},
+    }
+    return {"nodeType": "SourceUnit", "nodes": [
+        {"nodeType": "ContractDefinition", "name": "Loop",
+         "contractKind": "contract", "src": _span(source, contract_text),
+         "baseContracts": [], "nodes": [
+             {"nodeType": "VariableDeclaration", "name": "total",
+              "stateVariable": True, "src": _span(source, "uint256 public total;"),
+              "typeDescriptions": {"typeString": "uint256"}},
+             {"nodeType": "FunctionDefinition", "name": "bump", "kind": "function",
+              "visibility": "external", "stateMutability": "nonpayable",
+              "src": _span(source, function_text),
+              "parameters": {"parameters": []},
+              "returnParameters": {"parameters": []}, "modifiers": [],
+              "body": {"nodeType": "Block", "src": _span(source, function_text),
+                       "statements": [loop]}},
+         ]},
+    ]}
+
+
+def test_a_top_level_break_stops_the_unroll():
+    statements = [
+        _expr(BREAK_SOURCE, "total += 1;"),
+        {"nodeType": "Break", "src": _span(BREAK_SOURCE, "break;")},
+    ]
+    target, report = synthesize_ast_units(
+        [("Loop.sol", _loop_control_ast(BREAK_SOURCE, statements))],
+        {"Loop.sol": BREAK_SOURCE}, contract_name="Loop")
+    assert report.modelled_ops == ("bump",)
+    model = target.op_model("bump")
+    assert model is not None and model.modelled
+    assert len(model.effects) == 1
+
+
+def test_a_top_level_continue_skips_the_rest_of_each_iteration():
+    statements = [
+        _expr(CONTINUE_SOURCE, "total += 1;"),
+        {"nodeType": "Continue", "src": _span(CONTINUE_SOURCE, "continue;")},
+        _expr(CONTINUE_SOURCE, "total += 2;"),
+    ]
+    target, report = synthesize_ast_units(
+        [("Loop.sol", _loop_control_ast(CONTINUE_SOURCE, statements))],
+        {"Loop.sol": CONTINUE_SOURCE}, contract_name="Loop")
+    assert report.modelled_ops == ("bump",)
+    model = target.op_model("bump")
+    assert model is not None and model.modelled
+    assert len(model.effects) == 3
