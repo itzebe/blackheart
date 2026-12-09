@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
-from ..verified_source import Attestation, attest
+from ..verified_source import Attestation, attest, mask_runtime
 from .solidity import ContractSurface, scan_source
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 
@@ -38,6 +38,7 @@ class RuntimeBinding:
     detail: str = ""
     recompiled_length: int = 0
     deployed_length: int = 0
+    immutables: int = 0
 
     @property
     def bound(self) -> bool:
@@ -46,7 +47,8 @@ class RuntimeBinding:
     def to_dict(self) -> dict:
         return {"status": self.status, "bound": self.bound, "detail": self.detail,
                 "recompiled_length": self.recompiled_length,
-                "deployed_length": self.deployed_length}
+                "deployed_length": self.deployed_length,
+                "immutables": self.immutables}
 
 
 @dataclass
@@ -100,25 +102,38 @@ def strip_metadata(code: bytes) -> bytes:
     return code
 
 
-def bind_runtime(recompiled: bytes, deployed: bytes) -> RuntimeBinding:
-    """Compare a local recompilation with the deployed runtime bytecode."""
+def bind_runtime(recompiled: bytes, deployed: bytes, *,
+                 mask: Iterable[tuple[int, int]] = ()) -> RuntimeBinding:
+    """Compare a local recompilation with the deployed runtime bytecode.
+
+    ``mask`` carries solc's ``immutableReferences`` ranges: constructor-set
+    immutable values live in the deployed runtime but not in a bare source
+    recompile, so the slots are zeroed on both sides before comparison.
+    """
+    ranges = tuple(mask)
     recompiled, deployed = bytes(recompiled), bytes(deployed)
+    if ranges:
+        recompiled = mask_runtime(recompiled, ranges)
+        deployed = mask_runtime(deployed, ranges)
     if not deployed:
         return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied",
-                              len(recompiled), 0)
+                              len(recompiled), 0, len(ranges))
     if recompiled == deployed:
-        return RuntimeBinding("EXACT", "recompilation is byte-identical",
-                              len(recompiled), len(deployed))
+        detail = ("recompilation is byte-identical" if not ranges else
+                  f"recompilation matches after masking {len(ranges)} immutable reference(s)")
+        return RuntimeBinding("EXACT", detail, len(recompiled), len(deployed), len(ranges))
     left, right = strip_metadata(recompiled), strip_metadata(deployed)
     if left == right:
-        return RuntimeBinding("METADATA_ONLY",
-                              "code matches; only the metadata tail differs",
-                              len(recompiled), len(deployed))
+        detail = ("code matches; only the metadata tail differs" if not ranges else
+                  f"code matches after masking {len(ranges)} immutable reference(s); "
+                  "only the metadata tail differs")
+        return RuntimeBinding("METADATA_ONLY", detail, len(recompiled), len(deployed),
+                              len(ranges))
     first = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
     return RuntimeBinding("MISMATCH",
                           f"runtime differs at byte {first} "
                           f"(recompiled {len(left)} bytes, deployed {len(right)} bytes)",
-                          len(recompiled), len(deployed))
+                          len(recompiled), len(deployed), len(ranges))
 
 
 def resolve_proxy(code: bytes, storage: dict[int, int]) -> Optional[int]:
@@ -176,6 +191,7 @@ def _bind_source(
     compiler: str,
     runtime_code: bytes,
     recompile: Optional[Callable[[dict[str, str], str], bytes]],
+    mask: Iterable[tuple[int, int]] = (),
 ) -> RuntimeBinding:
     if recompile is None:
         return RuntimeBinding("NO_RECOMPILE",
@@ -184,7 +200,43 @@ def _bind_source(
         recompiled = recompile(files, compiler or "")
     except Exception as exc:  # noqa: BLE001 -- a failed build is reported, not hidden
         return RuntimeBinding("RECOMPILE_FAILED", str(exc))
-    return bind_runtime(bytes(recompiled), bytes(runtime_code))
+    return bind_runtime(bytes(recompiled), bytes(runtime_code), mask=mask)
+
+
+def _bind_with_immutables(
+    files: dict[str, str],
+    compiler: str,
+    runtime_code: bytes,
+    *,
+    bundle: Any,
+    include_paths: Iterable[str],
+    remappings: Iterable[str],
+) -> Optional[RuntimeBinding]:
+    """Bind with solc's own immutable-reference map, when it can be produced."""
+    from .solc import immutable_runtimes
+
+    try:
+        builds = immutable_runtimes(
+            files, compiler,
+            include_paths=include_paths, remappings=remappings,
+            optimizer=(bundle.optimizer if bundle is not None else None),
+            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
+            evm_version=(bundle.evm_version if bundle is not None else ""),
+            via_ir=(bundle.via_ir if bundle is not None else False))
+    except Exception as exc:  # noqa: BLE001 -- a failed build is reported, not hidden
+        return RuntimeBinding("RECOMPILE_FAILED", str(exc))
+    if not builds:
+        return None
+    best: Optional[RuntimeBinding] = None
+    best_gap: Optional[int] = None
+    for runtime, ranges in builds.values():
+        binding = bind_runtime(runtime, bytes(runtime_code), mask=ranges)
+        if binding.bound:
+            return binding
+        gap = abs(len(runtime) - len(runtime_code))
+        if best is None or best_gap is None or gap < best_gap:
+            best, best_gap = binding, gap
+    return best
 
 
 def bind_verified_source(
@@ -212,13 +264,19 @@ def bind_verified_source(
     if not runtime_code:
         return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied")
     if recompile is None and auto_recompile:
-        from .solc import default_recompiler
         bundle = attestation.bundle
+        binding = _bind_with_immutables(
+            files, attestation.compiler, bytes(runtime_code),
+            bundle=bundle, include_paths=include_paths, remappings=remappings)
+        if binding is not None:
+            return binding
+        from .solc import default_recompiler
         recompile = default_recompiler(
             bytes(runtime_code), include_paths=include_paths, remappings=remappings,
             optimizer=(bundle.optimizer if bundle is not None else None),
             optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
-            evm_version=(bundle.evm_version if bundle is not None else ""))
+            evm_version=(bundle.evm_version if bundle is not None else ""),
+            via_ir=(bundle.via_ir if bundle is not None else False))
     return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
 
 
@@ -275,10 +333,22 @@ def build_verified_model(
     source_bound = False
     extra_reasons: tuple[str, ...] = ()
     if runtime_code is not None:
+        runtime: Optional[RuntimeBinding] = None
         if recompile is None and auto_recompile:
-            from .solc import default_recompiler
-            recompile = default_recompiler(runtime_code)
-        runtime = _bind_source(files, att.compiler, runtime_code, recompile)
+            runtime = _bind_with_immutables(
+                files, att.compiler, runtime_code, bundle=att.bundle,
+                include_paths=(), remappings=())
+        if runtime is None:
+            if recompile is None and auto_recompile:
+                from .solc import default_recompiler
+                bundle = att.bundle
+                recompile = default_recompiler(
+                    runtime_code,
+                    optimizer=(bundle.optimizer if bundle is not None else None),
+                    optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
+                    evm_version=(bundle.evm_version if bundle is not None else ""),
+                    via_ir=(bundle.via_ir if bundle is not None else False))
+            runtime = _bind_source(files, att.compiler, runtime_code, recompile)
         binding["runtime"] = runtime.to_dict()
         source_bound = runtime.bound
         if runtime.status == "MISMATCH":

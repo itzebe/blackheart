@@ -788,6 +788,7 @@ def compile_sources(
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
     evm_version: str = "",
+    via_ir: bool = False,
 ) -> SourceCompile:
     """Compile ``files`` and return runtime bytecode per contract.
 
@@ -914,6 +915,8 @@ def compile_sources(
                 cmd += ["--optimize-runs", str(optimizer_runs)]
             if evm_version:
                 cmd += ["--evm-version", evm_version]
+            if via_ir:
+                cmd += ["--via-ir"]
             cmd += sol_files
         try:
             proc = invoke(cmd, cwd=str(root), capture_output=True, text=True,
@@ -957,6 +960,7 @@ def recompile_runtime(
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
     evm_version: str = "",
+    via_ir: bool = False,
 ) -> bytes:
     """Compile and return the runtime that best matches ``deployed_runtime``.
 
@@ -967,7 +971,7 @@ def recompile_runtime(
     outcome = compile_sources(files, compiler=compiler, timeout=timeout, runner=runner,
                               include_paths=include_paths, remappings=remappings,
                               optimizer=optimizer, optimizer_runs=optimizer_runs,
-                              evm_version=evm_version)
+                              evm_version=evm_version, via_ir=via_ir)
     if not outcome.ok:
         raise RuntimeError(outcome.reason or outcome.status)
     runtimes = outcome.runtimes()
@@ -989,6 +993,7 @@ def default_recompiler(
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
     evm_version: str = "",
+    via_ir: bool = False,
 ) -> Callable[[dict[str, str], str], bytes]:
     """A recompiler callable suitable for ``build_verified_model``.
 
@@ -1006,5 +1011,94 @@ def default_recompiler(
                                  timeout=timeout, runner=runner,
                                  include_paths=include_paths, remappings=remappings,
                                  optimizer=optimizer, optimizer_runs=optimizer_runs,
-                                 evm_version=evm_version)
+                                 evm_version=evm_version, via_ir=via_ir)
     return _recompile
+
+
+def immutable_runtimes(
+    files: dict[str, str],
+    compiler: str,
+    *,
+    timeout: int = 180,
+    runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
+    via_ir: bool = False,
+) -> dict[str, tuple[bytes, tuple[tuple[int, int], ...]]]:
+    """Compile with solc standard JSON and return runtime plus immutable ranges.
+
+    ``immutableReferences`` is only emitted by standard JSON; the combined-json
+    path used for modelling does not carry it. The ranges are positions in the
+    raw deployed runtime, before any metadata tail. A build failure raises, so a
+    caller never mistakes an absent reference map for a clean match.
+    """
+    if not files:
+        return {}
+    resolved = _resolve_compiler(compiler.strip(), tuple(sorted(files))[:1])
+    if resolved is None or resolved[0] != "solc":
+        return {}
+    path = resolved[1]
+    settings: dict = {
+        "optimizer": {"enabled": bool(optimizer), "runs": int(optimizer_runs or 200)},
+        "viaIR": bool(via_ir),
+        "metadata": {"bytecodeHash": "none"},
+        "remappings": list(remappings),
+        "outputSelection": {"*": {"*": [
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.immutableReferences",
+        ]}},
+    }
+    if evm_version:
+        settings["evmVersion"] = evm_version
+    payload = {
+        "language": "Solidity",
+        "sources": {source: {"content": text} for source, text in files.items()},
+        "settings": settings,
+    }
+    version = _solc_version(Path(path).resolve())
+    allowed = [str(Path(p).expanduser().resolve()) for p in include_paths
+               if Path(p).expanduser().exists()]
+    cmd = [path, "--standard-json"]
+    if allowed:
+        cmd += ["--allow-paths", ",".join(allowed)]
+    invoke = runner or subprocess.run
+    try:
+        proc = invoke(cmd, input=json.dumps(payload), capture_output=True,
+                      text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"compiler failed: {exc}") from exc
+    try:
+        output = json.loads(proc.stdout or "")
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "the compiler produced no parseable standard-JSON output "
+            f"(exit {proc.returncode}): {(proc.stderr or '').strip()[:400]}") from exc
+    errors = [err for err in output.get("errors", ())
+              if str(err.get("severity", "")).lower() == "error"]
+    if errors:
+        raise RuntimeError("; ".join(
+            str(err.get("formattedMessage") or err.get("message")) for err in errors))
+    builds: dict[str, tuple[bytes, tuple[tuple[int, int], ...]]] = {}
+    for entries in (output.get("contracts") or {}).values():
+        for name, contract in (entries or {}).items():
+            deployed = ((contract.get("evm") or {}).get("deployedBytecode") or {})
+            text = str(deployed.get("object") or "").removeprefix("0x")
+            try:
+                runtime = bytes.fromhex(text)
+            except ValueError:
+                continue
+            if not runtime:
+                continue
+            ranges: list[tuple[int, int]] = []
+            for locations in (deployed.get("immutableReferences") or {}).values():
+                for ref in locations or ():
+                    try:
+                        ranges.append((int(ref["start"]), int(ref["length"])))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+            builds[name] = (runtime, tuple(ranges))
+    return builds
+

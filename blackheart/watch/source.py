@@ -78,6 +78,7 @@ class SourceBundle:
     optimizer: Optional[bool] = None
     optimizer_runs: Optional[int] = None
     evm_version: str = ""
+    via_ir: bool = False
 
     def manifest(self) -> dict[str, str]:
         """Per-file SHA-256, the stable identity of a verified source bundle."""
@@ -218,6 +219,9 @@ class SourceClient:
             evm_version = settings.get("evmVersion")
             if isinstance(evm_version, str):
                 bundle.evm_version = evm_version
+            via_ir = settings.get("viaIR")
+            if isinstance(via_ir, bool):
+                bundle.via_ir = via_ir
         return bundle
 
 

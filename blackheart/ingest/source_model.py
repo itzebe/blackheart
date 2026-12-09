@@ -181,9 +181,21 @@ def _solidity_model(path: str, contract: str) -> DerivedModel:
 
     from .protocol import build_protocol
 
+    # A library or interface may share a contract's name (Fraxlend declares
+    # ``library FraxlendPairCore`` in an interface file). The implementation is
+    # the surface with the bodies; a name collision must never overwrite it.
+    by_name: dict[str, Any] = {}
+    for surface in surfaces:
+        previous = by_name.get(surface.name)
+        rank = (len(surface.functions),
+                surface.kind in ("contract", "abstract contract"))
+        if previous is None or rank > (len(previous.functions),
+                                       previous.kind in ("contract", "abstract contract")):
+            by_name[surface.name] = surface
+
     roots = (contract,) if contract else ()
     name = contract or Path(path).stem or "protocol"
     with source_authority():
         target, _report = build_protocol(
-            {s.name: s for s in surfaces}, infer_links=True, name=name, roots=roots)
+            by_name, infer_links=True, name=name, roots=roots)
     return DerivedModel(target, target.name, "solidity")

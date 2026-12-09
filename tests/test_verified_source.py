@@ -100,3 +100,120 @@ def test_attest_reports_a_raising_transport_as_error():
     result = attest(1, "0xABC", client=BrokenClient())
     assert result.status == "error"
     assert "socket closed" in result.reason
+
+
+def test_default_recompiler_forwards_via_ir(monkeypatch):
+    """The deployment's via-IR setting must reach the compiler, not be dropped."""
+    from blackheart.ingest import solc as solc_mod
+
+    seen: dict = {}
+
+    def fake_compile(files, **kwargs):
+        seen.update(kwargs)
+        return type("Outcome", (), {
+            "ok": True,
+            "runtimes": lambda self: {"A": bytes.fromhex("6000")},
+        })()
+
+    monkeypatch.setattr(solc_mod, "compile_sources", fake_compile)
+    recompile = solc_mod.default_recompiler(bytes.fromhex("6000"), via_ir=True)
+    assert recompile({"A.sol": "contract A {}"}, "0.8.18") == bytes.fromhex("6000")
+    assert seen["via_ir"] is True
+
+
+def test_bind_verified_source_forwards_bundle_via_ir(monkeypatch):
+    """A verified bundle built with viaIR must be recompiled with --via-ir."""
+    from blackheart.ingest import solc as solc_mod
+    from blackheart.ingest.verified import bind_verified_source
+    from blackheart.verified_source import Attestation
+
+    seen: dict = {}
+
+    def fake_default(*args, **kwargs):
+        seen.update(kwargs)
+        return lambda files, compiler: bytes.fromhex("6000")
+
+    monkeypatch.setattr(solc_mod, "immutable_runtimes", lambda *args, **kwargs: {})
+    monkeypatch.setattr(solc_mod, "default_recompiler", fake_default)
+    bundle = SourceBundle(
+        chain_id=1, address="0x" + "11" * 20, ok=True, status="verified",
+        files={"A.sol": "contract A {}"}, compiler="0.8.18",
+        compiler_version="0.8.18", via_ir=True)
+    attestation = Attestation(
+        1, "0x" + "11" * 20, "verified", bundle=bundle,
+        files=["A.sol"], compiler="0.8.18")
+    bind_verified_source(attestation, bytes.fromhex("6000"))
+    assert seen["via_ir"] is True
+
+
+
+def test_bind_runtime_masks_immutable_references():
+    """Constructor-set immutables must not make a correct source look wrong."""
+    from blackheart.ingest.verified import bind_runtime
+
+    compiled = bytes.fromhex("6000") + bytes(2) + bytes.fromhex("6000")
+    deployed = bytes.fromhex("6000") + bytes.fromhex("1122") + bytes.fromhex("6000")
+    assert bind_runtime(compiled, deployed).status == "MISMATCH"
+    binding = bind_runtime(compiled, deployed, mask=[(2, 2)])
+    assert binding.status == "EXACT"
+    assert binding.immutables == 1
+    assert "immutable" in binding.detail
+
+
+def test_bind_verified_source_uses_immutable_build(monkeypatch):
+    """The auto path must use solc's immutable map and the bundle's settings."""
+    from blackheart.ingest import solc as solc_mod
+    from blackheart.ingest.verified import bind_verified_source
+    from blackheart.verified_source import Attestation
+
+    seen: dict = {}
+    compiled = bytes.fromhex("6000") + bytes(2) + bytes.fromhex("6000")
+    deployed = bytes.fromhex("6000") + bytes.fromhex("1122") + bytes.fromhex("6000")
+
+    def fake_immutable(files, compiler, **kwargs):
+        seen.update(kwargs)
+        return {"A": (compiled, ((2, 2),))}
+
+    monkeypatch.setattr(solc_mod, "immutable_runtimes", fake_immutable)
+    bundle = SourceBundle(
+        chain_id=1, address="0x" + "11" * 20, ok=True, status="verified",
+        files={"A.sol": "contract A {}"}, compiler="0.8.18",
+        compiler_version="0.8.18", via_ir=True, optimizer=True,
+        optimizer_runs=1660, evm_version="paris")
+    attestation = Attestation(
+        1, "0x" + "11" * 20, "verified", bundle=bundle,
+        files=["A.sol"], compiler="0.8.18")
+    binding = bind_verified_source(attestation, deployed)
+    assert binding.status == "EXACT", binding.detail
+    assert binding.immutables == 1
+    assert seen["via_ir"] is True
+    assert seen["optimizer_runs"] == 1660
+    assert seen["evm_version"] == "paris"
+
+
+def test_immutable_runtimes_reads_reference_ranges(monkeypatch):
+    """Standard JSON ``immutableReferences`` become runtime byte ranges."""
+    import json
+    import subprocess
+
+    from blackheart.ingest import solc as solc_mod
+
+    monkeypatch.setattr(solc_mod, "_resolve_compiler",
+                        lambda requested, entries: ("solc", "/usr/bin/solc"))
+    monkeypatch.setattr(solc_mod, "_solc_version", lambda path: (0, 8, 18))
+    payload = {"contracts": {"A.sol": {"A": {"evm": {"deployedBytecode": {
+        "object": "0x600011223344",
+        "immutableReferences": {"7": [{"start": 2, "length": 2}]},
+    }}}}}}
+
+    def fake_run(cmd, **kwargs):
+        assert "--standard-json" in cmd
+        assert kwargs.get("input")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps(payload), stderr="")
+
+    builds = solc_mod.immutable_runtimes(
+        {"A.sol": "contract A {}"}, "0.8.18", runner=fake_run)
+    assert builds["A"][0] == bytes.fromhex("600011223344")
+    assert builds["A"][1] == ((2, 2),)
+

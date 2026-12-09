@@ -57,6 +57,23 @@ def strip_metadata(bytecode: bytes) -> bytes:
     return bytecode[:start]
 
 
+def mask_runtime(code: bytes, ranges: Iterable[tuple[int, int]]) -> bytes:
+    """Zero the byte ranges solc reports as immutable references.
+
+    Solidity writes constructor-set ``immutable`` values into the deployed
+    runtime. A source recompile leaves those slots empty, so a byte comparison
+    that ignores them reports a false mismatch. The ranges come from the
+    compiler's own ``immutableReferences`` and are positions in the raw runtime,
+    before any metadata tail is stripped.
+    """
+    body = bytearray(bytes(code))
+    for start, length in ranges:
+        start, length = max(0, int(start)), max(0, int(length))
+        for index in range(start, min(start + length, len(body))):
+            body[index] = 0
+    return bytes(body)
+
+
 @dataclass(frozen=True)
 class RuntimeComparison:
     """Whether recompiled runtime bytecode reproduces the on-chain runtime."""
@@ -67,6 +84,7 @@ class RuntimeComparison:
     compiled_hash: str = ""
     onchain_hash: str = ""
     reason: str = ""
+    masked: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -76,29 +94,35 @@ class RuntimeComparison:
             "compiled_hash": self.compiled_hash,
             "onchain_hash": self.onchain_hash,
             "reason": self.reason,
+            "masked": self.masked,
         }
 
 
-def compare_runtime(compiled: Any, onchain: Any, *, strip: bool = True) -> RuntimeComparison:
+def compare_runtime(compiled: Any, onchain: Any, *, strip: bool = True,
+                    mask: Iterable[tuple[int, int]] = ()) -> RuntimeComparison:
     """Compare recompiled runtime bytecode with the on-chain runtime bytecode."""
     import hashlib
 
     c = _to_bytes(compiled)
     o = _to_bytes(onchain)
+    ranges = tuple(mask)
+    if ranges:
+        c, o = mask_runtime(c, ranges), mask_runtime(o, ranges)
     if strip:
         c, o = strip_metadata(c), strip_metadata(o)
     ch = "0x" + hashlib.sha256(c).hexdigest() if c else ""
     oh = "0x" + hashlib.sha256(o).hexdigest() if o else ""
     if not c or not o:
         return RuntimeComparison(False, len(c), len(o), ch, oh,
-                                 "one side is empty; nothing was compared")
+                                 "one side is empty; nothing was compared",
+                                 len(ranges))
     match = c == o
-    return RuntimeComparison(
-        match, len(c), len(o), ch, oh,
-        "the recompiled runtime reproduces the on-chain runtime"
-        if match else
-        "the runtimes differ; the verified source does not reproduce this deployment",
-    )
+    reason = ("the recompiled runtime reproduces the on-chain runtime"
+              if match else
+              "the runtimes differ; the verified source does not reproduce this deployment")
+    if ranges:
+        reason += f"; {len(ranges)} immutable reference(s) masked"
+    return RuntimeComparison(match, len(c), len(o), ch, oh, reason, len(ranges))
 
 
 @dataclass

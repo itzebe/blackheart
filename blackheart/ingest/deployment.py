@@ -174,7 +174,8 @@ def bind_deployment(
             include_paths=include_paths, remappings=remappings,
             optimizer=(bundle.optimizer if bundle is not None else None),
             optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
-            evm_version=(bundle.evm_version if bundle is not None else ""))
+            evm_version=(bundle.evm_version if bundle is not None else ""),
+            via_ir=(bundle.via_ir if bundle is not None else False))
         smoke = "passed" if compiled.ok else "failed"
         smoke_detail = compiled.reason
     if smoke not in ("passed", "failed", "not-run"):

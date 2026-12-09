@@ -925,6 +925,7 @@ def test_source_bundle_parses_compiler_settings():
                 "compilerSettings": {
                     "optimizer": {"enabled": True, "runs": 200},
                     "evmVersion": "paris",
+                    "viaIR": True,
                 },
             },
         }).encode()
@@ -938,3 +939,4 @@ def test_source_bundle_parses_compiler_settings():
     assert bundle.optimizer is True
     assert bundle.optimizer_runs == 200
     assert bundle.evm_version == "paris"
+    assert bundle.via_ir is True

@@ -731,6 +731,9 @@ class OpModel:
     #: Names the body declares as locals. A call's return assigned to one of
     #: these binds in the frame; writing it to ``state`` would invent a slot.
     locals: tuple[str, ...] = ()
+    #: Locals (including a struct-return variable) whose value is a field dict,
+    #: so a field write stays in the call frame and a field read resolves.
+    struct_locals: tuple[str, ...] = ()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -748,7 +751,7 @@ _SAFEMATH_RE = re.compile(
 _ASSIGN_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
     r"(?:\[(?P<index2>[^\]]+)\])?"
-    r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
+    r"(?:\.(?P<member>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
     re.S)
 _UNARY_RE = re.compile(
     r"^(?:(\+\+|--)\s*(" + _LVALUE + r")|(" + _LVALUE + r")\s*(\+\+|--))$")
@@ -1187,6 +1190,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # state-changing function it is a real per-call value, not a contract
         # slot: model it in the call frame so later reads and writes see it.
         if allow_locals:
+            # A view function's local is still in scope for the audit, even
+            # though its declaration is not a state effect.
+            if local_types is not None:
+                local_types[m.group("name")] = m.group("type")
             return False
         name, value_text = m.group("name"), m.group("value")
         declared = m.group("type")
@@ -1333,7 +1340,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # The name is the last token; the type adds nothing the model needs.
         targets = tuple(_assign_name(part) for part in _split_args(targets_text))
         if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
-                or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
+                or any(target and not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", target)
                        for target in targets)):
             unmodelled.append(stmt)
             return False
@@ -2207,6 +2214,13 @@ def interpret(func: FunctionSurface, owner_var: str,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names)
 
+    # A named struct return (``returns (Results memory _results)``) is a local
+    # the body writes field by field; keep it in the frame like any struct local.
+    for ret in func.returns:
+        parts = ret.split()
+        if len(parts) >= 2 and structs and parts[0] in structs:
+            local_types.setdefault(_param_name(ret), parts[0])
+
     return_exprs, return_text = _return_expressions(func.body)
 
     if state_names is not None and not unmodelled:
@@ -2239,6 +2253,8 @@ def interpret(func: FunctionSurface, owner_var: str,
         opaques=tuple(opaques),
         opaque_domains=tuple(opaques.items()),
         locals=tuple(local_types),
+        struct_locals=tuple(name for name, typ in local_types.items()
+                            if structs and typ in structs),
     )
 
 
@@ -2434,7 +2450,8 @@ class SynthesizedTarget(Target, PureState):
                "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
                # Declared locals live in the frame: a call's return assigned to
                # one must not be written to the contract's state.
-               "locals": {name: 0 for name in model.locals},
+               "locals": {name: ({} if name in model.struct_locals else 0)
+                          for name in model.locals},
                # The frame's bindings, so a call handler can resolve a receiver
                # that is a parameter (`_pay(address to)` calls `to`).
                "params": params}
@@ -2753,11 +2770,19 @@ class SynthesizedTarget(Target, PureState):
                 locals_[effect.target] = result
                 return
             # A struct field of a local: write the field into the local's dict.
+            # A nested field (``_results.totalBorrow.amount``) keeps its own
+            # sub-dict, so a later read of the same path resolves.
             base_name, _, field = effect.target.partition(".")
             if field and base_name in locals_ and isinstance(
                     locals_[base_name], dict):
                 entry = dict(locals_[base_name])
-                entry[field] = result
+                cursor = entry
+                parts = field.split(".")
+                for part in parts[:-1]:
+                    nested = dict(cursor.get(part, {}) or {})
+                    cursor[part] = nested
+                    cursor = nested
+                cursor[parts[-1]] = result
                 locals_[base_name] = entry
                 return
         if effect.index is not None:
@@ -2871,6 +2896,10 @@ def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str,
         if typ.startswith("mapping") or typ.endswith("]"):
             mappings.append(var)
         elif typ in structs:
+            # Keep the struct's own name in scope: whole-struct assignments
+            # (``currentRateInfo = _newCurrentRateInfo``) and reads of the base
+            # are valid Solidity, even though the state itself is flattened.
+            scalars.append(var)
             for fname, ftype in structs[typ]:
                 key = f"{var}.{fname}"
                 if ftype.startswith("mapping") or ftype.endswith("]"):
