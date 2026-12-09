@@ -13472,6 +13472,20 @@ def build_parser() -> argparse.ArgumentParser:
     pcor.add_argument("--json", action="store_true")
     pcor.set_defaults(func=cmd_parity)
 
+    un = sub.add_parser(
+        "unaided", help="one target-agnostic loop with an honest verdict")
+    un_group = un.add_mutually_exclusive_group(required=True)
+    un_group.add_argument("--source", help="local source file or tree")
+    un_group.add_argument("--address", help="live contract address")
+    un.add_argument("--chain-id", type=int, default=1)
+    un.add_argument("--contract", default="")
+    un.add_argument("--rpc", default="")
+    un.add_argument("--depth", type=int, default=4)
+    un.add_argument("--certify-budget", type=int, default=200000)
+    un.add_argument("--poc", action="store_true")
+    un.add_argument("--json", action="store_true")
+    un.set_defaults(func=cmd_unaided)
+
     return p
 
 
@@ -13611,6 +13625,29 @@ def cmd_parity(args: argparse.Namespace) -> int:
             result.verdict != "CORROBORATED" for result in results):
         return 1
     return 0
+
+
+def cmd_unaided(args: argparse.Namespace) -> int:
+    import sys
+
+    from .unaided import render_result, run_unaided
+
+    try:
+        result = run_unaided(
+            source=args.source or "",
+            address=args.address or "",
+            chain_id=args.chain_id,
+            contract=args.contract or "",
+            rpc=args.rpc or "",
+            depth=args.depth,
+            budget=args.certify_budget,
+            poc=args.poc,
+        )
+    except Exception as exc:  # noqa: BLE001 - report a boundary failure, do not traceback
+        print(f"unaided: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result.to_dict(), indent=2) if args.json else render_result(result))
+    return 0 if result.verdict in {"FOUND", "NO_FINDINGS"} else 2
 
 
 def main(argv: list[str] | None = None) -> int:
