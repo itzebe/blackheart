@@ -257,8 +257,8 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
 
 COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Start here": (
-        "version", "info", "init", "demo", "guide", "doctor", "capability",
-        "limits", "completeness", "mindset", "doctrine",
+        "version", "info", "init", "demo", "guide", "doctor", "readiness",
+        "capability", "limits", "completeness", "mindset", "doctrine",
     ),
     "Research": (
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
@@ -273,7 +273,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "Ingest & model": (
         "ingest", "synthesis-metric", "scan", "dossier", "dataflow", "verified-model", "pipeline", "mission", "benchmark", "autonomy", "cosmos", "pallet", "closure",
-        "deployed", "deployment", "feasibility", "live-state", "intake", "belief", "ast-synth", "svm",
+        "deployed", "deployment", "feasibility", "live-state", "intake", "belief", "ast-synth", "ir", "mine", "svm",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
         "forge-gen", "lang-repro",
     ),
@@ -288,7 +288,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "mail", "eligibility", "scope", "ingress", "threatintel",
     ),
     "Engines & tools": (
-        "tools", "engines", "external", "arsenal", "compat", "fork", "gha-analyze", "gha-bench",
+        "tools", "engines", "external", "arsenal", "compat", "fork", "fork-harness", "gha-analyze", "gha-bench",
         "cloud", "chrome", "testsparker",
     ),
     "Operations": (
