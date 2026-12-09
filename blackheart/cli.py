@@ -566,7 +566,28 @@ def cmd_program(args: argparse.Namespace) -> int:
                 print(f"  - {u}")
         return 0
 
-    print("usage: program {normalize|requirement}")
+    if args.prog_sub == "scope":
+        if not args.file:
+            print("scope requires --file")
+            return 2
+        from .program_intel import bind_policy
+
+        binding = bind_policy(
+            Path(args.file).read_text(encoding="utf-8"),
+            source=args.source_url or "",
+        )
+        payload = binding.to_dict()
+        address = getattr(args, "address", "")
+        if address:
+            allowed, reason = binding.allows(address, getattr(args, "chain_id", None))
+            payload["decision"] = {"address": address, "allowed": allowed,
+                                   "reason": reason}
+            print(json.dumps(payload, indent=2))
+            return 0 if allowed else 1
+        print(json.dumps(payload, indent=2))
+        return 0 if binding.verified else 2
+
+    print("usage: program {normalize|scope|requirement}")
     return 2
 
 
@@ -2893,10 +2914,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                    f"{fetched}/{len(FORK_TARGETS)} (run: blackheart fork fetch)"))
 
     from .engines.solidity.base import resolve_tool
+    from .readiness import check_toolchain
 
     forge_paths = resolve_tool("forge")
     checks.append(("forge on PATH", forge_paths is not None,
                    forge_paths.binary if forge_paths else "not found (install.sh --core)"))
+
+    # A registry is a historical claim. Resolve the required binaries now so a
+    # stale "functional" row can never make a broken installation look ready.
+    toolchain = check_toolchain()
+    if toolchain.ready:
+        toolchain_detail = (
+            f"{len(toolchain.required)}/{len(toolchain.required)} required present"
+        )
+        if toolchain.recommended_missing:
+            toolchain_detail += (
+                "; full-run tools missing: " + ", ".join(toolchain.recommended_missing)
+            )
+    else:
+        toolchain_detail = "missing: " + ", ".join(toolchain.missing)
+    checks.append(("toolchain binaries present", toolchain.ready, toolchain_detail))
 
     # External intelligence is how a mission finds the RPC and address of a live
     # target. You.com is the primary, structured provider; the keyless
@@ -2908,7 +2945,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         statuses = ProviderRegistry().status(probe=False)
         by_name = {s.name: s for s in statuses}
         yc = by_name.get("you.com")
-        intel_ok = bool(yc and yc.available)
+        # A probe is deliberately skipped here: the doctor reports whether a key
+        # is configured, not whether the provider is live. `available` folds in a
+        # liveness result that `probe=False` never produced, so it would always
+        # read as unconfigured.
+        intel_ok = bool(yc and yc.key_present)
         checks.append(("intel you.com configured", intel_ok,
                        "key present" if intel_ok else "YDC_API_KEY not set "
                        "(keyless fallback + chain registry still work)"))
@@ -2945,11 +2986,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # `blackheart provision`, and forge/registry/fork source are post-install
     # state, so those are reported as setup warnings rather than hard failures.
     setup_checks = {
-        "openhands discovery layout", "forge on PATH",
+        "openhands discovery layout", "forge on PATH", "toolchain binaries present",
         "toolchain registry present", "fork source fetched", "intel you.com configured",
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
     pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
+    if getattr(args, "require_toolchain", False) and not toolchain.ready:
+        # An explicit source run asked for a real toolchain. At that point a
+        # missing compiler is not a setup warning; it is a hard refusal.
+        if "toolchain binaries present" not in hard:
+            hard.append("toolchain binaries present")
+        pending = [c for c in pending if c != "toolchain binaries present"]
     status = "unhealthy" if hard else ("setup_incomplete" if pending else "healthy")
 
     if getattr(args, "json", False):
@@ -4129,6 +4176,30 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fork_harness(args: argparse.Namespace) -> int:
+    """Generate a Foundry fork harness from a deployed ABI."""
+    from .engines.fork_harness import generate_fork_harness
+
+    try:
+        payload = json.loads(Path(args.abi).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"cannot read ABI: {exc}", file=sys.stderr)
+        return 2
+    abi = payload.get("abi") if isinstance(payload, dict) else payload
+    try:
+        harness = generate_fork_harness(
+            abi, address=args.address, chain_id=args.chain_id,
+            contract=args.contract, rpc_env=args.rpc_env)
+    except (TypeError, ValueError) as exc:
+        print(f"harness generation failed: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(harness.solidity, encoding="utf-8")
+    print(json.dumps(harness.to_dict(), indent=2))
+    return 0
+
+
 def cmd_fork_repro(args: argparse.Namespace) -> int:
     """Run declarative reproduction specs on a fork, with a patched control.
 
@@ -4519,6 +4590,24 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     flags = evaluate(report)
     payload = as_dict(report, flags)
     payload["language_coverage"] = coverage.to_dict()
+    if getattr(args, "ir", False):
+        from .ingest.ir import build_ir, compile_ast
+
+        entry = Path(args.path).expanduser()
+        if entry.is_file() and entry.suffix == ".sol":
+            try:
+                ast, sources = compile_ast(
+                    entry, solc=getattr(args, "solc", "solc"),
+                    include_paths=tuple(getattr(args, "include", []) or ()),
+                    remappings=tuple(getattr(args, "remapping", []) or ()))
+                payload["ir"] = build_ir(ast, sources).to_dict()
+            except (OSError, RuntimeError, ValueError) as exc:
+                payload["ir"] = {"error": str(exc), "status": "BLOCKED"}
+        else:
+            payload["ir"] = {
+                "status": "BLOCKED",
+                "error": "--ir currently requires a single .sol file; use `blackheart ir` for a tree",
+            }
     text = render_markdown(report, flags)
     not_read = unread_sources(args.path, "solidity")
     if not_read:
@@ -4943,6 +5032,40 @@ def cmd_ast_synth(args: argparse.Namespace) -> int:
             print(f"  - {note}")
     return 0 if report.modelled_ops else 2
 
+
+
+def cmd_ir(args: argparse.Namespace) -> int:
+    """Build the compiler-grade IR and interprocedural call graph."""
+    from .ingest.ir import build_ir, compile_ast, load_ast
+
+    try:
+        if args.ast:
+            ast = load_ast(args.ast)
+            sources = {}
+            if args.source:
+                from .pipeline import _read_source_files
+                sources = _read_source_files(args.source)
+        else:
+            ast, sources = compile_ast(
+                args.source, solc=args.solc,
+                include_paths=args.include or (), remappings=args.remapping or ())
+        program = build_ir(ast, sources)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"IR build failed: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(program.to_dict(), indent=2))
+    else:
+        s = program.summary()
+        print(f"IR: {s['contracts']} contract(s), {s['functions']} function(s)")
+        print(f"  reachable={s['reachable_functions']} representable={s['representable_functions']} "
+              f"unrepresentable={s['unrepresentable_functions']} edges={s['callgraph_edges']}")
+        for contract in program.contracts:
+            print(f"  {contract.name}: {len(contract.functions)} function(s)")
+            for fn in contract.functions:
+                if fn.reachable and not fn.representable:
+                    print(f"    ! {fn.name}: {'; '.join(fn.reasons) or 'unmodelled'}")
+    return 0 if program.summary()["representable_functions"] else 2
 
 
 def cmd_svm(args: argparse.Namespace) -> int:
@@ -6184,6 +6307,50 @@ def cmd_hypothesis(args: argparse.Namespace) -> int:
         Path(args.out).write_text(json.dumps([h.to_dict() for h in hyps], indent=2), encoding="utf-8")
     print(engine.explain_selection(new_evidence=args.new_evidence))
     return 0
+
+
+def cmd_readiness(args: argparse.Namespace) -> int:
+    """Report whether this host can actually run a source mission."""
+    from .readiness import build_report
+
+    policy_text = None
+    if getattr(args, "policy", None):
+        try:
+            policy_text = Path(args.policy).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"cannot read policy: {exc}", file=sys.stderr)
+            return 2
+    abi = None
+    if getattr(args, "abi", None):
+        try:
+            payload = json.loads(Path(args.abi).read_text(encoding="utf-8"))
+            abi = payload.get("abi") if isinstance(payload, dict) else payload
+        except (OSError, ValueError) as exc:
+            print(f"cannot read ABI: {exc}", file=sys.stderr)
+            return 2
+    report = build_report(
+        path=getattr(args, "path", None), policy_text=policy_text, abi=abi,
+        address=getattr(args, "address", ""), chain_id=getattr(args, "chain_id", 1))
+    print(json.dumps(report.to_dict(), indent=2))
+    return 0 if report.status == "READY" else (2 if report.status == "BLOCKED" else 1)
+
+
+def cmd_mine(args: argparse.Namespace) -> int:
+    """Mine falsifiable invariants from a recovered Solidity surface."""
+    from .hypothesis.mining import mine_from_surfaces
+    from .ingest import ingest
+
+    try:
+        report = ingest(args.path)
+        invariants = mine_from_surfaces(report.contracts)
+    except (OSError, ValueError) as exc:
+        print(f"invariant mining failed: {exc}", file=sys.stderr)
+        return 2
+    payload = [i.to_dict() for i in invariants]
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(json.dumps(payload, indent=2))
+    return 0 if payload else 1
 
 
 def cmd_hypothesize(args: argparse.Namespace) -> int:
@@ -10168,6 +10335,18 @@ def build_parser() -> argparse.ArgumentParser:
     astr.add_argument("--json", action="store_true")
     astr.set_defaults(func=cmd_ast_synth)
 
+    ir = sub.add_parser(
+        "ir",
+        help="build compiler-grade IR and an interprocedural call graph",
+    )
+    ir.add_argument("source", help="Solidity source file, or a source tree with --ast")
+    ir.add_argument("--ast", help="existing source-unit AST JSON")
+    ir.add_argument("--solc", default="solc", help="solc binary")
+    ir.add_argument("--include", action="append", help="solc --include-path (repeatable)")
+    ir.add_argument("--remapping", action="append", help="solc remapping (repeatable)")
+    ir.add_argument("--json", action="store_true")
+    ir.set_defaults(func=cmd_ir)
+
     bl = sub.add_parser(
         "belief",
         help="falsify a target's claims before believing anything about it",
@@ -10570,6 +10749,13 @@ def build_parser() -> argparse.ArgumentParser:
                           "a PASS is a reproduction, never an upgrade of the model verdict)")
     ing.add_argument("--poc-timeout", type=int, default=600,
                      help="timeout in seconds for each --exec Foundry run (default 600)")
+    ing.add_argument("--ir", action="store_true",
+                     help="compile the file and attach the compiler-grade IR/callgraph")
+    ing.add_argument("--solc", default="solc", help="solc binary for --ir")
+    ing.add_argument("--include", action="append", default=[],
+                     help="solc --include-path for --ir (repeatable)")
+    ing.add_argument("--remapping", action="append", default=[],
+                     help="solc remapping for --ir (repeatable)")
     ing.add_argument("--compile", action="store_true",
                      help="compile with forge/solc and emit the ABI-derived model "
                           "(requires --compatibility)")
@@ -10688,6 +10874,17 @@ def build_parser() -> argparse.ArgumentParser:
     frp.add_argument("--limit", type=int, help="run at most N cases")
     frp.add_argument("--json", action="store_true")
     frp.set_defaults(func=cmd_fork_repro)
+
+    fh = sub.add_parser(
+        "fork-harness",
+        help="generate a Foundry fork harness from a deployed contract ABI")
+    fh.add_argument("--abi", required=True, help="ABI JSON (artifact or array)")
+    fh.add_argument("--address", required=True, help="deployed target address")
+    fh.add_argument("--chain-id", type=int, default=1)
+    fh.add_argument("--contract", default="Target")
+    fh.add_argument("--rpc-env", default="RPC_URL")
+    fh.add_argument("--out", help="write the generated .t.sol here")
+    fh.set_defaults(func=cmd_fork_harness)
 
     aht = sub.add_parser(
         "autohunt",
@@ -11736,6 +11933,8 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--registry", default=str(Path.home() / ".blackheart/tools/registry.json"))
     dr.add_argument("--out")
     dr.add_argument("--json", action="store_true", help="print the checks as JSON")
+    dr.add_argument("--require-toolchain", action="store_true",
+                    help="fail if forge/solc/anvil are not resolvable now")
     dr.set_defaults(func=cmd_doctor)
 
     # -- engine integration layer (Strix / Shannon / PentAGI) ------------- #
@@ -12019,6 +12218,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="allow revisiting a disproven hypothesis")
     hy.add_argument("--out")
     hy.set_defaults(func=cmd_hypothesis)
+
+    rd = sub.add_parser("readiness", help="live readiness for a source mission")
+    rd.add_argument("--path", help="Solidity file or source tree")
+    rd.add_argument("--policy", help="published policy text to bind the address scope")
+    rd.add_argument("--abi", help="deployed ABI JSON for a fork harness")
+    rd.add_argument("--address", default="")
+    rd.add_argument("--chain-id", type=int, default=1)
+    rd.set_defaults(func=cmd_readiness)
+
+    mn = sub.add_parser("mine", help="mine falsifiable invariants from Solidity source")
+    mn.add_argument("path")
+    mn.add_argument("--out")
+    mn.add_argument("--json", action="store_true")
+    mn.set_defaults(func=cmd_mine)
 
     hz = sub.add_parser("hypothesize", help="P2: generate falsifiable hypotheses from a threat model")
     hz.add_argument("--profile", required=True)
@@ -12416,6 +12629,12 @@ def build_parser() -> argparse.ArgumentParser:
     prn.add_argument("--source-url", default="")
     prn.add_argument("--version", default="")
     prn.set_defaults(func=cmd_program)
+    prs = progs.add_parser("scope", help="extract and verify a policy's address scope")
+    prs.add_argument("--file", required=True)
+    prs.add_argument("--source-url", default="")
+    prs.add_argument("--address", default="", help="check this address against the scope")
+    prs.add_argument("--chain-id", type=int, default=None)
+    prs.set_defaults(func=cmd_program)
 
     mail = sub.add_parser(
         "mail",

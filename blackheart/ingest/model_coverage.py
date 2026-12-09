@@ -347,7 +347,17 @@ def _coverage_for_contract(
         modelled_statements = 0
         if func.externally_callable:
             if func.declaration_only:
-                status, reason = UNMODELLED, "interface declaration has no body"
+                # An interface/abstract declaration is an API description, not
+                # executable code. Counting every declaration as a reachable gap
+                # made an interface-only file permanently INCOMPLETE; a concrete
+                # implementation in the same tree is measured separately.
+                if contract.kind == "interface" or contract.kind.startswith("abstract"):
+                    reachable = False
+                    status, reason = UNREACHABLE, (
+                        "interface declaration has no body; no implementation is "
+                        "present in this surface")
+                else:
+                    status, reason = UNMODELLED, "interface declaration has no body"
             elif model is None:
                 status, reason = UNMODELLED, "no executable operation was synthesized"
             elif not model.modelled:

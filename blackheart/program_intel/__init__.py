@@ -59,6 +59,7 @@ from .policy import (
     ScopeEntry,
     coerce_band,
 )
+from .scope_binding import ScopeBinding, bind_policy
 
 __all__ = [
     "AssetClass",
@@ -71,6 +72,8 @@ __all__ = [
     "PolicyVersionLog",
     "ScopeEntry",
     "coerce_band",
+    "ScopeBinding",
+    "bind_policy",
     "KnownIssue",
     "KnownIssueCorpus",
     "KnownMatch",
