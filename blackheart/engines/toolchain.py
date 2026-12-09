@@ -326,6 +326,20 @@ def release_url(spec: dict[str, Any]) -> str:
     return f"https://github.com/{repo}/releases/download/{tag}/{asset}"
 
 
+def pinned_sha256(spec: dict[str, Any], arch: str) -> str:
+    """The pinned digest for ``arch``: a direct ``sha256`` or a per-arch map.
+
+    A release may ship one archive per architecture; one hash cannot cover both.
+    An empty entry means that architecture is not pinned (the installer reports
+    it rather than pretending it verified).
+    """
+    direct = str(spec.get("sha256") or "")
+    if direct:
+        return direct
+    by_arch = spec.get("sha256_by_arch") or {}
+    return str(by_arch.get(arch, "") or "")
+
+
 def _verify_sha256(path: Path, expected: str, asset: str) -> None:
     """Fail closed when a downloaded asset does not match its pinned digest."""
     if not expected:
@@ -348,7 +362,8 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
     url = release_url(spec)
     asset = url.rsplit("/", 1)[-1]
     binary_name = str(spec.get("binary") or str(spec["repo"]).split("/")[-1])
-    expected_sha = str(spec.get("sha256") or "")
+    arch = (spec.get("asset_arch") or {}).get(host_arch(), host_arch())
+    expected_sha = pinned_sha256(spec, arch)
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:

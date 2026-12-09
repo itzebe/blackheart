@@ -18,6 +18,7 @@ from typing import Any, Optional
 from ..intelligence import check_duplicate
 from ..intelligence.cache import QueryCache
 from ..intelligence.dedupe import DedupeResult
+from ..models import utcnow
 
 
 def candidate_view(record: Any) -> SimpleNamespace:
@@ -50,6 +51,8 @@ def dedupe_candidate(record: Any, *, searcher: Any = None,
                              allow_fallback=allow_fallback)
     if not getattr(record, "duplicate_check", ""):
         record.duplicate_check = result.gate_hints()["duplicate_check"]
+        record.duplicate_check_at = utcnow()
+        record.duplicate_check_source = "search"
     if assume_known and getattr(record, "known_or_fixed", None) is None \
             and result.duplicate:
         record.known_or_fixed = True

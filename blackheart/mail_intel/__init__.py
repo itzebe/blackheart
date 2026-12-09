@@ -29,6 +29,7 @@ anything, and no message content can change authorization.
 
 from __future__ import annotations
 
+from .drafts import Draft, DraftStore
 from .gmail_client import GmailError, GmailReadOnlyClient, MessagePage, RawMessage
 from .intake import Opportunity, OpportunityIntake
 from .manual_import import ImportedMessage, ManualImporter
@@ -55,6 +56,8 @@ from .trust import (
 
 __all__ = [
     "ClaimKind",
+    "Draft",
+    "DraftStore",
     "EmailClaim",
     "FORBIDDEN_SCOPES",
     "GMAIL_READONLY_SCOPE",

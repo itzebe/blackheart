@@ -289,3 +289,15 @@ contract Guard {
     falsified = [v for v in verdicts if v.status == FALSIFIED
                  and v.claim.key.startswith("authorization:")]
     assert not falsified, [v.claim.key for v in falsified]
+
+
+def test_a_scan_only_language_yields_falsified_claims(tmp_path):
+    """Java/PHP/Ruby have no executable model, but their rule pack is a claim."""
+    (tmp_path / "App.java").write_text(
+        "public class App { void find(String name, Connection c) throws Exception { "
+        "c.createStatement().executeQuery(\"SELECT * FROM users WHERE name = '\" + name + \"'\"); } }")
+    verdicts, language, errors = interrogate(str(tmp_path))
+    assert language == "Java"
+    assert errors == ()
+    assert any(v.status == FALSIFIED for v in verdicts)
+    assert any("sql" in v.claim.key.lower() for v in verdicts)

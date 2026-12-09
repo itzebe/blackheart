@@ -42,6 +42,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Optional, Protocol, runtime_checkable
 
+from ..noise import paced
 from .youcom import (
     ErrorKind,
     IntelResult,
@@ -170,9 +171,12 @@ class _KeylessProvider:
         """
         req = urllib.request.Request(url, headers={"User-Agent": user_agent})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", "replace")
-                status = resp.status
+            with paced(req.host or url) as slot:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = resp.read().decode("utf-8", "replace")
+                    status = resp.status
+                    if hasattr(slot, "report"):
+                        slot.report(status)
             try:
                 return json.loads(body), status, "", ""
             except json.JSONDecodeError as exc:

@@ -36,7 +36,8 @@ A technical finding may stay documented while its bounty eligibility is blocked.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Any, Optional
 
 from ..doctrine import (BOUNTY_GATES, BOUNTY_KNOWN_ISSUE_UNVERIFIED,
                         BOUNTY_POLICY_UNVERIFIED)
@@ -78,8 +79,21 @@ _DUPLICATE_UNCHECKED = (
     "not searched", "unknown", "unverified", "not checked", "possible known issue",
 )
 
+#: A duplicate check older than this is stale and must be re-run at submission.
+DUPLICATE_CHECK_MAX_AGE_DAYS = 30
 
-def duplicate_check_established(value: str) -> tuple[bool, str]:
+
+def _age_days(timestamp: str) -> Optional[int]:
+    try:
+        then = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then).days
+
+
+def duplicate_check_established(value: str | Any) -> tuple[bool, str]:
     """Whether ``duplicate_check`` records a completed, non-duplicate search.
 
     The gate reads this field only as *evidence that a check ran*. A missing
@@ -87,14 +101,34 @@ def duplicate_check_established(value: str) -> tuple[bool, str]:
     ``NO_MATCH`` and cannot support ``A_SUBMISSION_READY``. A strong match is
     handled earlier by ``known_or_fixed``; this helper clears only the remaining
     states, so the novelty gate is satisfied on its own evidence.
+
+    A check is progressive: an early triage may record ``UNKNOWN`` and stay
+    ``B_POTENTIALLY_PAYABLE``. When the value carries a ``duplicate_check_at``
+    timestamp, a check older than :data:`DUPLICATE_CHECK_MAX_AGE_DAYS` is stale
+    and must be re-run at submission, not reused from triage.
     """
-    text = (value or "").strip()
+    if isinstance(value, dict):
+        text = str(value.get("duplicate_check", "") or "").strip()
+        checked_at = str(value.get("duplicate_check_at", "") or "")
+    elif isinstance(value, str):
+        text = value.strip()
+        checked_at = ""
+    else:
+        text = str(getattr(value, "duplicate_check", "") or "").strip()
+        checked_at = str(getattr(value, "duplicate_check_at", "") or "")
     if not text:
         return False, "no duplicate check recorded"
     lowered = text.lower()
     for marker in _DUPLICATE_UNCHECKED:
         if marker in lowered:
             return False, f"the duplicate check is {text!r}, not NO_MATCH"
+    if checked_at:
+        days = _age_days(checked_at)
+        if days is None:
+            return False, f"the duplicate check timestamp {checked_at!r} is not ISO-8601"
+        if days > DUPLICATE_CHECK_MAX_AGE_DAYS:
+            return False, (f"the duplicate check is {days} days old; re-run it at "
+                           "submission")
     return True, text
 
 
@@ -278,6 +312,10 @@ class CandidateRecord:
     #: is not payable.
     known_issue_check: dict = field(default_factory=dict)
     duplicate_check: str = ""
+    #: When and how the check was made, so a triage check can be re-run at
+    #: submission instead of being reused as if it were fresh.
+    duplicate_check_at: str = ""
+    duplicate_check_source: str = ""
     remediation_check: str = ""
     reward_available: Optional[bool] = None
     expected_payout: str = ""
@@ -627,7 +665,7 @@ def gate(record: CandidateRecord) -> GateOutcome:
     # A missing or unknown duplicate check is not "no duplicate": the novelty
     # gate is independent and non-compensating, so it must be satisfied on its
     # own evidence before anything is called submission-ready.
-    dup_ok, dup_reason = duplicate_check_established(record.duplicate_check)
+    dup_ok, dup_reason = duplicate_check_established(record)
     if not dup_ok:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append(

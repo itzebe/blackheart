@@ -312,3 +312,17 @@ def test_client_only_public_reads_are_list_and_get_and_revoke():
     expected = {"list_messages", "get_message", "status", "revoke"}
     assert expected <= public
     assert not ({"send", "modify", "delete"} & public)
+
+
+def test_drafts_are_local_and_deduplicated(tmp_path):
+    from blackheart.mail_intel import Draft, DraftStore
+
+    store = DraftStore(tmp_path / "drafts.jsonl")
+    draft = Draft(to="program@example.test", subject="Scope question",
+                  body="Is X in scope?", opportunity_id="O1")
+    assert store.save(draft).draft_id == draft.draft_id
+    again = store.save(Draft(to=draft.to, subject=draft.subject, body=draft.body,
+                             opportunity_id=draft.opportunity_id))
+    assert again.draft_id == draft.draft_id
+    assert len(store.list()) == 1
+    assert store.get(draft.draft_id).subject == "Scope question"

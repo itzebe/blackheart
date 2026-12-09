@@ -113,13 +113,15 @@
         "foundry-project",
         "solidity-file"
       ],
-      "resource_notes": "Native Go binary. Coverage-guided sequence fuzzing is the heaviest engine here: bound testLimit and workers. Needs crytic-compile and forge to compile.",
+      "resource_notes": "Prebuilt native binary, no Go toolchain needed. Coverage-guided sequence fuzzing is the heaviest engine here: bound testLimit and workers. The adapter forces the solc framework, so forge is optional.",
       "requires_shared": [
         "crytic-compile"
       ],
-      "requires_toolchain": [
-        "forge"
-      ]
+      "requires_toolchain": [],
+      "sha256_by_arch": {
+        "x64": "ddfe1517ae9028ef9fc331b00f5a6a9d5406f3fcd11a715d60c6b6fb3e4546d3",
+        "arm64": ""
+      }
     }
   },
   "toolchain": {

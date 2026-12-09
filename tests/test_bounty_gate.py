@@ -872,3 +872,22 @@ def test_cli_engage_report_refuses_an_ungated_candidate(tmp_path, capsys):
                    "--gate-record", str(rec)])
     assert rc == 1
     assert "not submission-ready" in capsys.readouterr().err
+
+
+def test_a_stale_duplicate_check_must_be_rerun_at_submission():
+    from blackheart.bounty.gate import CandidateRecord, duplicate_check_established
+    from blackheart.models import utcnow
+
+    stale = CandidateRecord(candidate_id="C1", target="T",
+                            duplicate_check="searched, no strong match",
+                            duplicate_check_at="2020-01-01T00:00:00+00:00")
+    ok, why = duplicate_check_established(stale)
+    assert not ok and "re-run" in why
+    fresh = CandidateRecord(candidate_id="C2", target="T",
+                            duplicate_check="searched, no strong match",
+                            duplicate_check_at=utcnow())
+    assert duplicate_check_established(fresh)[0] is True
+    bad = CandidateRecord(candidate_id="C3", target="T",
+                          duplicate_check="searched, no strong match",
+                          duplicate_check_at="not-a-date")
+    assert duplicate_check_established(bad)[0] is False

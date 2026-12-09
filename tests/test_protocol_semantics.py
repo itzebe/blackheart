@@ -468,3 +468,39 @@ def test_a_pool_state_change_survives_into_a_later_top_level_step():
     assert after_borrow == 8
     protocol.step(state, "Pool.take", "attacker", {"a": 1})
     assert state["Pool"]["reserve"] == after_borrow - 1
+
+
+def test_a_public_state_variable_getter_is_a_modelled_view():
+    """``totalAssets()`` calling ``token.balanceOf(this)`` is not a gap.
+
+    The getter has no body, but the ledger already holds its value; the coverage
+    ledger and the view evaluator must agree that it is modelled, or a real
+    ERC4626 surface is reported INCOMPLETE for a value it can read.
+    """
+    source = """
+    contract Token {
+        mapping(address => uint256) public balanceOf;
+        function transfer(address to, uint256 amount) external returns (bool) {
+            balanceOf[msg.sender] -= amount;
+            balanceOf[to] += amount;
+            return true;
+        }
+    }
+    contract Vault {
+        Token public token;
+        function totalAssets() external view returns (uint256) {
+            return token.balanceOf(address(this));
+        }
+    }
+    """
+    protocol = _protocol(
+        source, links=(Link("Vault", "totalAssets", "Token", "balanceOf"),))
+    state = protocol.reset()
+    state["Token"]["balanceOf"]["Vault"] = 1234
+    value = protocol.targets["Vault"].view_call(
+        state["Vault"], "totalAssets", "attacker", (),
+        on_view=protocol._make_on_view("Vault", state, "attacker"))
+    assert value == 1234
+    edges = [e for e in protocol.model_coverage.get("call_edges", [])
+             if e.get("callee_op") == "balanceOf"]
+    assert edges and all(e["status"] == "MODELLED" for e in edges)

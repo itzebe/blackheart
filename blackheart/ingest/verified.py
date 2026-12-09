@@ -26,6 +26,8 @@ from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 
 #: EIP-1967 implementation slot.
 EIP1967_IMPLEMENTATION = 0x360894A13BA1A3210667C828492DB98DCA3E2076CC3735A920A3CA505D382BBC
+#: Arachnid's deterministic-deployment proxy (and EIP-897 slot-0 proxies).
+ARACHNID_IMPLEMENTATION_SLOT = 0
 _EIP1167_PREFIX = bytes.fromhex("363d3d373d3d3d363d73")
 _EIP1167_SUFFIX = bytes.fromhex("5af43d82803e903d91602b57fd5bf3")
 
@@ -121,15 +123,32 @@ def bind_runtime(recompiled: bytes, deployed: bytes) -> RuntimeBinding:
                           len(recompiled), len(deployed))
 
 
-def resolve_proxy(code: bytes, storage: dict[int, int]) -> Optional[int]:
-    """The implementation address of an EIP-1967 or EIP-1167 proxy, if it is one."""
+def resolve_proxy(code: bytes, storage: dict[int, int], *,
+                  implementation_return: bytes = b"") -> Optional[int]:
+    """The implementation of an EIP-1967, EIP-1167, EIP-897 or Arachnid proxy.
+
+    ``implementation_return`` is the raw ``eth_call`` result of EIP-897's
+    ``implementation()`` when the caller could make that read. Arachnid's
+    deterministic-deployment proxy stores the implementation at slot 0; that
+    slot is only trusted when the runtime contains ``DELEGATECALL``, and the
+    caller still binds the resolved code to the verified source, so a wrong
+    guess fails the binding rather than producing a clean answer.
+    """
     slot = storage.get(EIP1967_IMPLEMENTATION, 0)
     if slot:
         return slot & ((1 << 160) - 1)
+    if len(implementation_return) >= 32:
+        value = int.from_bytes(implementation_return[-32:], "big")
+        if value & ((1 << 160) - 1):
+            return value & ((1 << 160) - 1)
     code = bytes(code)
     if (len(code) == 45 and code.startswith(_EIP1167_PREFIX)
             and code.endswith(_EIP1167_SUFFIX)):
         return int.from_bytes(code[10:30], "big")
+    if b"\xf4" in code:
+        value = storage.get(ARACHNID_IMPLEMENTATION_SLOT, 0)
+        if value:
+            return value & ((1 << 160) - 1)
     return None
 
 

@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..mindset import ATTACKER_QUESTION, LEVERS, OUTCOMES
+from ..noise import paced
 
 #: Endpoints (from https://you.com/docs/guides/search, /contents, /research).
 SEARCH_URL = "https://ydc-index.io/v1/search"
@@ -295,8 +296,11 @@ class YouComClient:
         while attempt <= self.max_retries:
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    payload = json.loads(resp.read().decode("utf-8"))
+                with paced(req.host or url) as slot:
+                    with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        if hasattr(slot, "report"):
+                            slot.report(getattr(resp, "status", 200))
                 if paid:
                     self._paid_calls += 1
                 return payload, resp.status

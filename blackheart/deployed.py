@@ -21,11 +21,13 @@ from __future__ import annotations
 import hashlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .models import utcnow
+from .noise import paced
 
 __all__ = [
     "PROXY_SLOTS",
@@ -298,9 +300,13 @@ class ChainClient:
             self.url, data=payload,
             headers={"content-type": "application/json", "user-agent": "blackheart/1"},
         )
+        host = urllib.parse.urlsplit(self.url).hostname or self.url
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            with paced(host) as slot:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    if hasattr(slot, "report"):
+                        slot.report(getattr(resp, "status", 200))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RpcUnavailable(f"{self.url}: {exc}") from exc
         if not isinstance(body, dict):
@@ -331,9 +337,13 @@ class ChainClient:
             self.url, data=payload,
             headers={"content-type": "application/json", "user-agent": "blackheart/1"},
         )
+        host = urllib.parse.urlsplit(self.url).hostname or self.url
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            with paced(host) as slot:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    if hasattr(slot, "report"):
+                        slot.report(getattr(resp, "status", 200))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RpcUnavailable(f"{self.url}: {exc}") from exc
         if not isinstance(body, list):

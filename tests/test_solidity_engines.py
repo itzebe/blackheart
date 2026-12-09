@@ -595,3 +595,22 @@ def test_slither_keeps_the_project_root_when_forge_is_present(tmp_path, monkeypa
 
     assert Path(meta.cwd) == src.resolve()
     assert "--compile-force-framework" not in meta.argv
+
+
+def test_medusa_is_a_pinned_prebuilt_without_forge():
+    """Medusa needs no Go toolchain and the adapter forces solc, so no forge."""
+    import json
+    from pathlib import Path
+
+    from blackheart.engines.toolchain import pinned_sha256
+
+    root = Path(__file__).resolve().parent.parent
+    manifest = json.loads(
+        (root / "blackheart" / "engines" / "toolchain.json").read_text())
+    spec = manifest["engines"]["medusa"]
+    assert spec["requires_toolchain"] == []
+    assert spec["requires_shared"] == ["crytic-compile"]
+    assert pinned_sha256(spec, "x64") == (
+        "ddfe1517ae9028ef9fc331b00f5a6a9d5406f3fcd11a715d60c6b6fb3e4546d3")
+    assert pinned_sha256(spec, "arm64") == ""
+    assert pinned_sha256({"sha256": "abc"}, "x64") == "abc"

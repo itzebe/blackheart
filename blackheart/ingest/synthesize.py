@@ -2715,7 +2715,18 @@ class SynthesizedTarget(Target, PureState):
                          on_view: Optional[Any] = None) -> tuple[Any, ...]:
         """Evaluate every modelled return value against ``state``."""
         model = self._op_models.get(name)
-        if model is None or (model.return_expr is None and not model.return_exprs):
+        if model is None:
+            # A public state variable is an implicit getter: a scalar returns
+            # its value and a mapping returns the entry at the supplied keys.
+            # Without this, ``totalAssets()`` calling ``asset.balanceOf(this)``
+            # was a coverage gap even though the ledger already held the value.
+            if name in self.contract.state_vars:
+                value: Any = state.get(name, 0)
+                for key in args:
+                    value = value.get(key, 0) if isinstance(value, dict) else 0
+                return (value if value is not None else 0,)
+            raise ValueError(f"{name!r} has no modelled return")
+        if model.return_expr is None and not model.return_exprs:
             raise ValueError(f"{name!r} has no modelled return")
         bound = dict(zip(model.params, args))
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,

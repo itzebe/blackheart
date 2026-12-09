@@ -611,6 +611,8 @@ def cmd_mail(args: argparse.Namespace) -> int:
     which extracts opportunity *candidates* (never authorizations) from a message.
     """
     from .mail_intel import (
+        Draft,
+        DraftStore,
         GmailReadOnlyClient,
         ManualImporter,
         OpportunityIntake,
@@ -642,7 +644,19 @@ def cmd_mail(args: argparse.Namespace) -> int:
                 print(f"  - {e}")
         return 0
 
-    print("usage: mail {status|import}")
+    if args.mail_sub == "draft":
+        store = DraftStore(args.out)
+        draft = store.save(Draft(to=args.to, subject=args.subject, body=args.body,
+                                  opportunity_id=args.opportunity or ""))
+        print(json.dumps(draft.to_dict(), indent=2))
+        return 0
+
+    if args.mail_sub == "drafts":
+        store = DraftStore(args.out)
+        print(json.dumps([d.to_dict() for d in store.list()], indent=2))
+        return 0
+
+    print("usage: mail {status|import|draft|drafts}")
     return 2
 
 
@@ -12738,6 +12752,16 @@ def build_parser() -> argparse.ArgumentParser:
     mimp.add_argument("--program", default="")
     mimp.add_argument("--json", action="store_true", help="parse a JSON message export")
     mimp.set_defaults(func=cmd_mail)
+    mdraft = mails.add_parser("draft", help="save a local reply draft (never sent)")
+    mdraft.add_argument("--to", required=True)
+    mdraft.add_argument("--subject", required=True)
+    mdraft.add_argument("--body", required=True)
+    mdraft.add_argument("--opportunity", default="")
+    mdraft.add_argument("--out", default=str(Path.home() / ".blackheart" / "mail" / "drafts.jsonl"))
+    mdraft.set_defaults(func=cmd_mail)
+    mdrafts = mails.add_parser("drafts", help="list local reply drafts")
+    mdrafts.add_argument("--out", default=str(Path.home() / ".blackheart" / "mail" / "drafts.jsonl"))
+    mdrafts.set_defaults(func=cmd_mail)
 
     dv = sub.add_parser("dvdf", help="run the local Damn Vulnerable DeFi training harness")
     dv.add_argument("challenge", help="test contract name, or 'build'")

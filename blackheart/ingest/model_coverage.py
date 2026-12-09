@@ -690,9 +690,13 @@ def protocol_coverage(targets: dict[str, Any],
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link
         callee = targets.get(link.callee)
         model = callee.op_model(link.callee_op) if callee is not None else None
-        status = MODELLED if model is not None and model.modelled else UNMODELLED
+        getter = bool(callee is not None and link.callee_op
+                      in getattr(callee.contract, "state_vars", ()))
+        status = MODELLED if (model is not None and model.modelled) or getter else UNMODELLED
         reason = ("declared link to a modelled operation"
-                  if status == MODELLED else
+                  if model is not None and model.modelled else
+                  f"public state-variable getter {link.callee}.{link.callee_op}"
+                  if getter else
                   f"link target {link.callee}.{link.callee_op} is not modelled")
         if link.caller not in targets or link.callee not in targets:
             status = UNMODELLED
@@ -726,12 +730,17 @@ def protocol_coverage(targets: dict[str, Any],
             if link is not None:
                 callee = targets.get(link.callee)
                 model = callee.op_model(link.callee_op) if callee is not None else None
-                if model is not None and model.modelled:
+                getter = bool(callee is not None and link.callee_op
+                              in getattr(callee.contract, "state_vars", ()))
+                if (model is not None and model.modelled) or getter:
                     resolved.append(CallEdgeCoverage(
                         caller=edge.caller, caller_op=edge.caller_op,
                         callee=link.callee, callee_op=link.callee_op,
                         status=MODELLED, reachable=edge.reachable,
-                        reason="external edge resolved by a declared link",
+                        reason=("external edge resolved by a declared link"
+                                if model is not None and model.modelled else
+                                f"external edge resolved by a public getter "
+                                f"{link.callee}.{link.callee_op}"),
                         evidence=edge.evidence, kind="resolved-link",
                     ))
                     continue

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from ..models import utcnow
 from ..program_intel.known import (KnownIssueCorpus, KnownMatch, Verdict,
                                    root_cause_signature)
 
@@ -90,12 +91,16 @@ def apply_known_issues(record: Any, corpus: Optional[KnownIssueCorpus]) -> Known
                 f" ({match.score:.2f}): {match.issue.text if match.issue else ''}"
                 f"{' — ' + match.issue.source_url if match.issue and match.issue.source_url else ''}"
             )
+            record.duplicate_check_at = utcnow()
+            record.duplicate_check_source = "known-issue-corpus"
     elif match.verdict is Verdict.POSSIBLY_KNOWN:
         if not getattr(record, "duplicate_check", ""):
             record.duplicate_check = (
                 f"possible known issue ({match.score:.2f}), needs review before work: "
                 f"{match.reason}"
             )
+            record.duplicate_check_at = utcnow()
+            record.duplicate_check_source = "known-issue-corpus"
     return match
 
 

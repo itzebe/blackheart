@@ -505,3 +505,15 @@ def test_a_mapping_key_is_not_an_actor_callback():
     assert _is_actor_receiver("payable(msg.sender)")
     assert not _is_actor_receiver("votingRegister[msg.sender]")
     assert not _is_actor_receiver("balances[msg.sender]")
+
+
+def test_a_tree_with_no_model_is_explicitly_unmodelled(tmp_path):
+    from blackheart.ingest.source_model import source_authority
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    (tmp_path / "App.java").write_text("public class App {}")
+    with source_authority():
+        result = run_source_pipeline(
+            PipelineConfig(source_path=str(tmp_path), write_finding=False))
+    assert result.status == "UNMODELLED"
+    assert "UNMODELLED" in result.verdict_line()

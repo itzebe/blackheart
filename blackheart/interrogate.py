@@ -843,6 +843,37 @@ def _go_http_auth_claim(func, subject: str, location: str) -> Verdict:
     )
 
 
+def _scan_claims(report) -> list[Verdict]:
+    """Turn each scan lead into a falsified claim, with its honest blind spot.
+
+    A scan-only language has no executable model, but its rule pack already
+    names a concrete unsafe shape. Calling that a falsified claim is honest: the
+    code does not match the rule, and the blind spot says a rule match still has
+    to be confirmed on the call path.
+    """
+    verdicts: list[Verdict] = []
+    for flag in report.flags:
+        location = f"{flag.path}:{flag.line}"
+        subject = flag.function or flag.contract or flag.path
+        claim = Claim(
+            key=f"scan:{flag.rule}:{location}",
+            subject=subject,
+            statement=f"the code at {location} does not match {flag.rule}",
+            location=location,
+            question=flag.question or f"Does {flag.rule} hold at {location}?",
+        )
+        verdicts.append(Verdict(
+            claim=claim, status=FALSIFIED,
+            method=(f"static: scan rule {flag.rule} "
+                    f"({flag.category}, {flag.severity_hint})"),
+            evidence=flag.evidence,
+            counterexample=flag.evidence,
+            blind_spot=("a rule match is a lead, not a proof: confirm the call path, "
+                        "the input source and any guard outside the matched window"),
+        ))
+    return verdicts
+
+
 def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, tuple[str, ...]]:
     """Derive the claims a tree makes and attempt to falsify each one.
 
@@ -894,6 +925,23 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
         report = SurfaceReport(root=str(p), files=tuple(files),
                                contracts=tuple(contracts), errors=tuple(errors))
         return _solidity_claims(report), "vyper", report.errors
+    from .scan.engine import scan_tree
+    from .scan.packs import SUPPORTED_LANGUAGES
+
+    normalized = resolved.casefold()
+    if (resolved == "unknown"
+            or normalized in {name.casefold() for name in SUPPORTED_LANGUAGES}):
+        report = scan_tree(path)
+        modelled = {"Solidity", "Rust/Substrate", "Go", "Vyper"}
+        if (report.scanned_languages
+                and not (set(report.scanned_languages) & modelled)):
+            note = ()
+            if len(report.scanned_languages) > 1:
+                note = ("mixed tree: scan-grade claims only; pass --language for "
+                        "the full model",)
+            return (_scan_claims(report),
+                    ",".join(report.scanned_languages), note)
+
     from .ingest import language_census
 
     census = language_census(path)

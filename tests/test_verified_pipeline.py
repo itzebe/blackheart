@@ -182,3 +182,14 @@ def test_a_prefetched_attestation_is_reused_without_another_fetch():
     result = build_verified_model(1, address, client=client, attestation=att)
     assert result.status == "CERTIFIED"
     assert client.fetches == 1
+
+
+def test_resolve_proxy_reads_eip897_and_the_arachnid_slot():
+    implementation = 0x1234567890123456789012345678901234567890
+    ret = implementation.to_bytes(32, "big")
+    assert resolve_proxy(b"", {}, implementation_return=ret) == implementation
+    # Arachnid/EIP-897 slot-0 proxy: a DELEGATECALL stub with slot 0 set.
+    assert resolve_proxy(b"\x60\x00\x35\xf4", {0: implementation}) == implementation
+    # A non-delegating contract with slot 0 is not a proxy.
+    assert resolve_proxy(b"\x60\x00\x35", {0: implementation}) is None
+    assert resolve_proxy(b"", {}, implementation_return=b"\x00" * 32) is None

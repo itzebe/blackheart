@@ -20,11 +20,14 @@ Profiles (per host):
 
 from __future__ import annotations
 
+import os
 import random
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
+from typing import Optional
 
 
 class NoiseProfile(str, Enum):
@@ -150,3 +153,30 @@ class _Slot:
     def __exit__(self, exc_type, exc, tb) -> bool:
         self._governor._release(self._host, self._status)
         return False
+
+
+_DEFAULT_GOVERNOR: Optional[NoiseGovernor] = None
+_DEFAULT_PROFILE = ""
+
+
+def default_governor() -> Optional[NoiseGovernor]:
+    """The shared outbound pacer when ``BLACKHEART_NOISE_PROFILE`` is set.
+
+    Every outbound HTTP path (RPC, verified-source, intelligence) calls
+    :func:`paced`; without the variable the call is a no-op, so offline tests
+    never sleep and a default CLI run is not silently slowed.
+    """
+    global _DEFAULT_GOVERNOR, _DEFAULT_PROFILE
+    profile = os.environ.get("BLACKHEART_NOISE_PROFILE", "").strip().lower()
+    if profile not in {p.value for p in NoiseProfile}:
+        return None
+    if _DEFAULT_GOVERNOR is None or _DEFAULT_PROFILE != profile:
+        _DEFAULT_GOVERNOR = NoiseGovernor(NoiseProfile(profile))
+        _DEFAULT_PROFILE = profile
+    return _DEFAULT_GOVERNOR
+
+
+def paced(host: str):
+    """Acquire a slot for ``host`` when a global noise profile is set."""
+    governor = default_governor()
+    return governor.acquire(host) if governor else nullcontext()

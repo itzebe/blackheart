@@ -1167,7 +1167,8 @@ def build_protocol(
         if link.caller not in known or link.callee not in known:
             notes.append(f"link {link.caller}.{link.caller_op} -> "
                          f"{link.callee}.{link.callee_op} names an unknown contract")
-        elif not any(m.name == link.callee_op for m in targets[link.callee].op_models()):
+        elif (not any(m.name == link.callee_op for m in targets[link.callee].op_models())
+              and link.callee_op not in targets[link.callee].contract.state_vars):
             notes.append(f"link callee {link.callee}.{link.callee_op} is not modelled")
     from .model_coverage import protocol_coverage
 
