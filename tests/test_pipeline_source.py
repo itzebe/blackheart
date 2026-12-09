@@ -511,7 +511,7 @@ def test_a_tree_with_no_model_is_explicitly_unmodelled(tmp_path):
     from blackheart.ingest.source_model import source_authority
     from blackheart.pipeline import PipelineConfig, run_source_pipeline
 
-    (tmp_path / "App.java").write_text("public class App {}")
+    (tmp_path / "App.sol").write_text("contract App {}")
     with source_authority():
         result = run_source_pipeline(
             PipelineConfig(source_path=str(tmp_path), write_finding=False))

@@ -45,6 +45,7 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".js": "JavaScript/TypeScript", ".jsx": "JavaScript/TypeScript",
     ".mjs": "JavaScript/TypeScript", ".cjs": "JavaScript/TypeScript",
     ".ts": "JavaScript/TypeScript", ".tsx": "JavaScript/TypeScript",
+    ".java": "Java", ".cs": "C#", ".php": "PHP", ".rb": "Ruby",
 }
 
 #: Build manifests: the evidence that makes a language *confirmed*. Exact filename.

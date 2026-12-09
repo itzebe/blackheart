@@ -27,6 +27,10 @@ SCANNER_FOR_LANGUAGE: dict[str, str] = {
     "Rust/Substrate": "rust",
     "Vyper": "vyper",
     "Go": "go",
+    "Java": "java",
+    "C#": "csharp",
+    "PHP": "php",
+    "Ruby": "ruby",
 }
 LANGUAGE_FOR_SCANNER: dict[str, str] = {v: k for k, v in SCANNER_FOR_LANGUAGE.items()}
 

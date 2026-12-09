@@ -301,3 +301,14 @@ def test_a_scan_only_language_yields_falsified_claims(tmp_path):
     assert errors == ()
     assert any(v.status == FALSIFIED for v in verdicts)
     assert any("sql" in v.claim.key.lower() for v in verdicts)
+
+
+def test_a_single_language_vendor_tree_resolves_instead_of_refusing(tmp_path):
+    root = tmp_path / "vendor" / "case" / "contracts"
+    root.mkdir(parents=True)
+    (root / "A.sol").write_text(
+        "contract A { address owner; function setOwner(address o) external { owner = o; } }")
+    verdicts, language, errors = interrogate(str(root))
+    assert language == "solidity"
+    assert not any("no scannable source" in e for e in errors), errors
+    assert verdicts, errors

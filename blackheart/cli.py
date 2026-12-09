@@ -1871,6 +1871,32 @@ def cmd_engines(args: argparse.Namespace) -> int:
         from .engines.toolchain import bootstrap, doctor, format_doctor
 
         only = [args.engine] if args.engine else None
+        if sub == "bootstrap" and getattr(args, "check", False):
+            from .readiness.toolchain import check_toolchain
+
+            readiness = check_toolchain()
+            payload = readiness.to_dict()
+            payload["install"] = "./install.sh --core" if readiness.missing else ""
+            payload["full_install"] = ("./install.sh"
+                                       if readiness.recommended_missing else "")
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print("toolchain bootstrap check")
+                for name in readiness.required:
+                    if name in readiness.present:
+                        print(f"  [ok]      {name}  {readiness.present[name]}")
+                    else:
+                        print(f"  [MISSING] {name}")
+                for name in readiness.recommended_missing:
+                    print(f"  [missing] {name}  (full run)")
+                if readiness.missing:
+                    print("install: ./install.sh --core")
+                elif readiness.recommended_missing:
+                    print("full install: ./install.sh")
+                else:
+                    print("all required and recommended tools are present")
+            return 0 if readiness.ready else 2
         if sub == "bootstrap":
             report = bootstrap(only=only, python=args.python,
                                log=lambda m: print(m, file=sys.stderr))
@@ -2943,7 +2969,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from .readiness import check_toolchain
 
     forge_paths = resolve_tool("forge")
-    checks.append(("forge on PATH", forge_paths is not None,
+    checks.append(("forge resolvable", forge_paths is not None,
                    forge_paths.binary if forge_paths else "not found (install.sh --core)"))
 
     # A registry is a historical claim. Resolve the required binaries now so a
@@ -3012,7 +3038,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # `blackheart provision`, and forge/registry/fork source are post-install
     # state, so those are reported as setup warnings rather than hard failures.
     setup_checks = {
-        "openhands discovery layout", "forge on PATH", "toolchain binaries present",
+        "openhands discovery layout", "forge resolvable", "toolchain binaries present",
         "toolchain registry present", "fork source fetched", "intel you.com configured",
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
@@ -4522,6 +4548,32 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     if coverage.blocked:
         print(coverage.block_message(), file=sys.stderr)
         return 2
+
+    if language in ("java", "csharp", "php", "ruby"):
+        from .ingest.ledger_synth import synthesize_ledger
+
+        ledger = synthesize_ledger(args.path, language)
+        payload = {"language": language, "model": ledger.to_dict(),
+                   "language_coverage": coverage.to_dict()}
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        else:
+            lines = [f"# {language} ledger model", ""]
+            target = ledger.target.name if ledger.target else "none"
+            lines.append(f"- target: `{target}`")
+            lines.append(f"- modelled: {', '.join(ledger.modelled) or 'none'}")
+            for name, reason in ledger.unmodelled:
+                lines.append(f"- UNMODELLED `{name}`: {reason}")
+            for note in ledger.notes:
+                lines.append(f"- note: {note}")
+            text = "\n".join(lines) + "\n"
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 0 if ledger.target else 1
 
     if language == "go":
         from .ingest import evaluate_go, ingest_go
@@ -12137,6 +12189,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="install the pinned Solidity engine toolchain")
     enb.add_argument("--engine", help="one engine (default: all)")
     enb.add_argument("--python", help="interpreter used to build the venvs")
+    enb.add_argument("--check", action="store_true",
+                     help="report the toolchain state without installing")
     enb.add_argument("--json", action="store_true")
     enb.set_defaults(func=cmd_engines)
 

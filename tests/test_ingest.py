@@ -357,3 +357,18 @@ def test_unguarded_state_changer_stays_silent_on_a_guarded_mint():
     report = SurfaceReport(root="<mem>", files=("Token.sol",), contracts=contracts)
     flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
     assert "mint" not in flagged
+
+
+def test_a_vendor_root_is_still_counted(tmp_path):
+    from blackheart.ingest import language_census
+
+    root = tmp_path / "vendor" / "case" / "contracts"
+    root.mkdir(parents=True)
+    (root / "A.sol").write_text("contract A { function f() external {} }")
+    (root / "nested").mkdir()
+    (root / "nested" / "B.sol").write_text("contract B {}")
+    assert language_census(str(root)) == {"solidity": 2}
+    # A vendor directory *inside* the tree is still skipped.
+    (root / "vendor").mkdir()
+    (root / "vendor" / "C.sol").write_text("contract C {}")
+    assert language_census(str(root)) == {"solidity": 2}

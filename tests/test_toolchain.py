@@ -158,3 +158,15 @@ def test_resolver_searches_the_language_install_roots() -> None:
     assert any(d.endswith("/.cargo/bin") for d in dirs)
     assert any(d.endswith("/go/bin") for d in dirs)
     assert any(d.endswith("/.foundry/bin") for d in dirs)
+
+
+def test_bootstrap_check_reports_the_gap_without_installing(capsys):
+    import json
+
+    from blackheart.cli import main
+
+    code = main(["engines", "bootstrap", "--check", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert "required" in payload and "missing" in payload
+    assert payload["install"] == ("./install.sh --core" if payload["missing"] else "")
+    assert code == (0 if payload["ready"] else 2)

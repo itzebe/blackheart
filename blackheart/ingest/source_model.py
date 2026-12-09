@@ -44,7 +44,8 @@ class DerivedModel:
 
     @property
     def language(self) -> str:
-        if self.kind in ("javascript", "typescript", "python"):
+        if self.kind in ("javascript", "typescript", "python",
+                         "java", "csharp", "php", "ruby"):
             return self.kind
         return "rust" if self.kind in ("pallet", "anchor") else "solidity"
 
@@ -100,11 +101,21 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
         raise ModelNotDerivable(
             "no model: a Python class needs a balances map and a value-moving "
             "method")
+    if language in ("java", "csharp", "php", "ruby"):
+        from .ledger_synth import synthesize_ledger
+
+        ledger = synthesize_ledger(str(path), language)
+        if ledger.target is not None:
+            return _identified(
+                DerivedModel(ledger.target, ledger.target.name, language), str(path))
+        raise ModelNotDerivable(
+            f"no model: a {language} class needs a balances map and a "
+            "value-moving method")
     if language != "rust":
         raise ModelNotDerivable(
             f"source language is {language!r}: a Solidity tree, an Anchor program, "
-            "a Substrate pallet, a JavaScript/TypeScript token and a Python token "
-            "have a model today; nothing else is derived")
+            "a Substrate pallet, a JavaScript/TypeScript token, a Python token and "
+            "a Java/C#/PHP/Ruby ledger have a model today; nothing else is derived")
     return _identified(_rust_model(str(path)), str(path))
 
 

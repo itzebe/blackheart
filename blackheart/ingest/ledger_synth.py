@@ -1,0 +1,274 @@
+"""A narrow token-ledger synthesiser for Java, C#, PHP and Ruby.
+
+It models the same shape the JS/TS and Python synthesisers model -- a class that
+keeps a ``balances`` map and a ``total``, and whose methods move value -- so the
+statement grammar is reused from :mod:`blackheart.ingest.js_ts_synth` after a
+language normalisation. The three models cannot drift.
+
+This is a reference model of the accounting shape, not the program: the initial
+balances are declared, not read from storage, and a construct outside the narrow
+grammar is reported as ``UNMODELLED`` rather than guessed.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from ..invariants.engine import OpSpec
+from .js_ts_synth import (
+    ACCOUNTS,
+    AMOUNT_DOMAIN,
+    TokenTarget,
+    _match_brace,
+    _parse_method,
+    _split_top,
+)
+
+_SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
+              "build", "dist", "target", "out", "bin", "obj"}
+
+_SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb"}
+
+_CLASS = re.compile(r"\bclass\s+(\w+)")
+_METHOD_BRACE = re.compile(
+    r"(?!(?:if|for|while|switch|catch|try|return|new|do|else|throw)\b)"
+    r"(?:public|private|protected|internal|static|final|virtual|override|"
+    r"async|synchronized|abstract|sealed|extern|unsafe|readonly|partial|\s)*"
+    r"(?:[\w<>\[\],.?]+\s+)?(?P<name>\w+)\s*\((?P<params>[^)]*)\)\s*"
+    r"(?:throws\s+[^{]+)?\{",
+    re.M,
+)
+_PHP_METHOD = re.compile(
+    r"(?:public|private|protected|static|final|abstract|\s)*function\s+"
+    r"(?P<name>\w+)\s*\((?P<params>[^)]*)\)\s*(?::\s*\??[\w\\]+)?\s*\{",
+    re.I,
+)
+
+
+@dataclass
+class LedgerSynthesis:
+    target: Optional[TokenTarget] = None
+    modelled: tuple[str, ...] = ()
+    unmodelled: tuple[tuple[str, str], ...] = ()
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "target": self.target.name if self.target else "",
+            "modelled": list(self.modelled),
+            "unmodelled": [{"function": n, "reason": r}
+                           for n, r in self.unmodelled],
+            "notes": list(self.notes),
+        }
+
+
+def _strip_comments(text: str, language: str) -> str:
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", " ", text)
+    if language in ("php", "ruby"):
+        text = re.sub(r"#[^\n]*", " ", text)
+    return text
+
+
+def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
+    match = _CLASS.search(text)
+    if not match:
+        return None
+    if language == "ruby":
+        newline = text.find("\n", match.end())
+        return match.group(1), (text[newline + 1:] if newline >= 0 else "")
+    start = text.find("{", match.end())
+    if start < 0:
+        return None
+    try:
+        end = _match_brace(text, start)
+    except ValueError:
+        return None
+    return match.group(1), text[start + 1:end]
+
+
+def _brace_methods(body: str, language: str) -> Iterator[tuple[str, str, str]]:
+    pattern = _PHP_METHOD if language == "php" else _METHOD_BRACE
+    position = 0
+    while position < len(body):
+        match = pattern.search(body, position)
+        if not match:
+            return
+        brace = match.end() - 1
+        try:
+            end = _match_brace(body, brace)
+        except ValueError:
+            return
+        yield match.group("name"), match.group("params"), body[brace + 1:end]
+        position = end + 1
+
+
+def _ruby_methods(body: str) -> Iterator[tuple[str, str, list[str]]]:
+    lines = body.splitlines()
+    index = 0
+    while index < len(lines):
+        match = re.match(r"^\s*def\s+(\w+)\s*\(?([^)\n]*)\)?", lines[index])
+        if not match:
+            index += 1
+            continue
+        depth = 1
+        cursor = index + 1
+        block: list[str] = []
+        while cursor < len(lines):
+            statement = lines[cursor].strip()
+            if re.match(r"^(def|if|unless|while|until|for|case|begin|class|"
+                        r"module)\b", statement) or re.search(r"\bdo\s*(\|[^|]*\|)?$",
+                                                              statement):
+                depth += 1
+            if statement == "end" or statement.startswith("end "):
+                depth -= 1
+            if depth == 0:
+                break
+            block.append(lines[cursor])
+            cursor += 1
+        yield match.group(1), match.group(2), block
+        index = cursor + 1
+
+
+def _params(raw: str, language: str) -> list[str]:
+    names: list[str] = []
+    for part in _split_top(raw, ","):
+        part = part.strip()
+        if not part:
+            continue
+        part = re.sub(r"@\w+(?:\([^)]*\))?", "", part)
+        part = part.replace("$", "").replace("...", "").strip()
+        if "=" in part:
+            part = part.split("=", 1)[0].strip()
+        if ":" in part and language != "ruby":
+            part = part.split(":", 1)[0].strip()
+        token = re.findall(r"[A-Za-z_]\w*", part)
+        if not token:
+            continue
+        name = token[-1]
+        if name in ("self", "this", "cls"):
+            continue
+        names.append(name)
+    return names
+
+
+def _statement(stmt: str, language: str) -> str:
+    stmt = stmt.strip()
+    stmt = re.sub(r"\b(this|self)\.", "", stmt)
+    if language == "php":
+        stmt = stmt.replace("$", "").replace("->", ".")
+        stmt = re.sub(r"^balances\.", "balances.", stmt)
+    if language == "ruby":
+        stmt = re.sub(r"@(\w+)", r"\1", stmt)
+    if language == "csharp":
+        stmt = re.sub(r"\bTotal\b", "total", stmt)
+    stmt = re.sub(r"\btotal_?[Ss]upply\b(\s*[-+]?=)", r"total\1", stmt)
+    stmt = re.sub(r"\.getOrDefault\(([^,]+),\s*[^)]*\)", r".get(\1)", stmt)
+    stmt = re.sub(r"\.put\(", ".set(", stmt)
+    stmt = re.sub(r"^(?:let|var|const|final)\s+", "", stmt)
+    stmt = re.sub(r"^if\s*\(\s*!\s*(\w+)\s*\)\s*\{?\s*throw\b.*$",
+                  r"if (\1 == 0) throw", stmt)
+    stmt = re.sub(r"^if\s*\(\s*(\w+)\s*\)\s*\{?\s*throw\b.*$",
+                  r"if (\1 == 1) throw", stmt)
+    stmt = re.sub(r"^require\(\s*(\w+)\s*\)$", r"require(\1 == 1)", stmt)
+    stmt = re.sub(r"\bif\s*\((.+?)\)\s*\{?\s*throw\b.*$", r"if (\1) throw", stmt)
+    stmt = re.sub(r"^throw\b.*$", "throw", stmt)
+    stmt = re.sub(r"\bassert\s*\(", "require(", stmt)
+    return stmt
+
+
+def _body_to_js(body: str, language: str) -> str:
+    if language == "ruby":
+        raw = [line.strip() for line in body.splitlines() if line.strip()]
+    else:
+        raw = [part for part in body.replace("{", " ; ").replace("}", " ; ").split(";")
+               if part.strip()]
+    statements: list[str] = []
+    for part in raw:
+        stmt = _statement(part, language)
+        if not stmt or stmt.startswith(("return", "emit", "console", "System.out",
+                                        "print", "echo", "log", "new ")):
+            continue
+        if stmt == "throw":
+            continue
+        statements.append(stmt)
+    return "; ".join(statements)
+
+
+def _iter_files(root: Path, language: str) -> Iterator[Path]:
+    if root.is_file():
+        yield root
+        return
+    suffix = _SUFFIX[language]
+    for path in root.rglob(f"*{suffix}"):
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in _SKIP_DIRS for part in relative.parts):
+            continue
+        yield path
+
+
+def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
+    """Build a :class:`TokenTarget` from a Java/C#/PHP/Ruby tree."""
+    if language not in _SUFFIX:
+        raise ValueError(f"no ledger model for {language!r}")
+    synthesis = LedgerSynthesis()
+    for path in _iter_files(Path(root).expanduser(), language):
+        try:
+            text = _strip_comments(path.read_text(encoding="utf-8"), language)
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "balances" not in text:
+            continue
+        found = _class_body(text, language)
+        if not found:
+            continue
+        class_name, body = found
+        methods: list[tuple[str, str, str]] = []
+        if language == "ruby":
+            methods = [(name, params, "\n".join(block))
+                       for name, params, block in _ruby_methods(body)]
+        else:
+            methods = list(_brace_methods(body, language))
+        programs: dict[str, Any] = {}
+        ops: list[OpSpec] = []
+        modelled: list[str] = []
+        unmodelled: list[tuple[str, str]] = []
+        for name, raw_params, method_body in methods:
+            body_js = _body_to_js(method_body, language)
+            if not re.search(r"balances\s*[\[.]|total\s*[-+]?=", body_js):
+                continue
+            params = _params(raw_params, language)
+            try:
+                program = _parse_method(name, params, body_js)
+            except ValueError as exc:
+                unmodelled.append((name, str(exc)))
+                continue
+            domain: dict[str, list[Any]] = {}
+            for param in program.params:
+                if param not in program.used:
+                    continue
+                domain[param] = (list(ACCOUNTS) if param in program.accounts
+                                 else list(AMOUNT_DOMAIN))
+            programs[name] = program
+            ops.append(OpSpec(name, ["attacker"], domain,
+                              description=f"{path}:{class_name}.{name}"))
+            modelled.append(name)
+        if not ops:
+            continue
+        synthesis.target = TokenTarget(f"{language}:{class_name}", programs, tuple(ops))
+        synthesis.target.source_path = str(path)
+        synthesis.modelled = tuple(modelled)
+        synthesis.unmodelled = tuple(unmodelled)
+        synthesis.notes.append(
+            f"reference model of the {language} class's balance accounting; "
+            "initial balances are declared (100 per account), not read from storage")
+        return synthesis
+    synthesis.notes.append(
+        f"no {language} class with a balances map and a value-moving method was found")
+    return synthesis

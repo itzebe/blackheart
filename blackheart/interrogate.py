@@ -945,6 +945,11 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
     from .ingest import language_census
 
     census = language_census(path)
+    if len(census) == 1 and resolved in ("unknown", "auto"):
+        # A single-language tree is not ambiguous; resolve it instead of
+        # demanding --language. This is what makes a benchmark checkout under a
+        # vendor/ directory produce claims rather than "no scannable source".
+        return interrogate(path, language=next(iter(census)))
     if census:
         found = ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
         return [], resolved, (

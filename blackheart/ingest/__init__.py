@@ -110,14 +110,16 @@ def detect_language(path: str) -> str:
         return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go",
                 "js": "javascript", "mjs": "javascript", "cjs": "javascript",
                 "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
-                "py": "python",
+                "py": "python", "java": "java", "cs": "csharp", "php": "php",
+                "rb": "ruby",
                 }.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
     counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0,
-              "javascript": 0, "typescript": 0, "python": 0}
+              "javascript": 0, "typescript": 0, "python": 0,
+              "java": 0, "csharp": 0, "php": 0, "ruby": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
@@ -127,13 +129,18 @@ def detect_language(path: str) -> str:
     if (root / "tsconfig.json").is_file():
         counts["typescript"] += 100
     for candidate in root.rglob("*"):
-        if any(part in skip for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in skip for part in relative.parts):
             continue
         language = {
             ".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go",
             ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
             ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
-            ".py": "python",
+            ".py": "python", ".java": "java", ".cs": "csharp", ".php": "php",
+            ".rb": "ruby",
         }.get(candidate.suffix)
         if language:
             counts[language] += 1
@@ -146,7 +153,8 @@ def detect_language(path: str) -> str:
     return winners[0] if len(winners) == 1 else "unknown"
 
 
-_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go"}
+_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go",
+              ".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby"}
 _UNREAD_SKIP = {
     "target", "vendor", "node_modules", ".git", "lib", "out", "cache",
     "benches", "tests", "test", "examples", "mocks", "mock",
@@ -169,7 +177,11 @@ def language_census(path: str) -> dict[str, int]:
         return {}
     counts: dict[str, int] = {}
     for candidate in root.rglob("*"):
-        if any(part in _UNREAD_SKIP for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in _UNREAD_SKIP for part in relative.parts):
             continue
         language = _SCANNABLE.get(candidate.suffix)
         if language:
@@ -191,7 +203,11 @@ def unread_sources(path: str, language: str) -> tuple[str, ...]:
         return ()
     counts: dict[str, int] = {}
     for candidate in root.rglob("*"):
-        if any(part in _UNREAD_SKIP for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in _UNREAD_SKIP for part in relative.parts):
             continue
         other = _SCANNABLE.get(candidate.suffix)
         if other and other != language:
