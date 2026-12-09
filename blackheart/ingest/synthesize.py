@@ -653,6 +653,10 @@ class _Effect:
     #: A mapping key *inside* a struct member:
     #: ``proposals[id].votedYes[msg.sender]`` writes ``target[id][member][index3]``.
     index3: Optional[tuple] = None
+    #: A generic lvalue path after ``target``: ``("member", name)`` or
+    #: ``("index", expr)``. Handles nested storage such as
+    #: ``assets[a].users[b].balance`` and ``assets[a].allowance[b][c]``.
+    path: tuple[tuple[str, Any], ...] = ()
     #: ``None`` inherits the target's semantics; ``True`` wraps (unchecked);
     #: ``False`` is checked arithmetic (SafeMath).
     wrapping: Optional[bool] = None
@@ -1173,6 +1177,124 @@ def _is_state_path(text: str, state_names) -> bool:
     return bool(base and state_names and base.group(0) in state_names)
 
 
+_ASSIGN_SPLIT_RE = re.compile(
+    r"^(?P<lhs>.+?)\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$", re.S)
+
+
+def _split_lvalue(text: str) -> Optional[tuple[str, tuple[tuple[str, Any], ...]]]:
+    """Split ``base.member[key].member`` into a base and a typed path."""
+    text = text.strip()
+    match = re.match(r"[A-Za-z_]\w*", text)
+    if match is None:
+        return None
+    base, rest = match.group(0), text[match.end():]
+    path: list[tuple[str, Any]] = []
+    while rest:
+        if rest.startswith("."):
+            member = re.match(r"\.([A-Za-z_]\w*)", rest)
+            if member is None:
+                return None
+            path.append(("member", member.group(1)))
+            rest = rest[member.end():]
+        elif rest.startswith("["):
+            depth = 0
+            for index, char in enumerate(rest):
+                if char == "[":
+                    depth += 1
+                elif char == "]":
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            expr = parse_expression(rest[1:index])
+                        except ValueError:
+                            return None
+                        path.append(("index", expr))
+                        rest = rest[index + 1:]
+                        break
+            else:
+                return None
+        else:
+            return None
+    return base, tuple(path)
+
+
+def _legacy_effect_fields(path: tuple[tuple[str, Any], ...]) -> Optional[tuple]:
+    """The old (index, index2, member, index3) shape, when the path fits it."""
+    if not path:
+        return ("plain", None, None, "", None)
+    if len(path) == 1 and path[0][0] == "member":
+        return ("member_only", None, None, path[0][1], None)
+    if len(path) == 1 and path[0][0] == "index":
+        return ("index", path[0][1], None, "", None)
+    if len(path) == 2:
+        if path[0][0] == "index" and path[1][0] == "member":
+            return ("index_member", path[0][1], None, path[1][1], None)
+        if path[0][0] == "index" and path[1][0] == "index":
+            return ("index_index", path[0][1], path[1][1], "", None)
+    if len(path) == 3:
+        if path[0][0] == "index" and path[1][0] == "index" and path[2][0] == "member":
+            return ("index_index_member", path[0][1], path[1][1], path[2][1], None)
+        if path[0][0] == "index" and path[1][0] == "member" and path[2][0] == "index":
+            return ("index_member_index", path[0][1], None, path[1][1], path[2][1])
+    return None
+
+
+def _parse_assignment(stmt: str, condition: Optional[tuple],
+                      effects: list[_Effect], ordered: list[_Effect | _Call],
+                      unmodelled: list[str], *, opaques: Optional[dict[str, tuple]],
+                      state_names: Optional[frozenset],
+                      wrapping: Optional[bool]) -> bool:
+    """Parse ``lhs op value`` and chained ``a = b = value`` assignments."""
+    match = _ASSIGN_SPLIT_RE.match(stmt)
+    if match is None:
+        return False
+    lhs = match.group("lhs").strip()
+    op = match.group("op")
+    value_text = match.group("value").strip()
+    if lhs.endswith(("=", "!", "<", ">")) or value_text.startswith("="):
+        return False
+    chained: list[str] = []
+    if op == "=":
+        while True:
+            inner = _ASSIGN_SPLIT_RE.match(value_text)
+            if inner is None or inner.group("op") != "=":
+                break
+            inner_lhs = inner.group("lhs").strip()
+            inner_value = inner.group("value").strip()
+            if inner_lhs.endswith(("=", "!", "<", ">")) or inner_value.startswith("="):
+                break
+            chained.append(inner_lhs)
+            value_text = inner_value
+    try:
+        value = _parse_arg(value_text, opaques)
+    except ValueError:
+        unmodelled.append(stmt)
+        return False
+    targets = [*reversed(chained), lhs]
+    kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
+            "/=": "div", "%=": "mod"}[op]
+    for target_text in targets:
+        parsed = _split_lvalue(target_text)
+        if parsed is None:
+            unmodelled.append(stmt)
+            return False
+        base, path = parsed
+        legacy = _legacy_effect_fields(path)
+        if legacy is None:
+            effect = _Effect(kind, base, None, value, condition, local=False,
+                             wrapping=wrapping, path=path)
+        else:
+            shape, index, index2, member, index3 = legacy
+            target = f"{base}.{member}" if shape == "member_only" else base
+            member_field = "" if shape == "member_only" else member
+            effect = _Effect(kind, target, index, value, condition, member_field,
+                             local=False, index2=index2, index3=index3,
+                             wrapping=wrapping)
+        effects.append(effect)
+        ordered.append(effect)
+    return True
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -1548,28 +1670,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             calls.append(call)
             ordered.append(call)
             return True
-    m = _ASSIGN_RE.match(stmt)
-    if m:
-        (base, index_text, index2_text, member, index3_text, op,
-         value_text) = m.groups()
-        target = base if (index_text or index2_text) else (
-            f"{base}.{member}" if member else base)
-        try:
-            value = _parse_arg(value_text, opaques)
-            index = parse_expression(index_text) if index_text else None
-            index2 = parse_expression(index2_text) if index2_text else None
-            index3 = parse_expression(index3_text) if index3_text else None
-        except ValueError:
-            unmodelled.append(stmt)
-            return False
-        kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
-                "/=": "div", "%=": "mod"}[op]
-        has_key = bool(index_text or index2_text or index3_text)
-        effect = _Effect(kind, target, index, value, condition,
-                         member if has_key and member else "",
-                         index2=index2, index3=index3, wrapping=wrapping)
-        effects.append(effect)
-        ordered.append(effect)
+    if _parse_assignment(
+            stmt, condition, effects, ordered, unmodelled, opaques=opaques,
+            state_names=state_names, wrapping=wrapping):
         return True
     try:
         node = parse_expression(stmt)
@@ -2783,6 +2886,9 @@ class SynthesizedTarget(Target, PureState):
             if expression_wrapped and self._is_value_target(effect):
                 state["__wrapped__"] = True
             return
+        if effect.path:
+            self._apply_path(state, effect, value, actor, params, ctx)
+            return
         locals_ = ctx.setdefault("locals", {})
         if effect.local and effect.index is not None:
             raise ValueError("a local array element is not modelled")
@@ -2889,6 +2995,65 @@ class SynthesizedTarget(Target, PureState):
             state[effect.target] = result
 
     _UINT_MOD = 2 ** 256
+
+    def _apply_path(self, state: dict, effect: _Effect, value: Any, actor: str,
+                    params: dict, ctx: dict) -> None:
+        """Apply an effect to a generic ``base.member[key]...`` path."""
+        locals_ = ctx.setdefault("locals", {})
+        if effect.local or effect.target in locals_:
+            root = locals_.get(effect.target)
+            if not isinstance(root, dict):
+                root = {}
+                locals_[effect.target] = root
+        else:
+            root = state.get(effect.target)
+            if not isinstance(root, dict):
+                root = {}
+                state[effect.target] = root
+        container = root
+        for kind, segment in effect.path[:-1]:
+            if kind == "member":
+                key: Any = segment
+            else:
+                key = _eval(segment, state, actor, params, ctx)
+            child = container.get(key)
+            if not isinstance(child, dict):
+                child = {}
+                container[key] = child
+            container = child
+        kind, segment = effect.path[-1]
+        key = segment if kind == "member" else _eval(
+            segment, state, actor, params, ctx)
+        current = container.get(key, 0)
+        wrapping = self._wrap if effect.wrapping is None else effect.wrapping
+        if effect.kind == "assign":
+            result = value
+            if (self._is_value_target(effect) and wrapping is False
+                    and isinstance(result, int) and not isinstance(result, bool)):
+                result, _ = self._arith(result, False, "overflow")
+        elif effect.kind == "add":
+            result, _ = self._arith(current + value, wrapping, "overflow")
+        elif effect.kind == "sub":
+            result, _ = self._arith(current - value, wrapping, "underflow")
+        elif effect.kind == "mul":
+            result, _ = self._arith(current * value, wrapping, "overflow")
+        elif effect.kind == "div":
+            if value == 0:
+                if effect.wrapping is False or not self._wrap:
+                    raise ValueError("division by zero")
+                result = 0
+            else:
+                result = _div_trunc(current, value)
+        elif effect.kind == "mod":
+            if value == 0:
+                if effect.wrapping is False or not self._wrap:
+                    raise ValueError("modulo by zero")
+                result = 0
+            else:
+                result = _mod_trunc(current, value)
+        else:
+            raise ValueError(f"unknown effect kind {effect.kind!r}")
+        container[key] = result
 
     def _is_value_target(self, effect: _Effect) -> bool:
         return (not effect.local
