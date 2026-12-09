@@ -13456,6 +13456,22 @@ def build_parser() -> argparse.ArgumentParser:
     erp.add_argument("--json", action="store_true")
     erp.set_defaults(func=cmd_engage)
 
+    parity = sub.add_parser(
+        "parity", help="top-tool capability ledger and cross-engine corroboration")
+    parity_sub = parity.add_subparsers(dest="parity_command", required=True)
+    pc = parity_sub.add_parser(
+        "catalog", help="list each top tool's capability and our module")
+    pc.add_argument("--json", action="store_true")
+    pc.set_defaults(func=cmd_parity)
+    pcor = parity_sub.add_parser(
+        "corroborate", help="promote only when independent engines agree")
+    pcor.add_argument("signals", help="JSON list of {engine,kind,component,location,category,refutes}")
+    pcor.add_argument("--min-engines", type=int, default=2)
+    pcor.add_argument("--allow-static-only", action="store_true")
+    pcor.add_argument("--require-corroboration", action="store_true")
+    pcor.add_argument("--json", action="store_true")
+    pcor.set_defaults(func=cmd_parity)
+
     return p
 
 
@@ -13563,6 +13579,38 @@ def cmd_engage(args: argparse.Namespace) -> int:
         return 0
 
     return 2
+
+
+def cmd_parity(args: argparse.Namespace) -> int:
+    import sys
+    from pathlib import Path
+
+    from .parity import Signal, catalog_payload, corroborate, dumps, render_catalog
+
+    if args.parity_command == "catalog":
+        payload = catalog_payload()
+        print(json.dumps(payload, indent=2) if args.json else render_catalog())
+        return 0
+
+    try:
+        raw = json.loads(Path(args.signals).read_text())
+        signals = [Signal.from_dict(item) for item in raw]
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"parity: {exc}", file=sys.stderr)
+        return 2
+    results = corroborate(signals, min_engines=args.min_engines,
+                          require_dynamic=not args.allow_static_only)
+    if args.json:
+        print(dumps(results))
+    else:
+        for result in results:
+            print(f"{result.verdict:18} {result.component}:{result.location} "
+                  f"{result.category} engines={','.join(result.engines)}")
+            print(f"{'':18} {result.reason}")
+    if args.require_corroboration and any(
+            result.verdict != "CORROBORATED" for result in results):
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
