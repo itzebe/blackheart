@@ -2471,6 +2471,20 @@ class SynthesisReport:
     pragma: str = ""
 
 
+def apply_seed(state: dict, seed: dict) -> None:
+    """Deep-merge a declared initial deployment state into ``state``.
+
+    A seed is an explicit assumption about a configured deployment, never a
+    guessed value: unknown keys are still merged, so the caller's test must
+    assert the shape it expects.
+    """
+    for key, value in seed.items():
+        if isinstance(value, dict) and isinstance(state.get(key), dict):
+            apply_seed(state[key], value)
+        else:
+            state[key] = copy.deepcopy(value)
+
+
 class SynthesizedTarget(Target, PureState):
     """A Target whose operations are a contract's own external functions."""
 
@@ -2495,6 +2509,8 @@ class SynthesizedTarget(Target, PureState):
         self._scalars = scalars
         #: Pre-0.8 arithmetic wraps; 0.8+ reverts unless the effect is unchecked.
         self._wrap = wrap
+        #: A declared initial deployment state, merged on every reset.
+        self.seed: dict = {}
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
         #: never "complete".
         self.model_coverage: dict = {}
@@ -2527,6 +2543,8 @@ class SynthesizedTarget(Target, PureState):
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
             state[_ETHER_FLOW] = {}
+        if self.seed:
+            apply_seed(state, self.seed)
         return state
 
     @property
@@ -2574,6 +2592,7 @@ class SynthesizedTarget(Target, PureState):
         fresh = type(self)(self.contract, self.op_models(), tuple(self.invariants()),
                            self._owner_var, self._mappings, self._scalars)
         fresh.model_coverage = dict(self.model_coverage)
+        fresh.seed = copy.deepcopy(self.seed)
         return fresh
 
     def invariants(self) -> list[InvariantSpec]:

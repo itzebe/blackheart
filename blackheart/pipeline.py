@@ -24,6 +24,7 @@ for a merely certified lead.
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
 import re
 import time
@@ -119,6 +120,11 @@ class PipelineConfig:
     #: The actor the profile represents. Empty auto-detects it (``attacker`` if the
     #: model has one, else its sole actor).
     actor: str = ""
+    #: A declared initial deployment state, merged on every reset. It is an
+    #: explicit assumption about a configured deployment, never a guessed value.
+    seed: dict = field(default_factory=dict)
+    #: Invariants the caller declares against a named contract's sub-state.
+    extra_invariants: tuple[Any, ...] = ()
     #: Falsify the target's claims before believing anything about it. When set,
     #: an UNTESTED belief refuses the run (status UNFALSIFIED, exit 2).
     require_belief: bool = False
@@ -1605,6 +1611,7 @@ def _run_protocol_source_pipeline(
         _stage(result, "model", "ERROR", result.reasons[0])
         return result
 
+    _apply_model_config(target, config)
     model_coverage = dict(report.model_coverage or {})
     result.model_coverage = model_coverage
     modelled = [f"{name}.{op}"
@@ -1957,6 +1964,23 @@ def _poc_gate(config: "PipelineConfig", identity) -> tuple:
     return None, identity.repository, identity.commit
 
 
+def _apply_model_config(target: Any, config: PipelineConfig) -> None:
+    """Attach a declared seed and caller invariants to a built target."""
+    if config.seed:
+        target.seed = copy.deepcopy(config.seed)
+    if not config.extra_invariants:
+        return
+    from .ingest.protocol import ProtocolTarget
+
+    if isinstance(target, ProtocolTarget):
+        contract = config.contract_name or next(iter(target.targets), "")
+        for spec in config.extra_invariants:
+            target.extra_invariants.append((contract, spec))
+    else:
+        target._invariants = tuple(target.invariants()) + tuple(
+            config.extra_invariants)
+
+
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     """Run the whole loop on local source, with no human-authored hypothesis.
 
@@ -2104,6 +2128,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "ERROR", result.reasons[0])
         return result
 
+    _apply_model_config(target, config)
     token_reason = _declared_token_reason(contract, contracts)
     link_reason = _in_tree_call_reason(contract, report, contracts)
     compose_reason = token_reason or link_reason

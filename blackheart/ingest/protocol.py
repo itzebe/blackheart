@@ -33,6 +33,7 @@ from .synthesize import (
     TOKEN_CLAIM_HINTS,
     SynthesisReport,
     SynthesizedTarget,
+    apply_seed,
     _Call,
     _eval,
     _spend_ether,
@@ -159,6 +160,10 @@ class ProtocolTarget(Target, PureState):
         self.assumed = tuple(assumed)
         self.links = tuple(links)
         self.name = name
+        #: A declared initial deployment state, merged on every reset.
+        self.seed: dict = {}
+        #: Invariants the caller declared against a named contract's sub-state.
+        self.extra_invariants: list[tuple[str, InvariantSpec]] = []
         #: Calls that could not be modelled or mapped. A path that hits one
         #: aborts; the set is the evidence for the gap.
         self.unmodelled_calls: set[str] = set()
@@ -182,6 +187,8 @@ class ProtocolTarget(Target, PureState):
             for actor in ACTORS:
                 sub["balanceOf"][actor] = SEED_BALANCE
             sub["totalSupply"] = SEED_BALANCE * len(ACTORS)
+        if self.seed:
+            apply_seed(state, self.seed)
         return state
 
     def ops(self) -> list[OpSpec]:
@@ -267,6 +274,11 @@ class ProtocolTarget(Target, PureState):
                     self._nonzero_shares(contract),
                     severity_if_broken="high",
                 ))
+        for contract, inv in self.extra_invariants:
+            out.append(InvariantSpec(
+                f"{contract}:{inv.inv_id}", f"{contract}: {inv.title}",
+                self._scoped(contract, inv), inv.severity_if_broken,
+            ))
         out.extend(self._solvency_invariants())
         out.extend(self._outflow_invariants())
         return out
@@ -488,6 +500,8 @@ class ProtocolTarget(Target, PureState):
             self.links, self.name, assumed=self.assumed,
         )
         fresh.model_coverage = dict(self.model_coverage)
+        fresh.seed = copy.deepcopy(self.seed)
+        fresh.extra_invariants = list(self.extra_invariants)
         return fresh
 
     def _callee_params(self, contract: str, op_name: str, actor: str,
