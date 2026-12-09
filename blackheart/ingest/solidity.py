@@ -40,6 +40,7 @@ _STATE_RE = re.compile(
     r"([A-Za-z_]\w*)\s*(?:=[^;]*)?;"
 )
 _STRUCT_RE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\s*\{")
+_EVENT_RE = re.compile(r"\bevent\s+([A-Za-z_]\w*)\s*\(")
 _STATE_SKIP = frozenset(
     {"event", "error", "using", "import", "pragma", "function", "modifier",
      "constructor", "struct", "enum", "type", "return", "emit", "require",
@@ -87,6 +88,9 @@ class ContractSurface:
     bases: tuple[str, ...] = ()
     state_types: tuple[tuple[str, str], ...] = ()
     structs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: Declared event names. An event emission has no state effect, so the
+    #: interpreter skips it instead of refusing the whole operation.
+    events: tuple[str, ...] = ()
     #: The ``pragma solidity`` constraint, if the file declares one.
     pragma: str = ""
 
@@ -385,6 +389,10 @@ def _scan_structs(
     return tuple(out)
 
 
+def _scan_events(stripped: str, body_start: int, body_end: int) -> tuple[str, ...]:
+    return tuple(m.group(1) for m in _EVENT_RE.finditer(stripped[body_start:body_end]))
+
+
 def _parse_bases(tail: str) -> tuple[str, ...]:
     text = tail.strip()
     if not text.startswith("is "):
@@ -440,6 +448,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
                 structs=_scan_structs(stripped, open_brace + 1, close),
+                events=_scan_events(stripped, open_brace + 1, close),
                 pragma=pragma,
             )
         )

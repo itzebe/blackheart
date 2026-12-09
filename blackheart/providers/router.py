@@ -169,10 +169,11 @@ class ModelRouter:
         """Build a router from the environment: a provider is available only if
         its key env var is set (or it needs no key) AND it is permitted.
 
-        A keyless provider is **opt-in** (listed in ``BLACKHEART_PROVIDERS``),
-        because an unauthenticated public gateway has unverified reliability and
-        data-handling terms: it must not become the silent default. With nothing
-        configured the router is local-only, which is the intended default.
+        When ``BLACKHEART_PROVIDERS`` is set it is an **allow-list for every
+        provider**, keyed or keyless: an operator who names only local providers
+        must not have a cloud key silently re-enabled by the environment. A
+        keyless provider is always opt-in. With nothing configured the router is
+        local-only, which is the intended default.
         """
         import os as _os
 
@@ -180,12 +181,15 @@ class ModelRouter:
             p.strip() for p in _os.environ.get("BLACKHEART_PROVIDERS", "").split(",")
             if p.strip()
         }
+        restricted = bool(opted_in)
         providers: dict[str, Provider] = {}
         for spec in all_providers():
             if not spec.openai_compatible:
                 continue  # Cloudflare-style endpoints are not wired; not guessed
             if not spec.default_model:
                 continue  # no confirmed model id -> do not fabricate one
+            if restricted and spec.name not in opted_in:
+                continue
             if spec.requires_key:
                 if not _os.environ.get(spec.env_key, "").strip():
                     continue

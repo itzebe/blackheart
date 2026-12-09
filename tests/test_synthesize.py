@@ -1158,3 +1158,108 @@ def test_the_ether_flow_ledger_attributes_cash_to_the_actor():
     snap = target.snapshot(state)
     assert snap["__balance__"] == 1
     assert snap["__ether__"] == {"attacker": -1}
+
+
+EVENT_SRC = """
+pragma solidity 0.4.24;
+contract Events {
+    event Paid(address who, uint amount);
+    mapping(address => uint) public balances;
+    function pay(uint amount) public {
+        balances[msg.sender] -= amount;
+        Paid(msg.sender, amount);
+    }
+}
+"""
+
+
+def test_a_declared_event_emission_does_not_refuse_the_operation():
+    """An event writes a log, not state; refusing the op hid the balance write."""
+    contract = next(c for c in scan_source(EVENT_SRC, "E.sol") if c.name == "Events")
+    target, _report = synthesize(contract)
+    pay = next(o for o in target.op_models() if o.name == "pay")
+    assert pay.modelled
+    assert any(e.target == "balances" for e in pay.effects)
+
+
+def test_solidity_units_are_literals_and_now_is_block_timestamp():
+    from blackheart.ingest.synthesize import parse_expression
+
+    assert parse_expression("8 weeks") == ("num", 4838400)
+    assert parse_expression("1 ether") == ("num", 10**18)
+    assert parse_expression("1.5 ether") == ("num", 15 * 10**17)
+    assert parse_expression("now") == ("member", ("id", "block"), "timestamp")
+
+
+STORE_SRC = """
+pragma solidity 0.4.24;
+contract Store {
+    struct Item { uint amount; }
+    mapping(address => Item) public items;
+    function set(uint v) public {
+        Item it = items[msg.sender];
+        it.amount = v;
+    }
+}
+"""
+
+
+def test_a_pre_05_struct_local_aliases_its_storage_slot():
+    """``Item it = items[k]`` is a storage reference before 0.5, not a copy."""
+    contract = next(c for c in scan_source(STORE_SRC, "S.sol") if c.name == "Store")
+    target, _report = synthesize(contract)
+    op = next(o for o in target.op_models() if o.name == "set")
+    assert op.modelled
+    effect = next(e for e in op.effects if e.target == "items")
+    assert effect.member == "amount"
+    assert effect.index == ("sender",)
+
+
+VOTE_SRC = """
+pragma solidity 0.4.24;
+contract Vote {
+    struct Proposal {
+        mapping(address => bool) votedYes;
+        uint votes;
+    }
+    mapping(uint => Proposal) public proposals;
+    function vote(uint id) public {
+        proposals[id].votedYes[msg.sender] = true;
+        proposals[id].votes++;
+    }
+}
+"""
+
+
+def test_a_mapping_inside_a_struct_member_is_modelled():
+    """``proposals[id].votedYes[msg.sender]`` is a three-key write, not a gap."""
+    contract = next(c for c in scan_source(VOTE_SRC, "V.sol") if c.name == "Vote")
+    target, _report = synthesize(contract)
+    op = next(o for o in target.op_models() if o.name == "vote")
+    assert op.modelled
+    flag = next(e for e in op.effects
+                if e.target == "proposals" and e.member == "votedYes")
+    assert flag.index == ("id", "id")
+    assert flag.index3 == ("sender",)
+    votes = next(e for e in op.effects
+                 if e.target == "proposals" and e.member == "votes")
+    assert votes.kind == "add"
+
+
+COUNTER_SRC = """
+pragma solidity 0.8.0;
+contract Counter {
+    uint public count;
+    function inc() public { count += 1; }
+    function twice() public { inc(); inc(); }
+}
+"""
+
+
+def test_a_public_function_may_call_another_public_function():
+    """``twice`` -> ``inc`` is a same-target operation call, not a gap."""
+    contract = next(c for c in scan_source(COUNTER_SRC, "C.sol") if c.name == "Counter")
+    target, _report = synthesize(contract)
+    twice = next(o for o in target.op_models() if o.name == "twice")
+    assert twice.modelled
+    assert [c.op for c in twice.calls if c.receiver == ""] == ["inc", "inc"]

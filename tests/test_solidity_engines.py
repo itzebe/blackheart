@@ -15,6 +15,7 @@ adapter never *lies* about output, the live file proves it can produce output.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -542,3 +543,55 @@ def _sample_record(name: str) -> list[dict]:
     if name == "medusa":
         return [_medusa_record("property_p", "1", "/tmp/p.json")]
     return [{"name": "check_p", "exitcode": 1, "models": []}]
+
+
+# --------------------------------------------------------------------------- #
+# Slither: one target, and a Foundry project with no forge
+# --------------------------------------------------------------------------- #
+
+def test_slither_multi_file_target_is_one_directory(tmp_path):
+    """Slither takes one target; several files is a CLI error, not a scan."""
+    (tmp_path / "A.sol").write_text("pragma solidity ^0.8.0;\ncontract A {}\n")
+    (tmp_path / "B.sol").write_text("pragma solidity ^0.8.0;\ncontract B {}\n")
+    adapter = get_adapter("slither", tmp_path)
+    assert adapter._target_args(tmp_path) == ["."]
+
+
+def test_slither_stages_a_foundry_project_when_forge_is_absent(tmp_path, monkeypatch):
+    """crytic-compile shells out to ``forge config``; absent forge must not crash."""
+    from blackheart.engines.solidity import slither as mod
+
+    (tmp_path / "foundry.toml").write_text("[profile.default]\n")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "A.sol").write_text("pragma solidity ^0.8.0;\ncontract A {}\n")
+    (src / "B.sol").write_text("pragma solidity ^0.8.0;\ncontract B {}\n")
+    adapter = mod.SlitherAdapter(tmp_path / "ws")
+    monkeypatch.setattr(mod, "resolve_tool", lambda name: None)
+    monkeypatch.setattr(adapter, "inspect_version", lambda: "test")
+
+    meta = adapter.prepare_execution(str(src))
+
+    assert "--compile-force-framework" in meta.argv
+    assert "solc" in meta.argv
+    staged = Path(meta.cwd)
+    assert staged.name == "source"
+    assert (staged / "A.sol").is_file()
+    assert (staged / "B.sol").is_file()
+
+
+def test_slither_keeps_the_project_root_when_forge_is_present(tmp_path, monkeypatch):
+    from blackheart.engines.solidity import slither as mod
+
+    (tmp_path / "foundry.toml").write_text("[profile.default]\n")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "A.sol").write_text("pragma solidity ^0.8.0;\ncontract A {}\n")
+    adapter = mod.SlitherAdapter(tmp_path / "ws")
+    monkeypatch.setattr(mod, "resolve_tool", lambda name: "/usr/bin/forge")
+    monkeypatch.setattr(adapter, "inspect_version", lambda: "test")
+
+    meta = adapter.prepare_execution(str(src))
+
+    assert Path(meta.cwd) == src.resolve()
+    assert "--compile-force-framework" not in meta.argv

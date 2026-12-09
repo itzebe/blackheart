@@ -186,8 +186,8 @@ a widely used tool does it materially better today.
 | Compiler/IR fidelity (solc AST, viaIR) | excellent | good | good | n/a | n/a | bytecode dispatch model only | **loses** |
 | Ruleset ecosystem / custom queries | printers + plugins | — | — | excellent | excellent | Python targets only | **loses** |
 | CI speed on a large repo | seconds | minutes | minutes | minutes | seconds | seconds (stdlib) | comparable |
-| Output interoperability (SARIF) | yes | partial | partial | yes | yes | **no SARIF** | **loses** |
-| Baseline / incremental analysis | partial | — | — | yes | yes | **no baseline diff** | **loses** |
+| Output interoperability (SARIF) | yes | partial | partial | yes | yes | **SARIF 2.1.0 (findings)** | comparable |
+| Baseline / incremental analysis | partial | — | — | yes | yes | **baseline diff (findings)** | comparable |
 | Ground-truth measurement of its own recall | no | no | no | no | no | **yes, and gated in CI** | **wins** |
 | Oracle liveness audit (can an invariant ever fire?) | no | no | no | no | no | **yes** | **wins** |
 | Bounded-exhaustive "no counterexample within depth N" | no | no | no | no | no | **yes** | **wins** |
@@ -216,11 +216,11 @@ Ordered by expected value, not by ease.
    feeding the statespace alphabet with cross-contract taint edges. *Bar:* a
    three-contract taint fixture the model cannot express today is detected, with a
    guarded twin that is not.
-2. **No SARIF output.** Cannot report into GitHub code scanning, so the findings
+2. **No SARIF output (closed — see §7).** Cannot report into GitHub code scanning, so the findings
    cannot live where developers already look. *Fix:* a `--sarif` writer over the
    findings repository. *Bar:* the output validates against the SARIF 2.1.0 schema
    and round-trips a `CONFIRMED` finding with its evidence references.
-3. **No baseline/incremental analysis.** Every run re-does everything, so a
+3. **No baseline/incremental analysis (closed — see §7).** Every run re-does everything, so a
    regression is invisible in the noise. *Fix:* a content-addressed baseline of
    `(target, invariant, witness)` triples, diffed on the next run. *Bar:* a
    re-run with one new model reports exactly the new hits.
@@ -298,7 +298,9 @@ authorization gate is upstream of every stage.
   strategy, including the certifier (`blackheart coverage` names those gaps).
 - Depth 6 is a real bound. A bug needing 7 ordered steps is missed by the
   escalation, and the record must say so rather than imply otherwise.
-- No whole-program taint, no symbolic execution, no SARIF, no baseline diff.
+- No whole-program taint and no symbolic execution beyond the bounded layer.
+  SARIF 2.1.0 and a content-addressed baseline exist for findings
+  (`findings sarif`, `baseline`); they do not make the search complete.
 - The known-answer recall denominator is 1.
 
 ## 6. Commands used
@@ -333,6 +335,8 @@ landed, and what remains.
 | No symbolic execution | **Narrowed.** The bounded symbolic layer can now discharge path conditions through optional Z3 (`--smt`); a SAT model is re-checked against the constraints and finite domains. The default remains the bounded solver, and Z3 is not a dependency. | `tests/test_smt.py` |
 | Witness traces are model-level only | **Narrowed.** A certified step maps to contract, function, source line and statement; unmapped steps are explicit. | `tests/test_witness.py`, `pipeline --source` |
 | Recall is measured on one positive case | **Open.** The known-answer denominator is still small. | `docs/DISCOVERY.md` |
+| A default source run reported one contract's clean as the tree's | **Closed.** A default `pipeline --source` screens every production contract (bounded at 12, naming the candidates above the cap) and returns the first reproduction, else the first incomplete result; a clean over an unexamined sibling is no longer possible. | `tests/test_pipeline_source.py::test_the_default_run_screens_every_contract_not_just_the_best` |
+| A truncated exhaustive search was reported as NO_VIOLATION | **Closed.** The pipeline carries the certifier's own bound into the verdict; a truncated search is INCOMPLETE, and a bounded portfolio (adaptive/guided/corpus/random) gets one chance to find a witness the enumeration could not reach. | `tests/test_pipeline_source.py::test_pipeline_never_calls_a_truncated_search_clean` |
 | Three MCP categories are prose-only | **Open.** A live consent/tenant/scope flow is still required. | `blackheart coverage` |
 
 Honest bottom line: the pass improves **finding recall, execution fidelity,

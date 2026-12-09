@@ -26,6 +26,7 @@ modelled subset. It is confirmed only against the real contract.
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -78,6 +79,12 @@ _TOKEN_RE = re.compile(
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
+#: Solidity's literal units. ``8 weeks`` is 4838400 seconds, not two tokens.
+_UNIT_FACTORS = {
+    "wei": 1, "gwei": 10**9, "ether": 10**18,
+    "seconds": 1, "minutes": 60, "hours": 60 * 60, "days": 24 * 60 * 60,
+    "weeks": 7 * 24 * 60 * 60, "years": 365 * 24 * 60 * 60,
+}
 #: ``uint128``/``bytes8``/``fixed128x18`` are casts like ``uint256`` is.
 _CAST_FAMILY_RE = re.compile(r"(?:u?int\d*|u?fixed[\d]+x[\d]+|bytes\d*)")
 _CAST_NAMES = frozenset({
@@ -110,16 +117,14 @@ def _is_cast_name(name: str) -> bool:
     return name[:1].isupper()
 
 
-def _number(text: str) -> int:
+def _number(text: str, multiplier: int = 1) -> int:
     """An exact integer for a Solidity literal, including ``1e18`` and ``0x``."""
     text = text.replace("_", "")
     if text[:2].lower() == "0x":
-        return int(text, 16)
-    if "e" in text.lower():
-        return int(Decimal(text))
-    if "." in text:
-        return int(Decimal(text))
-    return int(text)
+        return int(text, 16) * multiplier
+    if "e" in text.lower() or "." in text:
+        return int(Decimal(text) * multiplier)
+    return int(text) * multiplier
 
 
 def _type_bound(type_name: str, member: str) -> int:
@@ -278,7 +283,13 @@ class _Parser:
             self._eat(")")
             return node
         if _NUMBER_RE.fullmatch(tok):
-            return ("num", _number(self._eat()))
+            token = self._eat()
+            unit = self._peek()
+            factor = 1
+            if unit in _UNIT_FACTORS:
+                self._eat()
+                factor = _UNIT_FACTORS[unit]
+            return ("num", _number(token, factor))
         if tok[0] in "\"'":
             return ("str", self._eat())
         if re.fullmatch(r"[A-Za-z_]\w*", tok):
@@ -310,6 +321,11 @@ class _Parser:
                 self._eat("(")
                 node = self._or()
                 self._eat(")")
+            elif name == "now":
+                # ``now`` is ``block.timestamp``; normalising here covers a
+                # guard or condition that never passed through the statement
+                # lowering.
+                node = ("member", ("id", "block"), "timestamp")
             else:
                 node = ("id", name)
             while True:
@@ -634,6 +650,9 @@ class _Effect:
     local: bool = False
     #: A second mapping key for ``allowance[owner][spender]`` (nested mapping).
     index2: Optional[tuple] = None
+    #: A mapping key *inside* a struct member:
+    #: ``proposals[id].votedYes[msg.sender]`` writes ``target[id][member][index3]``.
+    index3: Optional[tuple] = None
     #: ``None`` inherits the target's semantics; ``True`` wraps (unchecked);
     #: ``False`` is checked arithmetic (SafeMath).
     wrapping: Optional[bool] = None
@@ -748,7 +767,9 @@ _SAFEMATH_RE = re.compile(
 _ASSIGN_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
     r"(?:\[(?P<index2>[^\]]+)\])?"
-    r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
+    r"(?:\.(?P<member>[A-Za-z_]\w*))?"
+    r"(?:\[(?P<index3>[^\]]+)\])?"
+    r"\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$",
     re.S)
 _UNARY_RE = re.compile(
     r"^(?:(\+\+|--)\s*(" + _LVALUE + r")|(" + _LVALUE + r")\s*(\+\+|--))$")
@@ -1146,6 +1167,12 @@ def _parse_arg(text: str, opaques: Optional[dict[str, tuple]]) -> tuple:
     return parse_expression(text)
 
 
+def _is_state_path(text: str, state_names) -> bool:
+    """True when ``text`` starts with a declared state variable name."""
+    base = re.match(r"[A-Za-z_]\w*", text.strip())
+    return bool(base and state_names and base.group(0) in state_names)
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -1157,6 +1184,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                   aliases: Optional[dict[str, str]] = None,
                   state_names: Optional[frozenset] = None,
                   internal_names: frozenset[str] = frozenset(),
+                  bare_call_names: Optional[frozenset[str]] = None,
                   wrapping: Optional[bool] = None) -> bool:
     """Interpret one simple statement; return whether it can change state.
 
@@ -1169,6 +1197,11 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     raw = stmt
     stmt = _lower_legacy(stmt)
     stmt = " ".join(stmt.split())
+    if stmt.endswith(("++", "--")) and ("[" in stmt or "." in stmt):
+        # ``proposals[id].votes++`` is ``+= 1`` on a complex lvalue; the unary
+        # rule only names a simple identifier.
+        op = "+=" if stmt.endswith("++") else "-="
+        stmt = f"{stmt[:-2].rstrip()} {op} 1"
     if not stmt or stmt.startswith(_IGNORED):
         return False
     if stmt == "return" or stmt.startswith("return "):
@@ -1213,6 +1246,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             # A struct-typed local: a literal becomes a field dict, an absent
             # initializer is the zero struct, and anything else is not a no-op
             # the model can honour -- leave it unmodelled, never skip silently.
+            if (m.group("loc") in (None, "", "storage") and value_text is not None
+                    and _is_state_path(value_text, state_names)):
+                # Pre-0.5 struct locals default to storage, so this references
+                # the slot rather than copying it: a write through it moves the
+                # mapping element. 0.5+ requires memory/storage, so an absent
+                # location only reaches here for legacy source.
+                if aliases is not None:
+                    aliases[name] = value_text.strip()
+                return True
             raw = (_struct_literal_fields(value_text)
                    if value_text is not None else ())
             if raw is None:
@@ -1368,6 +1410,20 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
+    m = re.match(r"^([A-Za-z_]\w*)\s*=\s*(.+)$", stmt, re.S)
+    if m and _is_encoded_calldata(m.group(2)):
+        # ``callData = abi.encodePacked(...)`` builds bytes the model does not
+        # interpret. Without this branch the call-assignment rule below treats
+        # ``abi.encodePacked`` as an external call and refuses its nested casts.
+        try:
+            value = _parse_arg(m.group(2), opaques)
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        effect = _Effect("assign", m.group(1), None, value, condition)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
     m = _CALL_ASSIGN_RE.match(stmt)
     if m:
         assign_to, receiver, op, args_text = m.groups()
@@ -1478,9 +1534,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
-    if internal_names:
+    bare_names = bare_call_names if bare_call_names is not None else internal_names
+    if bare_names:
         bare = _BARE_INTERNAL_CALL_RE.match(stmt)
-        if bare is not None and bare.group(1) in internal_names:
+        if bare is not None and bare.group(1) in bare_names:
             try:
                 args = tuple(_parse_arg(arg, opaques)
                              for arg in _split_args(bare.group(2)))
@@ -1493,21 +1550,24 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return True
     m = _ASSIGN_RE.match(stmt)
     if m:
-        base, index_text, index2_text, member, op, value_text = m.groups()
+        (base, index_text, index2_text, member, index3_text, op,
+         value_text) = m.groups()
         target = base if (index_text or index2_text) else (
             f"{base}.{member}" if member else base)
         try:
             value = _parse_arg(value_text, opaques)
             index = parse_expression(index_text) if index_text else None
             index2 = parse_expression(index2_text) if index2_text else None
+            index3 = parse_expression(index3_text) if index3_text else None
         except ValueError:
             unmodelled.append(stmt)
             return False
         kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
                 "/=": "div", "%=": "mod"}[op]
+        has_key = bool(index_text or index2_text or index3_text)
         effect = _Effect(kind, target, index, value, condition,
-                         member if (index_text or index2_text) and member else "",
-                         index2=index2, wrapping=wrapping)
+                         member if has_key and member else "",
+                         index2=index2, index3=index3, wrapping=wrapping)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -1651,24 +1711,25 @@ def _parse_block(text: str, condition: Optional[tuple],
                  aliases: Optional[dict[str, str]] = None,
                  state_names: Optional[frozenset] = None,
                  internal_names: frozenset[str] = frozenset(),
+                 bare_call_names: Optional[frozenset[str]] = None,
                  wrapping: Optional[bool] = None) -> bool:
     """Parse a block; return whether any statement in it can move state."""
     wrote = False
+    bare_names = bare_call_names if bare_call_names is not None else internal_names
     for item in _parse_statements(text):
         if item[0] == "simple":
             stmt = item[1]
             if aliases:
                 for alias, target in aliases.items():
-                    if stmt.startswith(alias + ".") or stmt.startswith(alias + "["):
-                        stmt = target + stmt[len(alias):]
-                        break
+                    stmt = re.sub(rf"\b{re.escape(alias)}\b", target, stmt)
             if _parse_simple(stmt, condition, guards, guard_text, effects,
                              calls, ordered, unmodelled,
                              allow_guard=allow_guards and not wrote,
                              allow_locals=allow_locals,
                              opaques=opaques,
                              structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
-                             internal_names=internal_names, wrapping=wrapping):
+                             internal_names=internal_names, bare_call_names=bare_names,
+                             wrapping=wrapping):
                 wrote = True
             continue
         if item[0] == "unchecked":
@@ -1677,10 +1738,14 @@ def _parse_block(text: str, condition: Optional[tuple],
                             allow_locals=allow_locals, opaques=opaques,
                             structs=structs, local_types=local_types,
                             aliases=aliases, state_names=state_names,
-                            internal_names=internal_names, wrapping=True):
+                            internal_names=internal_names, bare_call_names=bare_names,
+                            wrapping=True):
                 wrote = True
             continue
         _kind, cond_text, then, otherwise = item
+        if aliases:
+            for alias, target in aliases.items():
+                cond_text = re.sub(rf"\b{re.escape(alias)}\b", target, cond_text)
         reverted_call = _revert_on_failed_call(cond_text, then, otherwise,
                                                condition)
         if reverted_call is not None:
@@ -1707,7 +1772,8 @@ def _parse_block(text: str, condition: Optional[tuple],
                             allow_locals=allow_locals, opaques=opaques,
                             structs=structs, local_types=local_types,
                             aliases=aliases, state_names=state_names,
-                            internal_names=internal_names, wrapping=wrapping):
+                            internal_names=internal_names, bare_call_names=bare_names,
+                            wrapping=wrapping):
                 wrote = True
             if otherwise and _parse_block(
                     otherwise, ("not", combined), guards, guard_text, effects,
@@ -1715,7 +1781,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                     allow_locals=allow_locals, opaques=opaques, structs=structs,
                     local_types=local_types, aliases=aliases,
                     state_names=state_names, internal_names=internal_names,
-                    wrapping=wrapping):
+                    bare_call_names=bare_names, wrapping=wrapping):
                 wrote = True
             continue
         try:
@@ -1728,12 +1794,12 @@ def _parse_block(text: str, condition: Optional[tuple],
         if _parse_block(then, combined, guards, guard_text, effects, calls,
                         ordered, unmodelled, allow_guards=False,
                         allow_locals=allow_locals, opaques=opaques,
-                        structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, wrapping=wrapping):
+                        structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_names, wrapping=wrapping):
             wrote = True
         if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
-                                      opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, wrapping=wrapping):
+                                      opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_names, wrapping=wrapping):
             wrote = True
     return wrote
 
@@ -2152,7 +2218,7 @@ def _audit_refs(model_parts: tuple, scope: frozenset[str]) -> list[str]:
     problems: list[str] = []
     for effect in effects:
         for expr in (effect.value, effect.condition, effect.index,
-                     effect.index2):
+                     effect.index2, effect.index3):
             if not isinstance(expr, tuple):
                 continue
             unknown = _unknown_refs(expr, scope)
@@ -2175,10 +2241,24 @@ def _audit_refs(model_parts: tuple, scope: frozenset[str]) -> list[str]:
     return problems
 
 
+def _strip_event_emissions(body: str, events: frozenset[str]) -> str:
+    """Remove declared event emissions: they emit a log, never move state.
+
+    A call carrying a string literal is left alone: a ``;`` or ``)`` inside it
+    would make a textual strip corrupt the body, and a corrupted body is worse
+    than an honest gap.
+    """
+    for name in events:
+        body = re.sub(rf"(?:emit\s+)?\b{re.escape(name)}\s*\([^;\"']*\)\s*;", "", body)
+    return body
+
+
 def interpret(func: FunctionSurface, owner_var: str,
               internal_names: frozenset[str] = frozenset(),
               structs: Optional[dict] = None,
-              state_names: Optional[frozenset] = None) -> OpModel:
+              state_names: Optional[frozenset] = None,
+              events: frozenset[str] = frozenset(),
+              bare_call_names: Optional[frozenset[str]] = None) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -2191,6 +2271,11 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    if events:
+        stripped_body = _strip_event_emissions(body, events)
+        if stripped_body != body:
+            body = stripped_body
+            func = replace(func, body=body)
     if "{" in body:
         body, unrolled = _unroll(body)
         if unrolled:
@@ -2205,7 +2290,7 @@ def interpret(func: FunctionSurface, owner_var: str,
 
     _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
-                 structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names)
+                 structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_call_names)
 
     return_exprs, return_text = _return_expressions(func.body)
 
@@ -2213,7 +2298,8 @@ def interpret(func: FunctionSurface, owner_var: str,
         scope = frozenset(
             [*(_param_name(p) for p in func.params),
              *(_param_name(r) for r in func.returns),
-             *local_types, *aliases, *state_names, *internal_names]
+             *local_types, *aliases, *state_names, *internal_names,
+             *(bare_call_names or ())]
         )
         problems = _audit_refs((effects, guards, calls), scope)
         if problems:
@@ -2690,10 +2776,16 @@ class SynthesizedTarget(Target, PureState):
         if effect.local and effect.index is not None:
             raise ValueError("a local array element is not modelled")
         key2 = None
+        key3 = None
         if effect.index is not None:
             key = _eval(effect.index, state, actor, params, ctx)
             container = state.setdefault(effect.target, {})
-            if effect.index2 is not None:
+            if effect.index3 is not None:
+                key3 = _eval(effect.index3, state, actor, params, ctx)
+                entry = container.get(key, {})
+                inner = entry.get(effect.member, {}) if isinstance(entry, dict) else {}
+                current = inner.get(key3, 0) if isinstance(inner, dict) else 0
+            elif effect.index2 is not None:
                 key2 = _eval(effect.index2, state, actor, params, ctx)
                 inner = container.get(key, {})
                 if effect.member:
@@ -2761,7 +2853,13 @@ class SynthesizedTarget(Target, PureState):
                 locals_[base_name] = entry
                 return
         if effect.index is not None:
-            if key2 is not None:
+            if effect.index3 is not None:
+                entry = dict(state[effect.target].get(key, {}) or {})
+                inner = dict(entry.get(effect.member, {}) or {})
+                inner[key3] = result
+                entry[effect.member] = inner
+                state[effect.target][key] = entry
+            elif key2 is not None:
                 inner = dict(state[effect.target].get(key, {}) or {})
                 if effect.member:
                     entry = dict(inner.get(key2, {}) or {})
@@ -2922,6 +3020,7 @@ def _resolve_inheritance(contract: ContractSurface,
     state_types: dict[str, str] = {}
     modifiers: list[str] = []
     structs: dict[str, tuple[tuple[str, str], ...]] = {}
+    events: list[str] = []
     for base_name in contract.bases:
         base = registry.get(base_name)
         if base is None:
@@ -2938,6 +3037,9 @@ def _resolve_inheritance(contract: ContractSurface,
                 modifiers.append(mod)
         for name, fields in base.structs:
             structs.setdefault(name, fields)
+        for event in base.events:
+            if event not in events:
+                events.append(event)
     for func in contract.functions:
         functions[func.signature] = func
     for var, typ in contract.state_types:
@@ -2949,6 +3051,9 @@ def _resolve_inheritance(contract: ContractSurface,
             modifiers.append(mod)
     for name, fields in contract.structs:
         structs[name] = fields
+    for event in contract.events:
+        if event not in events:
+            events.append(event)
     merged_types = tuple(state_types.items())
     return replace(
         contract,
@@ -2957,6 +3062,7 @@ def _resolve_inheritance(contract: ContractSurface,
         state_types=merged_types,
         modifiers_defined=tuple(modifiers),
         structs=tuple(structs.items()),
+        events=tuple(events),
     )
 
 
@@ -3130,11 +3236,31 @@ def _wrap_from_pragma(pragma: str) -> bool:
     return bool(re.search(r"(?:<=|<)\s*0\.8", text))
 
 
+#: Bounded, content-addressed cache of synthesised models. A hit is deep-copied
+#: so one caller's target cannot leak state into another's, and the key includes
+#: the contract, the registry it resolves against and the arithmetic mode, so a
+#: changed body is never served a stale model.
+_SYNTH_CACHE: dict[str, tuple[SynthesizedTarget, SynthesisReport]] = {}
+_SYNTH_CACHE_MAX = 128
+
+
+def _synth_cache_key(contract: ContractSurface,
+                     registry: Optional[dict[str, ContractSurface]],
+                     solc_version: str, wrap: Optional[bool]) -> str:
+    payload = repr((contract, tuple(sorted((registry or {}).items())),
+                    solc_version, wrap))
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()
+
+
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None,
                solc_version: str = "",
                wrap: Optional[bool] = None
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
+    key = _synth_cache_key(contract, registry, solc_version, wrap)
+    cached = _SYNTH_CACHE.get(key)
+    if cached is not None:
+        return copy.deepcopy(cached[0]), copy.deepcopy(cached[1])
     if wrap is None:
         wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
             contract.pragma)
@@ -3152,6 +3278,7 @@ def synthesize(contract: ContractSurface, *,
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)
     state_names = frozenset(mappings) | frozenset(scalars)
+    events = frozenset(contract.events)
 
     models: list[OpModel] = []
     helpers: list[OpModel] = []
@@ -3170,7 +3297,7 @@ def synthesize(contract: ContractSurface, *,
     internal_names: frozenset[str] = frozenset()
     for _ in range(len(helper_funcs) + 1):
         helpers = [interpret(f, owner_var, internal_names,
-                             structs_index, state_names)
+                             structs_index, state_names, events)
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
@@ -3180,6 +3307,14 @@ def synthesize(contract: ContractSurface, *,
     no_effect = frozenset(f.name for f in helper_funcs
                           if not _body_writes_state(f.body, by_name))
     internal_names = internal_names | no_effect
+    # A public function may call another public function of the same contract
+    # (``vote`` -> ``unVote``). The callee is an operation, not a helper, so it
+    # is resolved from the same target at execution time; naming it here lets the
+    # caller be modelled instead of refused.
+    public_names = frozenset(
+        f.name for f in contract.functions
+        if f.externally_callable and not f.declaration_only)
+    bare_names = internal_names | public_names
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
@@ -3187,7 +3322,8 @@ def synthesize(contract: ContractSurface, *,
             continue
         if func.externally_callable:
             models.append(interpret(func, owner_var, internal_names,
-                                     structs_index, state_names))
+                                     structs_index, state_names, events,
+                                     bare_call_names=bare_names))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
@@ -3259,4 +3395,7 @@ def synthesize(contract: ContractSurface, *,
     coverage = coverage_for_contract(contract, report, target)
     report.model_coverage = coverage.to_dict()
     target.model_coverage = report.model_coverage
+    _SYNTH_CACHE[key] = (target, report)
+    if len(_SYNTH_CACHE) > _SYNTH_CACHE_MAX:
+        _SYNTH_CACHE.pop(next(iter(_SYNTH_CACHE)))
     return target, report

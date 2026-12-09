@@ -439,3 +439,32 @@ def test_a_link_return_map_selects_a_named_tuple_component():
     protocol.step(state, "Consumer.read", "attacker", {})
     assert protocol.last_outcome == "COMPLETED"
     assert state["Consumer"]["seen"] == 2
+
+
+def test_a_pool_state_change_survives_into_a_later_top_level_step():
+    """A router call must leave the pool's reserve changed for the next step.
+
+    This is the flash-loan shape: one top-level call moves the pool's state, and
+    a later top-level call sees the moved state. A composition that reset the
+    callee between steps would hide the drain.
+    """
+    source = """
+    contract Pool {
+        uint256 public reserve;
+        function fund(uint256 a) external { reserve += a; }
+        function take(uint256 a) external { require(reserve >= a); reserve -= a; }
+    }
+    contract Router {
+        Pool public pool;
+        function borrow(uint256 a) external { pool.take(a); }
+    }
+    """
+    protocol = _protocol(source)
+    state = protocol.reset()
+    protocol.step(state, "Pool.fund", "attacker", {"a": 10})
+    assert state["Pool"]["reserve"] == 10
+    protocol.step(state, "Router.borrow", "attacker", {"a": 2})
+    after_borrow = state["Pool"]["reserve"]
+    assert after_borrow == 8
+    protocol.step(state, "Pool.take", "attacker", {"a": 1})
+    assert state["Pool"]["reserve"] == after_borrow - 1

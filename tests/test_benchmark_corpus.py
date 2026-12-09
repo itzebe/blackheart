@@ -151,3 +151,56 @@ def test_a_local_training_case_is_reproduced_end_to_end(tmp_path):
     assert result.outcome is Outcome.HIT, result.reason
     assert result.invariant_id.startswith("VulnerableBank")
     assert result.steps >= 1
+
+
+def test_a_case_whose_pinned_source_lacks_the_incident_is_invalid_not_a_miss(tmp_path):
+    """A patched or mispinned source is not an engine recall miss."""
+    from blackheart.benchmark.corpus import Case, Outcome, Scorecard
+    from blackheart.benchmark.run import run_case
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Vault.sol").write_text(
+        "contract Vault { uint256 public x; function set(uint256 v) external { x = v; } }",
+        encoding="utf-8",
+    )
+    case = Case(
+        id="stub", title="stub", klass="reentrancy", contract="Vault",
+        source="src", expect_function="splitDAO",
+    )
+    result = run_case(case, tmp_path)
+    assert result.outcome is Outcome.INVALID_SOURCE, result.reason
+    assert "splitDAO" in result.reason
+    scorecard = Scorecard(results=[result])
+    assert scorecard.invalid == 1
+    assert scorecard.valid_total == 0
+
+
+def test_model_scorecard_covers_at_least_ten_valid_historical_cases():
+    """The model-level denominator is real: every case has a vulnerable/patched pair."""
+    from blackheart.benchmark.model import run_model_benchmark
+
+    scorecard = run_model_benchmark()
+    assert scorecard.valid_cases >= 10
+    assert scorecard.false_positives == 0
+    assert scorecard.recall >= 0.8
+    assert scorecard.meets_target
+
+
+def test_model_scorecard_excludes_a_reference_case_with_no_model():
+    """A documented case with no executable model is not counted as a pass."""
+    from blackheart.benchmark.model import run_model_benchmark
+    from blackheart.discovery.corpus import corpus, modelled_cases
+
+    scorecard = run_model_benchmark()
+    assert scorecard.valid_cases == len(modelled_cases())
+    assert scorecard.valid_cases < len(corpus())
+
+
+def test_benchmark_model_cli_reports_the_model_scorecard(capsys):
+    from blackheart import cli
+
+    assert cli.main(["benchmark", "model", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["valid_cases"] >= 10
+    assert payload["false_positives"] == 0
+    assert payload["meets_target"] is True

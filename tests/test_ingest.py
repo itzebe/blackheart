@@ -312,3 +312,48 @@ def test_initializer_modifier_is_recognised_as_a_guard():
     flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
     assert "initialize" not in flagged
     assert "setX" in flagged
+
+
+def test_unguarded_state_changer_fires_on_a_guardless_privileged_operation():
+    # A contract with no access control at all is exactly where an unguarded
+    # mint is most dangerous; the rule must not stay silent just because there
+    # is no modifier elsewhere to compare against.
+    src = """
+    contract Token {
+        uint256 public totalSupply;
+        mapping(address => uint256) public balanceOf;
+        function mint(address to, uint256 a) external {
+            totalSupply += a;
+            balanceOf[to] += a;
+        }
+        function transfer(address to, uint256 a) external returns (bool) {
+            balanceOf[msg.sender] -= a;
+            balanceOf[to] += a;
+            return true;
+        }
+    }
+    """
+    from blackheart.ingest.solidity import SurfaceReport
+    contracts = scan_source(src, "Token.sol")
+    report = SurfaceReport(root="<mem>", files=("Token.sol",), contracts=contracts)
+    flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
+    assert "mint" in flagged
+    assert "transfer" not in flagged
+
+
+def test_unguarded_state_changer_stays_silent_on_a_guarded_mint():
+    src = """
+    contract Token {
+        address public owner;
+        uint256 public totalSupply;
+        modifier onlyOwner() { require(msg.sender == owner); _; }
+        function mint(address to, uint256 a) external onlyOwner {
+            totalSupply += a;
+        }
+    }
+    """
+    from blackheart.ingest.solidity import SurfaceReport
+    contracts = scan_source(src, "Token.sol")
+    report = SurfaceReport(root="<mem>", files=("Token.sol",), contracts=contracts)
+    flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
+    assert "mint" not in flagged

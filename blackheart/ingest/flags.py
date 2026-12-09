@@ -101,16 +101,31 @@ def _tx_origin(c: ContractSurface, f: FunctionSurface) -> Optional[str]:
     return _snippet(f, r"\btx\.origin\b")
 
 
+_PRIVILEGED_OPERATIONS = re.compile(
+    r"^(?:mint|setOwner|transferOwnership|renounceOwnership|"
+    r"setAdmin|changeOwner|updateOwner|setOperator|pause|unpause|upgradeTo|"
+    r"upgradeToAndCall|setFee|setFeeRecipient|setTreasury|sweep|"
+    r"rescue|grantRole|revokeRole|setMinter|setManager|setPrice|setOracle)$",
+    re.IGNORECASE,
+)
+
+
 def _unguarded_state_changer(c: ContractSurface, f: FunctionSurface) -> Optional[str]:
     if not (f.externally_callable and f.state_changing):
-        return None
-    if not c.has_access_control:
         return None
     if _guarded(f):
         return None
     if not f.body.strip():
         return None  # an empty body cannot change state
-    return f"{f.visibility} {f.mutability} {f.signature} with no only* modifier and no msg.sender check"
+    if c.has_access_control:
+        return f"{f.visibility} {f.mutability} {f.signature} with no only* modifier and no msg.sender check"
+    if _PRIVILEGED_OPERATIONS.match(f.name):
+        # A contract with no access control at all still has operations whose
+        # absence of a guard is the defect: an unguarded mint is an unauthorised
+        # inflation, not a missing modifier on an ordinary setter.
+        return (f"{f.visibility} {f.mutability} {f.signature} is a privileged "
+                f"operation in a contract with no access control")
+    return None
 
 
 def _unguarded_initializer(c: ContractSurface, f: FunctionSurface) -> Optional[str]:
@@ -203,7 +218,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "unguarded-state-changer", "access-control", "medium",
-        "An externally callable state changer in a contract that has guards, without a guard.",
+        "An externally callable state changer with no guard, or a privileged operation in a contract with no access control.",
         "Can I call this directly and change state the protocol assumes only an operator changes?",
         _unguarded_state_changer,
     ),

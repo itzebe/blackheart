@@ -31,6 +31,9 @@ class Outcome(str, Enum):
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     UNMODELLED = "UNMODELLED"
     ERROR = "ERROR"
+    #: The pinned source does not contain the function the incident was about.
+    #: Counting that as a recall miss would blame the engine for a bad pin.
+    INVALID_SOURCE = "INVALID_SOURCE"
 
     @property
     def is_hit(self) -> bool:
@@ -61,6 +64,9 @@ class Case:
     budget: int = DEFAULT_BUDGET
     #: Contract names a witness must name to count as this case's own.
     expect_contracts: tuple[str, ...] = ()
+    #: The function the incident was about. When the pinned source does not
+    #: define it, the case is ``INVALID_SOURCE`` rather than an engine miss.
+    expect_function: str = ""
     impact: str = ""
     reference: str = ""
     notes: str = ""
@@ -77,6 +83,7 @@ class Case:
             "expect_contracts": list(self.expect_contracts), "impact": self.impact,
             "reference": self.reference, "notes": self.notes,
             "expect_safe": self.expect_safe,
+            "expect_function": self.expect_function,
         }
 
 
@@ -114,6 +121,7 @@ def load_manifest(path: str | Path) -> list[Case]:
             max_depth=int(raw.get("max_depth", DEFAULT_DEPTH)),
             budget=int(raw.get("budget", DEFAULT_BUDGET)),
             expect_contracts=_as_tuple(raw.get("expect_contracts")),
+            expect_function=str(raw.get("expect_function", "")),
             impact=str(raw.get("impact", "")),
             reference=str(raw.get("reference", "")),
             notes=str(raw.get("notes", "")),
@@ -235,6 +243,15 @@ class Scorecard:
     def hits(self) -> int:
         return self.count(Outcome.HIT)
 
+    @property
+    def invalid(self) -> int:
+        return self.count(Outcome.INVALID_SOURCE)
+
+    @property
+    def valid_total(self) -> int:
+        """Cases whose pinned source actually contains the incident."""
+        return self.total() - self.invalid
+
     def by_class(self) -> dict[str, dict[str, int]]:
         out: dict[str, dict[str, int]] = {}
         for r in self.results:
@@ -246,6 +263,8 @@ class Scorecard:
     def to_dict(self) -> dict[str, Any]:
         return {
             "cases": self.total(),
+            "valid_cases": self.valid_total,
+            "invalid_cases": self.invalid,
             "hits": self.hits,
             "by_outcome": {o.value: self.count(o) for o in Outcome},
             "by_class": self.by_class(),

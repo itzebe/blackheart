@@ -40,6 +40,15 @@ def test_zero_provider_mode_needs_no_reviewer_model():
     assert "zero-provider" in resolution.reason
 
 
+def test_blackheart_providers_is_an_allow_list_for_keyed_providers(monkeypatch):
+    """A local-only operator must not have a cloud key silently re-enabled."""
+    monkeypatch.setenv("BLACKHEART_PROVIDERS", "ollama")
+    monkeypatch.setenv("GROQ_API_KEY", "present-but-not-permitted")
+    router = ModelRouter.from_env()
+    assert "ollama" in router.available()
+    assert "groq" not in router.available()
+
+
 def test_only_the_primary_provider_is_not_an_independent_reviewer():
     router = ModelRouter(providers={"groq": MockProvider("groq")})
     resolution = resolve_reviewer_model(router, primary="groq")

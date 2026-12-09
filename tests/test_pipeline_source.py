@@ -388,3 +388,120 @@ def test_the_pipeline_models_an_actor_callback_as_a_reentry(tmp_path):
     assert result.economic["attacker_profit"] > 0
     assert result.economic["unbacked_liability"] > 0
     assert result.economic["victim_loss"] > 0
+
+
+def test_the_default_run_screens_every_contract_not_just_the_best(tmp_path):
+    """A clean result over the best contract must not hide a vulnerable sibling."""
+    path = tmp_path / "V.sol"
+    path.write_text(
+        """
+contract SafeVault {
+    address public owner;
+    function setOwner(address n) external { require(msg.sender == owner); owner = n; }
+}
+contract VulnerableVault {
+    address public owner;
+    function setOwner(address n) external { owner = n; }
+}
+""",
+        encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path), write_finding=False))
+    assert result.status in {"REPRODUCED", "STRONGLY_SUPPORTED", "CONFIRMED"}, result.to_dict()
+    assert result.invariant_id == "authorization:owner"
+    assert result.target.endswith("VulnerableVault")
+    assert any("sweep screened" in reason for reason in result.reasons), result.reasons
+
+
+def test_the_portfolio_fallback_finds_a_witness_enumeration_cannot_reach():
+    """A 4-step cross-contract drain truncates the exhaustive bound; the
+    bounded portfolio must still find it, and the run must be REPRODUCED."""
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures" / "solvency"
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(fixture), contract_name="VulnerableBank",
+        write_finding=False, max_depth=4))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.invariant_id == "VulnerableBank:solvency:balanceOf-SolvencyToken"
+
+
+def test_certificate_truncation_is_named_not_hidden():
+    from blackheart.pipeline import PipelineConfig, _certificate_truncation
+
+    class Cert:
+        truncated_reason = "sequence budget 200000 reached at depth 4"
+        complete_to_depth = 3
+        complete_for_all_depths = False
+
+    reason = _certificate_truncation(Cert(), PipelineConfig(max_depth=4))
+    assert "truncated" in reason and "incomplete" in reason
+
+
+def test_pipeline_never_calls_a_truncated_search_clean(monkeypatch, tmp_path):
+    """A search that stopped at its budget is INCOMPLETE, never NO_VIOLATION."""
+    import blackheart.pipeline as pipeline
+
+    class Cert:
+        violations = []
+        broke = False
+        truncated_reason = "sequence budget reached"
+        complete_to_depth = 2
+        complete_for_all_depths = False
+
+    class Report:
+        reason = ""
+
+        def admissible(self, status):
+            return True
+
+        def to_dict(self):
+            return {}
+
+    monkeypatch.setattr(pipeline, "_portfolio_fallback", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_belief_blocks_clean", lambda result: False)
+    import importlib
+    certify_module = importlib.import_module("blackheart.assurance.certify")
+    monkeypatch.setattr(certify_module, "certify", lambda target, cfg: Cert())
+    monkeypatch.setattr(pipeline.PipelineResult, "_completeness_report",
+                        lambda self: Report())
+    path = tmp_path / "V.sol"
+    path.write_text(
+        "contract V { uint256 public x; function set(uint256 v) external { x = v; } }",
+        encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path), write_finding=False))
+    assert result.status == "INCOMPLETE", result.to_dict()
+    assert any("truncated" in reason for reason in result.reasons), result.reasons
+
+
+
+def test_a_named_contract_prefers_the_implementation_over_an_interface_stub(tmp_path):
+    """An interface stub in another file must not shadow the real contract."""
+    (tmp_path / "I.sol").write_text(
+        "pragma solidity 0.8.20;"
+        " contract Vault { function balanceOf(address) external view returns (uint); }",
+        encoding="utf-8",
+    )
+    (tmp_path / "Vault.sol").write_text(
+        "pragma solidity 0.8.20;"
+        " contract Vault { uint256 public total;"
+        " function deposit(uint256 x) external { total += x; } }",
+        encoding="utf-8",
+    )
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), contract_name="Vault", max_depth=2,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.model["contract"] == "Vault"
+    assert "deposit" in result.model["report"]["modelled_ops"], result.to_dict()
+
+
+def test_a_mapping_key_is_not_an_actor_callback():
+    from blackheart.pipeline import _is_actor_receiver
+
+    assert _is_actor_receiver("msg.sender")
+    assert _is_actor_receiver("tx.origin")
+    assert _is_actor_receiver("payable(msg.sender)")
+    assert not _is_actor_receiver("votingRegister[msg.sender]")
+    assert not _is_actor_receiver("balances[msg.sender]")

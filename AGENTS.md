@@ -214,6 +214,17 @@ program's own table then decides whether it pays
 does not pay a severity outranks an asserted reward). Acceptance bar:
 `tests/test_mission.py`, `tests/test_bounty_pricing.py`.
 
+**One driver composes the whole mission.** `blackheart driver --source PATH
+[--policy program.json] --authorized-by WHO --scope PATH [--profile NAME]` runs
+`hunt` -> `adversary search` -> the source `pipeline` -> the bounty gate under
+one authorization, and writes one machine-readable `driver.json`. The boundary
+is real: an unauthorized or out-of-scope target is `REFUSED` with an empty stage
+list **before any engine runs** (the CLI exits 2), and the decision is the
+strongest evidence the run produced (the gate's determination, else a
+confirmed/reproduced/verified result, else `NOT_FOUND`/`UNMODELLED`/
+`NO_DECISION`). It adds no engine. Acceptance bar: `tests/test_driver.py`; see
+`docs/DRIVER.md`.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything
@@ -720,7 +731,13 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   keeps it from being quietly softened.
 - **Close-the-loop pipeline** lives in `blackheart/pipeline.py` and is driven by
   `blackheart pipeline`. It has two entry points: `run_pipeline` for a verified
-  deployment and `run_source_pipeline` for a local `.sol` tree. The source-only
+  deployment and `run_source_pipeline` for a local `.sol` tree. A default
+  source run screens **every production contract** (bounded at 12, naming the
+  candidates above the cap) and returns the first reproduction, else the first
+  incomplete result, so one contract's clean is never the tree's. A truncated
+  exhaustive search is `INCOMPLETE` (never `NO_VIOLATION`), with a bounded
+  portfolio fallback that can still find a witness the enumeration could not
+  reach. The source-only
   path needs no address and no hand-written hypothesis: the certifier enumerates
   every declared invariant, the value engine ranks the witnesses, a fresh model
   re-runs the selected one, an optional guarded source contract supplies the
@@ -1178,6 +1195,16 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   A live Halmos run now proves a symbolic counterexample on a self-contained
   plain-Solidity check (`tests/test_engines_live.py`); the forge-std harness stays
   refused with the adapter's honest `UNSUPPORTED` remedy.
+  Slither takes exactly one target (a file or a directory): a multi-file target is
+  handed to crytic-compile as a single source directory, never as a list. A
+  Foundry project with no `forge` is staged into a framework-free scratch copy
+  and forced to the solc platform, because crytic-compile otherwise shells out to
+  `forge config` and crashes; Medusa already forces solc, and a raw project
+  `medusa.json` still needs a framework-free copy. Verified live: Slither
+  produced **45** normalized findings on `harnesses/dvdf/src` and Medusa
+  produced the `harnesses/adversarial` `property_noValueExtraction`
+  counterexample, both surfaced through `run_engine_stage` as `LEADS ONLY`.
+  Acceptance bar: `tests/test_solidity_engines.py`.
   See `docs/ARSENAL.md`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,

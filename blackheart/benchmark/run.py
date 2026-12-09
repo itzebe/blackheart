@@ -19,6 +19,31 @@ from .corpus import Case, CaseResult, Outcome, Scorecard, classify
 from .fetch import fetch_case
 
 
+def _missing_expected_function(source: Path | str, case: Case) -> str:
+    """Why the pinned source cannot test this case, or ``""``.
+
+    A case names the function the incident was about. If the pin does not define
+    it, the run cannot be a recall miss: the vulnerable code is not there. This
+    is reported, not silently counted as a failure.
+    """
+    from ..control import load_source_tree
+    from ..ingest.solidity import scan_source
+
+    try:
+        files = load_source_tree(str(source))
+    except Exception:
+        return ""  # a read failure is the pipeline's error to report
+    names: set[str] = set()
+    for path, text in files.items():
+        for contract in scan_source(text, path):
+            if contract.name == case.contract:
+                names.update(f.name for f in contract.functions)
+    if names and case.expect_function not in names:
+        return (f"the pinned source has no {case.expect_function}() in "
+                f"{case.contract}; the function the incident was about is absent")
+    return ""
+
+
 def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) -> CaseResult:
     """Run one case through the source pipeline and classify the verdict."""
     started = time.time()
@@ -26,6 +51,11 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         source = fetch_case(case, root)
     except Exception as exc:  # a missing checkout is an error, not a clean run
         return CaseResult(case, Outcome.ERROR, reason=f"{type(exc).__name__}: {exc}")
+
+    if case.expect_function:
+        invalid = _missing_expected_function(source, case)
+        if invalid:
+            return CaseResult(case, Outcome.INVALID_SOURCE, reason=invalid)
 
     scratch = Path(workdir or (Path(root) / "runs" / case.id))
     config = PipelineConfig(
@@ -107,11 +137,13 @@ def render_markdown(scorecard: Scorecard, *, title: str = "Historical recall") -
                            if scorecard.count(o))
     by_class = "; ".join(f"{k} {v['hits']}/{v['cases']}"
                          for k, v in sorted(scorecard.by_class().items()))
+    invalid = (f" ({scorecard.invalid} invalid source pin(s) excluded)"
+               if scorecard.invalid else "")
     return "\n".join([
         f"# {title} — {date.today().isoformat()}",
         "",
-        f"**{scorecard.hits} of {scorecard.total()} cases reproduced** "
-        f"({by_outcome or 'no cases'}).",
+        f"**{scorecard.hits} of {scorecard.valid_total} valid cases reproduced** "
+        f"({by_outcome or 'no cases'}).{invalid}",
         "",
         f"By class: {by_class or '-'}.",
         "",

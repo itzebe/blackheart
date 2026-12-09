@@ -50,6 +50,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import itertools
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
@@ -88,6 +89,10 @@ class CertifyConfig:
     actor: str = "attacker"
     #: Per-invariant counterexample cap (shortest first).
     max_failures_per_invariant: int = 3
+    #: Wall-clock cap in seconds (0 = none). A truncated search is reported with
+    #: its reason, never as a clean certificate; the clock is checked every 256
+    #: sequences so the bound is not a per-sequence syscall.
+    time_budget: float = 0.0
     #: When set, reuse a certificate whose fingerprint matches. Not a search
     #: budget, so it is deliberately absent from :meth:`to_dict`.
     cache_dir: str = ""
@@ -102,6 +107,7 @@ class CertifyConfig:
             "actor_filter": list(self.actor_filter),
             "actor": self.actor,
             "max_failures_per_invariant": self.max_failures_per_invariant,
+            "time_budget": self.time_budget,
         }
 
 
@@ -642,6 +648,7 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
     """
     name = getattr(target, "name", "target")
     seen_failures: set[tuple] = set()
+    deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
     start = target.reset()
     seen = {_state_key(start)}
     frontier: list[tuple[Any, list[AlphabetEntry]]] = [(start, [])]
@@ -659,6 +666,12 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
         budget_hit = False
         for state, seq in frontier:
             for entry in alphabet:
+                if (deadline is not None and cert.sequences_tested % 256 == 0
+                        and time.monotonic() >= deadline):
+                    cert.truncated_reason = (
+                        f"time budget {cfg.time_budget}s reached at depth {depth} "
+                        f"after {cert.sequences_tested} sequence(s)")
+                    return
                 if cert.sequences_tested >= cfg.max_sequences:
                     budget_hit = True
                     break
@@ -713,9 +726,16 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
     """
     name = getattr(target, "name", "target")
     seen_failures: set[tuple] = set()
+    deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
     for depth in range(1, cfg.max_depth + 1):
         budget_hit = False
         for symbols in _enumerate(alphabet, depth):
+            if (deadline is not None and cert.sequences_tested % 256 == 0
+                    and time.monotonic() >= deadline):
+                cert.truncated_reason = (
+                    f"time budget {cfg.time_budget}s reached at depth {depth} "
+                    f"after {cert.sequences_tested} sequence(s)")
+                return
             if cert.sequences_tested >= cfg.max_sequences:
                 budget_hit = True
                 break

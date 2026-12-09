@@ -22,6 +22,7 @@
       "max_depth": 4,
       "budget": 200000,
       "expect_contracts": ["DAO"],
+      "expect_function": "splitDAO",
       "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance"
     },
     {

@@ -373,6 +373,18 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     """
     from .invariants import coverage_report, coverage_summary
 
+    if getattr(args, "ratchet", None) is not None:
+        from .ingest.ratchet import DEFAULT_CORPUS, measure_corpus, render
+
+        report = measure_corpus(args.ratchet or DEFAULT_CORPUS)
+        if getattr(args, "min_rate", None) is not None:
+            report.min_rate = args.min_rate
+        if getattr(args, "json", False):
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            print(render(report))
+        return 0 if report.meets_target else 1
+
     if getattr(args, "unified", False):
         from .coverage_ledger import unified_coverage
 
@@ -9083,6 +9095,17 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     """Measured recall over a manifest of cases: list, fetch, run."""
     from .benchmark import fetch_case, load_manifest, run_all, write_scorecard
 
+    if args.action == "model":
+        from .benchmark.model import run_model_benchmark
+
+        only = {c.strip() for c in args.only.split(",") if c.strip()} or None
+        scorecard = run_model_benchmark(max_depth=args.max_depth, only=only)
+        if args.json:
+            print(json.dumps(scorecard.to_dict(), indent=2))
+        else:
+            print(scorecard.render())
+        return 0 if scorecard.meets_target else 1
+
     root = Path(args.root)
     manifest = Path(args.manifest) if args.manifest else root / "manifest.json"
     try:
@@ -9147,6 +9170,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         project_root=getattr(args, "project_root", "") or "",
         max_depth=args.depth,
         certify_max_sequences=getattr(args, "certify_budget", 1_000_000),
+        time_budget=getattr(args, "time_budget", 0.0),
         protocol=getattr(args, "protocol", True),
         control_source=args.control_source or "",
         control_contract=args.control_contract or "",
@@ -9231,6 +9255,64 @@ def cmd_mission(args: argparse.Namespace) -> int:
     return 1 if artifacts.result.status in {"BLOCKED", "ERROR", "UNMODELLED"} else 0
 
 
+def cmd_driver(args: argparse.Namespace) -> int:
+    """One mission: authorization -> hunt -> adversary -> pipeline -> bounty gate."""
+    from .driver import DriverConfig, run_driver
+
+    policy: dict = {}
+    if args.policy:
+        try:
+            policy = json.loads(Path(args.policy).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"driver: cannot read policy {args.policy}: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(policy, dict):
+            print("driver: the policy must be a JSON object", file=sys.stderr)
+            return 2
+    known = None
+    if args.known_issues:
+        from .program_intel.known import KnownIssueCorpus
+
+        try:
+            known = KnownIssueCorpus.load(args.known_issues)
+        except Exception as exc:  # noqa: BLE001 -- a bad corpus is a refusal
+            print(f"driver: cannot load known issues {args.known_issues}: {exc}",
+                  file=sys.stderr)
+            return 2
+    authorization = {
+        "program": args.program or policy.get("program") or "",
+        "authorized_by": args.authorized_by or "",
+        "scope": list(args.scope or []),
+    }
+    result = run_driver(DriverConfig(
+        source=args.source,
+        contract=args.contract or "",
+        program=policy,
+        authorization=authorization,
+        profile=args.profile or "",
+        depth=args.depth,
+        max_sequences=args.max_sequences,
+        corpus_sequences=args.corpus_sequences,
+        random_runs=args.random_runs,
+        strategies=tuple(args.strategy or ()),
+        known_issues=known,
+        dedupe=args.dedupe,
+        severity=args.severity or "",
+        output=args.out or "",
+    ))
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(result.verdict_line())
+        for stage in result.stages:
+            extra = f" ({stage.get('error')})" if stage.get("error") else ""
+            print(f"  {stage['stage']:9} {stage['status']}{extra}")
+        print(f"  decision: {result.decision}")
+        print(f"  wrote: {result.output_path}")
+    return 2 if result.decision in ("REFUSED", "UNMODELLED") else (
+        1 if result.decision == "NO_DECISION" else 0)
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     """Close the loop: verified deployment -> model -> price -> verify -> finding.
 
@@ -9280,6 +9362,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
+        time_budget=getattr(args, "time_budget", 0.0),
         profile=getattr(args, "profile", "") or "",
         actor=getattr(args, "actor", "") or "",
         repository=args.repository,
@@ -11099,6 +11182,13 @@ def build_parser() -> argparse.ArgumentParser:
     cov.add_argument("--out")
     cov.add_argument("--unified", action="store_true",
                      help="join model, capability and taxonomy coverage into one ledger")
+    cov.add_argument("--ratchet", nargs="?", const="benchmarks/coverage-corpus.json",
+                     default=None,
+                     help="measure the semantic coverage ratchet over the fixed corpus")
+    cov.add_argument("--min-rate", type=float, default=None,
+                     help="ratchet target (default: the corpus manifest's min_rate)")
+    cov.add_argument("--json", action="store_true",
+                     help="render the ratchet as JSON")
     cov.set_defaults(func=cmd_coverage)
 
     val = sub.add_parser(
@@ -12955,6 +13045,36 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--json", action="store_true")
     ms.set_defaults(func=cmd_mission)
 
+    dr = sub.add_parser(
+        "driver",
+        help="one mission: authorization -> hunt -> adversary -> pipeline -> bounty gate",
+    )
+    dr.add_argument("--source", required=True, help="local source file or tree")
+    dr.add_argument("--contract", default="")
+    dr.add_argument("--policy", default="",
+                    help="official program policy (JSON); its scope authorizes the "
+                         "target and its table decides the payout")
+    dr.add_argument("--program", default="", help="program name when no policy file")
+    dr.add_argument("--authorized-by", default="", help="who authorized this mission")
+    dr.add_argument("--scope", action="append", default=[],
+                    help="an authorized path (repeatable); an empty scope refuses")
+    dr.add_argument("--profile", default="",
+                    choices=["", "opportunist", "organized", "state-grade"],
+                    help="condition the search with an adversary profile")
+    dr.add_argument("--depth", type=int, default=4)
+    dr.add_argument("--max-sequences", type=int, default=200_000)
+    dr.add_argument("--corpus-sequences", type=int, default=4000)
+    dr.add_argument("--random-runs", type=int, default=400)
+    dr.add_argument("--strategy", action="append", default=[],
+                    help="restrict the hunt portfolio (repeatable)")
+    dr.add_argument("--known-issues", default="",
+                    help="the program's known-issue corpus (path or JSON)")
+    dr.add_argument("--dedupe", action="store_true")
+    dr.add_argument("--severity", default="")
+    dr.add_argument("--out", default="", help="driver.json path")
+    dr.add_argument("--json", action="store_true")
+    dr.set_defaults(func=cmd_driver)
+
     pl = sub.add_parser(
         "pipeline",
         help="close the loop: verified source -> model -> price -> verify -> finding",
@@ -13005,6 +13125,9 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="certify_budget",
                     help="bounded-exhaustive sequence cap; raise it if a deeper "
                          "bound truncates (default 200,000)")
+    pl.add_argument("--time-budget", type=float, default=0.0,
+                    help="wall-clock seconds for the source run; on expiry it stops "
+                         "between contracts and reports INCOMPLETE (0 = no budget)")
     pl.add_argument("--profile", default="", choices=[""] + sorted(_ADVERSARY_PROFILES),
                     help="condition the certifier with an adversary profile "
                          "(derives the depth and the one-transaction actor filter)")
@@ -13100,8 +13223,9 @@ def build_parser() -> argparse.ArgumentParser:
         "benchmark",
         help="measured recall over a manifest of historical and training cases",
     )
-    bm.add_argument("action", choices=("list", "fetch", "run"),
-                    help="list the cases, materialise their pinned sources, or run them")
+    bm.add_argument("action", choices=("list", "fetch", "run", "model"),
+                    help="list the cases, materialise their pinned sources, run them, "
+                         "or score the modelled historical classes")
     bm.add_argument("--root", default="benchmarks/historical",
                     help="benchmark directory holding manifest.json (default: benchmarks/historical)")
     bm.add_argument("--manifest", default="",
@@ -13109,6 +13233,8 @@ def build_parser() -> argparse.ArgumentParser:
     bm.add_argument("--only", default="", help="comma-separated case ids")
     bm.add_argument("--kind", default="", choices=("", "historical", "training"),
                     help="restrict to one kind of case")
+    bm.add_argument("--max-depth", type=int, default=4,
+                    help="certifier depth for the model-level scorecard (default: 4)")
     bm.add_argument("--out", default="", help="scorecard path (.json; a .md is written beside it)")
     bm.add_argument("--title", default="Historical recall")
     bm.add_argument("--json", action="store_true", help="print the scorecard as JSON")

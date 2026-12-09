@@ -21,12 +21,13 @@ Mapping notes that matter for correctness:
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Optional
 
-from ..contract import ExecutionResult
+from ..contract import ExecutionMetadata, ExecutionResult, utcnow
 from ..schema import NormalizedFinding, normalize_severity
-from .base import SolidityEngineAdapter, solidity_files
+from .base import SolidityEngineAdapter, resolve_tool, solidity_files
 
 #: Slither detector -> CWE. Only the detectors where the mapping is defensible;
 #: an absent entry means "no CWE asserted", never a guessed one.
@@ -153,9 +154,51 @@ class SlitherAdapter(SolidityEngineAdapter):
             if candidate.is_dir() and solidity_files(candidate):
                 return [name]
         files = solidity_files(root)
-        if files:
-            return [str(p.relative_to(root)) for p in files]
+        if len(files) == 1:
+            return [str(files[0].relative_to(root))]
+        # Slither accepts exactly one target (a file or a directory), never a
+        # list. With the solc platform forced, crytic-compile walks a bare source
+        # directory; handing it several files is a CLI error, not a scan.
         return ["."]
+
+    def prepare_execution(self, target: str, **options: Any) -> ExecutionMetadata:
+        root = self._project_root(target)
+        cwd = root
+        if self._foundry_root(root) is not None and resolve_tool("forge") is None:
+            # crytic-compile detects Foundry from the working directory and runs
+            # `forge config`; with forge absent that is a crash, not a scan. Stage
+            # the sources in a framework-free directory and force the solc
+            # platform, so an installed Slither still analyses the real code.
+            cwd = self._stage_source(root)
+            options = dict(options)
+            options.setdefault("compile_force_framework", "solc")
+        return ExecutionMetadata(
+            engine=self.name,
+            version=self.inspect_version(),
+            argv=self._build_argv(cwd, options),
+            cwd=str(cwd),
+            started_at=utcnow(),
+            target=str(root),
+        )
+
+    @staticmethod
+    def _foundry_root(root: Path) -> Optional[Path]:
+        for candidate in (root, *root.parents):
+            if (candidate / "foundry.toml").is_file():
+                return candidate
+        return None
+
+    def _stage_source(self, root: Path) -> Path:
+        """Copy the Solidity sources into the scratch dir, preserving imports."""
+        dest = self._scratch_dir() / "source"
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        for path in solidity_files(root):
+            out = dest / path.relative_to(root)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, out)
+        return dest
 
     #: ``". analyzed (0 contracts with 100 detectors), 0 result(s) found"`` --
     #: the message a framework-less project produces. Also covers the wording

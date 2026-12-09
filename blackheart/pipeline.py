@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
@@ -106,6 +107,10 @@ class PipelineConfig:
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
     #: the default matches the certifier so a direct caller is unchanged.
     certify_max_sequences: int = 200_000
+    #: Wall-clock cap in seconds for a source run (0 = none). When it expires the
+    #: run stops between contracts and reports INCOMPLETE with the budget as its
+    #: reason; it never returns NO_VIOLATION for work it did not do.
+    time_budget: float = 0.0
     #: Condition the certifier with an adversary profile (``opportunist`` /
     #: ``organized`` / ``state-grade``). The profile derives the search depth and,
     #: for a one-transaction actor, restricts the alphabet to that actor's own
@@ -198,6 +203,7 @@ class PipelineConfig:
             "control_contract": self.control_contract,
             "control_address": self.control_address.lower(),
             "max_depth": self.max_depth,
+            "time_budget": self.time_budget,
             "repository": self.repository,
             "commit": self.commit,
             "write_finding": self.write_finding,
@@ -656,7 +662,8 @@ def _conditioned_certify_config(config: "PipelineConfig",
     """
     from .assurance.certify import CertifyConfig
 
-    base = dict(max_sequences=config.certify_max_sequences, price_findings=False)
+    base = dict(max_sequences=config.certify_max_sequences, price_findings=False,
+                time_budget=config.time_budget)
     if not config.profile:
         return CertifyConfig(max_depth=config.max_depth,
                              actor=config.actor or "attacker", **base), {}
@@ -1129,6 +1136,21 @@ def _impact_line(account: dict) -> str:
     return impact_line(account)
 
 
+def _is_actor_receiver(receiver: str) -> bool:
+    """True only when the *receiver* is the actor, not a key it indexes.
+
+    ``msg.sender.call(...)`` hands control to the actor; ``balances[msg.sender]
+    .push(...)`` calls a data structure the actor happens to index. Substring
+    matching confused the two and composed the DAO with itself because a vote
+    register is keyed by the caller.
+    """
+    text = re.sub(r"\s+", "", str(receiver or ""))
+    for cast in ("payable", "address"):
+        if text in (f"{cast}(msg.sender)", f"{cast}(tx.origin)"):
+            return True
+    return text in ("msg.sender", "tx.origin")
+
+
 def _calls_back_to_actor(target) -> bool:
     """True when a modelled operation calls code the actor controls.
 
@@ -1139,8 +1161,7 @@ def _calls_back_to_actor(target) -> bool:
     """
     for op in getattr(target, "op_models", lambda: ())():
         for call in getattr(op, "calls", ()):
-            receiver = str(getattr(call, "receiver", "") or "")
-            if "msg.sender" in receiver or "tx.origin" in receiver:
+            if _is_actor_receiver(getattr(call, "receiver", "")):
                 return True
     return False
 
@@ -1163,11 +1184,192 @@ def _declared_token_reason(contract, contracts) -> str:
     return ""
 
 
+def _in_tree_call_reason(contract, report, contracts) -> str:
+    """Why a contract that calls a sibling contract must be composed.
+
+    A single-contract model records the external call but cannot apply the
+    callee's state changes, so a token-backed bank's withdraw would be searched
+    over a model where the token never moves. If the receiver's declared type is
+    a contract in the same tree, the composition can model it and the
+    single-contract search cannot.
+    """
+    by_name = {getattr(c, "name", ""): c for c in contracts or ()}
+    types = dict(getattr(contract, "state_types", ()) or ())
+    for call in getattr(report, "external_calls", ()) or ():
+        _, _, rhs = str(call).partition("->")
+        receiver = rhs.split(".", 1)[0].strip()
+        typ = types.get(receiver)
+        if typ and typ in by_name and typ != getattr(contract, "name", ""):
+            return (f"composed with in-tree contract {typ} (state variable "
+                    f"{receiver}) so the external call's effects are modelled")
+    return ""
+
+
+def _implementation_score(contract):
+    """Rank same-named surfaces: production over harness, bodies over declarations.
+
+    A name can collide with an interface stub in another file (the DAO ships a
+    ``contract DAO`` interface in ``simpleWithdrawTrustee.sol`` beside the real
+    ``DAO.sol``). Selecting the stub models nothing and reports a false clean.
+    """
+    bodies = [f for f in contract.functions if (f.body or "").strip()]
+    return (
+        not _is_harness_path(contract.path),
+        len(bodies),
+        sum(1 for f in bodies if f.externally_callable),
+        len(contract.state_vars),
+    )
+
+
+def _contract_registry(contracts) -> dict[str, Any]:
+    """One surface per name, preferring an implementation over a stub.
+
+    A name collision across files (an interface stub beside the real contract)
+    must not let the declaration win the lookup the synthesiser and the coverage
+    ledger share.
+    """
+    registry: dict[str, Any] = {}
+    for contract in contracts or ():
+        current = registry.get(contract.name)
+        if current is None or _implementation_score(contract) > _implementation_score(current):
+            registry[contract.name] = contract
+    return registry
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
-        return next((c for c in contracts if c.name == name), None)
+        named = [c for c in contracts if c.name == name]
+        if named:
+            return max(named, key=_implementation_score)
+        return None
     production = tuple(c for c in contracts if not _is_harness_path(c.path))
     return best_contract(production or contracts)
+
+
+_FOUND_STATUSES = frozenset(
+    {"REPRODUCED", "CONFIRMED", "VERIFIED", "STRONGLY_SUPPORTED"})
+
+#: A default source run screens at most this many contracts before it names the
+#: candidates instead of sweeping a large tree blindly.
+_SWEEP_CAP = 12
+
+
+def _production_contracts(contracts):
+    production = tuple(c for c in contracts if not _is_harness_path(c.path))
+    return production or tuple(contracts)
+
+
+def _sweep_priority(contract) -> int:
+    """Rank a contract by how likely its code moves value for an unprivileged caller.
+
+    A large tree is screened in this order, so the contract that pays out is
+    reached before the budget runs out. It is a heuristic over the recovered
+    surface, not a claim about the code.
+    """
+    score = 0
+    for fn in contract.functions:
+        if not fn.externally_callable:
+            continue
+        body = fn.body or ""
+        if "payable" in (fn.mutability or "") or "payable" in body:
+            score += 4
+        if (".transfer(" in body or ".call" in body or ".send(" in body
+                or "transferFrom" in body):
+            score += 3
+        if "msg.sender" in body or "tx.origin" in body:
+            score += 1
+    return score
+
+
+def _sweep_order(contracts):
+    ordered, seen = [], set()
+    for c in sorted(contracts, key=lambda c: (
+            _sweep_priority(c),
+            sum(1 for f in c.functions if f.externally_callable),
+            len(c.state_vars), c.name), reverse=True):
+        if c.name in seen:
+            continue
+        seen.add(c.name)
+        ordered.append(c)
+    return ordered
+
+
+def _run_source_sweep(config, result, files, contracts, surface_source, ast_reason):
+    """Screen every production contract, never report one contract's clean as the tree's.
+
+    A default ``pipeline --source`` used to model a single "best" contract and
+    return NO_VIOLATION, even when a sibling contract in the same file was
+    vulnerable. A clean result over an unexamined sibling is a false clean, so
+    the sweep screens each contract and returns the first reproduction, else the
+    first incomplete result, and only NO_VIOLATION when every contract was
+    screened and clean within the bound.
+    """
+    production = _sweep_order(_production_contracts(contracts))
+    names = [c.name for c in production]
+    if len(production) > _SWEEP_CAP:
+        chosen = _pick_contract(contracts, "")
+        if chosen is None:
+            result.status = "UNMODELLED"
+            result.reasons = ["no production contract could be modelled"]
+            return result
+        child = run_source_pipeline(_replace(config, contract_name=chosen.name))
+        if child.status == "NO_VIOLATION":
+            child.status = "INCOMPLETE"
+            child.reasons = [
+                f"{len(production)} production contracts were recovered but only "
+                f"{chosen.name} was screened; a clean result over the others is "
+                f"unproven. Select one with --contract (e.g. {names[0]})."
+            ] + child.reasons
+        return child
+    children = []
+    deadline = (time.monotonic() + config.time_budget
+                if config.time_budget > 0 else None)
+    for surface in production:
+        if getattr(surface, "kind", "") == "interface":
+            continue
+        if deadline is not None and time.monotonic() >= deadline:
+            reason = (
+                f"time budget {config.time_budget}s exhausted after screening "
+                f"{len(children)} of {len(production)} contract(s); the remaining "
+                f"contracts are unexamined")
+            if children:
+                chosen_name, chosen = children[-1]
+                if chosen.status == "NO_VIOLATION":
+                    chosen.status = "INCOMPLETE"
+                chosen.reasons = [reason] + chosen.reasons
+                _stage(chosen, "sweep", "INCOMPLETE", reason)
+                return chosen
+            result.status = "INCOMPLETE"
+            result.reasons = [reason]
+            _stage(result, "sweep", "INCOMPLETE", reason)
+            return result
+        remaining = (deadline - time.monotonic()) if deadline is not None else 0.0
+        child = run_source_pipeline(_replace(
+            config, contract_name=surface.name,
+            time_budget=max(0.0, remaining) if deadline is not None else 0.0))
+        children.append((surface.name, child))
+        if child.status in _FOUND_STATUSES:
+            child.reasons = [
+                f"source sweep screened {len(children)} of {len(production)} "
+                f"contract(s) and reproduced a witness in {surface.name}"
+            ] + child.reasons
+            return child
+    if not children:
+        result.status = "UNMODELLED"
+        result.reasons = ["no production contract could be modelled"]
+        return result
+    chosen_name, chosen = next(
+        ((n, r) for n, r in children if r.status != "NO_VIOLATION"),
+        children[0])
+    screened = ", ".join(n for n, _ in children)
+    chosen.reasons = [
+        f"source sweep screened {len(children)} contract(s): {screened}"
+    ] + chosen.reasons
+    if chosen.status == "NO_VIOLATION":
+        chosen.reasons.insert(
+            0, "every screened contract was clean within the model bound "
+               "(a bounded negative, not a proof of safety)")
+    return chosen
 
 
 def _source_identity_component(files: dict[str, str], component: str,
@@ -1187,6 +1389,76 @@ def _source_identity_name(files: dict[str, str], name: str, path: str) -> Execut
 
 def _source_identity(files: dict[str, str], contract, path: str) -> ExecutionTarget:
     return _source_identity_name(files, contract.name, path)
+
+
+def _certificate_truncation(cert, config) -> str:
+    """A reason the search did not cover the requested depth, or ``""``.
+
+    A clean result over a search that stopped early is a false clean. The
+    certifier states its own bound; the pipeline must carry that bound into the
+    verdict instead of printing NO_VIOLATION over an unfinished search.
+    """
+    reason = str(getattr(cert, "truncated_reason", "") or "")
+    reached = getattr(cert, "complete_to_depth", None)
+    complete = getattr(cert, "complete_for_all_depths", None)
+    if reason:
+        return (f"search truncated before the requested depth {config.max_depth}: "
+                f"{reason}. A clean result over an incomplete search is not a "
+                f"clean target")
+    if complete is False and reached is not None and reached < config.max_depth:
+        return (f"search complete only to depth {reached}, not {config.max_depth}; "
+                f"a clean result over an incomplete search is not a clean target")
+    return ""
+
+
+class _PortfolioCertificate:
+    """A certificate-shaped view of the portfolio's counterexamples."""
+
+    def __init__(self, violations: list[dict]):
+        self.violations = violations
+        self.broke = bool(violations)
+        self.truncated_reason = ""
+        self.complete_to_depth = None
+        self.complete_for_all_depths = None
+
+
+def _portfolio_fallback(target, config, identity, cert):
+    """A bounded guided search when the exhaustive bound truncated.
+
+    The certifier is the only search allowed to say "no counterexample within
+    depth N", but it stops when its sequence budget runs out. Before the run is
+    called a bounded negative, the portfolio (adaptive, guided, corpus, random)
+    gets one chance to find a witness the enumeration could not reach. A miss
+    here is still INCOMPLETE, never clean.
+    """
+    if not _certificate_truncation(cert, config):
+        return None
+    from .assurance import PortfolioConfig, run_portfolio
+    from .toolchain.enforce import self_test_authority
+
+    depth = max(config.max_depth, 4)
+    cfg = PortfolioConfig(
+        seed=0,
+        certify_depth=min(3, config.max_depth),
+        certify_max_sequences=config.certify_max_sequences,
+        corpus_sequences=4000,
+        random_runs=400,
+        adaptive_depth=depth,
+        guided_depth=depth + 1,
+        price_findings=False,
+    )
+    try:
+        if config.compatibility is not None:
+            with _guard(config.compatibility, identity):
+                res = run_portfolio(target, cfg)
+        else:
+            with self_test_authority("source-pipeline-portfolio"):
+                res = run_portfolio(target, cfg)
+    except Exception:  # noqa: BLE001 -- a fallback that fails is not a verdict
+        return None
+    if not getattr(res, "violations", None):
+        return None
+    return _PortfolioCertificate(list(res.violations))
 
 
 def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
@@ -1303,7 +1575,7 @@ def _run_protocol_source_pipeline(
     from .ingest.protocol import build_protocol
     from .toolchain.enforce import CompatibilityError, self_test_authority
 
-    surfaces = {c.name: c for c in contracts}
+    surfaces = _contract_registry(contracts)
     protocol_name = config.contract_name or "protocol"
     identity = _source_identity_component(
         files, f"ingest:{protocol_name}", config.source_path)
@@ -1416,6 +1688,10 @@ def _run_protocol_source_pipeline(
         return result
 
     if not cert.broke:
+        fallback = _portfolio_fallback(target, config, identity, cert)
+        if fallback is not None:
+            cert = fallback
+    if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
                       or "no claim was actually tested")
@@ -1442,6 +1718,12 @@ def _run_protocol_source_pipeline(
             result.status = "INCOMPLETE"
             result.reasons = [reason]
             _stage(result, "certify", "INCOMPLETE", reason, report.to_dict())
+            return result
+        truncated = _certificate_truncation(cert, config)
+        if truncated:
+            result.status = "INCOMPLETE"
+            result.reasons = [truncated]
+            _stage(result, "certify", "INCOMPLETE", truncated)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
@@ -1474,7 +1756,7 @@ def _run_protocol_source_pipeline(
     control_reason = ""
     if config.control_source:
         control_files = _read_source_files(config.control_source)
-        control_surfaces = {c.name: c for c in _source_contracts(control_files)}
+        control_surfaces = _contract_registry(_source_contracts(control_files))
         if not control_surfaces:
             control_reason = "the control source has no contract surface"
         else:
@@ -1771,6 +2053,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     if config.protocol:
         return _run_protocol_source_pipeline(
             config, result, files, contracts, surface_source, ast_reason)
+    if not config.contract_name:
+        production = _production_contracts(contracts)
+        if len({c.name for c in production}) > 1:
+            return _run_source_sweep(
+                config, result, files, contracts, surface_source, ast_reason)
     contract = _pick_contract(contracts, config.contract_name)
     if contract is None:
         result.status = "UNMODELLED"
@@ -1779,7 +2066,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
              if config.contract_name else "no contract surface recovered from the source")]
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
-    registry = {c.name: c for c in contracts}
+    registry = _contract_registry(contracts)
     identity = _source_identity(files, contract, config.source_path)
     result.target = identity.name
     result.identity = identity.to_dict()
@@ -1812,7 +2099,9 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     token_reason = _declared_token_reason(contract, contracts)
-    if _calls_back_to_actor(target) or token_reason:
+    link_reason = _in_tree_call_reason(contract, report, contracts)
+    compose_reason = token_reason or link_reason
+    if _calls_back_to_actor(target) or compose_reason:
         # The single-contract engine has no re-entry and cannot move a callee's
         # state, so a search over this model would be clean over a model that
         # cannot express the attack (a DAO withdrawal, or any token movement).
@@ -1824,6 +2113,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                            "as a re-entry")
         if token_reason:
             reasons.append(token_reason)
+        if link_reason:
+            reasons.append(link_reason)
         return _run_protocol_source_pipeline(
             config, result, files, contracts,
             "scanner" if surface_source == "ast" else surface_source,
@@ -1913,6 +2204,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     if not cert.broke:
+        fallback = _portfolio_fallback(target, config, identity, cert)
+        if fallback is not None:
+            cert = fallback
+    if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
                       or "no claim was actually tested")
@@ -1939,6 +2234,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "INCOMPLETE"
             result.reasons = [reason]
             _stage(result, "certify", "INCOMPLETE", reason, report.to_dict())
+            return result
+        truncated = _certificate_truncation(cert, config)
+        if truncated:
+            result.status = "INCOMPLETE"
+            result.reasons = [truncated]
+            _stage(result, "certify", "INCOMPLETE", truncated)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
@@ -1982,7 +2283,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         else:
             try:
                 control_target, _ = synthesize(
-                    control_contract, registry={c.name: c for c in control_contracts})
+                    control_contract, registry=_contract_registry(control_contracts))
             except Exception as exc:  # noqa: BLE001
                 control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
             else:

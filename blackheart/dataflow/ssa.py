@@ -393,12 +393,14 @@ class _Analyser:
             return
         match = _ASSIGN_RE.match(stmt)
         if match:
-            base, index_text, index2_text, member, op, value_text = match.groups()
+            (base, index_text, index2_text, member, index3_text, op,
+             value_text) = match.groups()
             target = base
             try:
                 value = parse_expression(value_text)
                 index = parse_expression(index_text) if index_text else None
                 index2 = parse_expression(index2_text) if index2_text else None
+                index3 = parse_expression(index3_text) if index3_text else None
             except ValueError:
                 self.unsupported.append(stmt)
                 return
@@ -407,6 +409,8 @@ class _Analyser:
                 taint = taint.merge(_expr_taint(index, self.env, self.state, self.sources))
             if index2 is not None:
                 taint = taint.merge(_expr_taint(index2, self.env, self.state, self.sources))
+            if index3 is not None:
+                taint = taint.merge(_expr_taint(index3, self.env, self.state, self.sources))
             if member:
                 taint = taint.merge(_expr_taint(("id", f"{base}.{member}"), self.env,
                                                self.state, self.sources))
