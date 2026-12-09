@@ -404,6 +404,8 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     for c in coverage_report():
         if c.coverage.value == "modelled":
             print(f"  [MODELLED]   {c.category:24} kind={c.kind:16} {c.representative}")
+            if c.reason:
+                print(f"               live: {c.reason}")
         else:
             print(f"  [{c.coverage.value.upper():10}] {c.category:24} {c.reason}")
     print(
@@ -422,9 +424,23 @@ def cmd_coverage(args: argparse.Namespace) -> int:
             f"{', '.join(summary['prose_only_categories'])}"
         )
     if not summary["unmodelled"]:
+        if summary["prose_only"]:
+            print(
+                "Every category that can be executed has a representative model the "
+                "engine can break; prose-only classes are reported as gaps, never as "
+                "coverage."
+            )
+        else:
+            print(
+                "Every objective category has an executable representative model the "
+                "engine can break; where the model is authorization-logic only, the "
+                "live-validation caveat is recorded, not claimed as a live test."
+            )
+    live = summary.get("live_validation") or {}
+    if live:
         print(
-            "Every category that can be executed has a representative model the engine "
-            "can break; prose-only classes are reported as gaps, never as coverage."
+            f"live validation not claimed for {len(live)} authorization-logic model(s): "
+            f"{', '.join(sorted(live))}"
         )
     return 1 if summary["unmodelled"] else 0
 
@@ -599,7 +615,34 @@ def cmd_program(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0 if binding.verified else 2
 
-    print("usage: program {normalize|scope|requirement}")
+    if args.prog_sub == "refresh":
+        from .bounty.gate import CandidateRecord
+        from .program_intel.known import KnownIssueCorpus
+        from .program_intel.refresh import refresh_policy
+
+        old_text = Path(args.old).read_text(encoding="utf-8")
+        new_text = Path(args.new).read_text(encoding="utf-8")
+        record = None
+        if args.record:
+            record = CandidateRecord.from_dict(
+                json.loads(Path(args.record).read_text(encoding="utf-8")))
+        corpus = KnownIssueCorpus.load(args.known_issues) if args.known_issues else None
+        result = refresh_policy(
+            old_text, new_text, program=args.program or "program",
+            old_url=args.old_url or "", new_url=args.new_url or "",
+            record=record, known_issues=corpus,
+        )
+        payload = result.to_dict()
+        if args.out:
+            Path(args.out).write_text(
+                json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        if args.write_record and result.record:
+            Path(args.write_record).write_text(
+                json.dumps(result.record, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print("usage: program {normalize|scope|requirement|refresh}")
     return 2
 
 
@@ -4187,6 +4230,40 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
     return 0 if all(o.status not in ("BLOCKED", "INCOMPLETE", "NOT_INSTALLED")
                     for o in outcomes) else 1
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """Read-only study of a live MCP server, gated by an operator authorization."""
+    from .mcp.study import McpAuthorization, McpAuthorizationError, study
+
+    try:
+        authorization = McpAuthorization.load(args.authorization)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"mcp study: {exc}", file=sys.stderr)
+        return 2
+    result = study(args.url, authorization, timeout=args.timeout)
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"MCP study: {result.url}")
+        print(f"status: {result.status}")
+        if result.metadata:
+            print(f"protected-resource metadata: {result.metadata.get('resource', '(read)')}")
+        if result.authorization_server:
+            print(f"authorization server: {result.authorization_server.get('issuer', '(read)')}")
+        if result.cors:
+            print(f"cors: allow_origin={result.cors.get('allow_origin', '')!r} "
+                  f"credentials={result.cors.get('allow_credentials')} "
+                  f"reflected={result.cors.get('reflected')}")
+        for tool in result.tools:
+            name = tool.get("name", "")
+            read_only = (tool.get("annotations") or {}).get("readOnlyHint")
+            print(f"tool: {name} read_only={read_only}")
+        for reason in result.reasons:
+            print(f"- {reason}")
+        print("note: read-only study; no tool was called and a reflected Origin is a lead, "
+              "not a finding")
+    return 0 if result.status == "PASS" else (2 if result.status == "BLOCKED" else 1)
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     """Scan any source tree with the in-engine rule packs -- leads only.
 
@@ -4200,6 +4277,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         args.target,
         languages=args.language or None,
         allow_unscanned=args.allow_unscanned or (),
+        checkpoint=args.checkpoint,
+        resume=args.resume,
     )
     if args.sarif:
         from .scan.sarif import to_sarif
@@ -4221,6 +4300,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2))
     else:
         print(report.render_markdown(), end="")
+        if report.checkpoint:
+            print(f"\ncheckpoint: {report.checkpoint} "
+                  f"({report.reused_files} unchanged file(s) reused)")
     if report.blocked:
         return 2
     if args.fail_on_lead and report.flags:
@@ -11008,7 +11090,24 @@ def build_parser() -> argparse.ArgumentParser:
                      help="scan only this language (repeatable)")
     scn.add_argument("--sarif", metavar="PATH",
                      help="write SARIF 2.1.0 (use '-' for stdout)")
+    scn.add_argument("--checkpoint", metavar="PATH",
+                     help="per-file JSONL checkpoint for a large tree")
+    scn.add_argument("--resume", action="store_true",
+                     help="reuse unchanged files from --checkpoint")
     scn.set_defaults(func=cmd_scan)
+
+    mcp = sub.add_parser(
+        "mcp", help="read-only MCP server study (authorization-gated)")
+    mcpsub = mcp.add_subparsers(dest="mcp_command", required=True)
+    mcps = mcpsub.add_parser(
+        "study", help="read OAuth metadata, CORS and tools/list; never calls a tool")
+    mcps.add_argument("--url", required=True, help="the MCP endpoint URL")
+    mcps.add_argument("--authorization", required=True,
+                      help="operator authorization JSON (program, authorized_by, in_scope)")
+    mcps.add_argument("--timeout", type=float, default=10.0,
+                      help="seconds per request (default 10)")
+    mcps.add_argument("--json", action="store_true")
+    mcps.set_defaults(func=cmd_mcp)
 
     frp = sub.add_parser(
         "fork-repro",
@@ -12793,6 +12892,19 @@ def build_parser() -> argparse.ArgumentParser:
     prs.add_argument("--address", default="", help="check this address against the scope")
     prs.add_argument("--chain-id", type=int, default=None)
     prs.set_defaults(func=cmd_program)
+    prr = progs.add_parser(
+        "refresh", help="diff two policies and re-evaluate a candidate record")
+    prr.add_argument("--old", required=True, help="the prior policy text")
+    prr.add_argument("--new", required=True, help="the current policy text")
+    prr.add_argument("--program", default="")
+    prr.add_argument("--old-url", default="")
+    prr.add_argument("--new-url", default="")
+    prr.add_argument("--record", default="", help="candidate record JSON to re-evaluate")
+    prr.add_argument("--known-issues", default="", help="known-issue corpus JSON")
+    prr.add_argument("--out", default="", help="write the refresh report here")
+    prr.add_argument("--write-record", default="",
+                     help="write the updated candidate record here (old file untouched)")
+    prr.set_defaults(func=cmd_program)
 
     mail = sub.add_parser(
         "mail",

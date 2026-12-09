@@ -124,6 +124,8 @@ class ScanReport:
     scanned_languages: tuple[str, ...] = ()
     suppressed: tuple[SuppressedLead, ...] = ()
     triage: tuple[Triage, ...] = ()
+    reused_files: int = 0
+    checkpoint: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -146,6 +148,8 @@ class ScanReport:
             "root": self.root,
             "verdict": self.verdict,
             "scanned_languages": list(self.scanned_languages),
+            "reused_files": self.reused_files,
+            "checkpoint": self.checkpoint,
             "coverage": [c.to_dict() for c in self.coverage],
             "flags": [f.as_dict() for f in self.flags],
             "triage": [t.to_dict() for t in self.triage],

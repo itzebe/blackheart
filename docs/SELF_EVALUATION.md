@@ -158,10 +158,10 @@ real-world dispatcher defects would be missed.
 
 ### 1.4 Model coverage
 
-`blackheart coverage` → **27/30 objective categories have an executable
-vulnerable/guarded model**; the three without are the MCP classes that need a live
-system (`mcp-consent-bypass`, `mcp-cross-tenant-disclosure`,
-`mcp-scope-overreach`), reported as named gaps rather than claimed as coverage.
+`blackheart coverage` → **30/30 objective categories have an executable
+vulnerable/guarded model**; the three MCP classes (`mcp-consent-bypass`,
+`mcp-cross-tenant-disclosure`, `mcp-scope-overreach`) are authorization-logic models
+with a recorded live-validation caveat, so the live flow is not claimed.
 
 ### 1.5 Oracle liveness
 
@@ -337,7 +337,7 @@ landed, and what remains.
 | Recall is measured on one positive case | **Open.** The known-answer denominator is still small. | `docs/DISCOVERY.md` |
 | A default source run reported one contract's clean as the tree's | **Closed.** A default `pipeline --source` screens every production contract (bounded at 12, naming the candidates above the cap) and returns the first reproduction, else the first incomplete result; a clean over an unexamined sibling is no longer possible. | `tests/test_pipeline_source.py::test_the_default_run_screens_every_contract_not_just_the_best` |
 | A truncated exhaustive search was reported as NO_VIOLATION | **Closed.** The pipeline carries the certifier's own bound into the verdict; a truncated search is INCOMPLETE, and a bounded portfolio (adaptive/guided/corpus/random) gets one chance to find a witness the enumeration could not reach. | `tests/test_pipeline_source.py::test_pipeline_never_calls_a_truncated_search_clean` |
-| Three MCP categories are prose-only | **Open.** A live consent/tenant/scope flow is still required. | `blackheart coverage` |
+| Three MCP categories are authorization-logic only | **Open (live validation).** The logic is modelled and breakable; a live consent/tenant/scope flow is still required. | `blackheart coverage`, `blackheart mcp study` |
 
 Honest bottom line: the pass improves **finding recall, execution fidelity,
 symbolic depth, debugging traceability and CI usability**. It does not change the

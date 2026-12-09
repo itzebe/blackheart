@@ -1695,6 +1695,12 @@ def _run_protocol_source_pipeline(
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
                       or "no claim was actually tested")
+            coverage = result.model_coverage or {}
+            if coverage and not coverage.get("complete", True):
+                summary = coverage.get("summary") or {}
+                detail += (f"; model coverage {summary.get('modelled_functions', 0)}/"
+                           f"{summary.get('reachable_functions', 0)} reachable functions, "
+                           f"{summary.get('gaps', 0)} gap(s)")
             result.status = "INCOMPLETE"
             result.reasons = [f"belief is UNTESTED: {detail}; a clean search "
                               "is not a clean target"]
@@ -2211,6 +2217,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
                       or "no claim was actually tested")
+            coverage = result.model_coverage or {}
+            if coverage and not coverage.get("complete", True):
+                summary = coverage.get("summary") or {}
+                detail += (f"; model coverage {summary.get('modelled_functions', 0)}/"
+                           f"{summary.get('reachable_functions', 0)} reachable functions, "
+                           f"{summary.get('gaps', 0)} gap(s)")
             result.status = "INCOMPLETE"
             result.reasons = [f"belief is UNTESTED: {detail}; a clean search "
                               "is not a clean target"]

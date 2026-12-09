@@ -722,7 +722,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive
-  the doctrine, model 27 of 30 objective categories, search state machines, ingest
+  the doctrine, model 30 of 30 objective categories (three at authorization-logic level with a live-validation caveat), search state machines, ingest
   real source and bind a verified deployment to its runtime, but it cannot compile
   or execute arbitrary third-party Solidity, synthesise every statement from source,
   or see the logic inside a closed component. Every
@@ -1025,8 +1025,9 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `slippage-manipulation`, `silent-transfer-failure`, `governance-manipulation`,
   `denial-of-service`, `reward-manipulation`, `storage-collision`,
   `decimals-mismatch`); each guarded twin differs from its vulnerable twin in
-  exactly one method. **All 25 objective categories are modelled** (22
-  vulnerable/guarded pairs). The gate is enforced in `blackheart doctor` (a *hard*
+  exactly one method. **All 30 objective categories are modelled** (30
+  vulnerable/guarded pairs, including the three MCP authorization-logic pairs with a
+  live-validation caveat). The gate is enforced in `blackheart doctor` (a *hard*
   failure, not a setup warning) and in CI (`.github/workflows/ci.yml`), so a new
   category with no model cannot merge silently. Doctrine:
   `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bars:

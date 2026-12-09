@@ -62,10 +62,13 @@ CATEGORY_KIND: dict[str, str] = {
     "reward-manipulation": "reward",
     "storage-collision": "storage-collision",
     "decimals-mismatch": "decimals",
-    # MCP-server classes. Two are executable; three need a live tenant + token
-    # and are recorded as PROSE_ONLY below rather than faked.
+    # MCP-server classes. All five are executable authorization-logic models; the
+    # three that need a live tenant/token/consent carry a LIVE_VALIDATION caveat.
     "cors-credential-leak": "mcp-cors",
     "token-audience-confusion": "mcp-audience",
+    "mcp-consent-bypass": "mcp-consent",
+    "mcp-cross-tenant-disclosure": "mcp-tenant",
+    "mcp-scope-overreach": "mcp-scope",
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -150,6 +153,9 @@ KIND_NOTE: dict[str, str] = {
                 "two feeds without normalising decimals",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
+    "mcp-consent": "an OAuth code exchanged by a client the user did not consent to",
+    "mcp-tenant": "a tool that trusts the requested tenant instead of the token claim",
+    "mcp-scope": "a tool that honours the OAuth scope but not the source permission",
     "settlement": "a deposit or egress settled more than once across two settlement "
                   "paths; a refund replayed with no idempotency check; a release to a "
                   "non-beneficiary; a zero bid that wins the auction",
@@ -160,23 +166,29 @@ KIND_NOTE: dict[str, str] = {
                       "selfdestruct send inflates the share price",
 }
 
-# Categories that deliberately have **no** executable model, with the reason. The
-# slot is explicit so a future category is a recorded decision, never a silent
-# omission. A test asserts every category is either MODELLED or listed here.
-PROSE_ONLY: dict[str, str] = {
+#: Categories whose executable model is an **authorization-logic** model and whose
+#: live behaviour needs a real tenant, token or consent grant. They are modelled
+#: (the engine can break the logic), but live validation is not claimed; the
+#: caveat travels with the coverage record.
+LIVE_VALIDATION: dict[str, str] = {
     "mcp-cross-tenant-disclosure": (
-        "needs a live tenant, a real token and a consent grant: a model would be "
-        "theatre. Tested as a hypothesis (cloudId substitution) on an owned instance."
+        "modelled at the tenant-parameter vs token-claim level; a live tenant and a "
+        "real token are not contacted"
     ),
     "mcp-scope-overreach": (
-        "the defect is whether a tool honours the source-of-truth permission behind "
-        "a scope; only observable against real Atlassian permission data."
+        "modelled at the scope vs source-of-truth-permission level; live Atlassian "
+        "permission data is not contacted"
     ),
     "mcp-consent-bypass": (
-        "depends on the consent screen and redirect/client binding of a live "
-        "authorization server; not representable without the real flow."
+        "modelled at the authorization-code client/redirect binding level; a live "
+        "authorization server is not contacted"
     ),
 }
+
+#: Categories that deliberately have **no** executable model, with the reason. The
+#: slot is explicit so a future category is a recorded decision, never a silent
+#: omission. A test asserts every category is either MODELLED or listed here.
+PROSE_ONLY: dict[str, str] = {}
 
 
 class Coverage(str, Enum):
@@ -223,6 +235,7 @@ def _coverage_for(category: str) -> CategoryCoverage:
         return CategoryCoverage(
             category=category, coverage=Coverage.MODELLED, kind=kind,
             targets=targets, representative=KIND_NOTE.get(kind, ""),
+            reason=LIVE_VALIDATION.get(category, ""),
         )
     return CategoryCoverage(
         category=category, coverage=Coverage.UNMODELLED, kind=kind, targets=targets,
@@ -261,6 +274,7 @@ def coverage_summary() -> dict:
         "unmodelled": len(unmodelled),
         "unmodelled_categories": [c.category for c in unmodelled],
         "prose_only_categories": [c.category for c in prose],
+        "live_validation": dict(LIVE_VALIDATION),
         # Honest framing: the ledger proves *class coverage* (an executable model
         # exists), never that the class is exhausted.
         "note": (

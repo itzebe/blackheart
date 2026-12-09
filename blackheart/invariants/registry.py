@@ -370,9 +370,15 @@ from .multicontract_targets import (
 )
 from .mcp_targets import (
     AudienceConfusedVerifier,
+    ConsentBypass,
     CorsResource,
     GuardedAudienceVerifier,
+    GuardedConsentBypass,
     GuardedCorsResource,
+    GuardedScopeOverreach,
+    GuardedTenantDisclosure,
+    ScopeOverreach,
+    TenantDisclosure,
 )
 from .seize_targets import (
     GuardedLiquidateZeroSeize,
@@ -586,6 +592,15 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("mcp-cors-guarded", "mcp-cors", GuardedCorsResource, guarded=True),
     TargetSpec("mcp-audience", "mcp-audience", AudienceConfusedVerifier),
     TargetSpec("mcp-audience-guarded", "mcp-audience", GuardedAudienceVerifier,
+               guarded=True),
+    TargetSpec("mcp-consent", "mcp-consent", ConsentBypass),
+    TargetSpec("mcp-consent-guarded", "mcp-consent", GuardedConsentBypass,
+               guarded=True),
+    TargetSpec("mcp-tenant", "mcp-tenant", TenantDisclosure),
+    TargetSpec("mcp-tenant-guarded", "mcp-tenant", GuardedTenantDisclosure,
+               guarded=True),
+    TargetSpec("mcp-scope", "mcp-scope", ScopeOverreach),
+    TargetSpec("mcp-scope-guarded", "mcp-scope", GuardedScopeOverreach,
                guarded=True),
     TargetSpec("cross-chain-deposit", "settlement", CrossChainDeposit),
     TargetSpec("cross-chain-deposit-guarded", "settlement",
@@ -978,6 +993,15 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("mcp-audience", "mcp-audience-guarded",
      "an MCP token verifier checks signature and expiry but not audience or tenant, so a "
      "token minted for one resource or site is accepted by another (cross-tenant read)"),
+    ("mcp-consent", "mcp-consent-guarded",
+     "an OAuth authorization code is exchanged by a client the user did not consent to, "
+     "so the attacker receives the victim's token"),
+    ("mcp-tenant", "mcp-tenant-guarded",
+     "a tenant-scoped tool trusts the requested tenant parameter instead of the token's "
+     "tenant claim, so a site-a token reads site-b data"),
+    ("mcp-scope", "mcp-scope-guarded",
+     "a tool honours the OAuth scope but not the source-of-truth permission behind it, "
+     "so a read scope reaches a project the user cannot read"),
     ("cross-chain-deposit", "cross-chain-deposit-guarded",
      "a deposit is credited on the happy path and refunded again through a second "
      "recognition path, so one deposit is paid twice (settlement double-payment)"),

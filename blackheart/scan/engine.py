@@ -13,6 +13,8 @@ coverage claim.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -308,17 +310,58 @@ def scan_text(text: str, path: str | os.PathLike[str], language: str) -> list[Ca
     return scan_text_with_suppressed(text, path, language)[0]
 
 
+def _flag_record(flag: CandidateFlag) -> dict:
+    return {
+        "rule": flag.rule, "category": flag.category,
+        "severity_hint": flag.severity_hint, "contract": flag.contract,
+        "function": flag.function, "path": flag.path, "line": flag.line,
+        "evidence": flag.evidence, "rationale": flag.rationale,
+        "question": flag.question,
+    }
+
+
+def _load_checkpoint(path: Path) -> dict[str, dict]:
+    cached: dict[str, dict] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return cached
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a process killed mid-line leaves a partial record
+        if isinstance(record, dict) and record.get("path") and record.get("digest"):
+            cached[str(record["path"])] = record
+    return cached
+
+
+def _append_checkpoint(path: Path, record: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.flush()
+
+
 def scan_tree(
     root: str | os.PathLike[str],
     *,
     languages: Iterable[str] | None = None,
     allow_unscanned: Iterable[str] = (),
+    checkpoint: str | os.PathLike[str] | None = None,
+    resume: bool = False,
 ) -> ScanReport:
     """Scan a tree, returning the coverage ledger and the leads."""
     root_path = Path(root).expanduser()
     wanted = {language for language in languages} if languages else None
     allowed = {value.casefold() for value in allow_unscanned}
     detected = detect_languages(root_path)
+    checkpoint_path = Path(checkpoint).expanduser() if checkpoint else None
+    cached = _load_checkpoint(checkpoint_path) if (checkpoint_path and resume) else {}
+    if checkpoint_path is not None and not resume:
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint_path.write_text("", encoding="utf-8")
+    reused = 0
 
     coverage: list[LanguageCoverage] = []
     flags: list[CandidateFlag] = []
@@ -326,6 +369,27 @@ def scan_tree(
     scanned: list[str] = []
     scanned_files: set[str] = set()
     text_by_path: dict[str, str] = {}
+
+    def scan_one(path: Path, language: str):
+        nonlocal reused
+        text = _read(path)
+        text_by_path[str(path)] = text
+        key = str(path.relative_to(root_path))
+        digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        record = cached.get(key)
+        if record and record.get("digest") == digest:
+            reused += 1
+            return ([CandidateFlag(**item) for item in record.get("flags", [])],
+                    [SuppressedLead(**item) for item in record.get("suppressed", [])])
+        found, dropped = scan_text_with_suppressed(text, path, language)
+        if checkpoint_path is not None:
+            _append_checkpoint(checkpoint_path, {
+                "path": key,
+                "digest": digest,
+                "flags": [_flag_record(flag) for flag in found],
+                "suppressed": [lead.as_dict() for lead in dropped],
+            })
+        return found, dropped
 
     for language, count in detected.items():
         if wanted is not None and language not in wanted:
@@ -343,9 +407,7 @@ def scan_tree(
             continue
         for path in iter_files(root_path, language):
             scanned_files.add(str(path))
-            text = _read(path)
-            text_by_path[str(path)] = text
-            found, dropped = scan_text_with_suppressed(text, path, language)
+            found, dropped = scan_one(path, language)
             flags.extend(found)
             suppressed.extend(dropped)
         coverage.append(LanguageCoverage(language, count, SCANNED, language))
@@ -358,9 +420,9 @@ def scan_tree(
         for path in iter_text_files(root_path):
             if str(path) in scanned_files:
                 continue
-            text = _read(path)
-            text_by_path[str(path)] = text
-            found, dropped = scan_text_with_suppressed(text, path, GENERIC)
+            if checkpoint_path is not None and path.resolve() == checkpoint_path.resolve():
+                continue
+            found, dropped = scan_one(path, GENERIC)
             flags.extend(found)
             suppressed.extend(dropped)
 
@@ -400,4 +462,6 @@ def scan_tree(
         scanned_languages=tuple(sorted(scanned)),
         suppressed=tuple(unique_suppressed),
         triage=triage,
+        reused_files=reused,
+        checkpoint=str(checkpoint_path) if checkpoint_path else "",
     )

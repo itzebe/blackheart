@@ -228,7 +228,7 @@ objective category to the executable model that covers it:
 ```bash
 # Which attack classes can the engine actually break?
 python3 -m blackheart coverage
-# 25/25 objective categories have an executable vulnerable/guarded model
+# 30/30 objective categories have an executable vulnerable/guarded model
 # Every objective category has a representative model the engine can break.
 ```
 

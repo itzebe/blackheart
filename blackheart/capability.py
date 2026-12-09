@@ -37,7 +37,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "invariant-modelling",
         "yes",
-        "25 objective categories modelled by 22 vulnerable/guarded executable pairs, plus "
+        "30 objective categories modelled by 30 vulnerable/guarded executable pairs, plus "
         "cross-chain settlement (deposit double-payment, egress retry) and threshold-quorum "
         "models for the surfaces the objective catalogue does not name.",
         "`python3 -m blackheart coverage`, `blackheart differential`; tests/test_logic_classes.py, "
@@ -1183,7 +1183,7 @@ def as_dict() -> dict:
     return {
         "can_find_payable_bug_unaided": False,
         "verdict": (
-            "Partially capable. BLACKHEART drives the methodology, models 27 of 30 objective categories, "
+            "Partially capable. BLACKHEART drives the methodology, models 30 of 30 objective categories (three with a live-validation caveat), "
             "scans any tree with a fail-closed rule pack for 23 languages, "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
