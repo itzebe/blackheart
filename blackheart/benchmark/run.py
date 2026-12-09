@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Iterable, Optional
@@ -168,3 +169,43 @@ def write_scorecard(scorecard: Scorecard, *, json_path: str | Path,
     if md_path:
         Path(md_path).write_text(render_markdown(scorecard, title=title), encoding="utf-8")
     return payload
+
+
+@dataclass
+class Regression:
+    """A case whose witness disappeared between two scorecards."""
+
+    case_id: str
+    before: str
+    after: str
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"id": self.case_id, "before": self.before, "after": self.after,
+                "reason": self.reason}
+
+
+def compare_scorecards(baseline: dict, current: "Scorecard") -> list[Regression]:
+    """Cases that used to report a witness and no longer do.
+
+    Only a lost witness is a regression. A case that was already a miss and is
+    still a miss is not; a new case with no baseline is not; and a case that
+    improves from a miss to a hit is not. The comparison is deliberately
+    one-directional so a regression gate cannot be satisfied by deleting a case.
+    """
+    before = {row.get("id"): row.get("outcome")
+              for row in baseline.get("results", [])}
+    regressions: list[Regression] = []
+    for row in current.results:
+        old = before.get(row.case.id)
+        if old is None:
+            continue
+        now = row.outcome.value
+        if old == "HIT" and now != "HIT":
+            reason = "the expected-contract witness is no longer reported"
+        elif old == "HIT_ELSEWHERE" and now not in ("HIT", "HIT_ELSEWHERE"):
+            reason = "the elsewhere witness is gone"
+        else:
+            continue
+        regressions.append(Regression(row.case.id, old, now, reason))
+    return regressions

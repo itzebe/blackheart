@@ -9242,6 +9242,7 @@ def cmd_verified_model(args: argparse.Namespace) -> int:
 def cmd_benchmark(args: argparse.Namespace) -> int:
     """Measured recall over a manifest of cases: list, fetch, run."""
     from .benchmark import fetch_case, load_manifest, run_all, write_scorecard
+    from .benchmark.run import compare_scorecards
 
     if args.action == "model":
         from .benchmark.model import run_model_benchmark
@@ -9292,6 +9293,17 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         return 1 if failures else 0
 
     scorecard = run_all(cases, root, progress=not args.json)
+    regressions = []
+    if getattr(args, "baseline", ""):
+        try:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"benchmark: baseline: {exc}", file=sys.stderr)
+            return 2
+        regressions = compare_scorecards(baseline, scorecard)
+        for reg in regressions:
+            print(f"REGRESSION {reg.case_id}: {reg.before} -> {reg.after} "
+                  f"({reg.reason})", file=sys.stderr)
     payload = write_scorecard(
         scorecard,
         json_path=Path(args.out) if args.out else root / "scorecard.json",
@@ -9303,6 +9315,8 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(f"\n{scorecard.hits} of {scorecard.total()} cases reproduced")
+    if regressions and getattr(args, "fail_on_regression", False):
+        return 1
     return 0 if scorecard.total() else 2
 
 
@@ -13428,6 +13442,10 @@ def build_parser() -> argparse.ArgumentParser:
     bm.add_argument("--out", default="", help="scorecard path (.json; a .md is written beside it)")
     bm.add_argument("--title", default="Historical recall")
     bm.add_argument("--json", action="store_true", help="print the scorecard as JSON")
+    bm.add_argument("--baseline", default="",
+                    help="prior scorecard JSON; report any witness that disappeared")
+    bm.add_argument("--fail-on-regression", action="store_true",
+                    help="exit 1 when a prior HIT is no longer reported")
     bm.set_defaults(func=cmd_benchmark)
 
     cl = sub.add_parser(
