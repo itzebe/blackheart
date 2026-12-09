@@ -4231,7 +4231,42 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
                     for o in outcomes) else 1
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    """Read-only study of a live MCP server, gated by an operator authorization."""
+    """Read-only MCP study, or one explicit read-only tool probe."""
+    if getattr(args, "mcp_command", "study") == "probe":
+        from .mcp.probe import probe
+        from .mcp.study import McpAuthorization
+
+        try:
+            authorization = McpAuthorization.load(args.authorization)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"mcp probe: {exc}", file=sys.stderr)
+            return 2
+        token = os.environ.get(args.token_env, "")
+        arguments = {}
+        for item in args.arg or []:
+            if "=" not in item:
+                print(f"mcp probe: --arg must be key=value, got {item!r}",
+                      file=sys.stderr)
+                return 2
+            key, value = item.split("=", 1)
+            arguments[key] = value
+        result = probe(
+            args.url, authorization, token=token, tool=args.tool,
+            arguments=arguments, allow_tool_call=args.allow_tool_call,
+            timeout=args.timeout,
+        )
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2))
+        else:
+            print(f"MCP probe: {result.url} tool={result.tool}")
+            print(f"status: {result.status}")
+            for reason in result.reasons:
+                print(f"- {reason}")
+            print("note: one read-only tools/call; a PASS is an observation, "
+                  "not a finding")
+        return 0 if result.status == "PASS" else (
+            2 if result.status == "BLOCKED" else 1)
+
     from .mcp.study import McpAuthorization, McpAuthorizationError, study
 
     try:
@@ -11122,6 +11157,21 @@ def build_parser() -> argparse.ArgumentParser:
                       help="seconds per request (default 10)")
     mcps.add_argument("--json", action="store_true")
     mcps.set_defaults(func=cmd_mcp)
+    mcpp = mcpsub.add_parser(
+        "probe", help="call one listed read-only tool, explicitly authorized")
+    mcpp.add_argument("--url", required=True, help="the MCP endpoint URL")
+    mcpp.add_argument("--authorization", required=True,
+                      help="operator authorization JSON (program, authorized_by, in_scope)")
+    mcpp.add_argument("--token-env", default="BLACKHEART_MCP_TOKEN",
+                      help="environment variable holding the bearer token")
+    mcpp.add_argument("--tool", required=True, help="the listed tool to call")
+    mcpp.add_argument("--arg", action="append", default=[], metavar="KEY=VALUE",
+                      help="a tool argument (repeatable)")
+    mcpp.add_argument("--allow-tool-call", action="store_true",
+                      help="explicitly allow the one tools/call")
+    mcpp.add_argument("--timeout", type=float, default=10.0)
+    mcpp.add_argument("--json", action="store_true")
+    mcpp.set_defaults(func=cmd_mcp)
 
     frp = sub.add_parser(
         "fork-repro",

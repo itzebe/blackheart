@@ -1032,6 +1032,13 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   category with no model cannot merge silently. Doctrine:
   `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bars:
   `tests/test_logic_classes.py`, `tests/test_defi_classes.py`.
+- **MCP live probe**: `blackheart mcp study` is read-only (OAuth metadata, CORS,
+  `tools/list`; no `tools/call`). `blackheart mcp probe` is a separate, explicit
+  path: it requires an authorization whose `in_scope` covers the URL,
+  `--allow-tool-call`, a bearer token from `$BLACKHEART_MCP_TOKEN` (or
+  `--token-env`), and a listed tool with `annotations.readOnlyHint == true`;
+  otherwise it is `BLOCKED` before the call. A `PASS` is an observation, never a
+  finding. Acceptance bar: `tests/test_mcp_probe.py`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the
