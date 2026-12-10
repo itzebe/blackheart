@@ -1368,8 +1368,6 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # A local in a view function is resolved by the return extractor. In a
         # state-changing function it is a real per-call value, not a contract
         # slot: model it in the call frame so later reads and writes see it.
-        if allow_locals:
-            return False
         name, value_text = m.group("name"), m.group("value")
         declared = m.group("type")
         type_name = declared
@@ -1445,8 +1443,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             value = (_parse_arg(value_text, opaques) if value_text is not None
                      else ("num", 0))
         except ValueError:
-            unmodelled.append(stmt)
-            return False
+            if opaques is None:
+                unmodelled.append(stmt)
+                return False
+            # A complex initializer is a bounded input, never an assumed
+            # constant: the local is in scope and its domain is declared.
+            key = f"__opaque_value_{name}"
+            while key in opaques:
+                key += "_"
+            opaques[key] = tuple(_opaque_domain(declared))
+            value = ("opaque", key)
         value = _opaque_value(value, name, m.group("type"), opaques, internal_names)
         effect = _Effect("assign", name, None, value, condition, local=True)
         effects.append(effect)
