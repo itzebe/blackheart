@@ -1,241 +1,281 @@
 {
- "version": 1,
- "notes": [
-  "Each case names a source tree, the contract the incident was about, and the shape a correct witness has.",
-  "A case counts as reproduced only when the violated invariant names one of expect_contracts.",
-  "Remote cases are partial clones at a pinned commit into the git-ignored vendor/ directory;",
-  "nothing third-party is redistributed by this repository.",
-  "kind=historical is a real incident. kind=training is deliberately vulnerable material written to teach,",
-  "reported separately because it is not evidence of generalisation."
- ],
- "cases": [
-  {
-   "id": "dao-2016-reentrancy",
-   "title": "The DAO (2016): reentrant split drains ether before balances settle",
-   "class": "reentrancy",
-   "kind": "historical",
-   "repo": "https://github.com/slockit/DAO",
-   "commit": "e50d3bc008cfe0bbe4285de9dda54d3a541cb0b4",
-   "paths": [
-    "*.sol"
-   ],
-   "contract": "DAO",
-   "protocol": false,
-   "max_depth": 4,
-   "budget": 200000,
-   "expect_contracts": [
-    "DAO"
-   ],
-   "expect_function": "splitDAO",
-   "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance"
-  },
-  {
-   "id": "euler-2023-donation",
-   "title": "Euler V1 (2023): a donation to a sub-account desyncs the solvency check",
-   "class": "accounting",
-   "kind": "historical",
-   "repo": "https://github.com/euler-legacy-xyz/euler-contracts",
-   "commit": "24da0f2de98d984b0007133b2c251e7fbbda4115",
-   "paths": [
-    "contracts/*",
-    "contracts/**/*"
-   ],
-   "subdir": "contracts",
-   "contract": "EToken",
-   "protocol": false,
-   "max_depth": 2,
-   "budget": 200000,
-   "expect_contracts": [
-    "EToken",
-    "RiskManager",
-    "Liquidation",
-    "Euler"
-   ],
-   "setup": {
-    "eTokenLookup": {
-     "attacker": {"underlying": "victim", "users": {"attacker": {"balance": 100}}, "totalBalances": 100, "reserveBalance": 0},
-     "victim": {"underlying": "victim", "users": {"attacker": {"balance": 100}}, "totalBalances": 100, "reserveBalance": 0},
-     "admin": {"underlying": "victim", "users": {"attacker": {"balance": 100}}, "totalBalances": 100, "reserveBalance": 0}
-    },
-    "accountLookup": {
-     "attacker": {"lastAverageLiquidityUpdate": 0, "averageLiquidity": 0, "averageLiquidityDelegate": "0x0"},
-     "victim": {"lastAverageLiquidityUpdate": 0, "averageLiquidity": 0, "averageLiquidityDelegate": "0x0"},
-     "admin": {"lastAverageLiquidityUpdate": 0, "averageLiquidity": 0, "averageLiquidityDelegate": "0x0"}
-    },
-    "MAX_SANE_AMOUNT": 10000000000000000000000000000000000000000,
-    "MAX_SANE_SMALL_AMOUNT": 10000000000000000000000000000000000000000
-   },
-   "invariant": {
-    "id": "euler-solvency",
-    "balances": "assetStorage.users",
-    "supply": "assetStorage.totalBalances"
-   },
-   "control_patch": [
+  "version": 1,
+  "notes": [
+    "Each case names a source tree, the contract the incident was about, and the shape a correct witness has.",
+    "A case counts as reproduced only when the violated invariant names one of expect_contracts.",
+    "Remote cases are partial clones at a pinned commit into the git-ignored vendor/ directory;",
+    "nothing third-party is redistributed by this repository.",
+    "kind=historical is a real incident. kind=training is deliberately vulnerable material written to teach,",
+    "reported separately because it is not evidence of generalisation."
+  ],
+  "cases": [
     {
-     "file": "contracts/modules/EToken.sol",
-     "find": "        assetStorage.users[account].balance = encodeAmount(newBalance);\n        assetStorage.reserveBalance",
-     "replace": "        assetStorage.users[account].balance = encodeAmount(newBalance);\n        assetStorage.totalBalances = assetStorage.totalBalances - amount;\n        assetStorage.reserveBalance"
-    }
-   ],
-   "impact": "self-liquidation after a donation extracts more than the position is worth",
-   "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled."
-  },
-  {
-   "id": "cream-2021-reentrancy",
-   "title": "Cream Finance (2021): ERC777 hook re-enters borrow",
-   "class": "reentrancy",
-   "kind": "historical",
-   "repo": "https://github.com/CreamFi/compound-protocol",
-   "commit": "25175567a60f3120b58fb9bec1cdcaa212d7342c",
-   "paths": [
-    "contracts/*"
-   ],
-   "subdir": "contracts",
-   "contract": "CErc20Delegate",
-   "protocol": true,
-   "max_depth": 4,
-   "budget": 200000,
-   "expect_contracts": [
-    "CErc20Delegate",
-    "CErc20",
-    "CToken",
-    "Comptroller"
-   ],
-   "impact": "borrow is re-entered through a token callback before the debt is recorded"
-  },
-  {
-   "id": "compound-2021-distribution",
-   "title": "Compound Comptroller (2021): COMP over-distributed after a failed transfer",
-   "class": "accounting",
-   "kind": "historical",
-   "repo": "https://github.com/compound-finance/compound-protocol",
-   "commit": "a3214f67b73310d547e00fc578e8355911c9d376",
-   "paths": [
-    "contracts/*"
-   ],
-   "subdir": "contracts",
-   "contract": "Comptroller",
-   "protocol": false,
-   "max_depth": 3,
-   "budget": 200000,
-   "expect_contracts": [
-    "Comptroller"
-   ],
-   "impact": "supplier distribution credits COMP twice for the same accrual"
-  },
-  {
-   "id": "dvdf-unstoppable",
-   "title": "Damn Vulnerable DeFi \u2014 Unstoppable: a donation breaks the vault's accounting",
-   "class": "accounting",
-   "kind": "training",
-   "source": "../../harnesses/dvdf/src",
-   "contract": "UnstoppableVault",
-   "protocol": true,
-   "max_depth": 4,
-   "budget": 200000,
-   "expect_contracts": [
-    "UnstoppableVault"
-   ],
-   "impact": "totalAssets() reads the live balance, so a direct transfer desyncs shares from assets"
-  },
-  {
-   "id": "dvdf-erc4626-vulnerable",
-   "title": "ERC4626 share inflation: first depositor mints shares for one wei",
-   "class": "share-inflation",
-   "kind": "training",
-   "source": "../../harnesses/erc4626/src",
-   "contract": "VulnerableVault",
-   "protocol": true,
-   "max_depth": 4,
-   "budget": 200000,
-   "expect_contracts": [
-    "VulnerableVault"
-   ],
-   "impact": "a donation between the first deposit and the second inflates the share price against the second depositor"
-  },
-  {
-   "id": "dvdf-erc4626-safe",
-   "title": "ERC4626 patched twin: the same sequence must not violate anything",
-   "class": "share-inflation",
-   "kind": "training",
-   "source": "../../harnesses/erc4626/src",
-   "contract": "SafeVault",
-   "protocol": true,
-   "max_depth": 4,
-   "budget": 200000,
-   "expect_contracts": [
-    "SafeVault"
-   ],
-   "expect_safe": true,
-   "impact": "negative control: a guarded vault must stay clean under the same alphabet"
-  },
-  {
-   "id": "corpus-reentrancy-bank",
-   "title": "Historical-corpus bank: withdraw before the balance is debited",
-   "class": "reentrancy",
-   "kind": "training",
-   "source": "../../harnesses/historical-corpus/src",
-   "contract": "VulnerableBank",
-   "protocol": true,
-   "max_depth": 3,
-   "budget": 200000,
-   "expect_contracts": [
-    "VulnerableBank"
-   ],
-   "impact": "the reentrant attacker ends with more than it deposited"
-  },
-  {
-   "id": "corpus-reentrancy-safe",
-   "title": "Historical-corpus patched bank: checks-effects-interactions holds",
-   "class": "reentrancy",
-   "kind": "training",
-   "source": "../../harnesses/historical-corpus/src",
-   "contract": "SafeBank",
-   "protocol": true,
-   "max_depth": 3,
-   "budget": 200000,
-   "expect_contracts": [
-    "SafeBank"
-   ],
-   "expect_safe": true,
-   "impact": "negative control: the same attacker reverts against the guarded bank"
-  },
-  {
-   "id": "corpus-access-control",
-   "title": "Historical-corpus registry: an unprivileged caller changes protected state",
-   "class": "access-control",
-   "kind": "training",
-   "source": "../../harnesses/historical-corpus/src",
-   "contract": "VulnerableRegistry",
-   "protocol": true,
-   "max_depth": 3,
-   "budget": 200000,
-   "expect_contracts": [
-    "VulnerableRegistry"
-   ],
-   "impact": "any caller can set the registry owner"
-  },
-  {
-   "id": "training-solvency-double-pay",
-   "title": "Training: a bank pays a withdrawal without decrementing the balance",
-   "class": "accounting",
-   "kind": "training",
-   "source": "../../harnesses/solvency/src",
-   "contract": "VulnerableBank",
-   "protocol": true,
-   "max_depth": 4,
-   "budget": 2000000,
-   "expect_contracts": [
-    "VulnerableBank"
-   ],
-   "control_patch": [
+      "id": "dao-2016-reentrancy",
+      "title": "The DAO (2016): reentrant split drains ether before balances settle",
+      "class": "reentrancy",
+      "kind": "historical",
+      "repo": "https://github.com/slockit/DAO",
+      "commit": "e50d3bc008cfe0bbe4285de9dda54d3a541cb0b4",
+      "paths": [
+        "*.sol"
+      ],
+      "contract": "DAO",
+      "protocol": false,
+      "max_depth": 4,
+      "budget": 200000,
+      "expect_contracts": [
+        "DAO"
+      ],
+      "expect_function": "splitDAO",
+      "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance",
+      "notes": "Corpus defect: the pinned slockit/DAO develop commit is the DAO framework and does not define splitDAO(), so this case is INVALID_SOURCE until a correct pin is found. The deployed DAO code is blockchainsllc/DAO tag 1.0.1 (bb9b301da4e254efb8d92368a9507027e9645c6c), but the DAO's splitDAO is too large for the source pipeline to certify within a reasonable budget (depth 3 / 50k sequences did not finish in 580s)."
+    },
     {
-     "file": "Solvency.sol",
-     "find": "        // BUG: the balance is not decremented, so the same deposit pays twice.\n        token.transfer",
-     "replace": "        balanceOf[msg.sender] -= amount;\n        token.transfer"
+      "id": "euler-2023-donation",
+      "title": "Euler V1 (2023): a donation to a sub-account desyncs the solvency check",
+      "class": "accounting",
+      "kind": "historical",
+      "repo": "https://github.com/euler-legacy-xyz/euler-contracts",
+      "commit": "24da0f2de98d984b0007133b2c251e7fbbda4115",
+      "paths": [
+        "contracts/*",
+        "contracts/**/*"
+      ],
+      "subdir": "contracts",
+      "contract": "EToken",
+      "protocol": false,
+      "max_depth": 2,
+      "budget": 200000,
+      "expect_contracts": [
+        "EToken",
+        "RiskManager",
+        "Liquidation",
+        "Euler"
+      ],
+      "setup": {
+        "eTokenLookup": {
+          "attacker": {
+            "underlying": "victim",
+            "users": {
+              "attacker": {
+                "balance": 100
+              }
+            },
+            "totalBalances": 100,
+            "reserveBalance": 0
+          },
+          "victim": {
+            "underlying": "victim",
+            "users": {
+              "attacker": {
+                "balance": 100
+              }
+            },
+            "totalBalances": 100,
+            "reserveBalance": 0
+          },
+          "admin": {
+            "underlying": "victim",
+            "users": {
+              "attacker": {
+                "balance": 100
+              }
+            },
+            "totalBalances": 100,
+            "reserveBalance": 0
+          }
+        },
+        "accountLookup": {
+          "attacker": {
+            "lastAverageLiquidityUpdate": 0,
+            "averageLiquidity": 0,
+            "averageLiquidityDelegate": "0x0"
+          },
+          "victim": {
+            "lastAverageLiquidityUpdate": 0,
+            "averageLiquidity": 0,
+            "averageLiquidityDelegate": "0x0"
+          },
+          "admin": {
+            "lastAverageLiquidityUpdate": 0,
+            "averageLiquidity": 0,
+            "averageLiquidityDelegate": "0x0"
+          }
+        },
+        "MAX_SANE_AMOUNT": 10000000000000000000000000000000000000000,
+        "MAX_SANE_SMALL_AMOUNT": 10000000000000000000000000000000000000000
+      },
+      "invariant": {
+        "id": "euler-solvency",
+        "balances": "assetStorage.users",
+        "supply": "assetStorage.totalBalances"
+      },
+      "control_patch": [
+        {
+          "file": "contracts/modules/EToken.sol",
+          "find": "        assetStorage.users[account].balance = encodeAmount(newBalance);\n        assetStorage.reserveBalance",
+          "replace": "        assetStorage.users[account].balance = encodeAmount(newBalance);\n        assetStorage.totalBalances = assetStorage.totalBalances - amount;\n        assetStorage.reserveBalance"
+        }
+      ],
+      "impact": "self-liquidation after a donation extracts more than the position is worth",
+      "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled."
+    },
+    {
+      "id": "cream-2021-reentrancy",
+      "title": "Cream Finance (2021): ERC777 hook re-enters borrow",
+      "class": "reentrancy",
+      "kind": "historical",
+      "repo": "https://github.com/CreamFi/compound-protocol",
+      "commit": "25175567a60f3120b58fb9bec1cdcaa212d7342c",
+      "paths": [
+        "contracts/*"
+      ],
+      "subdir": "contracts",
+      "contract": "CErc20Delegate",
+      "protocol": true,
+      "max_depth": 4,
+      "budget": 200000,
+      "expect_contracts": [
+        "CErc20Delegate",
+        "CErc20",
+        "CToken",
+        "Comptroller"
+      ],
+      "impact": "borrow is re-entered through a token callback before the debt is recorded"
+    },
+    {
+      "id": "compound-2021-distribution",
+      "title": "Compound Comptroller (2021): COMP over-distributed after a failed transfer",
+      "class": "accounting",
+      "kind": "historical",
+      "repo": "https://github.com/compound-finance/compound-protocol",
+      "commit": "a3214f67b73310d547e00fc578e8355911c9d376",
+      "paths": [
+        "contracts/*"
+      ],
+      "subdir": "contracts",
+      "contract": "Comptroller",
+      "protocol": false,
+      "max_depth": 3,
+      "budget": 200000,
+      "expect_contracts": [
+        "Comptroller"
+      ],
+      "impact": "supplier distribution credits COMP twice for the same accrual"
+    },
+    {
+      "id": "dvdf-unstoppable",
+      "title": "Damn Vulnerable DeFi \u2014 Unstoppable: a donation breaks the vault's accounting",
+      "class": "accounting",
+      "kind": "training",
+      "source": "../../harnesses/dvdf/src",
+      "contract": "UnstoppableVault",
+      "protocol": true,
+      "max_depth": 4,
+      "budget": 200000,
+      "expect_contracts": [
+        "UnstoppableVault"
+      ],
+      "impact": "totalAssets() reads the live balance, so a direct transfer desyncs shares from assets"
+    },
+    {
+      "id": "dvdf-erc4626-vulnerable",
+      "title": "ERC4626 share inflation: first depositor mints shares for one wei",
+      "class": "share-inflation",
+      "kind": "training",
+      "source": "../../harnesses/erc4626/src",
+      "contract": "VulnerableVault",
+      "protocol": true,
+      "max_depth": 4,
+      "budget": 200000,
+      "expect_contracts": [
+        "VulnerableVault"
+      ],
+      "impact": "a donation between the first deposit and the second inflates the share price against the second depositor"
+    },
+    {
+      "id": "dvdf-erc4626-safe",
+      "title": "ERC4626 patched twin: the same sequence must not violate anything",
+      "class": "share-inflation",
+      "kind": "training",
+      "source": "../../harnesses/erc4626/src",
+      "contract": "SafeVault",
+      "protocol": true,
+      "max_depth": 4,
+      "budget": 200000,
+      "expect_contracts": [
+        "SafeVault"
+      ],
+      "expect_safe": true,
+      "impact": "negative control: a guarded vault must stay clean under the same alphabet"
+    },
+    {
+      "id": "corpus-reentrancy-bank",
+      "title": "Historical-corpus bank: withdraw before the balance is debited",
+      "class": "reentrancy",
+      "kind": "training",
+      "source": "../../harnesses/historical-corpus/src",
+      "contract": "VulnerableBank",
+      "protocol": true,
+      "max_depth": 3,
+      "budget": 200000,
+      "expect_contracts": [
+        "VulnerableBank"
+      ],
+      "impact": "the reentrant attacker ends with more than it deposited"
+    },
+    {
+      "id": "corpus-reentrancy-safe",
+      "title": "Historical-corpus patched bank: checks-effects-interactions holds",
+      "class": "reentrancy",
+      "kind": "training",
+      "source": "../../harnesses/historical-corpus/src",
+      "contract": "SafeBank",
+      "protocol": true,
+      "max_depth": 3,
+      "budget": 200000,
+      "expect_contracts": [
+        "SafeBank"
+      ],
+      "expect_safe": true,
+      "impact": "negative control: the same attacker reverts against the guarded bank"
+    },
+    {
+      "id": "corpus-access-control",
+      "title": "Historical-corpus registry: an unprivileged caller changes protected state",
+      "class": "access-control",
+      "kind": "training",
+      "source": "../../harnesses/historical-corpus/src",
+      "contract": "VulnerableRegistry",
+      "protocol": true,
+      "max_depth": 3,
+      "budget": 200000,
+      "expect_contracts": [
+        "VulnerableRegistry"
+      ],
+      "impact": "any caller can set the registry owner"
+    },
+    {
+      "id": "training-solvency-double-pay",
+      "title": "Training: a bank pays a withdrawal without decrementing the balance",
+      "class": "accounting",
+      "kind": "training",
+      "source": "../../harnesses/solvency/src",
+      "contract": "VulnerableBank",
+      "protocol": true,
+      "max_depth": 4,
+      "budget": 2000000,
+      "expect_contracts": [
+        "VulnerableBank"
+      ],
+      "control_patch": [
+        {
+          "file": "Solvency.sol",
+          "find": "        // BUG: the balance is not decremented, so the same deposit pays twice.\n        token.transfer",
+          "replace": "        balanceOf[msg.sender] -= amount;\n        token.transfer"
+        }
+      ],
+      "impact": "the same deposit is paid twice; the balance never decreases"
     }
-   ],
-   "impact": "the same deposit is paid twice; the balance never decreases"
-  }
- ]
+  ]
 }

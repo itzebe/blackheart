@@ -61,14 +61,18 @@ The order is deliberate: a search that stopped is reported as stopped before it 
 reported as clean, because "we stopped looking" and "we looked and found nothing"
 are different facts and only one of them is evidence.
 
-## Baseline (2026-12-07)
+## Baseline (2026-12-10)
 
-**3 of 10 cases reproduced — 0 of 4 historical, 3 of 6 training.**
+**Euler is reproduced: `HIT REPRODUCED EToken:euler-solvency`, 1 step, 2.5 s, and
+the patched control is `NO_VIOLATION` (clean).** The DAO case is now known to be
+a corpus defect, not an engine miss: the pinned `slockit/DAO` develop commit is
+the DAO framework and does not define `splitDAO()`, so it is `INVALID_SOURCE`.
+The earlier 3-of-10 table is retained below for the training rows.
 
 | case | kind | outcome | why |
 |---|---|---|---|
-| `dao-2016-reentrancy` | historical | ERROR | no externally callable operation could be modelled |
-| `euler-2023-donation` | historical | UNMODELLED | belief UNTESTED: the scanner could not read 1 item |
+| `dao-2016-reentrancy` | historical | INVALID_SOURCE | the pinned develop commit has no `splitDAO()`; the deployed code is tag `1.0.1` (`bb9b301...`), too large for the source pipeline at depth 3 / 50k |
+| `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED: the scanner could not read 1 item |
 | `compound-2021-distribution` | historical | UNMODELLED | belief UNTESTED: the scanner could not read 1 item |
 | `dvdf-unstoppable` | training | UNMODELLED | 5 reachable items outside the model |
@@ -90,9 +94,12 @@ The taxonomy is more useful than the number:
 2. **The scanner cannot read one item in three large real files**, and the
    pipeline correctly refuses to conclude from a partial surface. The next
    question is which item, and whether it is one construct or three.
-3. **The DAO's public functions produced no callable operation at all** — an
-   ingestion limit on a 2016-era style (public functions with explicit
-   `if (msg.sender ...)` guards and no modifiers).
+3. **The DAO case is mis-pinned.** The pinned `slockit/DAO` develop commit is the
+   DAO framework and defines no `splitDAO()`; the case is `INVALID_SOURCE`, not an
+   engine miss. The deployed code is `blockchainsllc/DAO` tag `1.0.1`
+   (`bb9b301...`), but its `splitDAO` is too large for the source pipeline at a
+   reasonable budget. A future fix must either raise the budget or add a
+   DAO-specific model; the manifest `notes` records the defect.
 
 ## A crash this benchmark found (fixed)
 
