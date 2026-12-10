@@ -3067,6 +3067,8 @@ class SynthesizedTarget(Target, PureState):
                          if key.startswith("__opaque_value_") else key)
                 if plain in model.locals:
                     bound[plain] = params[key]
+        if "__reenter__" in params:
+            bound["__reenter__"] = params["__reenter__"]
         if model.effects or model.calls:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,

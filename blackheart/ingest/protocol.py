@@ -228,21 +228,29 @@ class ProtocolTarget(Target, PureState):
         # Follow internal calls: a helper is where the callback usually lives
         # (`_pay()` does the `msg.sender.call`), so a direct-call scan would miss
         # the operation entirely.
+        link_map = {(l.caller, l.caller_op, l.callee_op): l.callee
+                    for l in self.links}
         models: list[Any] = []
-        seen: set[str] = set()
-        frontier = [op_name]
+        seen: set[tuple[str, str, str]] = set()
+        frontier: list[tuple[str, str, str]] = [(contract, op_name, op_name)]
         while frontier:
-            name = frontier.pop()
-            if name in seen:
+            cname, name, root_op = frontier.pop()
+            if (cname, name, root_op) in seen:
                 continue
-            seen.add(name)
-            candidate = (target.op_model(name)
-                         or target._callables.get(name)) if target is not None else None
+            seen.add((cname, name, root_op))
+            ctarget = self.targets.get(cname)
+            if ctarget is None:
+                continue
+            candidate = ctarget.op_model(name) or ctarget._callables.get(name)
             if candidate is None:
                 continue
             models.append(candidate)
-            frontier.extend(call.op for call in candidate.calls
-                            if call.receiver == "" and call.op not in seen)
+            for call in candidate.calls:
+                if call.receiver == "":
+                    frontier.append((cname, call.op, root_op))
+                elif (cname, root_op, call.op) in link_map:
+                    frontier.append((link_map[(cname, root_op, call.op)],
+                                     call.op, call.op))
         # A re-entry is offered only where the EVM allows one: a low-level
         # ``call`` forwards the gas; ``transfer``/``send`` forward 2300 and
         # cannot pay for a state write, so the actor can only accept those.
@@ -258,7 +266,13 @@ class ProtocolTarget(Target, PureState):
                 if any(param not in available for param in candidate.params):
                     continue
                 out.append(f"{name}.{candidate.name}")
-        return tuple(sorted(set(out))[:8])
+        ranked = sorted(set(out))
+        # The operation under test re-entering itself is the classic callback and
+        # must never be capped out; keep the existing order otherwise.
+        self_op = f"{contract}.{op_name}"
+        if self_op in ranked and ranked.index(self_op) >= 8:
+            ranked = [self_op] + ranked[:7]
+        return tuple(ranked[:8])
 
     def invariants(self) -> list[InvariantSpec]:
         out: list[InvariantSpec] = []
@@ -668,7 +682,11 @@ class ProtocolTarget(Target, PureState):
     def _execute_callee(self, caller_contract: str, caller_op: str, call,
                         state: dict, actor: str, params: dict,
                         caller_state: dict, call_ctx: dict,
-                        arg_values: Optional[tuple] = None) -> CallResult:
+                        arg_values: Optional[tuple] = None,
+                        real_actor: Optional[str] = None,
+                        root_params: Optional[dict] = None) -> CallResult:
+        real_actor = real_actor or actor
+        root_params = root_params if root_params is not None else params
         # The ether leaves before the callee runs, whoever the callee is. A
         # balance that does not cover it means no transfer at all: ``transfer``
         # reverts the caller, ``call``/``send`` return false.
@@ -682,9 +700,11 @@ class ProtocolTarget(Target, PureState):
             return returned(False)
         candidates = self._receiver_candidates(caller_contract, call.receiver)
         if not candidates:
-            if _may_call_actor(call, params=frame, actor=actor):
+            if _may_call_actor(call, params=frame, actor=real_actor):
                 return self._reenter(call, caller_contract, caller_op, state,
-                                     caller_state, actor, params, call_ctx)
+                                     caller_state, real_actor, params, call_ctx,
+                                     real_actor=real_actor,
+                                     root_params=root_params)
             if is_native_transfer(call):
                 # The ether already moved; a native payment runs no callee code
                 # the model needs, so the call returns instead of being a gap.
@@ -708,7 +728,7 @@ class ProtocolTarget(Target, PureState):
         try:
             args = arg_values if arg_values is not None else tuple(
                 caller_contract if value == "this" else value
-                for value in (_eval(arg, caller_state, actor, params, call_ctx)
+                for value in (_eval(arg, caller_state, actor, frame, call_ctx)
                               for arg in call.args)
             )
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
@@ -734,6 +754,8 @@ class ProtocolTarget(Target, PureState):
             self._record_unmodelled(reason)
             return unmodelled(reason)
         callee_params = dict(zip(callee_model.params, args))
+        if _REENTER_PARAM in params:
+            callee_params[_REENTER_PARAM] = params[_REENTER_PARAM]
         entered = self._enter_frame(callee_name, call.op, callee_model)
         if entered is not None:
             return entered
@@ -742,7 +764,9 @@ class ProtocolTarget(Target, PureState):
             ok = callee.apply_ordered(
                 state[callee_name], callee_model, caller_contract, callee_params,
                 on_call=self._make_on_call(callee_name, call.op, callee_params,
-                                           state, caller_contract),
+                                           state, caller_contract,
+                                           real_actor=real_actor,
+                                           root_params=root_params),
                 on_view=self._make_on_view(callee_name, state, caller_contract),
             )
             if not ok:
@@ -786,14 +810,19 @@ class ProtocolTarget(Target, PureState):
 
     def _reenter(self, call, caller_contract: str, caller_op: str, state: dict,
                  caller_state: dict, actor: str, params: dict,
-                 call_ctx: dict) -> CallResult:
+                 call_ctx: dict, real_actor: Optional[str] = None,
+                 root_params: Optional[dict] = None) -> CallResult:
         """The actor's callback, executed at the call point on the live state.
 
         The caller's writes *before* the call are visible to the re-entered
         operation, and its writes are visible to the caller's continuation.
         That interleaving is the whole bug class: a balance debited after the
-        call is debited twice.
+        call is debited twice. The re-entry runs as the *real* external actor
+        (``msg.sender``), even when the callback was reached through a helper or
+        a linked contract.
         """
+        real_actor = real_actor or actor
+        root_params = root_params if root_params is not None else params
         where = f"{caller_contract}.{caller_op} -> {call.receiver}.{call.op}"
         choice = params.get(_REENTER_PARAM)
         if not choice or choice == "none":
@@ -807,8 +836,12 @@ class ProtocolTarget(Target, PureState):
             reason = f"{where}: re-entry target {choice} is not modelled"
             self._record_unmodelled(reason)
             return unmodelled(reason)
-        callee_params = {name: params[name] for name in model.params
-                         if name in params}
+        # The re-entry is the root operation (or another the root actor can run);
+        # its parameters come from the root frame, not the deeper callback frame.
+        callee_params = {name: root_params[name] for name in model.params
+                         if name in root_params}
+        callee_params.update({name: params[name] for name in model.params
+                              if name in params and name not in callee_params})
         missing = [name for name in model.params if name not in callee_params]
         if missing:
             reason = (f"{where}: re-entry {choice} needs {', '.join(missing)}, "
@@ -835,9 +868,11 @@ class ProtocolTarget(Target, PureState):
         try:
             self.last_outcome = "COMPLETED"
             ok = callee.apply_ordered(
-                target_state, model, actor, nested,
-                on_call=self._make_on_call(contract, op_name, nested, live, actor),
-                on_view=self._make_on_view(contract, live, actor),
+                target_state, model, real_actor, nested,
+                on_call=self._make_on_call(contract, op_name, nested, live,
+                                           real_actor, real_actor=real_actor,
+                                           root_params=root_params),
+                on_view=self._make_on_view(contract, live, real_actor),
             )
             if not ok:
                 if self.last_outcome == UNMODELLED:
@@ -853,7 +888,16 @@ class ProtocolTarget(Target, PureState):
             self._pop_frame()
 
     def _make_on_call(self, caller_contract: str, caller_op: str,
-                      params: dict, state: dict, actor: str):
+                      params: dict, state: dict, actor: str,
+                      real_actor: Optional[str] = None,
+                      root_params: Optional[dict] = None):
+        # ``actor`` is the callee's ``msg.sender`` (the calling contract); the
+        # *real* actor is the external caller who can re-enter. A callback to the
+        # real actor one hop deeper is still the attacker's callback, and the
+        # re-entered operation draws its parameters from the root frame.
+        real_actor = real_actor or actor
+        root_params = root_params if root_params is not None else params
+
         def on_call(call, caller_state: dict,
                     call_ctx: dict | None = None) -> CallResult:
             call_ctx = call_ctx or {}
@@ -863,7 +907,8 @@ class ProtocolTarget(Target, PureState):
                     return returned()
                 result = self._execute_callee(
                     caller_contract, caller_op, call, state, actor, params,
-                    caller_state, call_ctx)
+                    caller_state, call_ctx, real_actor=real_actor,
+                    root_params=root_params)
                 self.last_outcome = result.status
                 return result
             except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
@@ -881,6 +926,8 @@ class ProtocolTarget(Target, PureState):
             self._record_unmodelled(reason)
             return unmodelled(reason)
         callee_params = self._link_params(link, params)
+        if callee_params is not None and _REENTER_PARAM in params:
+            callee_params[_REENTER_PARAM] = params[_REENTER_PARAM]
         if callee_params is None:
             reason = (f"link {link.caller}.{link.caller_op} -> "
                       f"{link.callee}.{link.callee_op} has no complete parameter map")
