@@ -132,6 +132,20 @@ def _scan_python(root: str) -> tuple[int, list[str]]:
     return units, []
 
 
+def _scan_java(root: str) -> tuple[int, list[str]]:
+    from ..ingest.java import ingest_java
+
+    report = ingest_java(root)
+    return len(report.classes), list(report.errors)
+
+
+def _scan_php(root: str) -> tuple[int, list[str]]:
+    from ..ingest.php import ingest_php
+
+    report = ingest_php(root)
+    return len(report.classes), list(report.errors)
+
+
 _SCANNERS = {
     "solidity": ("scan_source", _scan_solidity),
     "vyper": ("scan_vyper", _scan_vyper),
@@ -140,6 +154,8 @@ _SCANNERS = {
     "javascript": ("scan_tree", _scan_js_ts),
     "typescript": ("scan_tree", _scan_js_ts),
     "python": ("scan_tree", _scan_python),
+    "java": ("ingest_java", _scan_java),
+    "php": ("ingest_php", _scan_php),
 }
 
 

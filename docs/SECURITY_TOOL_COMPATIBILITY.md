@@ -581,6 +581,38 @@ Known incompatibilities:
   prove the guard is actually installed
 - Android and server JVM differ; test the runtime the product ships
 
+### PHP
+
+- **Versions:** PHP 8.1+; the version the project's composer.json pins
+- **Frameworks:** Laravel, Symfony, WordPress, Slim, CodeIgniter
+- **Runtime:** PHP-FPM / CLI
+- **Verified:** 2026-12-10
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| PHPUnit | https://phpunit.de/ | unit tests, integration tests, parameterised tests |
+| Composer | https://getcomposer.org/ | build, dependency resolution, autoload |
+| Psalm | https://psalm.dev/ | static analysis, type errors, taint analysis |
+| PHPStan | https://phpstan.org/ | static analysis, type errors |
+| Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| Composer Audit | https://getcomposer.org/doc/03-cli.md#audit | dependency vulnerabilities, known-CVE matching |
+
+Native approaches:
+
+- the project's own runner (PHPUnit / Pest) for reproductions
+- Psalm's taint analysis plus Semgrep as a first pass over the recovered surface
+- a PHPUnit test that sends the attacker's value to the real controller, not a
+  mock of it
+
+Known incompatibilities:
+
+- a PHP analyser sees the source, not the runtime value a caller can actually
+  send
+- framework routing is applied at runtime; a static scanner does not prove a
+  route is reachable
+- the PHP version differs between the CLI and the web SAPI; test the one the
+  product ships
+
 ---
 
 ## How future missions inherit this policy

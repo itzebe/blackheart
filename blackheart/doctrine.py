@@ -344,6 +344,8 @@ NATIVE_TESTING_METHODS: dict[str, tuple[str, ...]] = {
                               "compatible static analysis"),
     "Java": ("JUnit 5", "Maven", "Gradle", "SpotBugs", "Semgrep",
              "OWASP Dependency-Check"),
+    "PHP": ("PHPUnit", "Composer", "Psalm", "PHPStan", "Semgrep",
+            "Composer Audit"),
 }
 
 # D. Mixed-language protocols: every security-relevant component is its own target.

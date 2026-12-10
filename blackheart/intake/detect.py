@@ -36,9 +36,12 @@ PRODUCTION: frozenset[str] = frozenset({
     "swift", "shell", "sql", "protobuf",
 })
 
-#: Languages this build can open with a scanner.
+#: Languages this build can open with a scanner. Kept in step with
+#: ``blackheart.intake.scan._SCANNERS`` (the authority); a language outside this
+#: set is a named gap, never "clean".
 SCANNED: frozenset[str] = frozenset({
-    "solidity", "vyper", "rust", "go", "javascript", "typescript",
+    "solidity", "vyper", "rust", "go", "python", "javascript", "typescript",
+    "java", "php",
 })
 
 

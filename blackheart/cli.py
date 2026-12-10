@@ -3948,10 +3948,10 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     symbolic_unsupported.append(
                         f"{name}: {type(exc).__name__}: {exc}")
             symbolic_payload = {"unsupported": symbolic_unsupported}
-    elif language in ("rust", "go", "java"):
+    elif language in ("rust", "go", "java", "php"):
         from .ingest import (
-            evaluate_go, evaluate_java, evaluate_rust, ingest_go, ingest_java,
-            ingest_rust,
+            evaluate_go, evaluate_java, evaluate_php, evaluate_rust, ingest_go,
+            ingest_java, ingest_php, ingest_rust,
         )
 
         if language == "rust":
@@ -3959,6 +3959,9 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                             "suppressed": ()}
         elif language == "java":
             leads_report = {"leads": evaluate_java(ingest_java(args.path)),
+                            "suppressed": ()}
+        elif language == "php":
+            leads_report = {"leads": evaluate_php(ingest_php(args.path)),
                             "suppressed": ()}
         else:
             leads_report = {"leads": evaluate_go(ingest_go(args.path)),
@@ -4731,7 +4734,34 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         print(text)
         return 1 if java_report.errors else 0
 
-    if language in ("csharp", "php", "ruby"):
+    if language == "php":
+        from .ingest import evaluate_php, ingest_php
+        from .ingest.report import php_as_dict, render_php_markdown
+
+        php_report = ingest_php(args.path)
+        php_flags = evaluate_php(php_report)
+        payload = php_as_dict(php_report, php_flags)
+        payload["language_coverage"] = coverage.to_dict()
+        text = render_php_markdown(php_report, php_flags)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        not_read = tuple(
+            n for n in unread_sources(args.path, "php")
+            if not any(a in n.casefold() for a in allowed)
+        )
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 1 if php_report.errors else 0
+
+    if language in ("csharp", "ruby"):
         from .ingest.ledger_synth import synthesize_ledger
 
         ledger = synthesize_ledger(args.path, language)
@@ -11064,7 +11094,7 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
     ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go",
-                                            "java"], default="auto",
+                                            "java", "php", "csharp", "ruby"], default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
     ing.add_argument("--allow-unscanned", action="append", default=[],
                      metavar="LANG",
@@ -11361,7 +11391,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="derive the claims the code makes and try to falsify each one",
     )
     itg.add_argument("path", help="a .sol/.rs file or a directory to interrogate")
-    itg.add_argument("--language", choices=["auto", "solidity", "rust", "go"], default="auto",
+    itg.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go",
+                                               "java", "php", "csharp", "ruby"], default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
     itg.add_argument("--allow-unscanned", action="append", default=[],
                      metavar="LANG",

@@ -422,6 +422,41 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
         ),
         verified_at="2026-12-10",
     ),
+    LanguageToolchain(
+        language="PHP",
+        versions="PHP 8.1+; the version the project's composer.json pins",
+        frameworks=("Laravel", "Symfony", "WordPress", "Slim", "CodeIgniter"),
+        runtime="PHP-FPM / CLI",
+        tools=(
+            NativeTool("PHPUnit", "https://phpunit.de/",
+                       ("unit tests", "integration tests", "parameterised tests")),
+            NativeTool("Composer", "https://getcomposer.org/",
+                       ("build", "dependency resolution", "autoload")),
+            NativeTool("Psalm", "https://psalm.dev/",
+                       ("static analysis", "type errors", "taint analysis")),
+            NativeTool("PHPStan", "https://phpstan.org/",
+                       ("static analysis", "type errors")),
+            NativeTool("Semgrep", "https://semgrep.dev/docs/",
+                       ("static analysis", "injection", "insecure defaults")),
+            NativeTool("Composer Audit", "https://getcomposer.org/doc/03-cli.md#audit",
+                       ("dependency vulnerabilities", "known-CVE matching")),
+        ),
+        native_approaches=(
+            "the project's own runner (PHPUnit / Pest) for reproductions",
+            "Psalm's taint analysis plus Semgrep as a first pass over the recovered surface",
+            "a PHPUnit test that sends the attacker's value to the real controller, "
+            "not a mock of it",
+        ),
+        known_incompatibilities=(
+            "a PHP analyser sees the source, not the runtime value a caller can "
+            "actually send",
+            "framework routing is applied at runtime; a static scanner does not "
+            "prove a route is reachable",
+            "the PHP version differs between the CLI and the web SAPI; test the one "
+            "the product ships",
+        ),
+        verified_at="2026-12-10",
+    ),
 )
 
 TOOLCHAIN_BY_LANGUAGE: dict[str, LanguageToolchain] = {
