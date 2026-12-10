@@ -159,6 +159,17 @@ def _block_time_window(func: GoFunction) -> Optional[str]:
                            r"(?:<|>|<=|>=|\+|-)")
 
 
+def _unbounded_body_read(func: GoFunction) -> Optional[str]:
+    """An HTTP handler reads the whole request body with no size cap."""
+    if func.stub or not func.is_http_handler:
+        return None
+    if not _has(func, r"(?:io|ioutil)\.ReadAll\(\s*r\.Body\s*\)"):
+        return None
+    if _has(func, r"MaxBytesReader|LimitReader|ContentLength"):
+        return None
+    return _snippet(func, r"(?:io|ioutil)\.ReadAll\(\s*r\.Body\s*\)")
+
+
 GO_RULES: tuple[GoRule, ...] = (
     GoRule(
         "go-panic-on-input", "denial-of-service", "medium",
@@ -231,6 +242,13 @@ GO_RULES: tuple[GoRule, ...] = (
         "land the transaction.",
         "Can I choose the block at which this window opens or closes?",
         _block_time_window,
+    ),
+    GoRule(
+        "go-unbounded-body-read", "denial-of-service", "medium",
+        "Reading an unbounded request body lets any caller allocate memory the "
+        "server did not budget for, which can be repeated cheaply.",
+        "Can I send a body large enough to exhaust this handler's memory?",
+        _unbounded_body_read,
     ),
 )
 
