@@ -94,5 +94,6 @@ def test_exp_is_exact_on_concrete_and_unsupported_on_symbolic():
 # -- external calls (0xf1 / 0xf4 / 0xf5) -------------------------------------
 
 def test_external_calls_are_unsupported_never_guessed():
-    for opcode in ("0xf1", "0xf4", "0xf5"):
-        _symbolic_halt(bytes([int(opcode, 16)]), opcode)
+    names = {"0xf1": "call", "0xf4": "delegatecall", "0xf5": "create2"}
+    for opcode, name in names.items():
+        _symbolic_halt(bytes([int(opcode, 16)]), f"{name}(external)")

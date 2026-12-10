@@ -31,7 +31,7 @@ from typing import Any, Iterable, Optional
 
 from ..deployed import keccak256
 from .expr import Bin, Const, Expr, Not, Var, and_, eq, gt, lt, ne, not_, or_, bnot
-from .solver import solve
+from .solver import interval, solve
 from .smt import current_backend, current_trust_unsat
 
 
@@ -88,6 +88,56 @@ def _jumpdests(code: bytes) -> frozenset[int]:
             out.add(i)
         i += 1 + (op - 0x5F if 0x60 <= op <= 0x7F else 0)
     return frozenset(out)
+
+
+def _key_values(expr: Optional[Expr], domains: dict[str, tuple[int, int]],
+                cap: int = 16, step: int = 1) -> Optional[list[int]]:
+    """The concrete values a symbolic key/offset can take, when bounded and small.
+
+    A symbolic storage key or memory offset is sound to *enumerate* when its
+    declared domain is finite and holds at most ``cap`` values: each value
+    becomes its own branch, so every reachable slot is explored and none is
+    guessed. ``step`` restricts the enumeration to aligned offsets (a memory
+    offset is a multiple of 32). A wider or unbounded domain returns ``None``
+    and the caller halts as ``unsupported`` -- a bounded over-approximation,
+    never a single representative value.
+    """
+    if expr is None:
+        return None
+    concrete = _const(expr)
+    if concrete is not None:
+        return [concrete] if concrete % step == 0 else []
+    lo, hi = interval(expr, domains)
+    if not (isinstance(lo, (int, float)) and isinstance(hi, (int, float))):
+        return None
+    if lo != lo or hi != hi or lo < 0 or hi < lo:
+        return None
+    start = -(-int(lo) // step) * step  # smallest multiple of ``step`` >= lo
+    count = (int(hi) - start) // step + 1 if start <= int(hi) else 0
+    if count <= 0 or count > cap:
+        return None
+    return list(range(start, int(hi) + 1, step))
+
+
+def _branch_over_key(state: EvmPath, key: Expr, values: list[int],
+                     domains: dict[str, tuple[int, int]], pc: int,
+                     apply) -> list[EvmPath]:
+    """Fork ``state`` on each concrete value of a symbolic ``key``.
+
+    ``apply`` mutates a clone for one value (reads or writes the slot) and
+    returns it; a value the solver proves unreachable is dropped.
+    """
+    out: list[EvmPath] = []
+    for value in values:
+        branch = state.clone()
+        branch.constraints.append(eq(key, Const(value)))
+        apply(branch, value)
+        branch.pc = pc + 1
+        if _solve(branch.constraints, domains).status == "UNSAT":
+            continue
+        out.append(branch)
+    return out
+
 
 
 @dataclass
@@ -452,68 +502,118 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
     if op == 0x51:  # MLOAD
         offset = pop()
         c = _const(offset) if offset is not None else None
-        if c is None or c % 32 != 0:
+        if c is not None:
+            if c % 32 != 0:
+                _halt(state, "unsupported:mload_offset")
+                unsupported.add("mload(symbolic offset)")
+                return [state]
+            push(state.memory.get(c // 32, Const(0)))
+            state.pc = pc + 1
+            return [state]
+        values = _key_values(offset, domains, step=32)
+        if not values:
             _halt(state, "unsupported:mload_offset")
             unsupported.add("mload(symbolic offset)")
             return [state]
-        push(state.memory.get(c // 32, Const(0)))
-        state.pc = pc + 1
-        return [state]
+        return _branch_over_key(
+            state, offset, values, domains, pc,
+            lambda br, v: br.stack.append(br.memory.get(v // 32, Const(0))))
 
     if op == 0x52:  # MSTORE
         offset, value = pop(), pop()
         c = _const(offset) if offset is not None else None
-        if c is None or c % 32 != 0 or value is None:
+        if value is None:
             _halt(state, "unsupported:mstore_offset")
             unsupported.add("mstore(symbolic offset)")
             return [state]
-        state.memory[c // 32] = value
-        state.pc = pc + 1
-        return [state]
+        if c is not None:
+            if c % 32 != 0:
+                _halt(state, "unsupported:mstore_offset")
+                unsupported.add("mstore(symbolic offset)")
+                return [state]
+            state.memory[c // 32] = value
+            state.pc = pc + 1
+            return [state]
+        values = _key_values(offset, domains, step=32)
+        if not values:
+            _halt(state, "unsupported:mstore_offset")
+            unsupported.add("mstore(symbolic offset)")
+            return [state]
+        return _branch_over_key(
+            state, offset, values, domains, pc,
+            lambda br, v: br.memory.__setitem__(v // 32, value))
 
     if op == 0x54:  # SLOAD
         key = pop()
         c = _const(key) if key is not None else None
-        if c is None:
+        if c is not None:
+            push(state.storage.get(c, Const(0)))
+            state.pc = pc + 1
+            return [state]
+        values = _key_values(key, domains)
+        if values is None:
             _halt(state, "unsupported:sload_key")
             unsupported.add("sload(symbolic key)")
             return [state]
-        push(state.storage.get(c, Const(0)))
-        state.pc = pc + 1
-        return [state]
+        return _branch_over_key(
+            state, key, values, domains, pc,
+            lambda br, v: br.stack.append(br.storage.get(v, Const(0))))
 
     if op == 0x55:  # SSTORE
         key, value = pop(), pop()
         c = _const(key) if key is not None else None
-        if c is None or value is None:
+        if value is None:
             _halt(state, "unsupported:sstore_key")
             unsupported.add("sstore(symbolic key)")
             return [state]
-        state.storage[c] = value
-        state.pc = pc + 1
-        return [state]
+        if c is not None:
+            state.storage[c] = value
+            state.pc = pc + 1
+            return [state]
+        values = _key_values(key, domains)
+        if values is None:
+            _halt(state, "unsupported:sstore_key")
+            unsupported.add("sstore(symbolic key)")
+            return [state]
+        return _branch_over_key(
+            state, key, values, domains, pc,
+            lambda br, v: br.storage.__setitem__(v, value))
 
     if op == 0x5C:  # TLOAD
         key = pop()
         c = _const(key) if key is not None else None
-        if c is None:
+        if c is not None:
+            push(state.transient.get(c, Const(0)))
+            state.pc = pc + 1
+            return [state]
+        values = _key_values(key, domains)
+        if values is None:
             _halt(state, "unsupported:tload_key")
             unsupported.add("tload(symbolic key)")
             return [state]
-        push(state.transient.get(c, Const(0)))
-        state.pc = pc + 1
-        return [state]
+        return _branch_over_key(
+            state, key, values, domains, pc,
+            lambda br, v: br.stack.append(br.transient.get(v, Const(0))))
 
     if op == 0x5D:  # TSTORE
         key, value = pop(), pop()
         c = _const(key) if key is not None else None
-        if c is None or value is None:
+        if value is None:
             _halt(state, "unsupported:tstore_key")
             unsupported.add("tstore(symbolic key)")
             return [state]
-        state.transient[c] = value
-        state.pc = pc + 1
-        return [state]
+        if c is not None:
+            state.transient[c] = value
+            state.pc = pc + 1
+            return [state]
+        values = _key_values(key, domains)
+        if values is None:
+            _halt(state, "unsupported:tstore_key")
+            unsupported.add("tstore(symbolic key)")
+            return [state]
+        return _branch_over_key(
+            state, key, values, domains, pc,
+            lambda br, v: br.transient.__setitem__(v, value))
 
     if op == 0x56:  # JUMP
         dest = pop()
@@ -593,6 +693,17 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         return [state]
     if op == 0xFE:  # INVALID
         _halt(state, "invalid")
+        return [state]
+
+    # External calls and contract creation need a callee world (or a deployer)
+    # the bounded explorer does not model. They halt as a *named* unsupported so
+    # the report says ``call``/``delegatecall``/``create2``, never a bare opcode
+    # -- and a halted path is never treated as safe.
+    if op in (0xF0, 0xF1, 0xF2, 0xF4, 0xF5, 0xFA):
+        names = {0xF0: "create", 0xF1: "call", 0xF2: "callcode",
+                 0xF4: "delegatecall", 0xF5: "create2", 0xFA: "staticcall"}
+        _halt(state, f"unsupported:{names[op]}")
+        unsupported.add(f"{names[op]}(external)")
         return [state]
 
     _halt(state, f"unsupported:0x{op:02x}")

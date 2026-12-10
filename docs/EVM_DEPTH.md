@@ -15,10 +15,21 @@ stops rather than guesses.
   which is what a mapping slot needs. Symbolic memory or a symbolic offset is
   reported as `unsupported`.
 - **A symbolic input to a concrete-only opcode halts, never guesses.** `BYTE`,
-  `SIGNEXTEND`, `EXP`, `MLOAD`/`MSTORE`, `SLOAD`/`SSTORE`, `TLOAD`/`TSTORE`,
-  `SHA3` and the external-call opcodes fold exactly on concrete operands and halt
-  with a named `unsupported` reason on a symbolic one. `tests/test_symbolic_opcode_depth.py`
-  pins both halves for every one of them.
+  `SIGNEXTEND`, `EXP`, `SHA3` and the external-call opcodes fold exactly on
+  concrete operands and halt with a **named** `unsupported` reason on a symbolic
+  one (`unsupported:call`, `unsupported:delegatecall`, `unsupported:create2`, ...,
+  never a bare opcode). `tests/test_symbolic_opcode_depth.py` pins both halves for
+  every one of them.
+- **A bounded symbolic key or memory offset is enumerated, not guessed.**
+  `MLOAD`/`MSTORE`, `SLOAD`/`SSTORE` and `TLOAD`/`TSTORE` fork over a *small*
+  declared domain (at most 16 values, memory offsets restricted to multiples of
+  32), so every reachable slot is explored. A wide or unbounded symbolic key
+  (`keccak256(...)`, a large range) still halts as `unsupported` -- a bounded
+  over-approximation, never a single representative value.
+  `tests/test_symbolic_opcodes.py` proves the concrete opcodes on `evmworld`, the
+  bounded enumeration on a symbolic key/offset, the wide-domain halt, the named
+  external-call halt, and that a bounded witness renders a runnable PoC whose
+  calldata reproduces on `evmworld`.
 - **Symbolic ADD/SUB/MUL can wrap, on request.** `--wrap` forks a symbolic ADD
   into the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
   (`a+b >= 2**256`, result `a+b-2**256`); SUB and MUL fork the same way. Each
