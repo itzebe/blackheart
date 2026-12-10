@@ -2443,11 +2443,20 @@ def interpret(func: FunctionSurface, owner_var: str,
             return_text = "implicit return of " + ", ".join(names)
 
     if state_names is not None and not unmodelled:
+        # A name the model itself writes is in scope, even when it was
+        # declared inside a nested block: the audit catches unresolved reads,
+        # not a local whose declaration the block walker scoped away.
+        assigned = {effect.target for effect in effects if effect.target}
+        assigned.update(effect.target.split(".")[0]
+                        for effect in effects if effect.target)
+        assigned.update(call.assign_to for call in calls if call.assign_to)
+        for call in calls:
+            assigned.update(target for target in call.assign_targets if target)
         scope = frozenset(
             [*(_param_name(p) for p in func.params),
              *(_param_name(r) for r in func.returns),
              *local_types, *aliases, *state_names, *internal_names,
-             *(bare_call_names or ())]
+             *assigned, *(bare_call_names or ())]
         )
         problems = _audit_refs((effects, guards, calls), scope)
         if problems:
@@ -3067,9 +3076,14 @@ class SynthesizedTarget(Target, PureState):
             base_name, _, field = effect.target.partition(".")
             if field and base_name in locals_ and isinstance(
                     locals_[base_name], dict):
-                entry = dict(locals_[base_name])
-                entry[field] = result
-                locals_[base_name] = entry
+                # A storage-pointer local aliases the state mapping: mutate it
+                # in place, never replace it with a detached copy.
+                locals_[base_name][field] = result
+                return
+            if field and base_name in params and isinstance(
+                    params[base_name], dict):
+                # A storage-pointer parameter aliases the caller's mapping.
+                params[base_name][field] = result
                 return
         if effect.index is not None:
             if effect.index3 is not None:
