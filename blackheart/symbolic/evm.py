@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
 from ..deployed import keccak256
-from .expr import Bin, Const, Expr, Not, Var, and_, eq, gt, lt, ne, not_, or_
+from .expr import Bin, Const, Expr, Not, Var, and_, eq, gt, lt, ne, not_, or_, bnot
 from .solver import solve
 from .smt import current_backend, current_trust_unsat
 
@@ -427,14 +427,13 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
             state.pc = pc + 1
         return [state]
 
-    if op == 0x19:  # NOT (bitwise); only a constant is modelled
+    if op == 0x19:  # NOT (bitwise)
         a = pop()
-        c = _const(a) if a is not None else None
-        if c is None:
+        if a is None:
             _halt(state, "unsupported:0x19")
             unsupported.add("0x19")
         else:
-            push(Const((~c) & ((1 << 256) - 1)))
+            push(bnot(a))
             state.pc = pc + 1
         return [state]
 
