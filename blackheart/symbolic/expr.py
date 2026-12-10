@@ -33,6 +33,12 @@ class Not(Expr):
 
 
 @dataclass(frozen=True)
+class BitNot(Expr):
+    """Bitwise complement, masked to 256 bits on evaluation."""
+    operand: Expr
+
+
+@dataclass(frozen=True)
 class Neg(Expr):
     operand: Expr
 
@@ -62,6 +68,7 @@ def ge(a, b) -> Expr: return _bin(">=", a, b)
 def and_(a, b) -> Expr: return _bin("&&", a, b)
 def or_(a, b) -> Expr: return _bin("||", a, b)
 def not_(a) -> Expr: return Not(_as_expr(a))
+def bnot(a) -> Expr: return BitNot(_as_expr(a))
 def implies(a, b) -> Expr: return or_(not_(a), b)
 
 
@@ -70,7 +77,7 @@ def free_vars(expr: Expr) -> set[str]:
         return {expr.name}
     if isinstance(expr, Bin):
         return free_vars(expr.left) | free_vars(expr.right)
-    if isinstance(expr, (Not, Neg)):
+    if isinstance(expr, (Not, Neg, BitNot)):
         return free_vars(expr.operand)
     if isinstance(expr, Index):
         return {expr.base} | free_vars(expr.index)
@@ -85,6 +92,8 @@ def subst(expr: Expr, env: dict[str, Expr]) -> Expr:
         return Bin(expr.op, subst(expr.left, env), subst(expr.right, env))
     if isinstance(expr, Not):
         return Not(subst(expr.operand, env))
+    if isinstance(expr, BitNot):
+        return BitNot(subst(expr.operand, env))
     if isinstance(expr, Neg):
         return Neg(subst(expr.operand, env))
     if isinstance(expr, Index):
@@ -109,6 +118,8 @@ def concretize_indices(expr: Expr) -> Expr:
         return Bin(expr.op, concretize_indices(expr.left), concretize_indices(expr.right))
     if isinstance(expr, Not):
         return Not(concretize_indices(expr.operand))
+    if isinstance(expr, BitNot):
+        return BitNot(concretize_indices(expr.operand))
     if isinstance(expr, Neg):
         return Neg(concretize_indices(expr.operand))
     return expr
@@ -123,6 +134,8 @@ def eval_expr(expr: Expr, env: dict[str, Any]) -> Any:
         return env[expr.name]
     if isinstance(expr, Not):
         return not eval_expr(expr.operand, env)
+    if isinstance(expr, BitNot):
+        return (~eval_expr(expr.operand, env)) & ((1 << 256) - 1)
     if isinstance(expr, Neg):
         return -eval_expr(expr.operand, env)
     if isinstance(expr, Index):
