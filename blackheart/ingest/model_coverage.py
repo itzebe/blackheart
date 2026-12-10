@@ -324,6 +324,17 @@ def _coverage_for_contract(
     op_models = {}
     if target is not None and hasattr(target, "op_models"):
         op_models = {m.name: m for m in target.op_models()}
+    # A *view* helper the synthesizer built a model for is resolved by
+    # ``apply_ordered`` (Euler's ``CALLER()`` returns ``msg.sender`` and opaque
+    # proxies), so a caller is not a gap just because the raw scanner body sees
+    # the bare call. A state-changing helper stays conservative: inlining it is
+    # not the same as exploring it as an operation.
+    helper_surfaces = {f.name: f for f in contract.functions}
+    helpers = getattr(target, "_helpers", None) or {}
+    resolved_helpers = {name for name, model in helpers.items()
+                        if getattr(model, "modelled", False)
+                        and name in helper_surfaces
+                        and not helper_surfaces[name].state_changing}
     reachable_internal = _reachable_internal(contract)
     receivers = receiver_contracts(contract, tree)
     function_cov: list[FunctionCoverage] = []
@@ -385,10 +396,13 @@ def _coverage_for_contract(
                       "reachable function")
 
         # A modelled external function that calls a non-operation internal helper
-        # is not actually modelled: the runtime would abort at that call.
+        # is not actually modelled: the runtime would abort at that call. A helper
+        # the synthesizer resolved is the exception -- it runs at the call point.
         for callee in sorted(internal_targets.get(func.name, ())):
             callee_func = next((f for f in contract.functions if f.name == callee), None)
             if callee_func is None or not callee_func.externally_callable:
+                if callee in resolved_helpers:
+                    continue
                 if status == MODELLED and func.state_changing:
                     status = UNMODELLED
                     reason = (f"calls internal function {callee!r}, which is not an "

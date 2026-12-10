@@ -57,6 +57,18 @@ contract InternalGap {
 }
 """
 
+PURE_HELPER = """
+contract PureHelper {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    function CALLER() internal view returns (address) { return msg.sender; }
+    function donate(uint256 amount) external {
+        address who = CALLER();
+        balanceOf[who] -= amount;
+    }
+}
+"""
+
 
 def _contract(source: str, name: str):
     contracts = scan_source(source, f"{name}.sol")
@@ -113,6 +125,14 @@ def test_reachable_internal_helper_is_a_gap_and_a_bad_call_edge():
     edge = next(e for e in cov.call_edges if e.caller_op == "deposit")
     assert edge.callee_op == "_add"
     assert edge.status == "UNMODELLED"
+
+
+def test_a_resolved_pure_helper_is_not_a_gap():
+    _target, _report, cov = _coverage(PURE_HELPER, "PureHelper")
+    donate = next(f for f in cov.functions if f.name == "donate")
+    assert donate.status == "MODELLED", donate.reason
+    assert not any(g["kind"] == "function" and g.get("name") == "donate"
+                   for g in cov.gaps)
 
 
 def test_certifier_refuses_to_call_an_incomplete_alphabet_clean():
