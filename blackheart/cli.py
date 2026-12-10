@@ -4375,6 +4375,34 @@ def cmd_fork_harness(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fork_spec_blocker(selected, spec, authorization_path: str,
+                       asset: str) -> str:
+    """The authorization blocker for an external fork spec, or "".
+
+    The built-in corpus is the repository's own fixture replay. A spec is
+    external data and may name a third-party target, so it must carry an
+    authorization record and pass the same gate every active path uses -- before
+    an RPC is resolved. An absent record fails closed.
+    """
+    if not spec:
+        return ""
+    if not authorization_path:
+        return ("BLOCKED: an external fork spec requires --authorization FILE (and "
+                "--asset ASSET); a local replay of the repository's own corpus does not.")
+    try:
+        authz = _load_authz(authorization_path)
+    except (OSError, ValueError) as exc:
+        return f"BLOCKED: authorization record unreadable: {exc}"
+    asset = asset or next(
+        (case.vulnerable_address for case in selected if case.vulnerable_address),
+        spec[0],
+    )
+    decision = authorize_active_testing(authz, asset)
+    if decision.allowed:
+        return ""
+    return f"BLOCKED: {decision.status.value} for '{asset}': " + "; ".join(decision.blockers)
+
+
 def cmd_fork_repro(args: argparse.Namespace) -> int:
     """Run declarative reproduction specs on a fork, with a patched control.
 
@@ -4399,6 +4427,10 @@ def cmd_fork_repro(args: argparse.Namespace) -> int:
         return 2
     if args.limit:
         selected = selected[: args.limit]
+    blocker = _fork_spec_blocker(selected, args.spec, args.authorization, args.asset)
+    if blocker:
+        print(blocker, file=sys.stderr)
+        return 2
     rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC", "")
     if not rpc:
         from .rpc import resolve_rpc
@@ -11214,6 +11246,11 @@ def build_parser() -> argparse.ArgumentParser:
     frp.add_argument("--list", action="store_true", help="list the corpus cases")
     frp.add_argument("--spec", action="append", default=[], metavar="PATH",
                      help="run an external JSON spec (repeatable); the spec is data")
+    frp.add_argument("--authorization", metavar="FILE",
+                     help="authorization record for an external spec; required, "
+                          "because a spec may name a third-party target")
+    frp.add_argument("--asset", help="asset the authorization is checked against "
+                                     "(default: the spec's vulnerable address, else the spec path)")
     frp.add_argument("--rpc", help="fork RPC; defaults to $BLACKHEART_ETH_RPC, then discovery")
     frp.add_argument("--block", type=int, help="pin the fork block")
     frp.add_argument("--limit", type=int, help="run at most N cases")
