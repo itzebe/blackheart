@@ -834,7 +834,8 @@ class ProtocolTarget(Target, PureState):
                 try:
                     values = callee.view_call_values(
                         state[callee_name], call.op, caller_contract, args,
-                        on_view=self._make_on_view(callee_name, state, caller_contract))
+                        on_view=self._make_on_view(callee_name, state, caller_contract),
+                        frame=callee_params)
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                     reason = (f"cannot evaluate return value of "
                               f"{callee_name}.{call.op}: {exc}")

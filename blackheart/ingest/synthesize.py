@@ -2064,18 +2064,20 @@ def _parse_block(text: str, condition: Optional[tuple],
             ordered.append(reverted_call)
             wrote = True
             continue
-        tested_call = (_call_in_condition(cond_text, condition)
+        tested_call = (_call_in_condition(cond_text, condition,
+                                          assign_to=_cond_call_key(cond_text))
                        if opaques is not None else None)
         if tested_call is not None:
-            # ``if (x.call(...)) { body }``: the call happens, and the body runs
-            # only when it succeeds. The outcome is a bounded input, so both
-            # branches are explored -- a declared over-approximation, not a
-            # refusal to model the function.
+            # ``if (x.call(...)) { body }``: the call executes, and the body runs
+            # only when it succeeds. The branch reads the call's *actual* return
+            # (so a reentry's success gates the body); an unmodelled callee falls
+            # back to the declared opaque, keeping both branches reachable.
             calls.append(tested_call)
             ordered.append(tested_call)
-            key = f"__opaque_{tested_call.receiver}_{tested_call.op}"
-            opaques.setdefault(key, (0, 1, 10 ** 18))
-            branch = ("opaque", key)
+            if tested_call.assign_fallback is not None:
+                opaques.setdefault(tested_call.assign_fallback[1],
+                                   (0, 1, 10 ** 18))
+            branch = ("id", tested_call.assign_to)
             combined = (branch if condition is None
                         else ("bin", "&&", condition, branch))
             if _parse_block(then, combined, guards, guard_text, effects, calls,
@@ -2179,7 +2181,8 @@ _REVERTS_ONLY_RE = re.compile(r"^(?:revert\s*(?:\([^;]*\))?|throw)\s*;?$")
 
 
 def _call_in_condition(cond_text: str,
-                       condition: Optional[tuple]) -> Optional[_Call]:
+                       condition: Optional[tuple],
+                       assign_to: str = "") -> Optional[_Call]:
     """The call a bare ``if (<call>)`` condition makes, if the condition is one."""
     text = cond_text.strip()
     if text.startswith("!"):
@@ -2195,7 +2198,13 @@ def _call_in_condition(cond_text: str,
         value = _call_value(opts)
     except ValueError:
         return None
-    return _Call(receiver, op, args, condition, value=value)
+    # The body runs only when the call succeeds. The branch reads the call's
+    # *actual* return (bound to ``assign_to``); when the call's outcome is
+    # unknown (an unmodelled callee) it falls back to the declared opaque, so
+    # both branches stay reachable rather than the whole path being refused.
+    fallback = ("opaque", f"__opaque_{receiver}_{op}") if assign_to else None
+    return _Call(receiver, op, args, condition, assign_to=assign_to,
+                 assign_fallback=fallback, value=value)
 
 
 def _revert_on_failed_call(cond_text: str, then: str, otherwise: str,
@@ -2576,6 +2585,16 @@ def _return_values(text: str) -> tuple[tuple, ...]:
     return tuple(_parse_value(part) for part in parts)
 
 
+def _cond_call_key(cond_text: str) -> str:
+    """A stable local name for the value of an ``if (<call>)`` condition.
+
+    The statement walker binds the call's *actual* return to this local and the
+    return-value folder reads the same name, so the branch and the returned value
+    are one fact, not two decoupled approximations.
+    """
+    return "__callcond_" + re.sub(r"[^A-Za-z0-9_]", "_", cond_text.strip())
+
+
 def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
     """Read a function's return paths into one conditional expression per value.
 
@@ -2640,7 +2659,9 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
             try:
                 cond = _substitute(parse_expression(cond_text), locals_)
             except ValueError:
-                return False
+                # ``if (x.call(...))``: the condition is the call's actual
+                # success, bound by the statement walker to this local.
+                cond = ("id", _cond_call_key(cond_text))
             combined = cond if condition is None else ("bin", "&&", condition, cond)
             if not walk(then, combined):
                 return False
@@ -3174,6 +3195,17 @@ class SynthesizedTarget(Target, PureState):
                                                         params, ctx):
                                     return fail()
                                 continue
+                            if result.unmodelled and item.assign_fallback is not None:
+                                # A condition call whose callee is unmodelled: the
+                                # branch is the declared bounded input (opaque),
+                                # not a guess, and both branches stay reachable.
+                                try:
+                                    ctx.setdefault("locals", {})[item.assign_to] = _eval(
+                                        item.assign_fallback, candidate, actor,
+                                        params, ctx)
+                                except (ValueError, TypeError, KeyError):
+                                    return fail()
+                                continue
                             if not result.returned:
                                 return fail()
                             if item.require_return:
@@ -3393,7 +3425,8 @@ class SynthesizedTarget(Target, PureState):
 
     def view_call_values(self, state: dict, name: str, actor: str,
                          args: tuple[Any, ...], *,
-                         on_view: Optional[Any] = None) -> tuple[Any, ...]:
+                         on_view: Optional[Any] = None,
+                         frame: Optional[dict] = None) -> tuple[Any, ...]:
         """Evaluate every modelled return value against ``state``."""
         model = self._op_models.get(name)
         if model is None:
@@ -3410,6 +3443,11 @@ class SynthesizedTarget(Target, PureState):
         if model.return_expr is None and not model.return_exprs:
             raise ValueError(f"{name!r} has no modelled return")
         bound = dict(zip(model.params, args))
+        if frame is not None:
+            # The call's own frame carries inputs a plain arg list does not: a
+            # legacy ``msg.value`` the caller bound, the block timestamp.
+            for key, value in frame.items():
+                bound.setdefault(key, value)
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "on_view": on_view, "locals": {}, "wrap": self._wrap,
                "legacy": self._wrap, "params": bound}
