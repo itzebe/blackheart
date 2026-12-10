@@ -419,6 +419,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
     ctx = ctx or {}
     locals_ = ctx.get("locals", {})
     kind = node[0]
+    if kind == "member" and node[1] == ("id", "block") and node[2] == "timestamp":
+        return params.get("__block_timestamp__",
+                          state.get("__block_timestamp__", 1))
     if kind == "fallback":
         # A resolvable call is exact; only an unresolvable one falls back to
         # the bounded input.
@@ -426,6 +429,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             return _eval(node[1], state, actor, params, ctx)
         except (ValueError, TypeError, KeyError):
             return _eval(node[2], state, actor, params, ctx)
+    if kind == "member" and node[1] == ("id", "block") and node[2] == "timestamp":
+        return params.get("__block_timestamp__",
+                          state.get("__block_timestamp__", 1))
     if kind == "opaque":
         key = node[1]
         if key in params:
@@ -680,6 +686,8 @@ class _Call:
     require_return: bool = False
     #: An unlinked getter's return: a bounded input, never an assumed value.
     assign_fallback: Optional[tuple] = None
+    #: One fallback per tuple target, for an unmodelled effect-free helper.
+    assign_fallbacks: tuple[tuple, ...] = ()
     #: ``{value: x}`` on a low-level call, or the amount of ``transfer``/``send``:
     #: ether leaves the caller. ``None`` means the call moves no value.
     value: Optional[tuple] = None
@@ -1495,7 +1503,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         receiver = receiver or ""
         # ``(bool ok, bytes memory data) = x.call(...)`` declares its targets.
         # The name is the last token; the type adds nothing the model needs.
-        targets = tuple(_assign_name(part) for part in _split_args(targets_text))
+        parts = _split_args(targets_text)
+        targets = tuple(_assign_name(part) for part in parts)
+        target_types = tuple(
+            part.strip().rsplit(None, 1)[0]
+            if len(part.strip().split()) > 1 else ""
+            for part in parts)
         if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
                 or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
                        for target in targets)):
@@ -1507,8 +1520,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
+        fallbacks: tuple[tuple, ...] = ()
+        if receiver == "" and opaques is not None:
+            fallbacks = tuple(
+                _opaque_assignment(target, opaques, typ) if target else ()
+                for target, typ in zip(targets, target_types))
         call = _Call(receiver, op, args, condition, assign_targets=targets,
-                     value=value)
+                     assign_fallbacks=fallbacks, value=value)
         if local_types is not None:
             # A target that names a state variable is a write to storage; only a
             # name the contract does not hold is a local the audit must accept.
@@ -1560,7 +1578,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         if op in internal_names:
             # ``c = a.add(b)`` is ``add(a, b)``: a library method is its
             # receiver's first argument.
-            call = _Call("", op, (("id", receiver),) + args, condition, assign_to)
+            call = _Call("", op, (("id", receiver),) + args, condition, assign_to,
+                         assign_fallback=_opaque_assignment(
+                             assign_to, opaques,
+                             (local_types or {}).get(assign_to, "")))
         else:
             call = _Call(receiver, op, args, condition, assign_to,
                          assign_fallback=_opaque_assignment(
@@ -2396,6 +2417,11 @@ def interpret(func: FunctionSurface, owner_var: str,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_call_names)
 
     return_exprs, return_text = _return_expressions(func.body)
+    if not return_exprs and func.returns:
+        names = tuple(_param_name(value) for value in func.returns)
+        if all(names):
+            return_exprs = tuple(("id", name) for name in names)
+            return_text = "implicit return of " + ", ".join(names)
 
     if state_names is not None and not unmodelled:
         scope = frozenset(
@@ -2790,12 +2816,44 @@ class SynthesizedTarget(Target, PureState):
                         on_view: Optional[Any], stack: set[str]) -> bool:
         model = self._callables.get(call.op)
         if model is None or not model.modelled:
-            return call.op in self._no_effect
+            if call.op in self._no_effect:
+                return True
+            # An unmodelled helper with no state effects is a pure unknown:
+            # its return values are bounded inputs, never assumed constants.
+            if (model is None or (not model.effects and not model.calls)):
+                locals_ = ctx.setdefault("locals", {})
+                if call.assign_fallbacks:
+                    try:
+                        values = tuple(_eval(fb, state, actor, params, ctx)
+                                       for fb in call.assign_fallbacks)
+                    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                        return False
+                    for target, value in zip(call.assign_targets, values):
+                        if target and target in locals_:
+                            locals_[target] = value
+                    return True
+                if call.assign_fallback is not None:
+                    try:
+                        locals_[call.assign_to] = _eval(
+                            call.assign_fallback, state, actor, params, ctx)
+                    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                        return False
+                    return True
+            return False
         try:
             values = tuple(_eval(arg, state, actor, params, ctx) for arg in call.args)
         except (ValueError, TypeError, KeyError, ZeroDivisionError):
             return False
         bound = dict(zip(model.params, values))
+        # A helper's own opaque inputs (e.g. an assembly calldata decode) are
+        # supplied by the caller's frame, so the helper can execute.
+        for key in model.opaques:
+            if key in params:
+                bound[key] = params[key]
+                plain = (key[len("__opaque_value_"):]
+                         if key.startswith("__opaque_value_") else key)
+                if plain in model.locals:
+                    bound[plain] = params[key]
         if model.effects or model.calls:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
