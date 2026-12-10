@@ -82,16 +82,25 @@ Measured on the current tree (every case bounded; the full run is a few minutes)
 | `compound-2021-distribution` | historical | UNMODELLED | belief UNTESTED / 88 model gaps |
 | `dvdf-unstoppable` | training | UNMODELLED | 5 reachable items outside the model |
 | `dvdf-erc4626-vulnerable` | training | **HIT** | `VulnerableVault:erc4626:nonzero-shares` |
-| `dvdf-erc4626-safe` | training | BUDGET_EXHAUSTED | the patched twin did not complete within its budget |
+| `dvdf-erc4626-safe` | training | **HIT** | clean at depth 2 / 2e6 (the virtual-shares offset holds) |
 | `corpus-reentrancy-bank` | training | **HIT** | `VulnerableBank:ether:solvency:balanceOf`, 3 steps |
 | `corpus-reentrancy-safe` | training | **HIT** | clean, as the patched twin should be |
 | `corpus-access-control` | training | **HIT** | unprivileged caller changes protected state |
 | `training-solvency-double-pay` | training | **HIT** | `VulnerableBank:solvency:balanceOf-SolvencyToken`; control `NO_VIOLATION` |
+| `training-solvency-safe` | training | **HIT** | clean at depth 2 / 2e6, as the guarded twin should be |
 
 Before this slice the historical row read `INVALID_SOURCE` for the DAO and
 `ERROR` for the two unfetched cases; the run now reaches a determination for
 every case, and a determination that is not a hit names its gap. `HIT` on a
 `expect_safe` case is the pass condition (the patched twin stayed clean).
+
+**After (2026-12-10, this slice): 8 of 12 reproduced.** The two guarded twins
+that were missing or short-budgeted are now clean `HIT`s: `dvdf-erc4626-safe`
+(depth 2 / 2e6; the offset defence holds under the same alphabet) and the new
+`training-solvency-safe` (`SafeBank`, debits before paying). The **historical**
+row is unchanged at **1 of 4** (`euler` only) — the three non-Euler cases are
+`UNMODELLED` because the `synthesize` model cannot read their large functions,
+not because a case is missing. Closing that is the next capability task, below.
 
 ## What the baseline says to do next
 

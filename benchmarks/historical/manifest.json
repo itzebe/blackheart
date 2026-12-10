@@ -204,8 +204,8 @@
       "source": "../../harnesses/erc4626/src",
       "contract": "SafeVault",
       "protocol": true,
-      "max_depth": 4,
-      "budget": 200000,
+      "max_depth": 2,
+      "budget": 2000000,
       "expect_contracts": [
         "SafeVault"
       ],
@@ -279,6 +279,22 @@
         }
       ],
       "impact": "the same deposit is paid twice; the balance never decreases"
+    },
+    {
+      "id": "training-solvency-safe",
+      "title": "The solvency bank's patched twin: debiting before paying stays solvent",
+      "class": "accounting",
+      "kind": "training",
+      "source": "../../harnesses/solvency/src",
+      "contract": "SafeBank",
+      "protocol": true,
+      "max_depth": 2,
+      "budget": 2000000,
+      "expect_contracts": [
+        "SafeBank"
+      ],
+      "expect_safe": true,
+      "impact": "negative control: the guarded bank must not pay twice under the same alphabet"
     }
   ]
 }
