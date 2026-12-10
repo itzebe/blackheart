@@ -1436,6 +1436,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                                         internal_names)
                          if value_text is not None else None)
         if declared_call is not None:
+            if opaques is not None and declared_call.assign_fallback is None:
+                declared_call = replace(
+                    declared_call,
+                    assign_fallback=_opaque_assignment(name, opaques, declared))
             calls.append(declared_call)
             ordered.append(declared_call)
             return True
@@ -2902,7 +2906,13 @@ class SynthesizedTarget(Target, PureState):
                 values = _eval_function_values(
                     model, state, actor, bound, {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                return False
+                if not call.assign_fallbacks:
+                    return False
+                try:
+                    values = tuple(_eval(fb, state, actor, params, ctx)
+                                   for fb in call.assign_fallbacks)
+                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                    return False
             if any(call.assign_targets[len(values):]):
                 return False
             locals_ = ctx.setdefault("locals", {})
@@ -2915,7 +2925,13 @@ class SynthesizedTarget(Target, PureState):
                 ctx.setdefault("locals", {})[call.assign_to] = _eval_function(
                     model, state, actor, bound, {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                return False
+                if call.assign_fallback is None:
+                    return False
+                try:
+                    ctx.setdefault("locals", {})[call.assign_to] = _eval(
+                        call.assign_fallback, state, actor, params, ctx)
+                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                    return False
         elif call.assign_lvalue is not None:
             try:
                 value = _eval_function(
