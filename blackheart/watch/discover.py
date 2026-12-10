@@ -48,6 +48,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -58,6 +59,7 @@ from urllib.parse import quote
 
 from ..chainedlog import ChainedLog
 from ..models import utcnow
+from ..noise import paced
 from ..scan.packs import SUPPORTED_LANGUAGES
 from .registry import Target, load_registry
 
@@ -916,8 +918,9 @@ def _http_text(url: str, *, timeout: int, max_bytes: int = _MAX_BYTES) -> str:
         if token:
             headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
+    host = urllib.parse.urlsplit(url).hostname or url
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with paced(host), urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read(max_bytes + 1)
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
         raise DiscoveryError(f"fetch failed: {exc}") from exc

@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from ..noise import paced
+
 PROBE_ORIGIN = "https://evil.example"
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -113,9 +115,11 @@ def _request(url: str, *, method: str = "GET", body: Optional[dict] = None,
         request.add_header("Content-Type", "application/json")
     for key, value in (headers or {}).items():
         request.add_header(key, value)
+    host = urllib.parse.urlsplit(url).hostname or url
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
-            return response.status, dict(response.headers), response.read()
+        with paced(host):
+            with _OPENER.open(request, timeout=timeout) as response:
+                return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers or {}), exc.read() or b""
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
