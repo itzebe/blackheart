@@ -1439,6 +1439,10 @@ def _portfolio_fallback(target, config, identity, cert):
     """
     if not _certificate_truncation(cert, config):
         return None
+    if config.time_budget > 0:
+        # A time-bounded run does not start an unbounded fallback: the certifier's
+        # truncation is the honest bound, and the result stays INCOMPLETE.
+        return None
     from .assurance import PortfolioConfig, run_portfolio
     from .toolchain.enforce import self_test_authority
 

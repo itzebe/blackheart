@@ -15,7 +15,7 @@
       "class": "reentrancy",
       "kind": "historical",
       "repo": "https://github.com/slockit/DAO",
-      "commit": "e50d3bc008cfe0bbe4285de9dda54d3a541cb0b4",
+      "commit": "bb9b301da4e254efb8d92368a9507027e9645c6c",
       "paths": [
         "*.sol"
       ],
@@ -28,7 +28,8 @@
       ],
       "expect_function": "splitDAO",
       "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance",
-      "notes": "Corpus defect: the pinned slockit/DAO develop commit is the DAO framework and does not define splitDAO(), so this case is INVALID_SOURCE until a correct pin is found. The deployed DAO code is blockchainsllc/DAO tag 1.0.1 (bb9b301da4e254efb8d92368a9507027e9645c6c), but the DAO's splitDAO is too large for the source pipeline to certify within a reasonable budget (depth 3 / 50k sequences did not finish in 580s)."
+      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is UNMODELLED (chained .value(...)(...) == false call condition, the withdrawRewardFor ternary and ManagedAccount.payOut composition), so the case reports UNMODELLED within its time budget rather than a false INVALID_SOURCE.",
+      "time_budget": 120
     },
     {
       "id": "euler-2023-donation",
@@ -141,7 +142,8 @@
         "CToken",
         "Comptroller"
       ],
-      "impact": "borrow is re-entered through a token callback before the debt is recorded"
+      "impact": "borrow is re-entered through a token callback before the debt is recorded",
+      "time_budget": 120
     },
     {
       "id": "compound-2021-distribution",
@@ -161,7 +163,8 @@
       "expect_contracts": [
         "Comptroller"
       ],
-      "impact": "supplier distribution credits COMP twice for the same accrual"
+      "impact": "supplier distribution credits COMP twice for the same accrual",
+      "time_budget": 120
     },
     {
       "id": "dvdf-unstoppable",

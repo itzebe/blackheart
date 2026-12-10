@@ -64,23 +64,34 @@ are different facts and only one of them is evidence.
 ## Baseline (2026-12-10)
 
 **Euler is reproduced: `HIT REPRODUCED EToken:euler-solvency`, 1 step, 2.5 s, and
-the patched control is `NO_VIOLATION` (clean).** The DAO case is now known to be
-a corpus defect, not an engine miss: the pinned `slockit/DAO` develop commit is
-the DAO framework and does not define `splitDAO()`, so it is `INVALID_SOURCE`.
-The earlier 3-of-10 table is retained below for the training rows.
+the patched control is `NO_VIOLATION` (clean).** The DAO case was a corpus
+defect, now fixed: the old pin (`develop e50d3bc`) predates `splitDAO()`. The
+case is re-pinned to the deployed release (`blockchainsllc/DAO` tag `1.0.1`,
+`bb9b301...`), whose `DAO.sol` contains `splitDAO`, and each case carries a
+`time_budget` so a large historical contract reports an honest `UNMODELLED` /
+`INCOMPLETE` instead of hanging. A time-bounded run no longer starts the
+unbounded portfolio fallback.
+
+Measured on the current tree (every case bounded; the full run is a few minutes):
 
 | case | kind | outcome | why |
 |---|---|---|---|
-| `dao-2016-reentrancy` | historical | INVALID_SOURCE | the pinned develop commit has no `splitDAO()`; the deployed code is tag `1.0.1` (`bb9b301...`), too large for the source pipeline at depth 3 / 50k |
+| `dao-2016-reentrancy` | historical | UNMODELLED | source now contains `splitDAO`; the model gap is named (first: `newProposal`; `splitDAO`'s chained `.value(...)(...) == false` condition and `withdrawRewardFor`'s ternary) |
 | `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
-| `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED: the scanner could not read 1 item |
-| `compound-2021-distribution` | historical | UNMODELLED | belief UNTESTED: the scanner could not read 1 item |
+| `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED / 264 model gaps on a large multi-contract tree |
+| `compound-2021-distribution` | historical | UNMODELLED | belief UNTESTED / 88 model gaps |
 | `dvdf-unstoppable` | training | UNMODELLED | 5 reachable items outside the model |
-| `dvdf-erc4626-vulnerable` | training | UNMODELLED | 1 reachable item outside the model: `totalAssets -> token.balanceOf` |
-| `dvdf-erc4626-safe` | training | UNMODELLED | the same gap, on the patched twin |
+| `dvdf-erc4626-vulnerable` | training | **HIT** | `VulnerableVault:erc4626:nonzero-shares` |
+| `dvdf-erc4626-safe` | training | BUDGET_EXHAUSTED | the patched twin did not complete within its budget |
 | `corpus-reentrancy-bank` | training | **HIT** | `VulnerableBank:ether:solvency:balanceOf`, 3 steps |
 | `corpus-reentrancy-safe` | training | **HIT** | clean, as the patched twin should be |
 | `corpus-access-control` | training | **HIT** | unprivileged caller changes protected state |
+| `training-solvency-double-pay` | training | **HIT** | `VulnerableBank:solvency:balanceOf-SolvencyToken`; control `NO_VIOLATION` |
+
+Before this slice the historical row read `INVALID_SOURCE` for the DAO and
+`ERROR` for the two unfetched cases; the run now reaches a determination for
+every case, and a determination that is not a hit names its gap. `HIT` on a
+`expect_safe` case is the pass condition (the patched twin stayed clean).
 
 ## What the baseline says to do next
 

@@ -84,6 +84,10 @@ class Case:
     #: to a copy of the source. The same search runs on the copy; a witness there
     #: means the "fix" did not fix anything and the case is not a hit.
     control_patch: tuple[dict, ...] = ()
+    #: Wall-clock cap in seconds for this case's pipeline run (0 = none). A large
+    #: historical contract that cannot be certified in a reasonable time reports
+    #: INCOMPLETE, never a hang and never a clean result.
+    time_budget: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -98,6 +102,7 @@ class Case:
             "expect_function": self.expect_function,
             "setup": self.setup, "invariant": self.invariant,
             "control_patch": list(self.control_patch),
+            "time_budget": self.time_budget,
         }
 
 
@@ -143,6 +148,7 @@ def load_manifest(path: str | Path) -> list[Case]:
             setup=dict(raw.get("setup") or {}),
             invariant=dict(raw.get("invariant") or {}),
             control_patch=tuple(dict(p) for p in (raw.get("control_patch") or ())),
+            time_budget=float(raw.get("time_budget", 0.0)),
         )
         if case.id in seen:
             raise ValueError(f"duplicate case id {case.id!r}")

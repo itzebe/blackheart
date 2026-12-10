@@ -100,6 +100,7 @@ def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional
         protocol=case.protocol,
         max_depth=case.max_depth,
         certify_max_sequences=case.budget,
+        time_budget=case.time_budget,
         seed=dict(case.setup),
         extra_invariants=case_invariants(case),
         control_source=str(control_src),
@@ -148,6 +149,7 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         protocol=case.protocol,
         max_depth=case.max_depth,
         certify_max_sequences=case.budget,
+        time_budget=case.time_budget,
         seed=dict(case.setup),
         extra_invariants=case_invariants(case),
         # A benchmark never writes into the findings repository: the run is a

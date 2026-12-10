@@ -204,3 +204,28 @@ def test_benchmark_model_cli_reports_the_model_scorecard(capsys):
     assert payload["valid_cases"] >= 10
     assert payload["false_positives"] == 0
     assert payload["meets_target"] is True
+
+
+def test_a_case_carries_a_time_budget_through_the_manifest(tmp_path):
+    case = _case(time_budget=30.0)
+    assert case.to_dict()["time_budget"] == 30.0
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"cases": [
+        {"id": "c", "contract": "Bank", "source": "x.sol", "time_budget": 30}
+    ]}), encoding="utf-8")
+    assert load_manifest(manifest)[0].time_budget == 30.0
+
+
+def test_a_time_budgeted_run_does_not_start_the_unbounded_fallback():
+    from blackheart.pipeline import (
+        PipelineConfig, _certificate_truncation, _portfolio_fallback,
+    )
+
+    class _Cert:
+        truncated_reason = "sequence cap reached"
+        complete_to_depth = 0
+        complete_for_all_depths = False
+
+    config = PipelineConfig(max_depth=4, time_budget=1.0)
+    assert _certificate_truncation(_Cert(), config)
+    assert _portfolio_fallback(None, config, None, _Cert()) is None
