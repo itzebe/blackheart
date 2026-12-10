@@ -478,7 +478,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 # A view condition cannot enumerate its own opaques; probe the
                 # declared representative so the condition can be evaluated.
                 for key, domain in helper.opaque_domains:
-                    if key not in bound and domain:
+                    if key in params:
+                        bound[key] = params[key]
+                    elif key not in bound and domain:
                         bound[key] = domain[0]
                 trial = copy.deepcopy(state)
                 if target.apply_ordered(trial, helper, actor, bound):
@@ -3590,6 +3592,44 @@ def _synth_cache_key(contract: ContractSurface,
     return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()
 
 
+def _condition_calls(node) -> tuple[str, ...]:
+    """The helper names a condition expression calls."""
+    if not isinstance(node, tuple) or not node:
+        return ()
+    found: list[str] = []
+    if node[0] == "call" and len(node) > 1 and isinstance(node[1], str):
+        found.append(node[1])
+    for child in node[1:]:
+        if isinstance(child, tuple):
+            found.extend(_condition_calls(child))
+    return tuple(found)
+
+
+def _lift_condition_opaques(models: tuple[OpModel, ...]) -> None:
+    """A helper's condition opaques become the caller's declared inputs.
+
+    The certifier enumerates the caller's opaque domain; without lifting, a
+    view helper used as a condition has no supplied value and the path aborts.
+    """
+    by_name = {model.name: model for model in models}
+    for model in models:
+        seen = set(model.opaques)
+        for item in model.ordered:
+            condition = getattr(item, "condition", None)
+            if condition is None:
+                continue
+            for name in _condition_calls(condition):
+                helper = by_name.get(name)
+                if helper is None:
+                    continue
+                for key, domain in helper.opaque_domains:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    model.opaques = model.opaques + (key,)
+                    model.opaque_domains = model.opaque_domains + ((key, domain),)
+
+
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None,
                solc_version: str = "",
@@ -3676,6 +3716,7 @@ def synthesize(contract: ContractSurface, *,
             _no_wrap_invariant,
             severity_if_broken="high",
         ))
+    _lift_condition_opaques(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
                                helpers=tuple(helpers), no_effect=no_effect,
