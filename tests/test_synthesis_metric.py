@@ -70,20 +70,21 @@ def test_measure_reports_rate_and_histogram(tmp_path: Path):
     assert metric.files == 2
     assert metric.contracts == 3
     assert metric.operations == 4
-    assert metric.modelled == 2
-    assert metric.unmodelled_ops == 2
-    assert metric.unmodelled_statements == 2
-    assert abs(metric.rate - 0.5) < 1e-9
-    # `a` delegates to a modelled helper and is modelled; `c` calls an unknown
-    # helper and stays an internal-call gap.
-    assert metric.categories == {"internal-call": 1, "try-catch": 1}
+    assert metric.modelled == 3
+    assert metric.unmodelled_ops == 1
+    assert metric.unmodelled_statements == 1
+    assert abs(metric.rate - 0.75) < 1e-9
+    # `a` delegates to a modelled helper and is modelled; `b`'s try/catch is now
+    # a bounded two-branch call and is modelled too; `c` calls an unknown helper
+    # and stays the one internal-call gap.
+    assert metric.categories == {"internal-call": 1}
     assert metric.errors == 0
     # No inheritance in this tree, so the stable own-operations rate matches.
     assert metric.own_operations == metric.operations
     assert metric.own_modelled == metric.modelled
     # Worst file is listed first, with its modelled/total split.
     assert metric.worst_files[0][0].endswith("Messy.sol")
-    assert metric.worst_files[0][1:] == (1, 3)
+    assert metric.worst_files[0][1:] == (2, 3)
 
 
 def test_a_fully_modelled_tree_is_one_hundred_percent(tmp_path: Path):
