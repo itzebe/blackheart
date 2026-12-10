@@ -105,6 +105,20 @@ def test_shifts_byte_signextend_and_modular_ops_fold():
     assert _final(bytes([0x60, 0x03, 0x60, 0x02, 0x0A, 0x00])) == Const(8)      # 2 ** 3
 
 
+def test_symbolic_byte_and_signextend_are_reported_not_guessed():
+    # BYTE with a concrete index and a symbolic value: the executor must not
+    # guess a byte -- it reports the opcode unsupported (sound, never wrong).
+    byte = explore(bytes([0x60, 0x00, 0x35, 0x60, 0x1F, 0x1A, 0x00]),
+                   inputs={"cd0": (0, 255)})
+    assert any("0x1a" in item for item in byte.unsupported)
+    assert byte.paths and byte.paths[0].halt.startswith("unsupported")
+    # SIGNEXTEND with a symbolic value is the same: unsupported, not a constant.
+    sx = explore(bytes([0x60, 0x00, 0x35, 0x60, 0x00, 0x0B, 0x00]),
+                 inputs={"cd0": (0, 255)})
+    assert any("0x0b" in item for item in sx.unsupported)
+    assert sx.paths and sx.paths[0].halt.startswith("unsupported")
+
+
 def test_sha3_of_concrete_memory_matches_keccak():
     empty = _final(bytes([0x60, 0x00, 0x60, 0x00, 0x20, 0x00]))
     assert empty == Const(int.from_bytes(keccak256(b""), "big"))
