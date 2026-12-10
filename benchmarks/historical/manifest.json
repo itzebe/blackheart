@@ -70,6 +70,13 @@
     "balances": "assetStorage.users",
     "supply": "assetStorage.totalBalances"
    },
+   "control_patch": [
+    {
+     "file": "contracts/modules/EToken.sol",
+     "find": "        assetStorage.users[account].balance = encodeAmount(newBalance);\n        assetStorage.reserveBalance",
+     "replace": "        assetStorage.users[account].balance = encodeAmount(newBalance);\n        assetStorage.totalBalances = assetStorage.totalBalances - amount;\n        assetStorage.reserveBalance"
+    }
+   ],
    "impact": "self-liquidation after a donation extracts more than the position is worth",
    "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled."
   },

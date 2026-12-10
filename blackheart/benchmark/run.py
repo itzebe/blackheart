@@ -9,6 +9,7 @@ arithmetic of counting.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from dataclasses import dataclass
 from datetime import date
@@ -43,6 +44,71 @@ def _missing_expected_function(source: Path | str, case: Case) -> str:
         return (f"the pinned source has no {case.expect_function}() in "
                 f"{case.contract}; the function the incident was about is absent")
     return ""
+
+
+def apply_control_patch(source: Path, dest: Path, patches: Iterable[dict]) -> list[str]:
+    """Copy ``source`` to ``dest`` and apply the declared patched-twin edits.
+
+    A patch that does not find its anchor is an error, never a silent no-op: an
+    unpatched control would "stay clean" by being the vulnerable code again.
+    """
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(source, dest)
+    applied: list[str] = []
+    for patch in patches:
+        rel = str(patch.get("file", ""))
+        find = str(patch.get("find", ""))
+        replace = str(patch.get("replace", ""))
+        target = dest / rel
+        text = target.read_text(encoding="utf-8")
+        if find not in text:
+            raise ValueError(f"control patch anchor not found in {rel}")
+        target.write_text(text.replace(find, replace, 1), encoding="utf-8")
+        applied.append(rel)
+    return applied
+
+
+def _checkout_root(source: Path, subdir: str) -> Path:
+    """Walk back from the scanned subdirectory to the checkout the patch is relative to."""
+    root = source
+    for _ in Path(subdir).parts if subdir else ():
+        root = root.parent
+    return root
+
+
+def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional[bool], Optional[bool], str]:
+    """Run the same search on the patched twin and report what it found."""
+    checkout = _checkout_root(source, case.subdir)
+    control_root = scratch / "control_source"
+    try:
+        apply_control_patch(checkout, control_root, case.control_patch)
+    except Exception as exc:
+        return "ERROR", None, None, f"control patch failed: {type(exc).__name__}: {exc}"
+    control_src = control_root / case.subdir if case.subdir else control_root
+    config = PipelineConfig(
+        source_path=str(control_src),
+        contract_name=case.contract,
+        protocol=case.protocol,
+        max_depth=case.max_depth,
+        certify_max_sequences=case.budget,
+        seed=dict(case.setup),
+        extra_invariants=case_invariants(case),
+        write_finding=False,
+        write_report=False,
+        findings_root=str(scratch / "control_findings"),
+        evidence_root=str(scratch / "control_evidence"),
+        reports_root=str(scratch / "control_reports"),
+    )
+    try:
+        result = run_source_pipeline(config)
+    except Exception as exc:
+        return "ERROR", None, None, f"control run failed: {type(exc).__name__}: {exc}"
+    status = str(getattr(result, "status", "") or "")
+    reproduced = status in ("REPRODUCED", "VERIFIED")
+    clean = status == "NO_VIOLATION"
+    inv = str(getattr(result, "invariant_id", "") or "")
+    return status, reproduced, clean, f"{status} {inv}".strip()
 
 
 def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) -> CaseResult:
@@ -81,6 +147,16 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         return CaseResult(case, Outcome.ERROR, reason=f"{type(exc).__name__}: {exc}")
 
     outcome, reason = classify(result, case)
+    control_status = ""
+    control_reproduced: Optional[bool] = None
+    control_clean: Optional[bool] = None
+    if case.control_patch:
+        control_status, control_reproduced, control_clean, control_reason = _run_control(
+            case, Path(source), scratch)
+        if outcome is Outcome.HIT and control_reproduced:
+            outcome = Outcome.HIT_ELSEWHERE
+            reason = ("the patched control also reproduces the violation, so this "
+                      "is not a hit: " + control_reason)
     certificate = getattr(result, "certificate", None) or {}
     return CaseResult(
         case=case,
@@ -94,6 +170,9 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         sequences_tested=int(certificate.get("sequences_tested", 0) or 0),
         truncated_reason=str(certificate.get("truncated_reason", "") or ""),
         model_complete=bool((getattr(result, "model_coverage", None) or {}).get("complete", True)),
+        control_status=control_status,
+        control_reproduced=control_reproduced,
+        control_clean=control_clean,
     )
 
 

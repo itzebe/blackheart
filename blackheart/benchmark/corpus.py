@@ -80,6 +80,10 @@ class Case:
     #: assert a property the model does not derive on its own. ``{"id", "balances",
     #: "supply"}``: every ``balances[*].balance`` must sum to ``supply``.
     invariant: dict = field(default_factory=dict)
+    #: A real patched twin: a list of ``{"file", "find", "replace"}`` edits applied
+    #: to a copy of the source. The same search runs on the copy; a witness there
+    #: means the "fix" did not fix anything and the case is not a hit.
+    control_patch: tuple[dict, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,6 +97,7 @@ class Case:
             "expect_safe": self.expect_safe,
             "expect_function": self.expect_function,
             "setup": self.setup, "invariant": self.invariant,
+            "control_patch": list(self.control_patch),
         }
 
 
@@ -137,6 +142,7 @@ def load_manifest(path: str | Path) -> list[Case]:
             expect_safe=bool(raw.get("expect_safe", False)),
             setup=dict(raw.get("setup") or {}),
             invariant=dict(raw.get("invariant") or {}),
+            control_patch=tuple(dict(p) for p in (raw.get("control_patch") or ())),
         )
         if case.id in seen:
             raise ValueError(f"duplicate case id {case.id!r}")
@@ -165,6 +171,12 @@ class CaseResult:
     sequences_tested: int = 0
     truncated_reason: str = ""
     model_complete: bool = False
+    #: The patched twin's own pipeline status, when the case declares a control.
+    control_status: str = ""
+    #: Did the same search reproduce the violation on the patched source?
+    control_reproduced: Optional[bool] = None
+    #: Did the patched source come back NO_VIOLATION (certified clean)?
+    control_clean: Optional[bool] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +189,9 @@ class CaseResult:
             "sequences_tested": self.sequences_tested,
             "truncated_reason": self.truncated_reason,
             "model_complete": self.model_complete,
+            "control_status": self.control_status,
+            "control_reproduced": self.control_reproduced,
+            "control_clean": self.control_clean,
         }
 
 
