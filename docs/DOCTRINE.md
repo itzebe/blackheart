@@ -227,6 +227,7 @@ Use official tool documentation and verify compatibility against the actual targ
 | Cairo | Cairo testing, Starknet-specific tooling |
 | JavaScript/TypeScript | native test frameworks, property-based testing, compatible static analysis |
 | Java | JUnit 5, Maven, Gradle, SpotBugs, Semgrep, OWASP Dependency-Check |
+| PHP | PHPUnit, Composer, Psalm, PHPStan, Semgrep, Composer Audit |
 
 Research additional languages and specialised frameworks whenever encountered; this table is a starting point, not a ceiling.
 
