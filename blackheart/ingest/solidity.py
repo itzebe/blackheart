@@ -91,6 +91,9 @@ class ContractSurface:
     #: Declared event names. An event emission has no state effect, so the
     #: interpreter skips it instead of refusing the whole operation.
     events: tuple[str, ...] = ()
+    #: Modifier bodies, so a guard modifier can be inlined faithfully instead of
+    #: assumed to be an ``onlyOwner``-style check on the owner slot.
+    modifier_bodies: tuple[tuple[str, str], ...] = ()
     #: The ``pragma solidity`` constraint, if the file declares one.
     pragma: str = ""
 
@@ -393,6 +396,19 @@ def _scan_events(stripped: str, body_start: int, body_end: int) -> tuple[str, ..
     return tuple(m.group(1) for m in _EVENT_RE.finditer(stripped[body_start:body_end]))
 
 
+def _scan_modifier_bodies(stripped: str, body_start: int,
+                          body_end: int) -> tuple[tuple[str, str], ...]:
+    """Capture each modifier's body so a guard modifier can be inlined."""
+    bodies: list[tuple[str, str]] = []
+    for m in _MODIFIER_RE.finditer(stripped[body_start:body_end]):
+        open_brace = body_start + m.end() - 1
+        close = _match_brace(stripped, open_brace)
+        if close <= open_brace:
+            continue
+        bodies.append((m.group(1), stripped[open_brace + 1:close]))
+    return tuple(bodies)
+
+
 def _parse_bases(tail: str) -> tuple[str, ...]:
     text = tail.strip()
     if not text.startswith("is "):
@@ -449,6 +465,8 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 state_types=state_types,
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 events=_scan_events(stripped, open_brace + 1, close),
+                modifier_bodies=_scan_modifier_bodies(
+                    stripped, open_brace + 1, close),
                 pragma=pragma,
             )
         )

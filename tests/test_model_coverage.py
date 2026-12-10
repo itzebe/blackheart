@@ -51,6 +51,19 @@ contract InternalGap {
     uint256 public totalSupply;
     function deposit(uint256 amount) external { _add(msg.sender, amount); }
     function _add(address who, uint256 amount) internal {
+        while (amount > 0) { amount--; }
+        balanceOf[who] += amount;
+        totalSupply += amount;
+    }
+}
+"""
+
+MODELLED_HELPER = """
+contract ModelledHelper {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external { _add(msg.sender, amount); }
+    function _add(address who, uint256 amount) internal {
         balanceOf[who] += amount;
         totalSupply += amount;
     }
@@ -125,6 +138,16 @@ def test_reachable_internal_helper_is_a_gap_and_a_bad_call_edge():
     edge = next(e for e in cov.call_edges if e.caller_op == "deposit")
     assert edge.callee_op == "_add"
     assert edge.status == "UNMODELLED"
+
+
+def test_a_modelled_state_changing_helper_is_inlined_not_a_gap():
+    # ``apply_ordered`` runs ``_add``'s effects inside ``deposit``'s frame, so a
+    # helper the synthesizer models is inside the model, not a gap. Only an
+    # unmodelled helper (the previous test) stays a gap.
+    _target, _report, cov = _coverage(MODELLED_HELPER, "ModelledHelper")
+    assert cov.complete is True
+    helper = next(f for f in cov.functions if f.name == "_add")
+    assert helper.status == "MODELLED", helper.reason
 
 
 def test_a_resolved_pure_helper_is_not_a_gap():

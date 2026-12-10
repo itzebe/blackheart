@@ -298,7 +298,7 @@ def _internal_calls(func: FunctionSurface, names: set[str]) -> set[str]:
 
 def _reachable_internal(contract: ContractSurface) -> set[str]:
     """Names of internal functions reachable from an external entry point."""
-    names = {f.name for f in contract.functions}
+    names = {f.name for f in contract.functions if not f.is_constructor}
     external = {f.name for f in contract.functions
                 if f.externally_callable and not f.declaration_only}
     edges: dict[str, set[str]] = {}
@@ -324,17 +324,16 @@ def _coverage_for_contract(
     op_models = {}
     if target is not None and hasattr(target, "op_models"):
         op_models = {m.name: m for m in target.op_models()}
-    # A *view* helper the synthesizer built a model for is resolved by
-    # ``apply_ordered`` (Euler's ``CALLER()`` returns ``msg.sender`` and opaque
-    # proxies), so a caller is not a gap just because the raw scanner body sees
-    # the bare call. A state-changing helper stays conservative: inlining it is
-    # not the same as exploring it as an operation.
+    # A helper the synthesizer built a model for is resolved by ``apply_ordered``:
+    # its effects run at the call point, so the caller is not a gap. This holds
+    # for a state-changing helper too -- ``apply_ordered`` inlines it faithfully
+    # (the DAO's ``withdrawRewardFor`` must run inside ``splitDAO``'s frame
+    # before the balance is zeroed). Only an *unmodelled* helper stays a gap.
     helper_surfaces = {f.name: f for f in contract.functions}
     helpers = getattr(target, "_helpers", None) or {}
     resolved_helpers = {name for name, model in helpers.items()
                         if getattr(model, "modelled", False)
-                        and name in helper_surfaces
-                        and not helper_surfaces[name].state_changing}
+                        and name in helper_surfaces}
     reachable_internal = _reachable_internal(contract)
     receivers = receiver_contracts(contract, tree)
     function_cov: list[FunctionCoverage] = []
@@ -346,9 +345,9 @@ def _coverage_for_contract(
     # Internal call edges first, so a function that calls a non-operation helper
     # is marked unmodelled even when the statement parser accepted the call.
     internal_targets: dict[str, set[str]] = {}
+    callable_names = {f.name for f in contract.functions if not f.is_constructor}
     for func in contract.functions:
-        internal_targets[func.name] = _internal_calls(
-            func, {f.name for f in contract.functions})
+        internal_targets[func.name] = _internal_calls(func, callable_names)
 
     for func in contract.functions:
         model = op_models.get(func.name)
@@ -386,6 +385,10 @@ def _coverage_for_contract(
                 status = MODELLED
                 reason = ("read-only internal helper: it cannot change state and "
                           "is not part of the state search")
+            elif func.name in resolved_helpers:
+                status = MODELLED
+                reason = ("internal helper is modelled and inlined at its call "
+                          "point by the synthesizer")
             else:
                 status = UNMODELLED
                 reason = ("internal function is reachable but is not an operation in "
@@ -448,6 +451,7 @@ def _coverage_for_contract(
                 status=(MODELLED if (callee_func.externally_callable
                         and callee in op_models and op_models[callee].modelled)
                         or not callee_func.state_changing
+                        or callee in resolved_helpers
                         else UNMODELLED),
                 reachable=reachable,
                 reason=("internal call target is an operation in the model"
@@ -455,6 +459,8 @@ def _coverage_for_contract(
                         and callee in op_models and op_models[callee].modelled
                         else "read-only internal call: no state change"
                         if not callee_func.state_changing
+                        else "internal helper is inlined at its call point"
+                        if callee in resolved_helpers
                         else "internal call target is not an operation in the model"),
                 evidence=f"{contract.name}.{func.name} -> {callee}",
                 kind="internal",

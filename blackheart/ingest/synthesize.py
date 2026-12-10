@@ -75,7 +75,7 @@ _TOKEN_RE = re.compile(
     r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
     r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-    r"|[-+*/%<>!\[\](),.&|^~])")
+    r"|[-+*/%<>!\[\](),.&|^~?:])")
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
@@ -96,6 +96,7 @@ _CAST_NAMES = frozenset({
 
 
 _RECEIVER_CAST_RE = re.compile(r"^(?:payable|address)\s*\((.+)\)$")
+_CAST_CALL_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*\((?P<expr>.*)\)$", re.S)
 
 
 def _unwrap_receiver(text: str) -> str:
@@ -177,10 +178,22 @@ class _Parser:
         return tok
 
     def parse(self) -> tuple:
-        node = self._or()
+        node = self._ternary()
         if self.i != len(self.t):
             raise ValueError(f"trailing tokens {self.t[self.i:]}")
         return node
+
+    def _ternary(self) -> tuple:
+        # Solidity's conditional is the lowest-precedence, right-associative
+        # operator: ``a ? b : c``. The middle may itself be a conditional.
+        cond = self._or()
+        if self._peek() != "?":
+            return cond
+        self._eat("?")
+        then = self._ternary()
+        self._eat(":")
+        otherwise = self._ternary()
+        return ("ternary", cond, then, otherwise)
 
     def _or(self) -> tuple:
         node = self._and()
@@ -1288,17 +1301,32 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
     if lhs.endswith(("=", "!", "<", ">")) or value_text.startswith("="):
         return False
     chained: list[str] = []
+    compound: list[tuple[str, str, str]] = []
     if op == "=":
         while True:
             inner = _ASSIGN_SPLIT_RE.match(value_text)
-            if inner is None or inner.group("op") != "=":
+            if inner is None:
                 break
             inner_lhs = inner.group("lhs").strip()
+            inner_op = inner.group("op")
             inner_value = inner.group("value").strip()
             if inner_lhs.endswith(("=", "!", "<", ">")) or inner_value.startswith("="):
                 break
-            chained.append(inner_lhs)
-            value_text = inner_value
+            if inner_op == "=":
+                chained.append(inner_lhs)
+                value_text = inner_value
+                continue
+            # ``x = y += 1`` evaluates ``y += 1`` first, then assigns the new
+            # ``y``; the inner result is the value of the inner lvalue.
+            compound.append((inner_lhs, inner_op, inner_value))
+            value_text = inner_lhs
+            break
+    for inner_lhs, inner_op, inner_value in reversed(compound):
+        if not _parse_assignment(
+                f"{inner_lhs} {inner_op} {inner_value}", condition, effects,
+                ordered, unmodelled, opaques=opaques, state_names=state_names,
+                wrapping=wrapping):
+            return False
     try:
         value = _parse_arg(value_text, opaques)
     except ValueError:
@@ -1397,6 +1425,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                     aliases[name] = value_text.strip()
                 return True
         if not _PRIMITIVE_TYPE_RE.match(type_name):
+            # ``DAO dao = DAO(msg.sender)``: a contract-typed cast is identity,
+            # so the local holds the cast expression and a call on it reaches
+            # that address (the DAO calling itself through the caller).
+            cast = _CAST_CALL_RE.match(value_text.strip()) if value_text else None
+            if (cast is not None and cast.group("name") == type_name
+                    and _is_cast_name(type_name)
+                    and not cast.group("expr").strip().startswith("{")):
+                if aliases is not None:
+                    aliases[name] = cast.group("expr").strip()
+                return True
             # A struct-typed local: a literal becomes a field dict, an absent
             # initializer is the zero struct, and anything else is not a no-op
             # the model can honour -- leave it unmodelled, never skip silently.
@@ -2005,9 +2043,17 @@ def _revert_on_failed_call(cond_text: str, then: str, otherwise: str,
     if not _REVERTS_ONLY_RE.match(" ".join(then.split())):
         return None
     text = cond_text.strip()
-    if not text.startswith("!"):
-        return None
-    match = _CALL_STMT_RE.match(_lower_legacy(text[1:].strip()))
+    if text.startswith("!"):
+        call_text = text[1:].strip()
+    else:
+        # ``if (x.call(...) == false) throw;`` is the same require on success.
+        failed = re.fullmatch(r"(.+?)\s*==\s*false", text)
+        if failed is None:
+            failed = re.fullmatch(r"false\s*==\s*(.+)", text)
+        if failed is None:
+            return None
+        call_text = failed.group(1).strip()
+    match = _CALL_STMT_RE.match(_lower_legacy(call_text))
     if match is None:
         return None
     receiver, op, opts, args_text = match.groups()
@@ -2147,8 +2193,69 @@ def _mentions_ether(node: Optional[tuple]) -> bool:
         for item in (part if isinstance(part, list) else ()))
 
 
-_LEGACY_CALL_VALUE_RE = re.compile(
-    r"\.call(?:\.gas\s*\([^)]*\))?\.value\s*\(([^)]*)\)\s*\(([^)]*)\)")
+def _lower_value_option(text: str) -> str:
+    """Rewrite ``f.value(v)(args)`` to ``f{value: v}(args)``.
+
+    The legacy ``.value(v)(args)`` spelling is used by any external call, not
+    only ``.call``. A regex over ``[^)]*`` breaks on a nested expression such as
+    ``address(this).balance``, so the parentheses are matched exactly.
+    """
+    out: list[str] = []
+    i = 0
+    while True:
+        j = text.find(".value", i)
+        if j < 0:
+            out.append(text[i:])
+            return "".join(out)
+        k = j + len(".value")
+        while k < len(text) and text[k].isspace():
+            k += 1
+        if k >= len(text) or text[k] != "(":
+            out.append(text[i:j + len(".value")])
+            i = j + len(".value")
+            continue
+        depth, m = 0, k
+        while m < len(text):
+            if text[m] == "(":
+                depth += 1
+            elif text[m] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            m += 1
+        if m >= len(text):
+            out.append(text[i:])
+            return "".join(out)
+        inner = text[k + 1:m]
+        n = m + 1
+        while n < len(text) and text[n].isspace():
+            n += 1
+        if n >= len(text) or text[n] != "(":
+            out.append(text[i:m + 1])
+            i = m + 1
+            continue
+        depth, p = 0, n
+        while p < len(text):
+            if text[p] == "(":
+                depth += 1
+            elif text[p] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            p += 1
+        if p >= len(text):
+            out.append(text[i:])
+            return "".join(out)
+        args = text[n + 1:p]
+        prefix = text[i:j]
+        # ``.call.gas(g).value(v)(...)`` is the legacy spelling of
+        # ``.call{value: v}(...)``; gas is not modelled, so drop it.
+        gas = re.search(r"\.gas\s*\([^()]*\)\s*$", prefix)
+        if gas:
+            prefix = prefix[:gas.start()]
+        out.append(prefix)
+        out.append("{value: " + inner + "}(" + args + ")")
+        i = p + 1
 
 
 def _lower_legacy(stmt: str) -> str:
@@ -2160,8 +2267,7 @@ def _lower_legacy(stmt: str) -> str:
     text = re.sub(r"\bsha3\s*\(", "keccak256(", text)
     text = re.sub(r"\bmsg\.gas\b", "gasleft()", text)
     text = re.sub(r"\bnow\b", "block.timestamp", text)
-    text = _LEGACY_CALL_VALUE_RE.sub(r'.call{value: \1}(\2)', text)
-    return text
+    return _lower_value_option(text)
 _BOUND_RE = re.compile(r"<\s*(\d+)")
 MAX_UNROLL = 8
 
@@ -2418,7 +2524,8 @@ def interpret(func: FunctionSurface, owner_var: str,
               structs: Optional[dict] = None,
               state_names: Optional[frozenset] = None,
               events: frozenset[str] = frozenset(),
-              bare_call_names: Optional[frozenset[str]] = None) -> OpModel:
+              bare_call_names: Optional[frozenset[str]] = None,
+              modifier_bodies: Optional[dict[str, str]] = None) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -2442,9 +2549,23 @@ def interpret(func: FunctionSurface, owner_var: str,
             func = replace(func, body=body)
 
     for mod in func.modifiers:
-        if mod.startswith("only"):
-            # A role modifier is a guard on the owner slot; unknown roles are
-            # modelled as the same guard and flagged, never silently ignored.
+        if mod == "nonReentrant":
+            continue
+        body_text = (modifier_bodies or {}).get(mod)
+        if body_text is not None:
+            # Inline the modifier faithfully: its body runs before the function
+            # body, and its ``if (...) throw`` is a precondition. Assuming every
+            # ``only*`` modifier guards the owner slot is wrong for a guard like
+            # ``onlyTokenholders`` (which checks a balance, not the owner).
+            _parse_block(body_text, None, guards, guard_text, effects, calls,
+                         ordered, unmodelled, allow_guards=True,
+                         allow_locals=False, opaques=opaques, structs=structs,
+                         local_types=local_types, aliases=aliases,
+                         state_names=state_names, internal_names=internal_names,
+                         bare_call_names=bare_call_names)
+        elif mod.startswith("only"):
+            # A role modifier with no body to read: model it as the owner guard
+            # it almost always is, and name the assumption.
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
@@ -3373,6 +3494,7 @@ def _resolve_inheritance(contract: ContractSurface,
     modifiers: list[str] = []
     structs: dict[str, tuple[tuple[str, str], ...]] = {}
     events: list[str] = []
+    modifier_bodies: dict[str, str] = {}
     for base_name in contract.bases:
         base = registry.get(base_name)
         if base is None:
@@ -3392,6 +3514,8 @@ def _resolve_inheritance(contract: ContractSurface,
         for event in base.events:
             if event not in events:
                 events.append(event)
+        for name, body in base.modifier_bodies:
+            modifier_bodies.setdefault(name, body)
     for func in contract.functions:
         functions[func.signature] = func
     for var, typ in contract.state_types:
@@ -3406,6 +3530,8 @@ def _resolve_inheritance(contract: ContractSurface,
     for event in contract.events:
         if event not in events:
             events.append(event)
+    for name, body in contract.modifier_bodies:
+        modifier_bodies[name] = body
     merged_types = tuple(state_types.items())
     return replace(
         contract,
@@ -3415,6 +3541,7 @@ def _resolve_inheritance(contract: ContractSurface,
         modifiers_defined=tuple(modifiers),
         structs=tuple(structs.items()),
         events=tuple(events),
+        modifier_bodies=tuple(modifier_bodies.items()),
     )
 
 
@@ -3799,6 +3926,7 @@ def synthesize(contract: ContractSurface, *,
     mappings, scalars = _state_shape(contract)
     state_names = frozenset(mappings) | frozenset(scalars)
     events = frozenset(contract.events)
+    modifier_bodies = dict(contract.modifier_bodies)
 
     models: list[OpModel] = []
     helpers: list[OpModel] = []
@@ -3817,7 +3945,8 @@ def synthesize(contract: ContractSurface, *,
     internal_names: frozenset[str] = frozenset()
     for _ in range(len(helper_funcs) + 1):
         helpers = [interpret(f, owner_var, internal_names,
-                             structs_index, state_names, events)
+                             structs_index, state_names, events,
+                             modifier_bodies=modifier_bodies)
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
@@ -3843,7 +3972,8 @@ def synthesize(contract: ContractSurface, *,
         if func.externally_callable:
             models.append(interpret(func, owner_var, internal_names,
                                      structs_index, state_names, events,
-                                     bare_call_names=bare_names))
+                                     bare_call_names=bare_names,
+                                     modifier_bodies=modifier_bodies))
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))

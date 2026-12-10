@@ -1263,3 +1263,99 @@ def test_a_public_function_may_call_another_public_function():
     twice = next(o for o in target.op_models() if o.name == "twice")
     assert twice.modelled
     assert [c.op for c in twice.calls if c.receiver == ""] == ["inc", "inc"]
+
+
+# --------------------------------------------------------------------------- #
+# Expression and statement forms the model reads exactly
+# --------------------------------------------------------------------------- #
+
+def test_a_ternary_expression_is_parsed_and_evaluated():
+    src = """
+pragma solidity 0.8.20;
+contract C {
+    uint256 public a;
+    function pick(uint256 x) external { a = x > 5 ? x : 5; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("pick",)
+    pick = next(o for o in target.op_models() if o.name == "pick")
+    assign = next(e for e in pick.effects if e.kind == "assign")
+    assert assign.value[0] == "ternary"
+
+
+def test_a_chained_compound_assignment_is_two_effects():
+    # ``x = y += 1`` means ``y += 1; x = y``.
+    src = """
+pragma solidity 0.8.20;
+contract C {
+    uint256 public x;
+    uint256 public y;
+    function f() external { x = y += 1; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    f = next(o for o in target.op_models() if o.name == "f")
+    kinds = [(e.kind, e.target) for e in f.ordered if hasattr(e, "kind")]
+    assert kinds == [("add", "y"), ("assign", "x")]
+
+
+def test_a_guard_modifier_is_inlined_not_assumed_to_check_the_owner():
+    # ``onlyTokenholders`` checks a balance, not the owner. Treating every
+    # ``only*`` modifier as an owner guard invented a guard on a slot the
+    # contract does not have and made the operation unmodelled.
+    src = """
+pragma solidity ^0.4.24;
+contract C {
+    mapping(address => uint256) public balances;
+    modifier onlyTokenholders { if (balances[msg.sender] == 0) throw; _ }
+    function f() onlyTokenholders { balances[msg.sender] = 1; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    f = next(o for o in target.op_models() if o.name == "f")
+    # No invented guard on a slot the contract does not have.
+    assert not any("owner" in text for text in f.guard_text)
+    # The modifier's real condition survives as a revert on the operation.
+    reverts = [e for e in f.ordered
+               if getattr(e, "kind", "") == "revert" and e.condition]
+    assert reverts and "balances" in repr(reverts[0].condition)
+
+
+def test_a_value_option_call_on_a_named_function_is_modelled():
+    # ``createTokenProxy.value(v)(a)`` is the legacy spelling of
+    # ``createTokenProxy{value: v}(a)``; it is not only ``.call`` that takes a
+    # value, and the value expression may nest parentheses.
+    src = """
+pragma solidity ^0.4.24;
+contract C {
+    uint256 public total;
+    function f(address newDAO, uint256 v) public {
+        if (newDAO.call.value(v)(msg.sender) == false) throw;
+        total = v;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    f = next(o for o in target.op_models() if o.name == "f")
+    assert any(c.op == "call" and c.require_return for c in f.calls)
+
+
+def test_a_contract_typed_cast_local_is_identity():
+    # ``DAO dao = DAO(msg.sender)`` holds the cast expression; a call on it
+    # reaches the caller, which is a callback, not a gap.
+    src = """
+pragma solidity ^0.4.24;
+contract C {
+    function f() public {
+        C dao = C(msg.sender);
+        dao.g();
+    }
+    function g() public {}
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f", "g")
