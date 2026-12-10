@@ -425,3 +425,124 @@ def test_a_try_catch_explores_both_branches_on_the_call_outcome():
     # The two branches are complementary, not the same condition.
     conditions = [e.condition for e in model.effects if e.condition is not None]
     assert any("opaque" in repr(c) for c in conditions)
+
+
+RETURN_SOURCE = """contract Ret {
+    uint256 public total;
+
+    function take(uint256 n) external returns (uint256) {
+        total += n;
+        return total;
+    }
+}
+"""
+
+
+def _return_ast(source: str) -> dict:
+    contract_text = source[source.index("contract Ret"):].rstrip()
+    function_text = source[source.index("function take"):source.rindex("}") + 1]
+    return {
+        "nodeType": "SourceUnit",
+        "nodes": [{
+            "nodeType": "ContractDefinition", "name": "Ret",
+            "contractKind": "contract", "src": _span(source, contract_text),
+            "baseContracts": [],
+            "nodes": [
+                {"nodeType": "VariableDeclaration", "name": "total",
+                 "stateVariable": True,
+                 "src": _span(source, "uint256 public total;"),
+                 "typeDescriptions": {"typeString": "uint256"}},
+                {
+                    "nodeType": "FunctionDefinition", "name": "take",
+                    "kind": "function", "visibility": "external",
+                    "stateMutability": "nonpayable",
+                    "src": _span(source, function_text),
+                    "parameters": {"parameters": [_param("n", "uint256")]},
+                    "returnParameters": {"parameters": [_param("", "uint256")]},
+                    "modifiers": [],
+                    "body": {"nodeType": "Block",
+                             "src": _span(source, function_text),
+                             "statements": [
+                                 _expr(source, "total += n;"),
+                                 {"nodeType": "Return",
+                                  "src": _span(source, "return total;"),
+                                  "expression": {}},
+                             ]},
+                },
+            ],
+        }],
+    }
+
+
+def test_the_ast_walk_lowers_a_return_statement():
+    # solc emits ``Return``; the walker used to match only ``ReturnStatement``,
+    # so every function with a return came back unmodelled on real source.
+    target, report = synthesize_ast_units(
+        [("Ret.sol", _return_ast(RETURN_SOURCE))], {"Ret.sol": RETURN_SOURCE},
+        contract_name="Ret")
+    assert report.modelled_ops == ("take",)
+    model = target.op_model("take")
+    assert model is not None and model.modelled and not model.unmodelled
+
+
+EMDASH_SOURCE = """contract Em {
+    uint256 public total;
+
+    // a note \u2014 with an em dash
+    function add(uint256 n) external {
+        total += n;
+    }
+}
+"""
+
+
+def _byte_span(source: str, text: str) -> str:
+    ci = source.index(text)
+    return f"{len(source[:ci].encode('utf-8'))}:{len(text.encode('utf-8'))}:0"
+
+
+def _emdash_ast(source: str) -> dict:
+    contract_text = source[source.index("contract Em"):].rstrip()
+    function_text = source[source.index("function add"):source.rindex("}") + 1]
+    return {
+        "nodeType": "SourceUnit",
+        "nodes": [{
+            "nodeType": "ContractDefinition", "name": "Em",
+            "contractKind": "contract", "src": _byte_span(source, contract_text),
+            "baseContracts": [],
+            "nodes": [
+                {"nodeType": "VariableDeclaration", "name": "total",
+                 "stateVariable": True,
+                 "src": _byte_span(source, "uint256 public total;"),
+                 "typeDescriptions": {"typeString": "uint256"}},
+                {
+                    "nodeType": "FunctionDefinition", "name": "add",
+                    "kind": "function", "visibility": "external",
+                    "stateMutability": "nonpayable",
+                    "src": _byte_span(source, function_text),
+                    "parameters": {"parameters": [_param("n", "uint256")]},
+                    "returnParameters": {"parameters": []},
+                    "modifiers": [],
+                    "body": {"nodeType": "Block",
+                             "src": _byte_span(source, function_text),
+                             "statements": [
+                                 {"nodeType": "ExpressionStatement",
+                                  "src": _byte_span(source, "total += n;"),
+                                  "expression": {}},
+                             ]},
+                },
+            ],
+        }],
+    }
+
+
+def test_a_multibyte_comment_does_not_shift_the_byte_offset_slice():
+    # solc's ``src`` is a UTF-8 byte offset. ``strip_noise`` preserves character
+    # length, so blanking the em dash shortens the byte length; slicing the
+    # original text (not the blanked text) keeps the offset exact.
+    target, report = synthesize_ast_units(
+        [("Em.sol", _emdash_ast(EMDASH_SOURCE))], {"Em.sol": EMDASH_SOURCE},
+        contract_name="Em")
+    assert report.modelled_ops == ("add",)
+    model = target.op_model("add")
+    assert model is not None and model.modelled and not model.unmodelled

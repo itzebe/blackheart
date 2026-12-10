@@ -62,8 +62,19 @@ def _text_for(path: str, files: dict[str, str]) -> str:
     return ""
 
 
+def _code(text: str, src) -> str:
+    """Slice the source at solc's byte ``src`` and blank comments/literals.
+
+    ``strip_noise`` preserves *character* length, so blanking a multi-byte
+    character (an em dash in a comment) shortens the UTF-8 byte length and every
+    later solc ``src`` byte offset lands short. Slice the original text first,
+    then blank the one statement, and the byte offset stays exact.
+    """
+    return strip_noise(_slice(text, src))
+
+
 def _stmt_text(text: str, node: dict) -> str:
-    return _slice(text, node.get("src")).strip().rstrip(";").strip()
+    return _code(text, node.get("src")).strip().rstrip(";").strip()
 
 
 def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict, str]]:
@@ -120,7 +131,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
                              local_types=local_types)
     if kind == "IfStatement":
         cond_node = node.get("condition") or {}
-        cond_text = _slice(text, cond_node.get("src")).strip()
+        cond_text = _code(text, cond_node.get("src")).strip()
         true_body = node.get("trueBody")
         false_body = node.get("falseBody")
         # ``if (c) revert();`` is a guard, exactly as the lexer treats it.
@@ -156,13 +167,17 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
     if kind == "WhileStatement":
         unmodelled.append("while loop (unbounded)")
         return False
-    if kind == "ReturnStatement":
+    if kind in ("Return", "ReturnStatement"):
+        # solc emits ``Return``; ``ReturnStatement`` is the spelling older tests
+        # and other front-ends use. Both are the same statement.
         stmt = _stmt_text(text, node) or "return"
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
                              allow_locals=allow_locals, wrapping=wrapping,
                              local_types=local_types)
-    if kind == "ThrowStatement":
+    if kind in ("ThrowStatement", "RevertStatement"):
+        # ``revert("x")`` and a custom ``revert Error()`` are both a guard
+        # failure, exactly as ``throw`` was; the error payload never moves state.
         return _parse_simple("revert()", condition, guards, guard_text, effects,
                              calls, ordered, unmodelled, allow_guard=allow_guard,
                              allow_locals=allow_locals, wrapping=wrapping,
@@ -212,7 +227,7 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
         unmodelled.append("for loop bound outside the unroll cap")
         return False
     body = node.get("body")
-    body_text = _slice(text, body.get("src")) if isinstance(body, dict) else ""
+    body_text = _code(text, body.get("src")) if isinstance(body, dict) else ""
     if re.search(rf"\b{re.escape(variable)}\b", body_text):
         unmodelled.append("for loop body reads its index")
         return False
@@ -229,7 +244,7 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
         kind = stmt.get("nodeType") if isinstance(stmt, dict) else None
         if kind in ("Break", "Continue"):
             continue
-        if re.search(r"\b(break|continue)\b", _slice(text, stmt.get("src"))):
+        if re.search(r"\b(break|continue)\b", _code(text, stmt.get("src"))):
             unmodelled.append("for loop contains a nested break/continue")
             return False
     wrote = False
@@ -267,11 +282,11 @@ def _walk_try(node: dict, condition: tuple | None, allow_guard: bool,
     if not clauses:
         unmodelled.append("try without clauses")
         return False
-    header = _slice(text, node.get("src")).split("{", 1)[0]
+    header = _code(text, node.get("src")).split("{", 1)[0]
     if re.search(r"\breturns\s*\(", header):
         unmodelled.append("try/catch with a returns clause")
         return False
-    call_text = _slice(text, call.get("src")).strip().rstrip(";").strip()
+    call_text = _code(text, call.get("src")).strip().rstrip(";").strip()
     wrote = _parse_simple(call_text, condition, guards, guard_text, effects, calls,
                           ordered, unmodelled, allow_guard=False,
                           allow_locals=allow_locals, wrapping=wrapping,
@@ -311,11 +326,10 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
-    clean = strip_noise(text)
     body = fn_node.get("body")
     if isinstance(body, dict):
         _walk(body, None, True, not func.state_changing, guards, guard_text,
-              effects, calls, ordered, unmodelled, opaques, clean,
+              effects, calls, ordered, unmodelled, opaques, text,
               local_types=local_types)
     else:
         # No statement nodes: the AST cannot lower the body, and the caller must
