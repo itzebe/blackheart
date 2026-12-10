@@ -14,6 +14,11 @@ stops rather than guesses.
 - **`SHA3` is computed** when the offset, size and memory words are concrete --
   which is what a mapping slot needs. Symbolic memory or a symbolic offset is
   reported as `unsupported`.
+- **A symbolic input to a concrete-only opcode halts, never guesses.** `BYTE`,
+  `SIGNEXTEND`, `EXP`, `MLOAD`/`MSTORE`, `SLOAD`/`SSTORE`, `TLOAD`/`TSTORE`,
+  `SHA3` and the external-call opcodes fold exactly on concrete operands and halt
+  with a named `unsupported` reason on a symbolic one. `tests/test_symbolic_opcode_depth.py`
+  pins both halves for every one of them.
 - **Symbolic ADD/SUB/MUL can wrap, on request.** `--wrap` forks a symbolic ADD
   into the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
   (`a+b >= 2**256`, result `a+b-2**256`); SUB and MUL fork the same way. Each
@@ -126,7 +131,8 @@ conversion between the profit asset and the gas asset.
 ## What is still absent
 
 - Symbolic EXP wrapping and symbolic `SHA3`.
-- External calls, symbolic memory offsets and symbolic storage keys.
+- External calls, symbolic memory offsets and symbolic storage keys (declared
+  `unsupported`, never a guessed value; see `tests/test_symbolic_opcode_depth.py`).
 - A recompiler shipped in-engine (the caller supplies one).
 - The semantics of a closed body.
 - Order-book, multi-venue and MEV-bundle simulation.
