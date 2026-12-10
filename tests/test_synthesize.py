@@ -1359,3 +1359,21 @@ contract C {
 """
     target, report = synthesize(_contract(src))
     assert report.modelled_ops == ("f", "g")
+
+
+def test_a_chained_call_receiver_is_the_outermost_call():
+    # ``a.get().call.value(v)()`` calls ``call`` on ``a.get()``, not ``get`` on
+    # ``a``: the call is the *last* ``.op(``, so the receiver is ``a.get()``.
+    src = """
+pragma solidity ^0.4.24;
+contract C {
+    uint256 public x;
+    function f(address a) public {
+        if (a.get().call.value(msg.value)()) { x = 1; } else { throw; }
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    f = next(o for o in target.op_models() if o.name == "f")
+    assert [c.receiver for c in f.calls] == ["a.get()"]

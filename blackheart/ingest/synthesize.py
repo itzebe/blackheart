@@ -827,7 +827,9 @@ _UNARY_RE = re.compile(
 _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
-    r"^(.+?)\.([A-Za-z_]\w*)"
+    # Greedy receiver: ``a.b().c(x)`` is a call of ``c`` on ``a.b()``, so the
+    # *last* ``.op(`` is the call, not the first.
+    r"^(.+)\.([A-Za-z_]\w*)"
     r"\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
 #: ``{value: x, gas: g}`` -- only ``value`` moves ether the model tracks.
 _CALL_VALUE_RE = re.compile(r"\bvalue\s*:\s*([^,}]+)")
