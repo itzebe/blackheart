@@ -1377,3 +1377,23 @@ contract C {
     assert report.modelled_ops == ("f",)
     f = next(o for o in target.op_models() if o.name == "f")
     assert [c.receiver for c in f.calls] == ["a.get()"]
+
+
+def test_a_call_argument_that_is_a_call_keeps_the_outer_call():
+    # ``a.payOut(address(this), a.amount())`` calls ``payOut`` on ``a`` and keeps
+    # ``a.amount()`` as an argument -- the outer call is not split at the inner
+    # ``.amount(``.
+    src = """
+pragma solidity ^0.4.24;
+contract C {
+    uint256 public x;
+    function f(address a) public {
+        a.payOut(address(this), a.amount());
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert report.modelled_ops == ("f",)
+    f = next(o for o in target.op_models() if o.name == "f")
+    assert f.calls[0].receiver == "a" and f.calls[0].op == "payOut"
+    assert len(f.calls[0].args) == 2

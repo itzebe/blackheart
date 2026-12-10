@@ -827,10 +827,41 @@ _UNARY_RE = re.compile(
 _DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
-    # Greedy receiver: ``a.b().c(x)`` is a call of ``c`` on ``a.b()``, so the
-    # *last* ``.op(`` is the call, not the first.
-    r"^(.+)\.([A-Za-z_]\w*)"
+    r"^(.+?)\.([A-Za-z_]\w*)"
     r"\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
+
+
+def _split_call(text: str) -> Optional[tuple[str, str, Optional[str], str]]:
+    """Split ``RECEIVER.op{opts}(ARGS)`` at the **outermost** call.
+
+    The call is the ``.op(`` whose ``(`` matches the trailing ``)`` at paren
+    depth 0. ``a.b().c(x)`` calls ``c`` on ``a.b()``; ``f(g())`` calls ``f`` and
+    keeps ``g()`` as an argument. Neither a non-greedy nor a greedy regex gets
+    both right, so the split walks the parentheses.
+    """
+    text = text.strip()
+    if not text.endswith(")"):
+        return None
+    depth = 0
+    open_at = -1
+    for i in range(len(text) - 1, -1, -1):
+        ch = text[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                open_at = i
+                break
+    if open_at < 0:
+        return None
+    head, args = text[:open_at], text[open_at + 1:-1]
+    match = re.match(
+        r"^(?P<receiver>.+)\.(?P<op>[A-Za-z_]\w*)"
+        r"\s*(?P<opts>\{[^{}]*\})?$", head, re.S)
+    if match is None:
+        return None
+    return match.group("receiver"), match.group("op"), match.group("opts"), args
 #: ``{value: x, gas: g}`` -- only ``value`` moves ether the model tracks.
 _CALL_VALUE_RE = re.compile(r"\bvalue\s*:\s*([^,}]+)")
 #: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
@@ -957,9 +988,9 @@ def _declared_call(assign_to: str, text: str, condition,
     that and invent a value.
     """
     lowered = _lower_legacy(text.strip())
-    match = _CALL_STMT_RE.match(lowered)
-    if match is not None and match.group(2) in _LOW_LEVEL_OPS:
-        receiver, op, opts, args_text = match.groups()
+    parts = _split_call(lowered)
+    if parts is not None and parts[1] in _LOW_LEVEL_OPS:
+        receiver, op, opts, args_text = parts
         if receiver in _IGNORED_CALL_RECEIVERS:
             return None
         try:
@@ -1691,9 +1722,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
-    m = _CALL_STMT_RE.match(stmt)
-    if m and "=" not in m.group(1):
-        receiver, op, opts, args_text = m.groups()
+    parts = _split_call(stmt)
+    if parts and "=" not in parts[0]:
+        receiver, op, opts, args_text = parts
         if receiver in _IGNORED_CALL_RECEIVERS:
             unmodelled.append(stmt)
             return False
@@ -2016,10 +2047,10 @@ def _call_in_condition(cond_text: str,
     text = cond_text.strip()
     if text.startswith("!"):
         return None
-    match = _CALL_STMT_RE.match(_lower_legacy(text))
-    if match is None:
+    parts = _split_call(_lower_legacy(text))
+    if parts is None:
         return None
-    receiver, op, opts, args_text = match.groups()
+    receiver, op, opts, args_text = parts
     if receiver in _IGNORED_CALL_RECEIVERS:
         return None
     try:
@@ -2055,10 +2086,10 @@ def _revert_on_failed_call(cond_text: str, then: str, otherwise: str,
         if failed is None:
             return None
         call_text = failed.group(1).strip()
-    match = _CALL_STMT_RE.match(_lower_legacy(call_text))
-    if match is None:
+    parts = _split_call(_lower_legacy(call_text))
+    if parts is None:
         return None
-    receiver, op, opts, args_text = match.groups()
+    receiver, op, opts, args_text = parts
     if receiver in _IGNORED_CALL_RECEIVERS:
         return None
     try:
