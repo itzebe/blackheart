@@ -314,3 +314,114 @@ def test_a_top_level_continue_skips_the_rest_of_each_iteration():
     model = target.op_model("bump")
     assert model is not None and model.modelled
     assert len(model.effects) == 3
+
+
+UNKNOWN_SOURCE = """contract Loop {
+    uint256 public total;
+    function bump(uint256 n) external {
+        total += FOO;
+    }
+}
+"""
+
+
+def _unknown_ast(source: str) -> dict:
+    contract_text = source[source.index("contract Loop"):].rstrip()
+    function_text = source[source.index("function bump"):source.rindex("}") + 1]
+    return {"nodeType": "SourceUnit", "nodes": [
+        {"nodeType": "ContractDefinition", "name": "Loop", "contractKind": "contract",
+         "src": _span(source, contract_text), "baseContracts": [], "nodes": [
+             {"nodeType": "VariableDeclaration", "name": "total",
+              "stateVariable": True,
+              "src": _span(source, "uint256 public total;"),
+              "typeDescriptions": {"typeString": "uint256"}},
+             {"nodeType": "FunctionDefinition", "name": "bump", "kind": "function",
+              "visibility": "external", "stateMutability": "nonpayable",
+              "src": _span(source, function_text),
+              "parameters": {"parameters": [_param("n", "uint256")]},
+              "returnParameters": {"parameters": []}, "modifiers": [],
+              "body": {"nodeType": "Block", "src": _span(source, function_text),
+                       "statements": [_expr(source, "total += FOO;")]}},
+         ]},
+    ]}
+
+
+def test_the_ast_walk_fails_closed_on_an_unknown_identifier():
+    # The lexer path refuses an identifier it cannot resolve; the AST path must
+    # run the same audit, or ``FOO`` would be read as a quantity that exists.
+    target, report = synthesize_ast_units(
+        [("Loop.sol", _unknown_ast(UNKNOWN_SOURCE))], {"Loop.sol": UNKNOWN_SOURCE},
+        contract_name="Loop")
+    assert "bump" in report.unmodelled_ops
+    assert any("FOO" in statement for statement in report.unmodelled_statements)
+
+
+TRY_SOURCE = """contract Loop {
+    uint256 public total;
+    function bump(address token) external {
+        try token.transfer(address(0), 1) {
+            total += 1;
+        } catch {
+            total -= 1;
+        }
+    }
+}
+"""
+
+TRY_TEXT = """try token.transfer(address(0), 1) {
+            total += 1;
+        } catch {
+            total -= 1;
+        }"""
+
+
+def _try_ast(source: str) -> dict:
+    contract_text = source[source.index("contract Loop"):].rstrip()
+    function_text = source[source.index("function bump"):source.rindex("}") + 1]
+    try_node = {
+        "nodeType": "TryStatement",
+        "src": _span(source, TRY_TEXT),
+        "externalCall": {
+            "nodeType": "FunctionCall",
+            "src": _span(source, "token.transfer(address(0), 1)"),
+            "expression": {}, "arguments": [],
+        },
+        "clauses": [
+            {"nodeType": "TryCatchClause", "block": {
+                "nodeType": "Block",
+                "statements": [_expr(source, "total += 1;")]}},
+            {"nodeType": "TryCatchClause", "errorName": "Error", "block": {
+                "nodeType": "Block",
+                "statements": [_expr(source, "total -= 1;")]}},
+        ],
+    }
+    return {"nodeType": "SourceUnit", "nodes": [
+        {"nodeType": "ContractDefinition", "name": "Loop", "contractKind": "contract",
+         "src": _span(source, contract_text), "baseContracts": [], "nodes": [
+             {"nodeType": "VariableDeclaration", "name": "total",
+              "stateVariable": True, "src": _span(source, "uint256 public total;"),
+              "typeDescriptions": {"typeString": "uint256"}},
+             {"nodeType": "FunctionDefinition", "name": "bump", "kind": "function",
+              "visibility": "external", "stateMutability": "nonpayable",
+              "src": _span(source, function_text),
+              "parameters": {"parameters": [_param("token", "address")]},
+              "returnParameters": {"parameters": []}, "modifiers": [],
+              "body": {"nodeType": "Block", "src": _span(source, function_text),
+                       "statements": [try_node]}},
+         ]},
+    ]}
+
+
+def test_a_try_catch_explores_both_branches_on_the_call_outcome():
+    target, report = synthesize_ast_units(
+        [("Loop.sol", _try_ast(TRY_SOURCE))], {"Loop.sol": TRY_SOURCE},
+        contract_name="Loop")
+    assert report.modelled_ops == ("bump",)
+    model = target.op_model("bump")
+    assert model is not None
+    kinds = {(e.kind, e.target) for e in model.effects if hasattr(e, "kind")}
+    assert ("add", "total") in kinds          # the try body
+    assert ("sub", "total") in kinds          # the catch body
+    # The two branches are complementary, not the same condition.
+    conditions = [e.condition for e in model.effects if e.condition is not None]
+    assert any("opaque" in repr(c) for c in conditions)

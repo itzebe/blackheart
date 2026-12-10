@@ -26,6 +26,7 @@ from .synthesize import (
     OpModel,
     SynthesisReport,
     SynthesizedTarget,
+    _audit_refs,
     _authorization_invariants,
     _conservation_invariants,
     _owner_var,
@@ -93,7 +94,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
           allow_locals: bool, guards: list[tuple], guard_text: list[str],
           effects: list, calls: list, ordered: list, unmodelled: list[str],
           opaques: dict[str, tuple], text: str,
-          wrapping: Optional[bool] = None) -> bool:
+          wrapping: Optional[bool] = None,
+          local_types: Optional[dict[str, str]] = None) -> bool:
     """Lower one AST statement; return whether it can move state."""
     if not isinstance(node, dict):
         return False
@@ -104,7 +106,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         for stmt in node.get("statements") or []:
             if _walk(stmt, condition, allow_guard and not wrote, allow_locals,
                      guards, guard_text, effects, calls, ordered, unmodelled,
-                     opaques, text, wrapping=block_wrapping):
+                     opaques, text, wrapping=block_wrapping,
+                     local_types=local_types):
                 wrote = True
         return wrote
     if kind in ("ExpressionStatement", "VariableDeclarationStatement"):
@@ -113,7 +116,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
             return False
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
-                             allow_locals=allow_locals, wrapping=wrapping)
+                             allow_locals=allow_locals, wrapping=wrapping,
+                             local_types=local_types)
     if kind == "IfStatement":
         cond_node = node.get("condition") or {}
         cond_text = _slice(text, cond_node.get("src")).strip()
@@ -128,7 +132,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
                     f"if ({cond_text}) {body_text}", condition, guards, guard_text,
                     effects, calls, ordered, unmodelled,
                     allow_guard=allow_guard, allow_locals=allow_locals,
-                    wrapping=wrapping)
+                    wrapping=wrapping, local_types=local_types)
         try:
             cond = parse_expression(cond_text)
         except ValueError:
@@ -138,16 +142,17 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         wrote = _walk(true_body, combined, False, allow_locals, guards, guard_text,
                       effects, calls, ordered, unmodelled, opaques, text,
-                      wrapping=wrapping)
+                      wrapping=wrapping, local_types=local_types)
         if false_body is not None:
             wrote = _walk(false_body, ("not", combined), False, allow_locals,
                           guards, guard_text, effects, calls, ordered, unmodelled,
-                          opaques, text, wrapping=wrapping) or wrote
+                          opaques, text, wrapping=wrapping,
+                          local_types=local_types) or wrote
         return wrote
     if kind == "ForStatement":
         return _walk_for(node, condition, allow_guard, allow_locals, guards,
                          guard_text, effects, calls, ordered, unmodelled, opaques,
-                         text, wrapping=wrapping)
+                         text, wrapping=wrapping, local_types=local_types)
     if kind == "WhileStatement":
         unmodelled.append("while loop (unbounded)")
         return False
@@ -155,19 +160,22 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         stmt = _stmt_text(text, node) or "return"
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
-                             allow_locals=allow_locals, wrapping=wrapping)
+                             allow_locals=allow_locals, wrapping=wrapping,
+                             local_types=local_types)
     if kind == "ThrowStatement":
         return _parse_simple("revert()", condition, guards, guard_text, effects,
                              calls, ordered, unmodelled, allow_guard=allow_guard,
-                             allow_locals=allow_locals, wrapping=wrapping)
+                             allow_locals=allow_locals, wrapping=wrapping,
+                             local_types=local_types)
     if kind == "EmitStatement":
         return False
     if kind == "InlineAssembly":
         unmodelled.append("inline assembly")
         return False
     if kind == "TryStatement":
-        unmodelled.append("try/catch")
-        return False
+        return _walk_try(node, condition, allow_guard, allow_locals, guards,
+                         guard_text, effects, calls, ordered, unmodelled, opaques,
+                         text, wrapping=wrapping, local_types=local_types)
     if kind in ("PlaceholderStatement", "Break", "Continue"):
         return False
     unmodelled.append(str(kind or "unknown statement"))
@@ -178,7 +186,8 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
               allow_locals: bool, guards: list[tuple], guard_text: list[str],
               effects: list, calls: list, ordered: list, unmodelled: list[str],
               opaques: dict[str, tuple], text: str,
-              wrapping: Optional[bool] = None) -> bool:
+              wrapping: Optional[bool] = None,
+              local_types: Optional[dict[str, str]] = None) -> bool:
     """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
     cond_node = node.get("condition")
     if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
@@ -233,13 +242,60 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
                 break
             if _walk(stmt, condition, allow_guard and iteration == 0 and not wrote,
                      allow_locals, guards, guard_text, effects, calls, ordered,
-                     unmodelled, opaques, text, wrapping=wrapping):
+                     unmodelled, opaques, text, wrapping=wrapping,
+                     local_types=local_types):
                 wrote = True
     return wrote
 
 
+def _walk_try(node: dict, condition: tuple | None, allow_guard: bool,
+              allow_locals: bool, guards: list[tuple], guard_text: list[str],
+              effects: list, calls: list, ordered: list, unmodelled: list[str],
+              opaques: dict[str, tuple], text: str,
+              wrapping: Optional[bool] = None,
+              local_types: Optional[dict[str, str]] = None) -> bool:
+    """Lower ``try call { ok } catch { fail }`` as a branch on the call outcome.
+
+    The call's success is a bounded input: the try body runs under ``outcome == 1``
+    and every catch body under ``outcome == 0``. Both are explored, so a violation
+    reachable only through one branch is still found; this is an over-approximation
+    recorded in ``opaques``, never a proof. The ``returns (...)`` form binds the
+    call's values to names the model cannot produce, so it is named, not guessed.
+    """
+    call = node.get("externalCall") or {}
+    clauses = node.get("clauses") or []
+    if not clauses:
+        unmodelled.append("try without clauses")
+        return False
+    header = _slice(text, node.get("src")).split("{", 1)[0]
+    if re.search(r"\breturns\s*\(", header):
+        unmodelled.append("try/catch with a returns clause")
+        return False
+    call_text = _slice(text, call.get("src")).strip().rstrip(";").strip()
+    wrote = _parse_simple(call_text, condition, guards, guard_text, effects, calls,
+                          ordered, unmodelled, allow_guard=False,
+                          allow_locals=allow_locals, wrapping=wrapping,
+                          local_types=local_types)
+    key = "__opaque_try_"
+    while key in opaques:
+        key += "_"
+    opaques[key] = (0, 1)
+    success = ("bin", "==", ("opaque", key), ("num", 1))
+    combined = success if condition is None else ("bin", "&&", condition, success)
+    for index, clause in enumerate(clauses):
+        block = clause.get("block")
+        branch = combined if index == 0 else ("not", combined)
+        wrote = _walk(block, branch, False, allow_locals, guards, guard_text,
+                      effects, calls, ordered, unmodelled, opaques, text,
+                      wrapping=wrapping, local_types=local_types) or wrote
+    return wrote
+
+
 def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
-                  owner_var: str) -> OpModel:
+                  owner_var: str, *,
+                  state_names: Optional[frozenset] = None,
+                  internal_names: frozenset = frozenset(),
+                  bare_call_names: Optional[frozenset] = None) -> OpModel:
     """Interpret one function from its AST node into the shared ``OpModel``."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -248,6 +304,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     ordered: list = []
     unmodelled: list[str] = []
     opaques: dict[str, tuple] = {}
+    local_types: dict[str, str] = {}
 
     for mod in func.modifiers:
         if mod.startswith("only"):
@@ -258,11 +315,31 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     body = fn_node.get("body")
     if isinstance(body, dict):
         _walk(body, None, True, not func.state_changing, guards, guard_text,
-              effects, calls, ordered, unmodelled, opaques, clean)
+              effects, calls, ordered, unmodelled, opaques, clean,
+              local_types=local_types)
     else:
         # No statement nodes: the AST cannot lower the body, and the caller must
         # know. Falling back to the lexer here would hide that fact.
         unmodelled.append("function body has no statement nodes")
+
+    if state_names is not None and not unmodelled:
+        # The lexer path fails closed on an identifier it cannot resolve; the AST
+        # path must run the same audit, or a modelled operation could read an
+        # enum member or a file-level constant as if it were a local.
+        assigned = {effect.target for effect in effects if effect.target}
+        assigned.update(effect.target.split(".")[0]
+                        for effect in effects if effect.target)
+        assigned.update(call.assign_to for call in calls if call.assign_to)
+        for call in calls:
+            assigned.update(target for target in call.assign_targets if target)
+        scope = frozenset(
+            [*(_param_name(p) for p in func.params),
+             *(_param_name(r) for r in func.returns),
+             *local_types, *state_names, *internal_names,
+             *assigned, *(bare_call_names or ())])
+        problems = _audit_refs((effects, guards, calls), scope)
+        if problems:
+            unmodelled.extend(problems)
 
     return_exprs, return_text = _return_expressions(strip_noise(func.body))
     return OpModel(
@@ -334,6 +411,13 @@ def synthesize_ast_units(
         contract, registry or {c.name: c for c in surfaces})
     owner_var = _owner_var(resolved)
     mappings, scalars = _state_shape(resolved)
+    state_names = frozenset(mappings) | frozenset(scalars)
+    internal_names = frozenset(
+        f.name for f in resolved.functions
+        if not f.externally_callable and not f.declaration_only)
+    bare_names = internal_names | frozenset(
+        f.name for f in resolved.functions
+        if f.externally_callable and not f.declaration_only)
 
     models: list[OpModel] = []
     declarations: list[str] = []
@@ -357,7 +441,10 @@ def synthesize_ast_units(
             fallback.append(func.name)
             models.append(interpret(func, owner_var))
             continue
-        models.append(interpret_ast(func, fn_node, text, owner_var))
+        models.append(interpret_ast(func, fn_node, text, owner_var,
+                                    state_names=state_names,
+                                    internal_names=internal_names,
+                                    bare_call_names=bare_names))
 
     wrap = (_version_wraps(solc_version) if solc_version
             else _wrap_from_pragma(resolved.pragma))
