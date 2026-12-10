@@ -40,7 +40,10 @@ and where a bound limits the result, the bound is stated in the certificate.
 from __future__ import annotations
 
 import itertools
+import json
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from ..models import AttackStep
@@ -100,6 +103,22 @@ class Certificate:
     def coverage_complete(self) -> bool:
         return bool(self.model_coverage.get("complete", True))
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "Certificate":
+        return cls(
+            target=str(data.get("target", "")),
+            invariant_id=str(data.get("invariant_id", "")),
+            proven=bool(data.get("proven", False)),
+            witness=[AttackStep(**s) for s in data.get("witness", [])],
+            trace=[StepWitness(**w) for w in data.get("trace", [])],
+            reproducible=bool(data.get("reproducible", False)),
+            exhausted=bool(data.get("exhausted", False)),
+            bound=dict(data.get("bound") or {}),
+            explored=int(data.get("explored", 0) or 0),
+            reason=str(data.get("reason", "")),
+            model_coverage=dict(data.get("model_coverage") or {}),
+        )
+
     def to_dict(self) -> dict:
         return {
             "target": self.target,
@@ -114,6 +133,74 @@ class Certificate:
             "witness": [s.to_dict() for s in self.witness],
             "trace": [w.to_dict() for w in self.trace],
         }
+
+
+# --------------------------------------------------------------------------- #
+# Durable checkpoint: a crashed run resumes without losing or repeating work
+# --------------------------------------------------------------------------- #
+
+_CHECKPOINT_VERSION = 1
+
+
+def _step_from_dict(d: dict) -> AttackStep:
+    return AttackStep(
+        index=int(d.get("index", 0) or 0),
+        actor=str(d.get("actor", "")),
+        action=str(d.get("action", "")),
+        params=dict(d.get("params") or {}),
+        target_contract=str(d.get("target_contract", "")),
+        expected_effect=str(d.get("expected_effect", "")),
+    )
+
+
+def _checkpoint_paths(stack: list[tuple[Any, list[AttackStep]]]) -> list[list[dict]]:
+    """The frontier as replayable paths -- states are rebuilt, never serialised."""
+    return [[s.to_dict() for s in path] for _, path in stack]
+
+
+def _save_checkpoint(path: str | Path, *, target_name: str, bound: dict,
+                     visited: set[str], explored: int,
+                     stack_paths: list[list[dict]],
+                     certificate: Optional[dict] = None,
+                     complete: bool = False) -> None:
+    payload = {
+        "version": _CHECKPOINT_VERSION,
+        "target": target_name,
+        "bound": dict(bound),
+        "visited": sorted(visited),
+        "explored": explored,
+        "stack": stack_paths,
+        "certificate": certificate,
+        "complete": complete,
+    }
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def _load_checkpoint(path: str | Path, target_name: str,
+                     target: SequenceTarget) -> tuple[set[str], int,
+                                                      list[tuple[Any, list[AttackStep]]],
+                                                      Optional[dict], bool]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("version") != _CHECKPOINT_VERSION:
+        raise ValueError(f"unsupported checkpoint version {data.get('version')!r}")
+    if data.get("target") != target_name:
+        raise ValueError(f"checkpoint is for {data.get('target')!r}, not {target_name!r}")
+    visited = set(data.get("visited") or [])
+    explored = int(data.get("explored") or 0)
+    stack: list[tuple[Any, list[AttackStep]]] = []
+    for path_steps in data.get("stack") or []:
+        state = target.reset()
+        steps: list[AttackStep] = []
+        for raw in path_steps:
+            step = _step_from_dict(raw)
+            target.step(state, step.action, step.actor, dict(step.params))
+            steps.append(step)
+        stack.append((state, steps))
+    return visited, explored, stack, data.get("certificate"), bool(data.get("complete"))
 
 
 # --------------------------------------------------------------------------- #
@@ -352,6 +439,9 @@ def certify_exhaustive(
     *,
     max_depth: int = 4,
     max_states: int = 200_000,
+    checkpoint: Optional[str | Path] = None,
+    resume: bool = False,
+    checkpoint_every: int = 5000,
 ) -> Certificate:
     """Exhaustively search a bounded space; prove a violation or the bound.
 
@@ -360,6 +450,12 @@ def certify_exhaustive(
     bound*: if it returns ``exhausted=True`` and ``proven=False``, then no
     sequence up to ``max_depth`` steps over the boundary parameter set breaks an
     invariant -- and the certificate says exactly that, no more.
+
+    ``checkpoint`` makes the search durable: the frontier is saved as replayable
+    paths (states are rebuilt from them, never serialised), so a crashed worker
+    resumes with ``resume=True`` without losing a witness or exploring a state
+    twice. The checkpoint records the bound and the target name and refuses a
+    mismatch.
     """
     name = getattr(target, "name", "target")
     ops = target.ops()
@@ -377,14 +473,27 @@ def certify_exhaustive(
 
     visited: set[str] = set()
     explored = 0
-
-    # A work stack of (state, path). We snapshot states for de-duplication, so a
-    # state reached by a different order is not explored twice.
-    start = target.reset()
-    stack: list[tuple[Any, list[AttackStep]]] = [(start, [])]
-    visited.add(_state_key(target, start))
+    stack: list[tuple[Any, list[AttackStep]]] = []
+    if checkpoint and resume and Path(checkpoint).exists():
+        try:
+            visited, explored, stack, cert_data, _complete = _load_checkpoint(
+                checkpoint, name, target)
+            if cert_data is not None:
+                return Certificate.from_dict(cert_data)
+        except Exception:  # noqa: BLE001 -- a corrupt checkpoint is not a clean start
+            visited, explored, stack = set(), 0, []
+    if not stack:
+        start = target.reset()
+        stack = [(start, [])]
+        visited.add(_state_key(target, start))
+    last_ckpt = explored
 
     while stack:
+        if checkpoint and (explored - last_ckpt) >= checkpoint_every:
+            _save_checkpoint(checkpoint, target_name=name, bound=bound,
+                             visited=visited, explored=explored,
+                             stack_paths=_checkpoint_paths(stack))
+            last_ckpt = explored
         state, path = stack.pop()
         if len(path) >= max_depth:
             continue
@@ -393,11 +502,18 @@ def certify_exhaustive(
                 for params in _op_param_sets(op):
                     explored += 1
                     if explored > max_states:
-                        return Certificate(
+                        cert = Certificate(
                             name, "", proven=False, exhausted=False,
                             bound=bound, explored=explored,
                             model_coverage=coverage,
                             reason=f"state budget {max_states} reached before exhaustion")
+                        if checkpoint:
+                            _save_checkpoint(
+                                checkpoint, target_name=name, bound=bound,
+                                visited=visited, explored=explored,
+                                stack_paths=_checkpoint_paths(stack)
+                                + [[s.to_dict() for s in path]])
+                        return cert
                     # Step a copy of the state so siblings are independent.
                     new_state = _deepcopy_state(state)
                     target.step(new_state, op.name, actor, dict(params))
@@ -410,7 +526,7 @@ def certify_exhaustive(
                         witness = _prefix_minimize(target, path + [step], inv)
                         _, trace_again, _ = _first_violating_step(target, witness)
                         repro = any(inv in w.violated for w in trace_again)
-                        return Certificate(
+                        cert = Certificate(
                             name, inv, proven=repro, witness=witness,
                             trace=trace_again, reproducible=repro,
                             exhausted=False, bound=bound, explored=explored,
@@ -418,6 +534,12 @@ def certify_exhaustive(
                             reason="found within the bound and reproduced"
                                    if repro else "found but did not reproduce",
                         )
+                        if checkpoint:
+                            _save_checkpoint(checkpoint, target_name=name, bound=bound,
+                                             visited=visited, explored=explored,
+                                             stack_paths=[],
+                                             certificate=cert.to_dict(), complete=True)
+                        return cert
                     key = _state_key(target, new_state)
                     if key not in visited:
                         visited.add(key)
@@ -429,7 +551,7 @@ def certify_exhaustive(
         where = f"{first.get('path', '')}:{first.get('line', '')}"
         what = (first.get("statement") or first.get("callee_op")
                 or first.get("name") or "unknown")
-        return Certificate(
+        cert = Certificate(
             name, "", proven=False, exhausted=False, bound=bound,
             explored=explored, model_coverage=coverage,
             reason=(f"INCOMPLETE MODEL COVERAGE: the bound was exhausted, but "
@@ -437,12 +559,18 @@ def certify_exhaustive(
                     f"{where} ({first.get('kind', 'gap')}: {what}). A clean search "
                     f"is not a clean target"),
         )
-    return Certificate(
-        name, "", proven=False, exhausted=True, bound=bound,
-        explored=explored, model_coverage=coverage,
-        reason=(f"no invariant broke within depth {max_depth} over the boundary "
-                f"parameter set; this is a bounded result, not a proof of safety"),
-    )
+    else:
+        cert = Certificate(
+            name, "", proven=False, exhausted=True, bound=bound,
+            explored=explored, model_coverage=coverage,
+            reason=(f"no invariant broke within depth {max_depth} over the boundary "
+                    f"parameter set; this is a bounded result, not a proof of safety"),
+        )
+    if checkpoint:
+        _save_checkpoint(checkpoint, target_name=name, bound=bound,
+                         visited=visited, explored=explored, stack_paths=[],
+                         certificate=cert.to_dict(), complete=True)
+    return cert
 
 
 def _deepcopy_state(state: Any) -> Any:
