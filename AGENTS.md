@@ -536,6 +536,14 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   public build that omits a module is reported as a stub, never as the full
   build's implementation. `ingest/golang_flags.py` turns the reachable surface
   into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
+  **Java** is ingested by `blackheart/ingest/java.py` (classes, methods,
+  annotations, fields, entry points) and `java_flags.py` (nine category-linked
+  leads with a guarded twin for each: SQL/command injection, deserialization,
+  path traversal, weak crypto, unguarded state change, SSRF, unbounded body
+  read, open redirect, hardcoded secret). The Java toolchain is registered in
+  `blackheart/toolchain/` and `docs/SECURITY_TOOL_COMPATIBILITY.md`; see
+  `docs/JAVA.md`. A test tree is excluded; a flag is a lead, never a finding.
+  Acceptance bar: `tests/test_ingest_java.py`.
 - **A call back to the actor is a callback, not a gap.** `ingest/protocol.py`
   treats a call whose receiver is `msg.sender`/`tx.origin` as code the actor
   controls: the composed target adds a `__reenter__` parameter to that

@@ -388,6 +388,40 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
             "Node and browser runtimes differ; test the one the product ships",
         ),
     ),
+    LanguageToolchain(
+        language="Java",
+        versions="Java 17/21 LTS; the version the project's build pins",
+        frameworks=("Spring Boot", "Jakarta EE", "Micronaut", "Quarkus", "Android"),
+        runtime="JVM (OpenJDK)",
+        tools=(
+            NativeTool("JUnit 5", "https://junit.org/junit5/",
+                       ("unit tests", "integration tests", "parameterised tests")),
+            NativeTool("Maven", "https://maven.apache.org/",
+                       ("build", "test", "dependency resolution")),
+            NativeTool("Gradle", "https://gradle.org/",
+                       ("build", "test", "dependency resolution")),
+            NativeTool("SpotBugs", "https://spotbugs.github.io/",
+                       ("static analysis", "bug patterns", "null handling")),
+            NativeTool("Semgrep", "https://semgrep.dev/docs/",
+                       ("static analysis", "injection", "insecure defaults")),
+            NativeTool("OWASP Dependency-Check", "https://owasp.org/www-project-dependency-check/",
+                       ("dependency vulnerabilities", "known-CVE matching")),
+        ),
+        native_approaches=(
+            "the project's own runner (Maven Surefire / Gradle test) for reproductions",
+            "SpotBugs plus Semgrep as a first pass over the recovered surface",
+            "a Spring MockMvc or JUnit test that sends the attacker's value to the "
+            "real controller, not a mock of it",
+        ),
+        known_incompatibilities=(
+            "a Java analyser sees the source or bytecode, not the runtime value a "
+            "caller can actually send",
+            "Spring annotations are applied by runtime proxies; a static analyser "
+            "does not prove the guard is actually installed",
+            "Android and server JVM differ; test the runtime the product ships",
+        ),
+        verified_at="2026-12-10",
+    ),
 )
 
 TOOLCHAIN_BY_LANGUAGE: dict[str, LanguageToolchain] = {
@@ -462,6 +496,8 @@ FOREIGN_TOKENS: dict[str, tuple[str, ...]] = {
     "Move": ("Aptos Framework", "Sui Framework", "Move VM"),
     "Cairo": ("Scarb", "Starknet Foundry", "snforge", "sncast", "Cairo VM"),
     "JavaScript/TypeScript": ("React", "Next.js", "Express", "Node.js"),
+    "Java": ("Spring Boot", "Jakarta EE", "Micronaut", "Quarkus", "JUnit",
+             "Maven", "Gradle", "Android", "JVM"),
 }
 
 

@@ -550,6 +550,37 @@ Known incompatibilities:
   actually send
 - Node and browser runtimes differ; test the one the product ships
 
+### Java
+
+- **Versions:** Java 17/21 LTS; the version the project's build pins
+- **Frameworks:** Spring Boot, Jakarta EE, Micronaut, Quarkus, Android
+- **Runtime:** JVM (OpenJDK)
+- **Verified:** 2026-12-10
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| JUnit 5 | https://junit.org/junit5/ | unit tests, integration tests, parameterised tests |
+| Maven | https://maven.apache.org/ | build, test, dependency resolution |
+| Gradle | https://gradle.org/ | build, test, dependency resolution |
+| SpotBugs | https://spotbugs.github.io/ | static analysis, bug patterns, null handling |
+| Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| OWASP Dependency-Check | https://owasp.org/www-project-dependency-check/ | dependency vulnerabilities, known-CVE matching |
+
+Native approaches:
+
+- the project's own runner (Maven Surefire / Gradle test) for reproductions
+- SpotBugs plus Semgrep as a first pass over the recovered surface
+- a Spring MockMvc or JUnit test that sends the attacker's value to the real
+  controller, not a mock of it
+
+Known incompatibilities:
+
+- a Java analyser sees the source or bytecode, not the runtime value a caller
+  can actually send
+- Spring annotations are applied by runtime proxies; a static analyser does not
+  prove the guard is actually installed
+- Android and server JVM differ; test the runtime the product ships
+
 ---
 
 ## How future missions inherit this policy

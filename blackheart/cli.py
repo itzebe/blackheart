@@ -3948,11 +3948,17 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     symbolic_unsupported.append(
                         f"{name}: {type(exc).__name__}: {exc}")
             symbolic_payload = {"unsupported": symbolic_unsupported}
-    elif language in ("rust", "go"):
-        from .ingest import evaluate_go, evaluate_rust, ingest_go, ingest_rust
+    elif language in ("rust", "go", "java"):
+        from .ingest import (
+            evaluate_go, evaluate_java, evaluate_rust, ingest_go, ingest_java,
+            ingest_rust,
+        )
 
         if language == "rust":
             leads_report = {"leads": evaluate_rust(ingest_rust(args.path)),
+                            "suppressed": ()}
+        elif language == "java":
+            leads_report = {"leads": evaluate_java(ingest_java(args.path)),
                             "suppressed": ()}
         else:
             leads_report = {"leads": evaluate_go(ingest_go(args.path)),
@@ -4666,7 +4672,34 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         print(coverage.block_message(), file=sys.stderr)
         return 2
 
-    if language in ("java", "csharp", "php", "ruby"):
+    if language == "java":
+        from .ingest import evaluate_java, ingest_java
+        from .ingest.report import java_as_dict, render_java_markdown
+
+        java_report = ingest_java(args.path)
+        java_flags = evaluate_java(java_report)
+        payload = java_as_dict(java_report, java_flags)
+        payload["language_coverage"] = coverage.to_dict()
+        text = render_java_markdown(java_report, java_flags)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        not_read = tuple(
+            n for n in unread_sources(args.path, "java")
+            if not any(a in n.casefold() for a in allowed)
+        )
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 1 if java_report.errors else 0
+
+    if language in ("csharp", "php", "ruby"):
         from .ingest.ledger_synth import synthesize_ledger
 
         ledger = synthesize_ledger(args.path, language)
@@ -10952,8 +10985,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="which ways this target can still be missed, and whether a negative is admissible",
     )
     cmp.add_argument("path", help="a source file or a directory")
-    cmp.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
-                     default="auto")
+    cmp.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go",
+                                            "java"], default="auto")
     cmp.add_argument("--allow-unscanned", action="append", default=[],
                      dest="allow_unscanned", metavar="LANG")
     cmp.add_argument("--json", action="store_true", help="emit the report as JSON")
@@ -10998,8 +11031,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ing.add_argument("path", help="a .sol file or a directory to scan")
     ing.add_argument("--json", action="store_true", help="emit the surface and leads as JSON")
-    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go"],
-                     default="auto",
+    ing.add_argument("--language", choices=["auto", "solidity", "rust", "vyper", "go",
+                                            "java"], default="auto",
                      help="which scanner to use; auto decides from the tree (default)")
     ing.add_argument("--allow-unscanned", action="append", default=[],
                      metavar="LANG",

@@ -342,6 +342,8 @@ NATIVE_TESTING_METHODS: dict[str, tuple[str, ...]] = {
     "Cairo": ("Cairo testing", "Starknet-specific tooling"),
     "JavaScript/TypeScript": ("native test frameworks", "property-based testing",
                               "compatible static analysis"),
+    "Java": ("JUnit 5", "Maven", "Gradle", "SpotBugs", "Semgrep",
+             "OWASP Dependency-Check"),
 }
 
 # D. Mixed-language protocols: every security-relevant component is its own target.

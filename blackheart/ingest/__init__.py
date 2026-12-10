@@ -55,6 +55,8 @@ from .golang_calls import (
     GoCallSummary,
 )
 from .golang_flags import GO_RULES, GoRule, evaluate_go
+from .java import JavaClass, JavaField, JavaMethod, JavaSurfaceReport, ingest_java
+from .java_flags import JAVA_RULES, JavaRule, evaluate_java
 from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
 from .runner import (
     RunOutcome,
@@ -259,10 +261,18 @@ __all__ = [
     "language_census",
     "evaluate",
     "evaluate_go",
+    "evaluate_java",
     "evaluate_rust",
     "ingest",
     "ingest_go",
+    "ingest_java",
     "ingest_rust",
+    "JavaClass",
+    "JavaField",
+    "JavaMethod",
+    "JavaSurfaceReport",
+    "JAVA_RULES",
+    "JavaRule",
     "render_markdown",
     "render_synthesis",
     "run_foundry",
