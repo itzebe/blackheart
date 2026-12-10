@@ -1397,3 +1397,26 @@ contract C {
     f = next(o for o in target.op_models() if o.name == "f")
     assert f.calls[0].receiver == "a" and f.calls[0].op == "payOut"
     assert len(f.calls[0].args) == 2
+
+
+def test_the_lexer_models_try_catch_as_two_branches():
+    source = '''
+pragma solidity 0.8.20;
+interface ITarget { function ping() external; }
+contract Monitor {
+    bool public paused;
+    function check(address target) external {
+        try ITarget(target).ping() { } catch { paused = true; }
+    }
+}
+'''
+    contracts = {c.name: c for c in scan_source(source, "Monitor.sol")}
+    target, report = synthesize(contracts["Monitor"], registry=contracts)
+    model = target.op_model("check")
+    assert model is not None and model.modelled, (model.unmodelled if model else None)
+    # The call happens, and the catch body runs only on failure under a bounded
+    # (opaque) outcome -- both branches are explored, never a single value.
+    assert any(c.receiver == "ITarget(target)" and c.op == "ping"
+               for c in model.calls)
+    assert any(e.target == "paused" and e.condition is not None
+               for e in model.effects)

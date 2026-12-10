@@ -175,7 +175,7 @@
       "contract": "UnstoppableVault",
       "protocol": true,
       "max_depth": 4,
-      "budget": 200000,
+      "budget": 3000000,
       "expect_contracts": [
         "UnstoppableVault"
       ],

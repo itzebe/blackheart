@@ -1151,6 +1151,28 @@ def _parse_statements(text: str) -> list[tuple]:
                 out.append(("unchecked", text[k + 1:end]))
                 i = end + 1
                 continue
+        if text.startswith("try", i) and (
+                i + 3 >= n or not (text[i + 3].isalnum() or text[i + 3] == "_")):
+            k = _skip_ws(text, i + 3)
+            brace = text.find("{", k)
+            if brace != -1:
+                call_text = text[k:brace].strip()
+                end = _match_brace(text, brace)
+                try_body = text[brace + 1:end]
+                catch_bodies: list[str] = []
+                m = _skip_ws(text, end + 1)
+                while text.startswith("catch", m) and (
+                        m + 5 >= n or not (text[m + 5].isalnum() or text[m + 5] == "_")):
+                    c = _skip_ws(text, m + 5)
+                    cbrace = text.find("{", c)
+                    if cbrace == -1:
+                        break
+                    cend = _match_brace(text, cbrace)
+                    catch_bodies.append(text[cbrace + 1:cend])
+                    m = _skip_ws(text, cend + 1)
+                out.append(("try", call_text, try_body, catch_bodies))
+                i = m
+                continue
         if text.startswith("if", i) and (i + 2 >= n or not (text[i + 2].isalnum() or text[i + 2] == "_")):
             j = _skip_ws(text, i + 2)
             if j < n and text[j] == "(":
@@ -1973,6 +1995,16 @@ def _parse_block(text: str, condition: Optional[tuple],
                             wrapping=True):
                 wrote = True
             continue
+        if item[0] == "try":
+            if _parse_try(item, condition, guards, guard_text, effects, calls,
+                          ordered, unmodelled, allow_locals=allow_locals,
+                          opaques=opaques, structs=structs,
+                          local_types=local_types, aliases=aliases,
+                          state_names=state_names,
+                          internal_names=internal_names,
+                          bare_call_names=bare_names, wrapping=wrapping):
+                wrote = True
+            continue
         _kind, cond_text, then, otherwise = item
         if aliases:
             for alias, target in aliases.items():
@@ -2031,6 +2063,63 @@ def _parse_block(text: str, condition: Optional[tuple],
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
                                       opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_names, wrapping=wrapping):
+            wrote = True
+    return wrote
+
+
+def _parse_try(item: tuple, condition: Optional[tuple],
+               guards: list[tuple], guard_text: list[str],
+               effects: list[_Effect], calls: list[_Call],
+               ordered: list[_Effect | _Call], unmodelled: list[str],
+               *, allow_locals: bool = False,
+               opaques: Optional[dict[str, tuple]] = None,
+               structs: Optional[dict] = None,
+               local_types: Optional[dict[str, str]] = None,
+               aliases: Optional[dict[str, str]] = None,
+               state_names: Optional[frozenset] = None,
+               internal_names: frozenset[str] = frozenset(),
+               bare_call_names: Optional[frozenset[str]] = None,
+               wrapping: Optional[bool] = None) -> bool:
+    """Lower ``try call { ok } catch { fail }`` as a branch on the call outcome.
+
+    The call's success is a bounded input: the try body runs under
+    ``outcome == 1`` and every catch body under ``outcome == 0``. Both are
+    explored, so a violation reachable only through one branch is still found;
+    this is an over-approximation recorded in ``opaques``, never a proof.
+    """
+    call_text, try_body, catch_bodies = item[1], item[2], item[3]
+    if opaques is None:
+        unmodelled.append(f"try {call_text}")
+        return False
+    wrote = _parse_simple(call_text, condition, guards, guard_text, effects,
+                          calls, ordered, unmodelled, allow_guard=False,
+                          allow_locals=allow_locals, opaques=opaques,
+                          structs=structs, local_types=local_types,
+                          aliases=aliases, state_names=state_names,
+                          internal_names=internal_names,
+                          bare_call_names=bare_call_names, wrapping=wrapping)
+    key = "__opaque_try_"
+    while key in opaques:
+        key += "_"
+    opaques[key] = (0, 1)
+    success = ("opaque", key)
+    combined = success if condition is None else ("bin", "&&", condition, success)
+    if try_body and _parse_block(
+            try_body, combined, guards, guard_text, effects, calls, ordered,
+            unmodelled, allow_guards=False, allow_locals=allow_locals,
+            opaques=opaques, structs=structs, local_types=local_types,
+            aliases=aliases, state_names=state_names,
+            internal_names=internal_names, bare_call_names=bare_call_names,
+            wrapping=wrapping):
+        wrote = True
+    for cb in catch_bodies:
+        if cb and _parse_block(
+                cb, ("not", combined), guards, guard_text, effects, calls,
+                ordered, unmodelled, allow_guards=False,
+                allow_locals=allow_locals, opaques=opaques, structs=structs,
+                local_types=local_types, aliases=aliases,
+                state_names=state_names, internal_names=internal_names,
+                bare_call_names=bare_call_names, wrapping=wrapping):
             wrote = True
     return wrote
 
@@ -2430,6 +2519,9 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
                     locals_[name] = _substitute(parse_expression(value_text), locals_)
                 except ValueError:
                     return False
+                continue
+            if item[0] == "try":
+                # The return extractor does not descend into a try/catch body.
                 continue
             _kind, cond_text, then, otherwise = item
             try:
@@ -3727,6 +3819,14 @@ def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
     for item in _parse_statements(body):
         if item[0] == "unchecked":
             if _body_writes_state(item[1], by_name, depth + 1):
+                return True
+            continue
+        if item[0] == "try":
+            _kind, _call, try_body, catch_bodies = item
+            if _body_writes_state(try_body, by_name, depth + 1):
+                return True
+            if any(_body_writes_state(cb, by_name, depth + 1)
+                   for cb in catch_bodies):
                 return True
             continue
         if item[0] != "simple":
