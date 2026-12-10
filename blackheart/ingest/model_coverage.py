@@ -358,6 +358,12 @@ def _coverage_for_contract(
                         "present in this surface")
                 else:
                     status, reason = UNMODELLED, "interface declaration has no body"
+            elif not func.state_changing:
+                # A view/pure function cannot change state, so it is outside the
+                # state-space search. Its body is a read, not a missing effect.
+                status = MODELLED
+                reason = ("read-only function: it cannot change state and is not "
+                          "part of the state search")
             elif model is None:
                 status, reason = UNMODELLED, "no executable operation was synthesized"
             elif not model.modelled:
@@ -365,9 +371,14 @@ def _coverage_for_contract(
             else:
                 modelled_statements = len(model.effects) + len(model.calls)
         elif reachable:
-            status = UNMODELLED
-            reason = ("internal function is reachable but is not an operation in "
-                      "the model alphabet; its body is not simulated")
+            if not func.state_changing:
+                status = MODELLED
+                reason = ("read-only internal helper: it cannot change state and "
+                          "is not part of the state search")
+            else:
+                status = UNMODELLED
+                reason = ("internal function is reachable but is not an operation in "
+                          "the model alphabet; its body is not simulated")
         else:
             status = UNREACHABLE
             reason = ("internal/private function is not called by any externally "
@@ -378,7 +389,7 @@ def _coverage_for_contract(
         for callee in sorted(internal_targets.get(func.name, ())):
             callee_func = next((f for f in contract.functions if f.name == callee), None)
             if callee_func is None or not callee_func.externally_callable:
-                if status == MODELLED:
+                if status == MODELLED and func.state_changing:
                     status = UNMODELLED
                     reason = (f"calls internal function {callee!r}, which is not an "
                               "operation in the model alphabet")
@@ -404,8 +415,10 @@ def _coverage_for_contract(
                     path=contract.path,
                     line=_statement_line(func, statement),
                     statement=statement,
-                    status=UNMODELLED,
-                    reason="statement outside the modelled subset",
+                    status=(MODELLED if not func.state_changing else UNMODELLED),
+                    reason=("read-only statement: it cannot change state"
+                            if not func.state_changing
+                            else "statement outside the modelled subset"),
                 ))
 
         # Internal edges are a gap when their target is not an operation.
@@ -418,13 +431,16 @@ def _coverage_for_contract(
                 caller_op=func.name,
                 callee=contract.name,
                 callee_op=callee,
-                status=(MODELLED if callee_func.externally_callable
-                        and callee in op_models and op_models[callee].modelled
+                status=(MODELLED if (callee_func.externally_callable
+                        and callee in op_models and op_models[callee].modelled)
+                        or not callee_func.state_changing
                         else UNMODELLED),
                 reachable=reachable,
                 reason=("internal call target is an operation in the model"
                         if callee_func.externally_callable
                         and callee in op_models and op_models[callee].modelled
+                        else "read-only internal call: no state change"
+                        if not callee_func.state_changing
                         else "internal call target is not an operation in the model"),
                 evidence=f"{contract.name}.{func.name} -> {callee}",
                 kind="internal",

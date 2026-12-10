@@ -1794,6 +1794,7 @@ def _run_protocol_source_pipeline(
                     name=config.control_contract or "protocol-control",
                     roots=control_roots)
                 control_target.name = identity.name
+                _apply_model_config(control_target, config)
             except Exception as exc:  # noqa: BLE001
                 control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
             else:
@@ -2321,6 +2322,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             try:
                 control_target, _ = synthesize(
                     control_contract, registry=_contract_registry(control_contracts))
+                _apply_model_config(control_target, config)
             except Exception as exc:  # noqa: BLE001
                 control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
             else:

@@ -517,3 +517,54 @@ def test_a_tree_with_no_model_is_explicitly_unmodelled(tmp_path):
             PipelineConfig(source_path=str(tmp_path), write_finding=False))
     assert result.status == "UNMODELLED"
     assert "UNMODELLED" in result.verdict_line()
+
+
+SEEDED_VULNERABLE = """
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalBalances;
+    function donate(uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+    }
+}
+contract BankFixed {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalBalances;
+    function donate(uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+        totalBalances -= amount;
+    }
+}
+"""
+
+
+def test_a_declared_invariant_and_seed_reach_the_guarded_control(tmp_path):
+    # The Euler shape: an explicit conservation invariant over a seeded state,
+    # with a patched twin as the control. Before the fix the control target was
+    # built without the seed or the caller's invariant, so the invariant id was
+    # absent, the control was "unestablished", and a correct fix could never be
+    # reported clean.
+    from blackheart.benchmark.corpus import Case, case_invariants
+
+    path = tmp_path / "Bank.sol"
+    path.write_text(SEEDED_VULNERABLE, encoding="utf-8")
+    case = Case(
+        id="seed", title="seed", klass="accounting", contract="Bank",
+        source=str(path),
+        invariant={"id": "bank-solvency", "balances": "balanceOf",
+                   "supply": "totalBalances"},
+    )
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="Bank",
+        max_depth=2,
+        seed={"balanceOf": {"attacker": 100}, "totalBalances": 100},
+        extra_invariants=case_invariants(case),
+        control_source=str(path),
+        control_contract="BankFixed",
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.invariant_id == "Bank:bank-solvency"
+    assert result.verification["checks"]["control_integrity"]["passed"] is True

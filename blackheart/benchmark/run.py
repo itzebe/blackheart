@@ -78,7 +78,15 @@ def _checkout_root(source: Path, subdir: str) -> Path:
 
 
 def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional[bool], Optional[bool], str]:
-    """Run the same search on the patched twin and report what it found."""
+    """Replay the witness against the patched twin and report what it did.
+
+    The control is the same discriminating check the pipeline already runs: the
+    selected witness is executed on a fresh model of the patched source. A full
+    second search on the patched tree answers a broader question (and an
+    unrelated unmodelled function there would report INCOMPLETE, not a clean
+    fix); the witness replay answers the one the benchmark asks: does this fix
+    stop *this* attack?
+    """
     checkout = _checkout_root(source, case.subdir)
     control_root = scratch / "control_source"
     try:
@@ -87,13 +95,15 @@ def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional
         return "ERROR", None, None, f"control patch failed: {type(exc).__name__}: {exc}"
     control_src = control_root / case.subdir if case.subdir else control_root
     config = PipelineConfig(
-        source_path=str(control_src),
+        source_path=str(source),
         contract_name=case.contract,
         protocol=case.protocol,
         max_depth=case.max_depth,
         certify_max_sequences=case.budget,
         seed=dict(case.setup),
         extra_invariants=case_invariants(case),
+        control_source=str(control_src),
+        control_contract=case.contract,
         write_finding=False,
         write_report=False,
         findings_root=str(scratch / "control_findings"),
@@ -104,11 +114,18 @@ def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional
         result = run_source_pipeline(config)
     except Exception as exc:
         return "ERROR", None, None, f"control run failed: {type(exc).__name__}: {exc}"
-    status = str(getattr(result, "status", "") or "")
-    reproduced = status in ("REPRODUCED", "VERIFIED")
-    clean = status == "NO_VIOLATION"
-    inv = str(getattr(result, "invariant_id", "") or "")
-    return status, reproduced, clean, f"{status} {inv}".strip()
+    checks = (getattr(result, "verification", None) or {}).get("checks", {}) or {}
+    control = checks.get("control_integrity") or {}
+    passed = control.get("passed")
+    if passed is True:
+        return "NO_VIOLATION", False, True, str(
+            control.get("detail") or "the patched control holds the invariant")
+    if passed is False:
+        return "REPRODUCED", True, False, str(
+            control.get("detail") or "the patched control also violates")
+    detail = str(control.get("detail") or
+                 "the control could not be established for this witness")
+    return "INCOMPLETE", None, None, detail
 
 
 def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) -> CaseResult:
