@@ -50,12 +50,14 @@ from __future__ import annotations
 import copy
 import dataclasses
 import itertools
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from ..invariants.engine import attacker_reachable, partition
 from ..models import AttackStep
+from .checkpoint import CertifyCheckpoint
 from ..value import analyse
 
 #: Cap on distinct parameter assignments kept per operation. A domain can be
@@ -96,6 +98,10 @@ class CertifyConfig:
     #: When set, reuse a certificate whose fingerprint matches. Not a search
     #: budget, so it is deliberately absent from :meth:`to_dict`.
     cache_dir: str = ""
+    #: When set, write a resumable checkpoint after every sequence and resume
+    #: from it on the next run. Only the deterministic sequence path is
+    #: checkpointed; the state-dedup path restarts.
+    checkpoint_dir: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -773,9 +779,20 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
     name = getattr(target, "name", "target")
     seen_failures: set[tuple] = set()
     deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
-    for depth in range(1, cfg.max_depth + 1):
+    ckpt_path = (os.path.join(cfg.checkpoint_dir, "certify.checkpoint.json")
+                 if cfg.checkpoint_dir else "")
+    ckpt = CertifyCheckpoint.load(ckpt_path) if ckpt_path else None
+    resume_depth = ckpt.depth if ckpt else 1
+    resume_index = ckpt.index_in_depth if ckpt else 0
+    if ckpt is not None:
+        ckpt.apply_to(cert)
+        cert.notes.append(
+            f"resumed from checkpoint at depth {ckpt.depth}, sequence {ckpt.index_in_depth}")
+    for depth in range(resume_depth, cfg.max_depth + 1):
         budget_hit = False
-        for symbols in _enumerate(alphabet, depth):
+        for idx, symbols in enumerate(_enumerate(alphabet, depth)):
+            if depth == resume_depth and idx < resume_index:
+                continue
             if (deadline is not None and cert.sequences_tested % 256 == 0
                     and time.monotonic() >= deadline):
                 cert.truncated_reason = (
@@ -793,6 +810,10 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
             for inv_id in sorted(violated):
                 _record_violation(cert, cfg, target, inv_id, symbols, state,
                                   seen_failures, name)
+            if ckpt_path:
+                ckpt = ckpt or CertifyCheckpoint()
+                ckpt.capture(cert, depth, idx + 1)
+                ckpt.save(ckpt_path)
         if budget_hit:
             cert.truncated_reason = (
                 f"sequence budget {cfg.max_sequences} reached at depth {depth}")

@@ -621,3 +621,31 @@ def test_state_dedup_matches_full_enumeration_across_the_corpus(case):
                 fast_min.get(v["invariant_id"], v["length"]), v["length"])
         for inv, length in fast_min.items():
             assert length <= full_min[inv]  # shortest-path optimal, never worse
+
+
+def test_certifier_checkpoint_resumes_without_losing_or_duplicating(tmp_path):
+    """A resumed certifier continues from its checkpoint, not from zero.
+
+    The sequence enumeration is deterministic, so a checkpoint that records the
+    exact position lets a resumed run re-test no sequence (which could double a
+    witness) and skip none (which could lose one).
+    """
+    target = make_target("permit-replay")
+    full = certify(target, CertifyConfig(max_depth=5, max_sequences=200000,
+                                         price_findings=False))
+    assert full.broke, "the fixture must find a counterexample to compare against"
+
+    partial = certify(target, CertifyConfig(max_depth=5, max_sequences=20,
+                                            price_findings=False,
+                                            checkpoint_dir=str(tmp_path)))
+    assert partial.sequences_tested == 20 and partial.truncated_reason
+
+    resumed = certify(target, CertifyConfig(max_depth=5, max_sequences=200000,
+                                            price_findings=False,
+                                            checkpoint_dir=str(tmp_path)))
+    # No duplication: the resumed run continues from the checkpoint.
+    assert resumed.sequences_tested == full.sequences_tested
+    # No loss: the same witnesses, in the same order.
+    def key(cert):
+        return [(v["invariant_id"], v["minimal_sequence"]) for v in cert.violations]
+    assert key(resumed) == key(full)
