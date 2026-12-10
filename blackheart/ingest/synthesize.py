@@ -550,6 +550,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         op = node[1]
         left = _eval(node[2], state, actor, params, ctx)
         right = _eval(node[3], state, actor, params, ctx)
+        if op == "^" and (left == 0 or right == 0):
+            # XOR with zero is identity, including for an address.
+            return right if left == 0 else left
         if op == "&&":
             return bool(left) and bool(right)
         if op == "||":
@@ -2861,7 +2864,10 @@ class SynthesizedTarget(Target, PureState):
                 return False
         if call.assign_targets:
             try:
-                values = _eval_function_values(model, state, actor, bound, ctx)
+                # A helper's returns are evaluated in its own frame: the
+                # caller's zero-initialised locals must not shadow them.
+                values = _eval_function_values(
+                    model, state, actor, bound, {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
             if any(call.assign_targets[len(values):]):
@@ -2874,12 +2880,13 @@ class SynthesizedTarget(Target, PureState):
         if call.assign_to:
             try:
                 ctx.setdefault("locals", {})[call.assign_to] = _eval_function(
-                    model, state, actor, bound, ctx)
+                    model, state, actor, bound, {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
         elif call.assign_lvalue is not None:
             try:
-                value = _eval_function(model, state, actor, bound, ctx)
+                value = _eval_function(
+                    model, state, actor, bound, {**ctx, "locals": {}})
                 self._write_lvalue(state, call.assign_lvalue, value, actor, bound, ctx)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
