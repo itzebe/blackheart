@@ -120,6 +120,26 @@ pub mod pallet {
             let _ = T::Currency::transfer(&Self::a(), &Self::b(), amount.into(), ExistenceRequirement::AllowDeath);
             Ok(())
         }
+
+        #[pallet::call_index(10)]
+        #[pallet::weight(10_000)]
+        pub fn loops(origin: OriginFor<T>, n: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            let mut i = 0u32;
+            while i < n {
+                i += 1;
+            }
+            Ok(())
+        }
+
+        #[pallet::call_index(11)]
+        #[pallet::weight(10_000)]
+        pub fn writes_early(origin: OriginFor<T>, key: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            Items::<T>::insert(key, 1u64);
+            ensure!(key > 0u32, Error::<T>::BadInput);
+            Ok(())
+        }
     }
 }
 """
@@ -204,6 +224,8 @@ def test_dispatchables_are_recovered_from_the_weighted_attribute(tmp_path):
         ("event-before-state-change", "event_first"),
         ("time-window-comparison", "timed"),
         ("unchecked-transfer-result", "ignores_result"),
+        ("unbounded-loop-in-dispatchable", "loops"),
+        ("write-before-guard", "writes_early"),
     ],
 )
 def test_each_rule_fires_on_its_shape(tmp_path, rule, function):

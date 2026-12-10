@@ -115,6 +115,24 @@ def _unchecked_transfer_result(m: RustModule, f: RustFunction) -> Optional[str]:
     return " ".join(f.body[start:start + 110].split())
 
 
+def _unbounded_loop(m: RustModule, f: RustFunction) -> Optional[str]:
+    # A `while`/`loop` whose trip count depends on state an attacker may grow is a
+    # block-weight DoS. A `for ... in ...take(N)` is bounded and stays clean.
+    return _snippet(f, r"\b(while|loop)\b")
+
+
+def _write_before_guard(m: RustModule, f: RustFunction) -> Optional[str]:
+    # Effect before check: a storage write that runs before the first `ensure!`
+    # lets a later rejection leave a committed state change behind.
+    write = re.search(r"::<[^>]*>::(insert|mutate|put|remove|kill)\b", f.body)
+    if write is None:
+        return None
+    guard = re.search(r"\bensure!\s*\(", f.body)
+    if guard is None or guard.start() < write.start():
+        return None  # no guard at all is `no-origin-check`, not this rule
+    return " ".join(f.body[write.start():write.start() + 110].split())
+
+
 # ---------------------------------------------------------------------------
 # Solana / Anchor
 # ---------------------------------------------------------------------------
@@ -257,6 +275,20 @@ RUST_RULES: tuple[RustRule, ...] = (
         "Discarding a transfer result records success for a transfer that failed.",
         "If this transfer returns Err, does the state still record it as done?",
         _unchecked_transfer_result,
+    ),
+    RustRule(
+        "unbounded-loop-in-dispatchable", "denial-of-service", "medium",
+        "A while/loop whose trip count follows state an attacker can grow makes the "
+        "dispatchable's cost unbounded against the block weight.",
+        "Can I grow the loop's bound until this dispatchable cannot fit in a block?",
+        _unbounded_loop,
+    ),
+    RustRule(
+        "write-before-guard", "state-inconsistency", "medium",
+        "A storage write that runs before the first ensure! lets a later rejection "
+        "leave a committed state change behind.",
+        "If a check later in this body fails, what state change has already committed?",
+        _write_before_guard,
     ),
     RustRule(
         "anchor-unchecked-writable-account", "access-control", "medium",

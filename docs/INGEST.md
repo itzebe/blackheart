@@ -476,6 +476,8 @@ unprivileged account:
 | `event-before-state-change` | state-inconsistency | what does an indexer believe that is not true? |
 | `time-window-comparison` | ordering-timing | can I choose the block the window opens on? |
 | `unchecked-transfer-result` | silent-transfer-failure | does state record success for a failed transfer? |
+| `unbounded-loop-in-dispatchable` | denial-of-service | can I grow the loop bound until it cannot fit in a block? |
+| `write-before-guard` | state-inconsistency | if a later `ensure!` fails, what write already committed? |
 
 A flag is a lead. The scan on `pallet-assets` (34 dispatchables) produces **zero**
 flags, which is the correct answer for a hardened pallet and the reason the rule
