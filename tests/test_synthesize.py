@@ -187,9 +187,21 @@ def test_an_out_of_bound_loop_stays_unmodelled():
     assert not model.modelled
 
 
-def test_a_loop_that_reads_its_index_stays_unmodelled():
+def test_a_loop_that_reads_its_index_is_unrolled_exactly():
+    """A literal bound is unrolled with the index substituted, so ``+= i`` is
+    exact. Refusing any index-reading body lost the whole function; that was a
+    coverage gap, not a safety property."""
     model = interpret(_loop_function(
         "for (uint i = 0; i < 3; i++) { balances[msg.sender] += i; }"), "owner")
+    assert model.modelled
+    assert len(model.effects) == 3
+
+
+def test_a_loop_bounded_by_a_state_variable_stays_unmodelled():
+    """A bound the model cannot cap is not unrolled: a fixed count would
+    under-approximate the real loop -- a wrong model, not a partial one."""
+    model = interpret(_loop_function(
+        "for (uint i = 0; i < total; i++) { balances[msg.sender] += 1; }"), "owner")
     assert not model.modelled
 
 

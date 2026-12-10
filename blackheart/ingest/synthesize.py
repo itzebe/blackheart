@@ -454,6 +454,14 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         return node[1]
     if kind == "str":
         return node[1]
+    if kind == "newarray":
+        # ``new T[](n)`` in a local declaration: a bounded concrete list. A
+        # length outside the model's bound is a declared gap, never a guess.
+        length = _eval(node[1], state, actor, params, ctx)
+        if (not isinstance(length, int) or isinstance(length, bool)
+                or length < 0 or length > MAX_ARRAY):
+            raise ValueError("array length outside the modelled bound")
+        return [0] * length
     if kind == "sender":
         return actor
     if kind == "id":
@@ -532,7 +540,15 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         base = state[node[1]] if isinstance(node[1], str) else _eval(
             node[1], state, actor, params, ctx)
         key = _eval(node[2], state, actor, params, ctx)
-        return base.get(key, 0) if isinstance(base, dict) else 0
+        if isinstance(base, dict):
+            return base.get(key, 0)
+        if isinstance(base, (list, tuple)):
+            # An array parameter holds a bounded concrete list; ``users[i]``
+            # reads its element. An out-of-range index is 0, matching Solidity's
+            # zero for an absent mapping/array slot the model does not raise on.
+            return (base[key] if isinstance(key, int) and not isinstance(key, bool)
+                    and 0 <= key < len(base) else 0)
+        return 0
     if kind == "member":
         base_node, field = node[1], node[2]
         if base_node[0] == "id" and base_node[1] == "this" and field == "balance":
@@ -801,6 +817,9 @@ class OpModel:
     #: Names the body declares as locals. A call's return assigned to one of
     #: these binds in the frame; writing it to ``state`` would invent a slot.
     locals: tuple[str, ...] = ()
+    #: Parameters used as a local-array length or a dynamic loop bound. Their
+    #: domain is capped to the array bound so a loop is never unrolled short.
+    bounded_params: frozenset[str] = frozenset()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -887,8 +906,8 @@ _NEW_ARRAY_ASSIGN_RE = re.compile(
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _LOCAL_DECL_RE = re.compile(
-    r"^(?P<type>uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
-    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+    r"^(?P<type>(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\[\])*)"
     r"(?:\s+(?P<loc>memory|storage|calldata))?\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
@@ -1471,6 +1490,25 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 local_types[name] = _infer_var_type(value_text)
         elif local_types is not None:
             local_types[name] = declared
+        if declared.endswith("[]"):
+            new_match = re.match(r"^new\s+[\w.]+\s*\[\s*\]\s*\((.*)\)$",
+                                 (value_text or "").strip(), re.S)
+            if new_match is None:
+                # An array local not initialised with ``new T[](n)`` (an alias or
+                # a copy) is left unmodelled rather than guessed.
+                unmodelled.append(stmt)
+                return False
+            length_text = new_match.group(1).strip() or "0"
+            try:
+                length_node = parse_expression(length_text)
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            effect = _Effect("assign", name, None, ("newarray", length_node),
+                             condition, local=True)
+            effects.append(effect)
+            ordered.append(effect)
+            return False
         if m.group("loc") == "storage" and value_text is not None:
             # A storage pointer aliases the state slot it names: a write through
             # it is a write to that slot, so resolve it rather than drop it.
@@ -1973,6 +2011,12 @@ def _parse_block(text: str, condition: Optional[tuple],
         if item[0] == "simple":
             stmt = item[1]
             if aliases:
+                decl = _LOCAL_DECL_RE.match(stmt)
+                if decl is not None:
+                    # A redeclaration (a loop body re-run per unrolled iteration)
+                    # resets the name's alias; substituting the stale one would
+                    # corrupt the declaration itself (``cToken`` -> ``cTokens[0]``).
+                    aliases.pop(decl.group("name"), None)
                 for alias, target in aliases.items():
                     stmt = re.sub(rf"\b{re.escape(alias)}\b", target, stmt)
             if _parse_simple(stmt, condition, guards, guard_text, effects,
@@ -2394,13 +2438,31 @@ _BOUND_RE = re.compile(r"<\s*(\d+)")
 MAX_UNROLL = 8
 
 
-def _unroll(body: str) -> tuple[str, bool]:
-    """Unroll one bounded, loop-variable-free ``for`` loop, or leave it alone.
+def _loop_bound(header: str) -> Optional[str]:
+    """The ``< bound`` expression of a ``for (init; cond; step)`` header."""
+    parts = header.split(";")
+    if len(parts) != 3:
+        return None
+    match = re.search(r"<\s*(.+)$", parts[1].strip())
+    return match.group(1).strip() if match else None
 
-    A loop is only unrolled when its bound is a literal within ``MAX_UNROLL`` and
-    its body never reads the index. Anything else is left for ``interpret`` to
-    mark unmodelled -- a half-unrolled loop would be a wrong model, not a partial
-    one.
+
+def _subst_loop_var(text: str, var: str, value: int) -> str:
+    """Replace the loop variable with a literal index, word-bounded."""
+    return re.sub(rf"\b{re.escape(var)}\b", str(value), text)
+
+
+def _unroll(body: str, safe_bounds: frozenset[str] = frozenset()) -> tuple[str, bool]:
+    """Unroll a bounded ``for`` loop, or leave it for ``interpret`` to report.
+
+    A literal bound within ``MAX_UNROLL`` is unrolled exactly. A dynamic bound is
+    unrolled only when it is *provably* within the model's bound -- an array
+    parameter's ``.length`` (capped by ``MAX_ARRAY``), a parameter capped by
+    ``_bounded_loop_params``, or a local mirroring an array-parameter length. Any
+    other dynamic bound (a state variable, a runtime counter) is left alone,
+    because unrolling it to a fixed count would under-approximate the loop. The
+    loop variable is substituted with the literal index per iteration, so a body
+    that reads ``users[i]`` reads a concrete element.
     """
     match = _LOOP_RE.search(body)
     if not match:
@@ -2409,16 +2471,53 @@ def _unroll(body: str) -> tuple[str, bool]:
     variable = _LOOP_VAR_RE.search(f"for ({header})")
     if not variable:
         return body, False
-    if re.search(rf"\b{re.escape(variable.group(1))}\b", inner):
+    var = variable.group(1)
+    bound_text = _loop_bound(header)
+    if bound_text is None:
         return body, False
-    bound = _BOUND_RE.search(header)
-    if not bound:
+    literal = int(bound_text) if re.fullmatch(r"\d+", bound_text) else None
+    if literal is not None:
+        if literal < 0 or literal > MAX_UNROLL:
+            return body, False
+        repeated = " ".join([_subst_loop_var(inner.strip(), var, k)
+                             for k in range(literal)])
+        return body[:match.start()] + repeated + body[match.end():], True
+    if not (bound_text.endswith(".length") or bound_text in safe_bounds):
         return body, False
-    count = int(bound.group(1))
-    if count < 0 or count > MAX_UNROLL:
-        return body, False
-    repeated = " ".join([inner.strip()] * count)
-    return body[:match.start()] + repeated + body[match.end():], True
+    chunks = [f"if ({k} < {bound_text}) {{ {_subst_loop_var(inner.strip(), var, k)} }}"
+              for k in range(MAX_UNROLL)]
+    return body[:match.start()] + " ".join(chunks) + body[match.end():], True
+
+
+def _length_local_bounds(body: str, array_params: frozenset[str]) -> frozenset[str]:
+    """Locals that mirror an array *parameter* length, so a loop bound on them
+    is provably within the array bound. A local mirroring a state array's length
+    is not included: a state array is not bounded by the model."""
+    safe: set[str] = set()
+    for match in re.finditer(
+            r"(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\.length\b",
+            body):
+        if match.group(2) in array_params:
+            safe.add(match.group(1))
+    return frozenset(safe)
+
+
+def _bounded_loop_params(body: str, params: tuple[str, ...]) -> frozenset[str]:
+    """Parameters used as a local-array length or a dynamic loop bound.
+
+    Such a parameter drives the number of unrolled iterations, so its domain is
+    capped to the array bound: a loop is never silently unrolled short, and a
+    local array is never requested larger than the model holds. An array-typed
+    parameter is already capped by its own domain and is not listed here.
+    """
+    names: set[str] = set()
+    for match in re.finditer(
+            r"new\s+[\w.]+\s*\[\s*\]\s*\(\s*([A-Za-z_]\w*)\s*\)", body):
+        names.add(match.group(1))
+    for match in re.finditer(
+            r"for\s*\([^;]*;\s*[A-Za-z_]\w*\s*<\s*([A-Za-z_]\w*)\s*;", body):
+        names.add(match.group(1))
+    return frozenset(names & set(params))
 
 
 def _substitute(node: tuple, locals_: dict[str, tuple]) -> tuple:
@@ -2663,13 +2762,20 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    source_body = body
     if events:
         stripped_body = _strip_event_emissions(body, events)
         if stripped_body != body:
             body = stripped_body
             func = replace(func, body=body)
+    param_names = tuple(_param_name(p) for p in func.params)
+    array_params = frozenset(
+        _param_name(p) for p in func.params if p.split()[0].endswith("]"))
+    bounded = _bounded_loop_params(source_body, param_names)
     if "{" in body:
-        body, unrolled = _unroll(body)
+        safe_bounds = (array_params | bounded
+                       | _length_local_bounds(source_body, array_params))
+        body, unrolled = _unroll(body, safe_bounds)
         if unrolled:
             func = replace(func, body=body)
 
@@ -2746,6 +2852,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         opaques=tuple(opaques),
         opaque_domains=tuple(opaques.items()),
         locals=tuple(local_types),
+        bounded_params=bounded,
     )
 
 
@@ -2756,15 +2863,49 @@ def _param_name(param: str) -> str:
 
 def _param_domain(param: str, wrap: bool = False) -> list[Any]:
     typ = param.split()[0] if param.split() else ""
+    # An array type is checked first: ``address[]`` also starts with
+    # ``address``, and flattening it to a scalar address made ``users[i]`` and
+    # ``users.length`` unreadable, so every loop over an array parameter was
+    # unmodelled. An array parameter takes a bounded list of concrete elements.
+    if typ.endswith("]"):
+        return _array_domain(typ, wrap)
     if typ.startswith("address"):
         return ADDRESS_DOMAIN
     if typ.startswith("bool"):
         return [True, False]
     if typ.startswith(("uint", "int")):
         return LEGACY_UINT_DOMAIN if wrap else UINT_DOMAIN
-    if typ.endswith("]"):
-        return [[]]
     return ["0x"]
+
+
+#: The longest array a parameter may hold, so the alphabet (and a loop over it)
+#: stays finite. A longer runtime array is outside the model and is reported.
+MAX_ARRAY = 2
+
+
+def _array_domain(typ: str, wrap: bool = False) -> list[list[Any]]:
+    """A bounded set of concrete arrays for an array-typed parameter.
+
+    The element domain is the declared base type's domain; each candidate is a
+    list of at most ``MAX_ARRAY`` elements drawn from it (plus the empty array),
+    so ``users[i]`` reads a concrete address and ``users.length`` a concrete
+    length. Sound for the declared bound; a longer array is a declared gap.
+    """
+    base_type = typ[: typ.rindex("[")]
+    if base_type.startswith("address"):
+        base = list(ADDRESS_DOMAIN)
+    elif base_type.startswith("bool"):
+        base = [True, False]
+    elif base_type.startswith(("uint", "int")):
+        base = list(LEGACY_UINT_DOMAIN if wrap else UINT_DOMAIN)
+    else:
+        base = ["0x"]
+    candidates: list[list[Any]] = [[]]
+    for length in range(1, MAX_ARRAY + 1):
+        candidate = base[:length]
+        if len(candidate) == length and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
 
 
 # --------------------------------------------------------------------------- #
@@ -2885,6 +3026,10 @@ class SynthesizedTarget(Target, PureState):
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
                 domain[name] = _param_domain(decl, wrap=self._wrap)
+                if name in model.bounded_params:
+                    # A loop bound / array length: keep it within the unroll and
+                    # array bound so the model never under-counts iterations.
+                    domain[name] = [0, 1, 2]
             declared = dict(model.opaque_domains)
             for name in model.opaques:
                 domain[name] = list(declared.get(name, (0, 1, 10 ** 18)))
@@ -3309,6 +3454,36 @@ class SynthesizedTarget(Target, PureState):
             self._apply_path(state, effect, value, actor, params, ctx)
             return
         locals_ = ctx.setdefault("locals", {})
+        if (effect.index is not None and effect.target in locals_
+                and isinstance(locals_[effect.target], list)):
+            # ``results[i] = v`` on a local array writes the call frame, not the
+            # contract state. An index outside the modelled bound is a gap.
+            key = _eval(effect.index, state, actor, params, ctx)
+            frame = locals_[effect.target]
+            if not (isinstance(key, int) and not isinstance(key, bool)
+                    and 0 <= key < len(frame)):
+                raise ValueError("local array index outside the modelled bound")
+            current = frame[key]
+            if effect.kind == "assign":
+                result = value
+            elif effect.kind == "add":
+                result, _ = self._arith(current + value, wrapping, "overflow")
+            elif effect.kind == "sub":
+                result, _ = self._arith(current - value, wrapping, "underflow")
+            elif effect.kind == "mul":
+                result, _ = self._arith(current * value, wrapping, "overflow")
+            elif effect.kind == "div":
+                if value == 0:
+                    raise ValueError("division by zero")
+                result = _div_trunc(current, value)
+            elif effect.kind == "mod":
+                if value == 0:
+                    raise ValueError("modulo by zero")
+                result = _mod_trunc(current, value)
+            else:
+                raise ValueError(f"local array effect {effect.kind}")
+            frame[key] = result
+            return
         if effect.local and effect.index is not None:
             raise ValueError("a local array element is not modelled")
         key2 = None
