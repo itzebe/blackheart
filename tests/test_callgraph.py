@@ -145,3 +145,19 @@ def test_a_state_variable_type_resolves_the_receiver():
     graph = infer_calls(_contracts(source))
     assert [(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges] == [
         ("Attacker", "attack", "Bank", "withdraw")]
+
+
+def test_a_receiver_call_inside_an_internal_helper_is_attributed_to_the_caller():
+    # ``splitDAO`` calls ``withdrawRewardFor``, which calls ``rewardAccount.payOut``.
+    # A body-only scan misses the link; the inference follows the internal helper.
+    source = """
+    contract Account { function payOut(address to, uint amount) external {} }
+    contract Bank {
+        Account rewardAccount;
+        function withdrawRewardFor(address who) internal { rewardAccount.payOut(who, 1); }
+        function splitDAO() external { withdrawRewardFor(msg.sender); }
+    }
+    """
+    graph = infer_calls(_contracts(source))
+    edges = {(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges}
+    assert ("Bank", "splitDAO", "Account", "payOut") in edges

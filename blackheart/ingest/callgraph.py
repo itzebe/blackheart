@@ -33,6 +33,10 @@ _RECEIVER_CALL = re.compile(
     r"\b([A-Za-z_]\w*)\s*(?:\([^;{}]*\))?\s*\.\s*([A-Za-z_]\w*)"
     r"\s*(?:\{[^}]*\})?\s*\(")
 _NEW = re.compile(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
+#: A bare call ``helper(...)`` -- an internal call the protocol link inference
+#: follows so a receiver call inside a helper is attributed to the operation
+#: that inlines it (``splitDAO`` -> ``withdrawRewardFor`` -> ``payOut``).
+_BARE_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _IGNORED_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
     "string", "bytes", "uint", "int", "bool", "keccak256", "sha256", "ecrecover",
@@ -82,6 +86,28 @@ def _known_ops(contracts: dict[str, ContractSurface]) -> dict[str, set[str]]:
             if _concrete(surface)}
 
 
+def _transitive_bodies(body: str, bodies: dict[str, str]) -> list[str]:
+    """The function body plus the bodies of the internal helpers it calls.
+
+    ``splitDAO`` calls ``withdrawRewardFor``, which calls ``rewardAccount.payOut``;
+    the receiver call is in the helper, so a body-only scan misses the link. A
+    helper is followed only when the name is a function of the same contract and
+    it has not been visited, so a cycle cannot loop.
+    """
+    seen: set[str] = set()
+    out = [body]
+    frontier = [body]
+    while frontier:
+        text = frontier.pop()
+        for match in _BARE_CALL.finditer(text):
+            name = match.group(1)
+            if name in bodies and name not in seen:
+                seen.add(name)
+                out.append(bodies[name])
+                frontier.append(bodies[name])
+    return out
+
+
 def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
     """Infer call edges among the supplied contracts, resolving only uniquely."""
     known_ops = _known_ops(contracts)
@@ -117,32 +143,34 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
     unresolved: list[dict] = []
     seen: set[tuple[str, str, str, str]] = set()
     for caller, surface in sorted(contracts.items()):
+        bodies = {f.name: f.body for f in surface.functions
+                  if f.body and not f.declaration_only}
         for func in surface.functions:
             if not func.externally_callable:
                 continue
-            body = func.body
-            for match in _RECEIVER_CALL.finditer(body):
-                receiver, op = match.group(1), match.group(2)
-                if receiver in _IGNORED_RECEIVERS:
-                    continue
-                evidence = f"{caller}.{func.name}: {receiver}.{op}()"
-                callee, reason = resolve(caller, receiver, op)
-                if not callee or callee == caller:
-                    if callee == caller:
+            for text in _transitive_bodies(func.body, bodies):
+                for match in _RECEIVER_CALL.finditer(text):
+                    receiver, op = match.group(1), match.group(2)
+                    if receiver in _IGNORED_RECEIVERS:
                         continue
-                    unresolved.append({"caller": caller, "caller_op": func.name,
-                                       "receiver": receiver, "callee_op": op,
-                                       "reason": reason})
-                    continue
-                key = (caller, func.name, callee, op)
-                if key in seen:
-                    continue
-                seen.add(key)
-                edges.append(CallEdge(caller, func.name, callee, op, evidence))
-            for match in _NEW.finditer(body):
-                deployments.append({"caller": caller, "caller_op": func.name,
-                                    "contract": match.group(1),
-                                    "evidence": f"{caller}.{func.name}: new {match.group(1)}()"})
+                    evidence = f"{caller}.{func.name}: {receiver}.{op}()"
+                    callee, reason = resolve(caller, receiver, op)
+                    if not callee or callee == caller:
+                        if callee == caller:
+                            continue
+                        unresolved.append({"caller": caller, "caller_op": func.name,
+                                           "receiver": receiver, "callee_op": op,
+                                           "reason": reason})
+                        continue
+                    key = (caller, func.name, callee, op)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    edges.append(CallEdge(caller, func.name, callee, op, evidence))
+                for match in _NEW.finditer(text):
+                    deployments.append({"caller": caller, "caller_op": func.name,
+                                        "contract": match.group(1),
+                                        "evidence": f"{caller}.{func.name}: new {match.group(1)}()"})
     notes: list[str] = []
     if unresolved:
         notes.append(f"{len(unresolved)} call receiver(s) could not be resolved uniquely")
