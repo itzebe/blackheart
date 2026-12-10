@@ -131,7 +131,7 @@
    "source": "../../harnesses/dvdf/src",
    "contract": "UnstoppableVault",
    "protocol": true,
-   "max_depth": 3,
+   "max_depth": 4,
    "budget": 200000,
    "expect_contracts": [
     "UnstoppableVault"
@@ -214,6 +214,28 @@
     "VulnerableRegistry"
    ],
    "impact": "any caller can set the registry owner"
+  },
+  {
+   "id": "training-solvency-double-pay",
+   "title": "Training: a bank pays a withdrawal without decrementing the balance",
+   "class": "accounting",
+   "kind": "training",
+   "source": "../../harnesses/solvency/src",
+   "contract": "VulnerableBank",
+   "protocol": true,
+   "max_depth": 4,
+   "budget": 2000000,
+   "expect_contracts": [
+    "VulnerableBank"
+   ],
+   "control_patch": [
+    {
+     "file": "Solvency.sol",
+     "find": "        // BUG: the balance is not decremented, so the same deposit pays twice.\n        token.transfer",
+     "replace": "        balanceOf[msg.sender] -= amount;\n        token.transfer"
+    }
+   ],
+   "impact": "the same deposit is paid twice; the balance never decreases"
   }
  ]
 }
