@@ -466,6 +466,20 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         functions = ctx.get("functions") or {}
         model = functions.get(name)
         if model is None:
+            # A view helper used as a condition: execute it on a copy of the
+            # state so its return is exact and no state change escapes.
+            target = ctx.get("target")
+            helper = (ctx.get("all_helpers") or {}).get(name)
+            if (target is not None and helper is not None and helper.modelled
+                    and helper.mutability in ("view", "pure", "constant")):
+                values = tuple(_eval(arg, state, actor, params, ctx)
+                               for arg in args)
+                bound = dict(zip(helper.params, values))
+                trial = copy.deepcopy(state)
+                if target.apply_ordered(trial, helper, actor, bound):
+                    return _eval_function_values(
+                        helper, trial, actor, bound,
+                        {**ctx, "locals": {}})[0]
             raise ValueError(f"unknown function {name!r}")
         values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         bound = dict(zip(model.params, values))
@@ -753,6 +767,8 @@ class OpModel:
     #: A payable operation receives ``msg.value``: the model credits the
     #: contract's ether balance with it.
     payable: bool = False
+    #: The declared mutability (``view``/``pure``/``constant``/``payable``).
+    mutability: str = ""
     modelled: bool = True
     unmodelled: tuple[str, ...] = ()
     #: External-call return values a branch reads. Each is modelled as a declared
@@ -2452,6 +2468,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         return_text=return_text,
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         payable=func.mutability == "payable",
+        mutability=func.mutability,
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
         opaques=tuple(opaques),
@@ -2668,6 +2685,7 @@ class SynthesizedTarget(Target, PureState):
             return False
         stack.add(model.name)
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
+               "all_helpers": self._callables, "target": self,
                "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
                # Declared locals live in the frame: a call's return assigned to
                # one must not be written to the contract's state.
