@@ -36,6 +36,7 @@ from .synthesize import (
     apply_seed,
     _Call,
     _eval,
+    _resolve_inheritance,
     _spend_ether,
     _transfer_recipient,
     is_native_transfer,
@@ -1153,7 +1154,14 @@ def build_protocol(
     contracts, assumed_notes, assumed = assume_standard_erc20(all_contracts)
     graph_supplied = graph is not None
     if graph is None:
-        graph = infer_calls(contracts) if infer_links else CallGraph()
+        # Resolve inheritance before inferring edges: a state variable declared
+        # in a base contract (the DAO's ``ManagedAccount rewardAccount`` lives in
+        # ``DAOInterface``) must resolve to its contract, or the reentrancy call
+        # ``rewardAccount.payOut`` is an unresolved receiver and the callback is
+        # never composed.
+        graph = (infer_calls({n: _resolve_inheritance(s, contracts)
+                              for n, s in contracts.items()})
+                 if infer_links else CallGraph())
     if roots:
         closure = _link_closure(tuple(roots), graph, tuple(links), contracts)
         contracts = {n: s for n, s in contracts.items() if n in closure}
