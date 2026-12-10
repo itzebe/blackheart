@@ -581,6 +581,10 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             return 0
         if field == "length" and isinstance(base, list):
             return len(base)
+        if field == "balance" and isinstance(base, str) and ctx.get("on_view"):
+            # ``rewardAccount.balance``: the ether a contract-typed state var
+            # holds lives in the composed state, not the caller's own slot.
+            return ctx["on_view"](base, "__balance__", (), state)
         raise ValueError(f"cannot read .{field} from {base!r}")
     if kind == "struct":
         return {field: _eval(expr, state, actor, params, ctx)

@@ -35,6 +35,7 @@ from .synthesize import (
     SynthesizedTarget,
     apply_seed,
     _Call,
+    _ETHER,
     _eval,
     _resolve_inheritance,
     _spend_ether,
@@ -658,6 +659,9 @@ class ProtocolTarget(Target, PureState):
                 raise ValueError(reason)
             callee_name = candidates[0] if candidates else ""
             callee = self.targets.get(callee_name)
+            if method == "__balance__":
+                # ``x.balance`` for a contract ``x``: its ether in the composed state.
+                return (state.get(callee_name) or {}).get(_ETHER, 0)
             normalized = tuple(contract if a == "this" else a for a in args)
             if callee is not None:
                 moved = self._call_in_expression(
@@ -721,6 +725,13 @@ class ProtocolTarget(Target, PureState):
             if call.op == "transfer":
                 return reverted()
             return returned(False)
+        # A callback to the actor is checked first: ``_recipient.call.value(v)()``
+        # is the reentry point, not a plain payment.
+        if _may_call_actor(call, params=frame, actor=real_actor):
+            return self._reenter(call, caller_contract, caller_op, state,
+                                 caller_state, real_actor, params, call_ctx,
+                                 real_actor=real_actor,
+                                 root_params=root_params)
         if is_value_only_call(call):
             # A low-level ``x.call.value(v)()`` with no calldata pays ``x`` and
             # runs only its ether intake; it is a native payment, not
@@ -732,11 +743,6 @@ class ProtocolTarget(Target, PureState):
                 caller_contract, call.receiver, caller_state, actor, frame,
                 call_ctx)
         if not candidates:
-            if _may_call_actor(call, params=frame, actor=real_actor):
-                return self._reenter(call, caller_contract, caller_op, state,
-                                     caller_state, real_actor, params, call_ctx,
-                                     real_actor=real_actor,
-                                     root_params=root_params)
             if is_native_transfer(call):
                 # The ether already moved; a native payment runs no callee code
                 # the model needs, so the call returns instead of being a gap.

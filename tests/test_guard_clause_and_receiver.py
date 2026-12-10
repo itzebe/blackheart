@@ -118,3 +118,27 @@ def test_a_value_only_low_level_call_is_a_payment_not_a_callee_function():
     target.step(state, "Src.pay", "attacker", {"v": 5})
     assert target.last_outcome == "COMPLETED", target.unmodelled_calls
     assert state["Sink"]["n"] == 0
+
+
+ETHER_BALANCE = """
+contract Bank {
+    function deposit() external payable {}
+}
+contract Holder {
+    uint256 public x;
+    Bank public bank;
+    function read() external { x = bank.balance; }
+}
+"""
+
+
+def test_a_contract_typed_state_vars_balance_reads_its_ether():
+    # ``bank.balance`` reads the composed contract's ether, not the caller's
+    # own slot (the DAO's ``rewardAccount.balance`` was a gap).
+    target = _compose(ETHER_BALANCE, ("Holder", "Bank"))
+    state = target.reset()
+    apply_seed(state["Holder"], {"bank": "Bank"})
+    state["Bank"]["__balance__"] = 42
+    target.step(state, "Holder.read", "attacker", {})
+    assert target.last_outcome == "COMPLETED", target.unmodelled_calls
+    assert state["Holder"]["x"] == 42
