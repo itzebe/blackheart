@@ -40,6 +40,7 @@ from .synthesize import (
     _spend_ether,
     _transfer_recipient,
     is_native_transfer,
+    is_value_only_call,
     parse_expression,
     synthesize,
 )
@@ -720,6 +721,11 @@ class ProtocolTarget(Target, PureState):
             if call.op == "transfer":
                 return reverted()
             return returned(False)
+        if is_value_only_call(call):
+            # A low-level ``x.call.value(v)()`` with no calldata pays ``x`` and
+            # runs only its ether intake; it is a native payment, not
+            # ``x.call``. A ``.call`` with calldata stays a real call.
+            return returned(True)
         candidates = self._receiver_candidates(caller_contract, call.receiver)
         if not candidates:
             candidates = self._receiver_from_state(

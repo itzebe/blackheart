@@ -94,3 +94,27 @@ def test_a_call_that_carries_ether_binds_msg_value_in_a_legacy_callee():
     target.step(state, "Caller.pay", "attacker", {"v": 7})
     assert target.last_outcome == "COMPLETED", target.unmodelled_calls
     assert state["Callee"]["seen"] == 7
+
+
+VALUE_ONLY = """
+contract Sink {
+    uint256 public n;
+    function bump() external { n += 1; }
+}
+contract Src {
+    Sink public sink;
+    function pay(uint256 v) external { sink.call.value(v)(); }
+}
+"""
+
+
+def test_a_value_only_low_level_call_is_a_payment_not_a_callee_function():
+    # ``sink.call.value(v)()`` sends ether and runs only Sink's ether intake.
+    # It must not be resolved as the non-existent ``Sink.call`` (a gap that
+    # blocked the DAO's ``extraBalance.call.value(...)()``).
+    target = _compose(VALUE_ONLY, ("Src", "Sink"))
+    state = target.reset()
+    apply_seed(state["Src"], {"sink": "Sink", "__balance__": 100})
+    target.step(state, "Src.pay", "attacker", {"v": 5})
+    assert target.last_outcome == "COMPLETED", target.unmodelled_calls
+    assert state["Sink"]["n"] == 0

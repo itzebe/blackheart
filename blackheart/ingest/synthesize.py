@@ -2270,6 +2270,16 @@ def is_native_transfer(call: "_Call") -> bool:
     return call.op in ("transfer", "send") and len(call.args) == 1
 
 
+def is_value_only_call(call: "_Call") -> bool:
+    """True for a low-level ``x.call.value(v)()`` with no calldata.
+
+    It pays ``x`` and runs only its ether intake (receive/fallback), which the
+    model treats as a native payment. A ``.call`` that carries calldata runs a
+    real function and is not a payment.
+    """
+    return call.op == "call" and not call.args and call.value is not None
+
+
 def _is_actor_receiver(call: "_Call", params: dict, actor: str) -> bool:
     """Whether this call reaches code the actor controls.
 
