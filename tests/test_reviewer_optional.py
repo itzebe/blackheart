@@ -252,3 +252,28 @@ def test_a_local_ollama_provider_can_be_an_independent_reviewer(monkeypatch):
     assert result.configured and result.provider == "ollama"
     assert result.model == get_spec("ollama").default_model
     assert not result.available  # configured is not verified without a probe
+
+
+def test_an_invalid_reviewer_key_is_not_read_as_independent(monkeypatch):
+    """A configured but failing reviewer credential is unavailable, not independent.
+
+    A distinct provider with a bad key is *configured* but its liveness probe
+    fails. The resolution must record SAME_MODEL -- the fallback the workflow
+    actually performs -- and never promote a dead credential to an independent
+    reviewer.
+    """
+    monkeypatch.setenv("BLACKHEART_PROVIDERS", "ollama")
+    router = ModelRouter.from_env()
+    provider = router._providers["ollama"]
+
+    class _Unhealthy:
+        healthy = False
+        detail = "401 unauthorized"
+
+    monkeypatch.setattr(provider, "health", lambda timeout=15: _Unhealthy())
+    result = resolve_reviewer_model(router, primary="local", probe=True)
+    assert result.configured is True
+    assert result.verified is False
+    assert result.available is False
+    assert result.independence is ReviewIndependence.SAME_MODEL
+    assert "liveness probe" in result.reason.lower() or "unavailable" in result.reason.lower()

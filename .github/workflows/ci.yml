@@ -22,6 +22,15 @@ jobs:
         run: python -m mypy blackheart
       - name: Unit tests
         run: python -m pytest tests/ -m "not slow" -q
+      - name: Reviewer independence with every provider key stripped
+        run: |
+          # The reviewer model is optional. Strip every provider credential, then
+          # prove: a same-model review is recorded SAME_MODEL and refused at
+          # CONFIRMED, an invalid key is not read as independent, and no release
+          # check consults the reviewer at all.
+          for key in $(env | grep -oE '^[A-Z0-9_]+_API_KEY=' | tr -d '='); do unset "$key"; done
+          if env | grep -qE '^[A-Z0-9_]+_API_KEY='; then echo "a provider key survived the strip"; exit 1; fi
+          python -m pytest tests/test_reviewer_optional.py -q
       - name: Differential (vulnerable breaks, guarded holds)
         run: python -m blackheart differential
       - name: Probe benchmark (bug classes; fails on any regression)
