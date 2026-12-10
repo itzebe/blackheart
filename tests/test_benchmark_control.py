@@ -8,8 +8,6 @@ find its anchor is an error, never a silent no-op.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from blackheart.benchmark.corpus import Case, CaseResult, Outcome, load_manifest

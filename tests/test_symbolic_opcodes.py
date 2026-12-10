@@ -12,8 +12,6 @@ from blackheart.evmworld import Account, World, execute_message
 from blackheart.symbolic.evm import ATTACKER, MASK, SELF, explore, find_witness
 from blackheart.symbolic.poc import witness_poc
 
-MASK = (1 << 256) - 1
-
 
 def _push32(value: int) -> bytes:
     return bytes([0x7F]) + (value & MASK).to_bytes(32, "big")
