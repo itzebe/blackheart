@@ -24,6 +24,7 @@ import urllib.request
 from typing import Any, Optional
 
 from ..model import SystemModel
+from ...authz import assert_authorized
 from ...noise import NoiseGovernor
 from .authz import LocalScope, is_forbidden_address, is_loopback_host
 from .base import BaseExecutionAdapter
@@ -52,7 +53,8 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
     def __init__(self, base_url: str, model: SystemModel, scope: LocalScope, *,
                  identities: Optional[dict[str, dict[str, str]]] = None,
                  timeout: float = 10.0, budget=None, health_path: str = "/health",
-                 noise: Optional[NoiseGovernor] = None) -> None:
+                 noise: Optional[NoiseGovernor] = None,
+                 authorization: Optional[Any] = None, asset: str = "") -> None:
         super().__init__(scope, budget=budget, timeout=timeout)
         parsed = urllib.parse.urlsplit(base_url)
         if parsed.scheme not in ("http", "https"):
@@ -68,6 +70,11 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
         #: Optional per-host pacer: every live request is throttled through it so a
         #: research run cannot hammer the target (the "no DoS" rule, enforced).
         self.noise = noise
+        #: Optional program authorization record. The loopback scope is the
+        #: mandatory gate; a record, when supplied, is checked too and refuses an
+        #: asset the program did not authorize before any request is sent.
+        self.authorization = authorization
+        self.asset = asset or base_url
 
     # -- lifecycle ------------------------------------------------------- #
 
@@ -77,6 +84,8 @@ class HttpExecutionAdapter(BaseExecutionAdapter):
             raise ScopeError(f"refusing to contact forbidden address {self.host!r}")
         if not is_loopback_host(self.host):
             raise ScopeError(f"refusing non-loopback host {self.host!r}")
+        if self.authorization is not None:
+            assert_authorized(self.authorization, self.asset)
         # confirm the target is actually up (a health probe is a real request)
         try:
             body = self._request("GET", self.health_path, actor="", params={}, op_headers={})
