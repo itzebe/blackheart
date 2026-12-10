@@ -18,7 +18,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
-from .expr import Bin, Const, Expr, Index, Neg, Not, Var, eval_expr
+from .expr import Bin, Const, Expr, Index, Neg, Not, Var, eval_expr, BitNot
 from .linear import linear_unsat
 
 INF = float("inf")
@@ -66,6 +66,12 @@ def interval(expr: Expr, bounds: dict[str, tuple[float, float]]) -> tuple[float,
     if isinstance(expr, Not):
         lo, hi = _truth_interval(interval(expr.operand, bounds))
         return (1 - hi, 1 - lo)
+    if isinstance(expr, BitNot):
+        lo, hi = interval(expr.operand, bounds)
+        if lo == hi and isinstance(lo, (int, float)):
+            value = (~int(lo)) & ((1 << 256) - 1)
+            return (value, value)
+        return (-float("inf"), float("inf"))
     if isinstance(expr, Bin):
         op = expr.op
         if op in ("&&", "||"):
@@ -312,6 +318,6 @@ def _vars(expr: Expr) -> set[Var]:
         return {expr}
     if isinstance(expr, Bin):
         return _vars(expr.left) | _vars(expr.right)
-    if isinstance(expr, (Not, Neg)):
+    if isinstance(expr, (Not, Neg, BitNot)):
         return _vars(expr.operand)
     return set()
