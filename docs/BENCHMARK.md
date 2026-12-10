@@ -80,7 +80,7 @@ Measured on the current tree (every case bounded; the full run is a few minutes)
 | `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED / 264 model gaps on a large multi-contract tree |
 | `compound-2021-distribution` | historical | UNMODELLED | belief UNTESTED / 88 model gaps |
-| `dvdf-unstoppable` | training | UNMODELLED | 5 reachable items outside the model |
+| `dvdf-unstoppable` | training | **HIT** | `UnstoppableVault:erc4626:nonzero-shares` (the donation desync); the lexer now models the monitor's `try/catch` |
 | `dvdf-erc4626-vulnerable` | training | **HIT** | `VulnerableVault:erc4626:nonzero-shares` |
 | `dvdf-erc4626-safe` | training | **HIT** | clean at depth 2 / 2e6 (the virtual-shares offset holds) |
 | `corpus-reentrancy-bank` | training | **HIT** | `VulnerableBank:ether:solvency:balanceOf`, 3 steps |
@@ -94,13 +94,14 @@ Before this slice the historical row read `INVALID_SOURCE` for the DAO and
 every case, and a determination that is not a hit names its gap. `HIT` on a
 `expect_safe` case is the pass condition (the patched twin stayed clean).
 
-**After (2026-12-10, this slice): 8 of 12 reproduced.** The two guarded twins
-that were missing or short-budgeted are now clean `HIT`s: `dvdf-erc4626-safe`
-(depth 2 / 2e6; the offset defence holds under the same alphabet) and the new
-`training-solvency-safe` (`SafeBank`, debits before paying). The **historical**
-row is unchanged at **1 of 4** (`euler` only) — the three non-Euler cases are
-`UNMODELLED` because the `synthesize` model cannot read their large functions,
-not because a case is missing. Closing that is the next capability task, below.
+**After (2026-12-10, this slice): 9 of 12 reproduced.** The **training row is now
+8 of 8**: `dvdf-unstoppable` moved from `UNMODELLED` to a `HIT` once the lexer
+learned to model a `try/catch` as a bounded two-branch call (the monitor's
+`checkFlashLoan` wraps `vault.flashLoan` in one), and its case budget now covers
+the composition. The **historical row is unchanged at 1 of 4** (`euler` only) —
+the three non-Euler cases are `UNMODELLED` because the `synthesize` model cannot
+read their large functions, not because a case is missing. Closing that is the
+next capability task, below.
 
 ## What the baseline says to do next
 
