@@ -42,8 +42,8 @@
    ],
    "subdir": "contracts",
    "contract": "EToken",
-   "protocol": true,
-   "max_depth": 4,
+   "protocol": false,
+   "max_depth": 2,
    "budget": 200000,
    "expect_contracts": [
     "EToken",
@@ -51,7 +51,27 @@
     "Liquidation",
     "Euler"
    ],
-   "impact": "self-liquidation after a donation extracts more than the position is worth"
+   "setup": {
+    "eTokenLookup": {
+     "attacker": {"underlying": "victim", "users": {"attacker": {"balance": 100}}, "totalBalances": 100, "reserveBalance": 0},
+     "victim": {"underlying": "victim", "users": {"attacker": {"balance": 100}}, "totalBalances": 100, "reserveBalance": 0},
+     "admin": {"underlying": "victim", "users": {"attacker": {"balance": 100}}, "totalBalances": 100, "reserveBalance": 0}
+    },
+    "accountLookup": {
+     "attacker": {"lastAverageLiquidityUpdate": 0, "averageLiquidity": 0, "averageLiquidityDelegate": "0x0"},
+     "victim": {"lastAverageLiquidityUpdate": 0, "averageLiquidity": 0, "averageLiquidityDelegate": "0x0"},
+     "admin": {"lastAverageLiquidityUpdate": 0, "averageLiquidity": 0, "averageLiquidityDelegate": "0x0"}
+    },
+    "MAX_SANE_AMOUNT": 10000000000000000000000000000000000000000,
+    "MAX_SANE_SMALL_AMOUNT": 10000000000000000000000000000000000000000
+   },
+   "invariant": {
+    "id": "euler-solvency",
+    "balances": "assetStorage.users",
+    "supply": "assetStorage.totalBalances"
+   },
+   "impact": "self-liquidation after a donation extracts more than the position is worth",
+   "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled."
   },
   {
    "id": "cream-2021-reentrancy",

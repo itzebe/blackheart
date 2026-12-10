@@ -61,6 +61,13 @@ def test_ratchet_reports_a_missing_tree_as_a_gap(tmp_path):
 
 def test_named_protocol_timelock_is_fully_modelled():
     """The first construct fix must be visible as a named-protocol win."""
+    tree = ROOT / "benchmarks/historical/vendor/compound-2021-distribution"
+    if not tree.is_dir():
+        # The pinned source is fetched, not committed (``vendor/`` is ignored),
+        # so an unfetched tree is a skip, not a modelling regression.
+        import pytest
+
+        pytest.skip("run `blackheart benchmark fetch --case compound-2021-distribution`")
     contracts = _contracts("benchmarks/historical/vendor/compound-2021-distribution")
     registry = _contract_registry(contracts)
     timelock = next(c for c in contracts if c.name == "Timelock")

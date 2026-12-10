@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from ..pipeline import PipelineConfig, run_source_pipeline
-from .corpus import Case, CaseResult, Outcome, Scorecard, classify
+from .corpus import Case, CaseResult, Outcome, Scorecard, case_invariants, classify
 from .fetch import fetch_case
 
 
@@ -65,6 +65,8 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         protocol=case.protocol,
         max_depth=case.max_depth,
         certify_max_sequences=case.budget,
+        seed=dict(case.setup),
+        extra_invariants=case_invariants(case),
         # A benchmark never writes into the findings repository: the run is a
         # measurement, and a scorecard row is not a submission.
         write_finding=False,

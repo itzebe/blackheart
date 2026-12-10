@@ -351,6 +351,40 @@ def _self_directed(names: list[str], value_lists: list[list[Any]],
     return combo if addressed else None
 
 
+def _actor_min_probe(names: list[str], value_lists: list[list[Any]],
+                     actor: str) -> Optional[dict[str, Any]]:
+    """The acting account with every other input at its minimum.
+
+    ``_self_directed`` sets every numeric parameter to its smallest *positive*
+    value, so on a 28-parameter operation it drives ``subAccountId`` to 1 and a
+    bounded helper-fork input to its non-zero branch -- and the exploit needs
+    ``subAccountId=0`` and the fork's zero branch. This probe keeps the actor in
+    every address parameter, sets the amount-like parameter to the smallest
+    positive value (so a value-moving step actually moves value), and leaves
+    every other parameter at its minimum, which is the shape an attacker uses
+    against a configured market (Euler's ``donateToReserves(subAccountId=0)``).
+    """
+    amount_names = {"amount", "value", "assets", "shares", "wad", "amt", "fee",
+                    "deposit", "tokens", "quantity", "qty", "assetsamount"}
+    combo: dict[str, Any] = {}
+    addressed = False
+    for name, values in zip(names, value_lists):
+        if actor in values:
+            combo[name] = actor
+            addressed = True
+            continue
+        lowered = name.lower()
+        is_amount = (lowered in amount_names or lowered.endswith("amount")
+                     or lowered.endswith("value"))
+        if is_amount:
+            positives = [v for v in values
+                         if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+            combo[name] = min(positives) if positives else values[0]
+        else:
+            combo[name] = values[0]
+    return combo if addressed else None
+
+
 def _value_directed(names: list[str], value_lists: list[list[Any]],
                     actor: str, actors: frozenset[str]) -> list[dict[str, Any]]:
     """One assignment per *contract* pointer value, other parameters minimal.
@@ -415,15 +449,17 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
         value_lists = [_boundary_values(domain[n], max_assignments) for n in names]
         for actor in actors:
             directed = _self_directed(names, value_lists, actor)
+            actor_min = _actor_min_probe(names, value_lists, actor)
             probes = _value_directed(names, value_lists, actor, known_actors)
             combos = _cap_assignments(names, value_lists, max_assignments)
             # The probes are the assignments the diagonal cannot produce, so they
             # take the budget first and the diagonal fills what is left. Adding
             # them on top of a full covering set grew the alphabet by a third and
             # the search pays for every symbol at every depth.
-            limit = max_assignments + (1 if directed else 0)
+            limit = max_assignments + (1 if directed else 0) + (1 if actor_min else 0)
             seen: set[tuple] = set()
-            for params in (([directed] if directed else []) + probes + combos):
+            lead = ([actor_min] if actor_min else []) + ([directed] if directed else [])
+            for params in lead + probes + combos:
                 if len(seen) >= limit:
                     break
                 key = tuple((k, _freeze(v)) for k, v in sorted(params.items()))

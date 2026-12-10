@@ -2662,9 +2662,13 @@ class SynthesizedTarget(Target, PureState):
         instance that produced the witness.
         """
         fresh = type(self)(self.contract, self.op_models(), tuple(self.invariants()),
-                           self._owner_var, self._mappings, self._scalars)
+                           self._owner_var, self._mappings, self._scalars,
+                           helpers=tuple(self._helpers.values()),
+                           no_effect=self._no_effect, wrap=self._wrap)
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
+        fresh.branch_hits = None
+        fresh.guard_hits = None
         return fresh
 
     def invariants(self) -> list[InvariantSpec]:
@@ -2710,6 +2714,16 @@ class SynthesizedTarget(Target, PureState):
         if model.name in stack:
             return False
         stack.add(model.name)
+        # Apply in place and roll back on failure. A per-call deepcopy-and-swap
+        # detaches a storage-pointer local from the state it aliases, so a
+        # write through a pointer a helper returned (Euler's
+        # ``assetStorage = CALLER()``) was silently lost.
+        snapshot = copy.deepcopy(state)
+
+        def fail() -> bool:
+            state.clear()
+            state.update(snapshot)
+            return False
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "all_helpers": self._callables, "target": self,
                "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
@@ -2733,17 +2747,17 @@ class SynthesizedTarget(Target, PureState):
                     passed = bool(_eval(guard, state, actor, params, ctx))
                     self._record_guard(model.name, guard_index, passed)
                     if not passed:
-                        return False
+                        return fail()
                 except (ValueError, TypeError, KeyError):
-                    return False
-            candidate = copy.deepcopy(state)
+                    return fail()
+            candidate = state
             items = model.ordered or (tuple(model.effects) + tuple(model.calls))
             for index, item in enumerate(items):
                 if isinstance(item, _Call):
                     if item.receiver == "":
                         if not self._apply_internal(candidate, item, actor, params,
                                                     ctx, on_call, on_view, stack):
-                            return False
+                            return fail()
                     elif on_call is not None:
                         result = on_call(item, candidate, ctx)
                         if isinstance(result, CallResult):
@@ -2753,27 +2767,27 @@ class SynthesizedTarget(Target, PureState):
                                 # the model moves the ether to the named address.
                                 if not self._pay_native(item, candidate, actor,
                                                         params, ctx):
-                                    return False
+                                    return fail()
                                 continue
                             if not result.returned:
-                                return False
+                                return fail()
                             if item.require_return:
                                 if not result.values or not result.values[0]:
-                                    return False
+                                    return fail()
                             if item.assign_lvalue is not None:
                                 if not result.values:
-                                    return False
+                                    return fail()
                                 try:
                                     self._write_lvalue(candidate, item.assign_lvalue,
                                                        result.values[0], actor,
                                                        params, ctx)
                                 except (ValueError, TypeError, KeyError):
-                                    return False
+                                    return fail()
                             targets = item.assign_targets or (
                                 (item.assign_to,) if item.assign_to else ())
                             if targets:
                                 if any(targets[len(result.values):]):
-                                    return False
+                                    return fail()
                                 locals_ = ctx.setdefault("locals", {})
                                 for target, value in zip(targets, result.values):
                                     if target and target in locals_:
@@ -2784,14 +2798,14 @@ class SynthesizedTarget(Target, PureState):
                             # The handler declined: a native payment still moves
                             # its ether; anything else is an unresolved call.
                             if not is_native_transfer(item):
-                                return False
+                                return fail()
                             if not self._pay_native(item, candidate, actor,
                                                     params, ctx):
-                                return False
+                                return fail()
                     elif item.assign_lvalue is not None:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
-                        return False
+                        return fail()
                     elif (_is_actor_receiver(item, params, actor)
                           or is_native_transfer(item)):
                         # No handler: the actor's own account accepts, and a
@@ -2799,7 +2813,7 @@ class SynthesizedTarget(Target, PureState):
                         # code the model needs -- either way the ether leaves and
                         # lands with whoever the receiver names.
                         if not self._pay_native(item, candidate, actor, params, ctx):
-                            return False
+                            return fail()
                     elif item.assign_fallback is not None:
                         # An unlinked getter's return is a bounded input.
                         ctx.setdefault("locals", {})[item.assign_to] = _eval(
@@ -2807,7 +2821,7 @@ class SynthesizedTarget(Target, PureState):
                     elif item.require_return:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
-                        return False
+                        return fail()
                     continue
                 try:
                     if item.condition is not None:
@@ -2819,12 +2833,10 @@ class SynthesizedTarget(Target, PureState):
                     if item.kind == "halt":
                         break
                     if item.kind == "revert":
-                        return False
+                        return fail()
                     self._apply(candidate, item, actor, params, ctx)
                 except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                    return False
-            state.clear()
-            state.update(candidate)
+                    return fail()
             return True
         finally:
             stack.discard(model.name)
@@ -3523,6 +3535,22 @@ _WRITE_SLOT_RE = re.compile(
 _UNSAFE_EFFECT_RE = re.compile(r"\b(assembly|delegatecall|callcode)\b|^this\.")
 
 
+def _unresolved_module_calls(contract: ContractSurface) -> tuple[str, ...]:
+    """The ``callInternalModule`` targets that cannot be resolved.
+
+    Euler's module system calls ``callInternalModule(MODULEID__RISK_MANAGER, ...)``,
+    where the id is a file-level constant. The model cannot map the id to the
+    module contract, so it must name the exact unresolved constant as a gap
+    rather than guess a receiver.
+    """
+    found: set[str] = set()
+    pattern = re.compile(r"callInternalModule\s*\(\s*(MODULEID__\w+)")
+    for func in contract.functions:
+        for match in pattern.finditer(func.body or ""):
+            found.add(match.group(1))
+    return tuple(sorted(found))
+
+
 def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
     """Whether a body writes this contract's state, transitively and pessimistically.
 
@@ -3610,24 +3638,138 @@ def _lift_condition_opaques(models: tuple[OpModel, ...]) -> None:
 
     The certifier enumerates the caller's opaque domain; without lifting, a
     view helper used as a condition has no supplied value and the path aborts.
+    A helper called as a *statement* carries its own opaques too, so the
+    propagation follows both shapes and closes over the call graph: a helper
+    that itself forks a condition hands the fork input to whoever calls it.
     """
     by_name = {model.name: model for model in models}
-    for model in models:
-        seen = set(model.opaques)
-        for item in model.ordered:
-            condition = getattr(item, "condition", None)
-            if condition is None:
-                continue
-            for name in _condition_calls(condition):
-                helper = by_name.get(name)
-                if helper is None:
-                    continue
-                for key, domain in helper.opaque_domains:
-                    if key in seen:
+    changed = True
+    while changed:
+        changed = False
+        for model in models:
+            seen = set(model.opaques)
+            for item in model.ordered:
+                names: list[str] = []
+                condition = getattr(item, "condition", None)
+                if condition is not None:
+                    names.extend(_condition_calls(condition))
+                if isinstance(item, _Call) and item.receiver == "":
+                    names.append(item.op)
+                for name in names:
+                    helper = by_name.get(name)
+                    if helper is None or helper is model:
                         continue
-                    seen.add(key)
+                    for key, domain in helper.opaque_domains:
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        model.opaques = model.opaques + (key,)
+                        model.opaque_domains = model.opaque_domains + ((key, domain),)
+                        changed = True
+
+
+def _fork_node(node, helpers: dict[str, "OpModel"], opaques: dict[str, tuple],
+               op_name: str, counter: list[int],
+               forked: list[str]):
+    """Replace a view-helper call that cannot be evaluated exactly with a fork.
+
+    A condition ``if (helper())`` whose helper is unmodelled, or is modelled but
+    depends on inputs the caller never supplies (its own opaques), cannot be
+    evaluated to one value without inventing it. The call becomes a bounded
+    input the certifier enumerates, so *both* outcomes of the branch are
+    explored -- a sound over-approximation, recorded in the report, never a
+    single representative value.
+    """
+    if not isinstance(node, tuple) or not node:
+        return node
+    kind = node[0]
+    if kind == "call" and len(node) == 3 and isinstance(node[1], str):
+        helper = helpers.get(node[1])
+        if helper is not None and (not helper.modelled or helper.opaques):
+            counter[0] += 1
+            key = f"__fork_cond_{op_name}_{counter[0]}"
+            while key in opaques:
+                key += "_"
+            # Boolean-false at 0; any non-zero value is boolean-true, so a
+            # direct ``if (helper())`` and a nested ``helper() == 0`` both see
+            # every outcome they can take.
+            opaques[key] = (0, 1, 10 ** 18)
+            forked.append(node[1])
+            return ("opaque", key)
+        return ("call", node[1],
+                tuple(_fork_node(a, helpers, opaques, op_name, counter, forked)
+                      for a in node[2]))
+    if kind == "mcall" and len(node) == 4:
+        return ("mcall", node[1], node[2],
+                tuple(_fork_node(a, helpers, opaques, op_name, counter, forked)
+                      for a in node[3]))
+    if kind == "bin" and len(node) == 4:
+        return ("bin", node[1],
+                _fork_node(node[2], helpers, opaques, op_name, counter, forked),
+                _fork_node(node[3], helpers, opaques, op_name, counter, forked))
+    if kind in ("not", "neg") and len(node) == 2:
+        return (kind, _fork_node(node[1], helpers, opaques, op_name, counter, forked))
+    if kind == "ternary" and len(node) == 4:
+        return ("ternary",
+                _fork_node(node[1], helpers, opaques, op_name, counter, forked),
+                _fork_node(node[2], helpers, opaques, op_name, counter, forked),
+                _fork_node(node[3], helpers, opaques, op_name, counter, forked))
+    if kind in ("index", "member") and len(node) == 3:
+        return (kind,
+                _fork_node(node[1], helpers, opaques, op_name, counter, forked),
+                _fork_node(node[2], helpers, opaques, op_name, counter, forked)
+                if isinstance(node[2], tuple) else node[2])
+    return node
+
+
+def _fork_unresolvable_conditions(models: tuple[OpModel, ...],
+                                  helpers: tuple[OpModel, ...]) -> list[str]:
+    """Fork every condition whose view helper cannot be evaluated exactly.
+
+    Returns the report notes naming each forked operation. The operation's
+    declared opaque domain grows by one bounded input per fork, so the
+    certifier explores both the taken and the not-taken branch instead of
+    picking a representative value and silently dropping a path.
+    """
+    by_name = {model.name: model for model in helpers}
+    notes: list[str] = []
+    for model in models:
+        opaques = dict(model.opaque_domains)
+        counter = [0]
+        forked: list[str] = []
+        changed = False
+        if model.ordered:
+            new_ordered: list[_Effect | _Call] = []
+            for item in model.ordered:
+                condition = getattr(item, "condition", None)
+                if condition is not None:
+                    new_condition = _fork_node(condition, by_name, opaques,
+                                               model.name, counter, forked)
+                    if new_condition != condition:
+                        item = replace(item, condition=new_condition)
+                        changed = True
+                new_ordered.append(item)
+            new_guards = tuple(
+                _fork_node(g, by_name, opaques, model.name, counter, forked)
+                for g in model.guards)
+            if new_guards != model.guards:
+                changed = True
+            if changed:
+                model.ordered = tuple(new_ordered)
+                model.effects = tuple(i for i in new_ordered if isinstance(i, _Effect))
+                model.calls = tuple(i for i in new_ordered if isinstance(i, _Call))
+                model.guards = new_guards
+        if changed:
+            for key, domain in opaques.items():
+                if key not in model.opaques:
                     model.opaques = model.opaques + (key,)
                     model.opaque_domains = model.opaque_domains + ((key, domain),)
+            unique = sorted(set(forked))
+            notes.append(
+                f"{model.name} branches on {', '.join(unique)}, a view helper "
+                "that cannot be evaluated exactly; both outcomes are explored "
+                "as a bounded input (an over-approximation, not a proof)")
+    return notes
 
 
 def synthesize(contract: ContractSurface, *,
@@ -3716,6 +3858,8 @@ def synthesize(contract: ContractSurface, *,
             _no_wrap_invariant,
             severity_if_broken="high",
         ))
+    fork_notes = _fork_unresolvable_conditions(
+        tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
@@ -3755,6 +3899,12 @@ def synthesize(contract: ContractSurface, *,
             f"{len(opaque_ops)} operation(s) branch on an external call return value; "
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
+    notes.extend(fork_notes)
+    module_calls = _unresolved_module_calls(contract)
+    if module_calls:
+        notes.append(
+            "callInternalModule targets are unmodelled module ids (a named gap, "
+            "not resolved): " + ", ".join(module_calls))
     report = SynthesisReport(
         contract=contract.name,
         path=contract.path,
@@ -3774,7 +3924,12 @@ def synthesize(contract: ContractSurface, *,
     coverage = coverage_for_contract(contract, report, target)
     report.model_coverage = coverage.to_dict()
     target.model_coverage = report.model_coverage
-    _SYNTH_CACHE[key] = (target, report)
+    # Cache a pristine copy: a caller (the pipeline) attaches a declared seed
+    # and caller invariants to the target it receives, and the first call used
+    # to cache *that* object, so a later run of the same surface inherited an
+    # earlier case's seed and invariants. The cache must not hold anything a
+    # caller can mutate.
+    _SYNTH_CACHE[key] = (copy.deepcopy(target), copy.deepcopy(report))
     if len(_SYNTH_CACHE) > _SYNTH_CACHE_MAX:
         _SYNTH_CACHE.pop(next(iter(_SYNTH_CACHE)))
     return target, report

@@ -72,6 +72,14 @@ class Case:
     notes: str = ""
     #: ``True`` for a patched twin: the correct outcome is NO_VIOLATION.
     expect_safe: bool = False
+    #: A declared initial deployment state merged on every reset (the pipeline's
+    #: ``seed``). An explicit assumption about a configured deployment, never a
+    #: guessed value. Empty means the model's own zero state.
+    setup: dict = field(default_factory=dict)
+    #: A caller-declared invariant against a named state path, so a case can
+    #: assert a property the model does not derive on its own. ``{"id", "balances",
+    #: "supply"}``: every ``balances[*].balance`` must sum to ``supply``.
+    invariant: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +92,7 @@ class Case:
             "reference": self.reference, "notes": self.notes,
             "expect_safe": self.expect_safe,
             "expect_function": self.expect_function,
+            "setup": self.setup, "invariant": self.invariant,
         }
 
 
@@ -126,6 +135,8 @@ def load_manifest(path: str | Path) -> list[Case]:
             reference=str(raw.get("reference", "")),
             notes=str(raw.get("notes", "")),
             expect_safe=bool(raw.get("expect_safe", False)),
+            setup=dict(raw.get("setup") or {}),
+            invariant=dict(raw.get("invariant") or {}),
         )
         if case.id in seen:
             raise ValueError(f"duplicate case id {case.id!r}")
@@ -270,3 +281,61 @@ class Scorecard:
             "by_class": self.by_class(),
             "results": [r.to_dict() for r in self.results],
         }
+
+
+def _dotted(state: Any, path: str) -> Any:
+    current = state
+    for part in path.split("."):
+        if not isinstance(current, dict):
+            return None
+        current = current.get(part)
+    return current
+
+
+def _sum_balances(mapping: dict) -> int:
+    total = 0
+    for entry in mapping.values():
+        if isinstance(entry, dict):
+            balance = entry.get("balance", 0)
+        else:
+            balance = entry
+        if isinstance(balance, int) and not isinstance(balance, bool):
+            total += balance
+    return total
+
+
+def case_invariants(case: "Case") -> tuple:
+    """Build the caller-declared invariants a manifest case names.
+
+    The only shape a manifest can express is a conservation property over named
+    state paths: ``{"id", "balances", "supply"}`` asserts that every
+    ``balances[*].balance`` sums to ``supply``. An absent path is treated as
+    holding (the deployment is not set up yet), never as a violation -- the same
+    rule the declared Euler seed uses.
+    """
+    if not case.invariant:
+        return ()
+    from ..invariants.engine import InvariantSpec
+
+    spec = case.invariant
+    inv_id = str(spec.get("id", "conservation"))
+    # Prefix with the contract, as every derived invariant is, so the witness
+    # names the contract it is about and a scorecard can attribute the hit.
+    if ":" not in inv_id:
+        inv_id = f"{case.contract}:{inv_id}"
+    balances_path = str(spec.get("balances", ""))
+    supply_path = str(spec.get("supply", ""))
+    if not balances_path or not supply_path:
+        raise ValueError(
+            f"case {case.id!r} declares an invariant without balances/supply paths")
+
+    def _conserved(state: Any) -> bool:
+        balances = _dotted(state, balances_path)
+        supply = _dotted(state, supply_path)
+        if not isinstance(balances, dict) or not isinstance(supply, int):
+            return True
+        return _sum_balances(balances) == supply
+
+    return (InvariantSpec(
+        inv_id, f"sum of {balances_path}[*].balance must equal {supply_path}",
+        _conserved),)
