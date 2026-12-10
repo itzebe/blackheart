@@ -40,6 +40,7 @@ from .synthesize import (
     _spend_ether,
     _transfer_recipient,
     is_native_transfer,
+    parse_expression,
     synthesize,
 )
 from .token_interface import SEED_BALANCE, assume_standard_erc20
@@ -577,6 +578,27 @@ class ProtocolTarget(Target, PureState):
         candidates = self._receiver_candidates(caller, receiver)
         return candidates[0] if len(candidates) == 1 else ""
 
+    def _receiver_from_state(self, caller: str, receiver: str,
+                             caller_state: dict, actor: str, params: dict,
+                             call_ctx: dict) -> tuple[str, ...]:
+        """Resolve a receiver whose address the live state holds.
+
+        ``proposals[id].splitData[0].newDAO`` names an address the state keeps;
+        when that address is a contract in the tree, the call runs that
+        contract's code (the DAO creates a new DAO and calls it). A path the
+        parser cannot evaluate, or a value that names no *concrete* contract, is
+        no candidate -- the receiver is never guessed.
+        """
+        try:
+            node = parse_expression(receiver)
+            value = _eval(node, caller_state, actor, params, call_ctx)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            return ()
+        if (isinstance(value, str) and value in self.targets
+                and self._concrete(self.targets[value])):
+            return (value,)
+        return ()
+
     def to_dict(self) -> dict:
         return {"name": self.name, "contracts": sorted(self.targets),
                 "links": [l.to_dict() for l in self.links],
@@ -700,6 +722,10 @@ class ProtocolTarget(Target, PureState):
             return returned(False)
         candidates = self._receiver_candidates(caller_contract, call.receiver)
         if not candidates:
+            candidates = self._receiver_from_state(
+                caller_contract, call.receiver, caller_state, actor, frame,
+                call_ctx)
+        if not candidates:
             if _may_call_actor(call, params=frame, actor=real_actor):
                 return self._reenter(call, caller_contract, caller_op, state,
                                      caller_state, real_actor, params, call_ctx,
@@ -754,6 +780,16 @@ class ProtocolTarget(Target, PureState):
             self._record_unmodelled(reason)
             return unmodelled(reason)
         callee_params = dict(zip(callee_model.params, args))
+        if call.value is not None:
+            # A call that carries ether passes ``msg.value`` to the callee. A
+            # pre-0.5 function reads ``msg.value`` without a ``payable`` keyword,
+            # so the value must be bound from the call, not from the callee's
+            # mutability (``createTokenProxy`` reverts unless ``msg.value > 0``).
+            try:
+                callee_params["__value__"] = _eval(
+                    call.value, caller_state, actor, frame, call_ctx)
+            except (ValueError, TypeError, KeyError):
+                callee_params["__value__"] = 0
         if _REENTER_PARAM in params:
             callee_params[_REENTER_PARAM] = params[_REENTER_PARAM]
         entered = self._enter_frame(callee_name, call.op, callee_model)

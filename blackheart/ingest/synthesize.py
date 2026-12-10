@@ -2108,7 +2108,29 @@ def _parse_block(text: str, condition: Optional[tuple],
                                       allow_guards=False, allow_locals=allow_locals,
                                       opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_names, wrapping=wrapping):
             wrote = True
+        elif not otherwise and _branch_terminates(then):
+            # Guard clause: ``if (cond) { ...; return/throw; }`` and no ``else``.
+            # The then-branch always leaves, so the rest of the block runs only
+            # when the condition was false. Without this a trailing ``throw;``
+            # after ``if (cond) { ...; return true; }`` was applied
+            # unconditionally, making the whole function revert.
+            condition = ("not", combined)
     return wrote
+
+
+def _branch_terminates(text: str) -> bool:
+    """True when the block's last top-level statement returns, throws or reverts.
+
+    Such a branch always leaves the function, so code after it (with no ``else``)
+    is reachable only on the negated condition -- the guard-clause pattern.
+    """
+    items = _parse_statements(text)
+    if not items:
+        return False
+    last = items[-1]
+    if last[0] != "simple":
+        return False
+    return bool(re.match(r"^(?:return|throw|revert)\b", last[1].strip()))
 
 
 def _parse_try(item: tuple, condition: Optional[tuple],
