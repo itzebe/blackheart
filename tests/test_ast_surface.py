@@ -160,3 +160,17 @@ def test_an_ast_declaration_without_a_body_is_not_a_modelled_operation():
     by_name = {f.name: f for f in interface.functions}
     assert set(by_name) == {"ping", "receive"}
     assert all(f.declaration_only for f in by_name.values())
+
+
+def test_a_slice_uses_solc_byte_offsets_not_character_offsets():
+    """solc's ``src`` is a byte offset; a multi-byte character before a statement
+    (an em dash in a comment) must not shift the slice and truncate its front --
+    the ``require(x, "y")`` -> ``e(x, " ")`` corruption."""
+    from blackheart.ingest.ast_surface import _line, _slice
+
+    src = "// \u2014 em dash\nrequire(x > 0, \"zero\");\n"
+    stmt = 'require(x > 0, "zero");'
+    start = src.encode("utf-8").find(stmt.encode("utf-8"))
+    nsrc = f"{start}:{len(stmt.encode('utf-8'))}:0"
+    assert _slice(src, nsrc) == stmt
+    assert _line(src, nsrc) == 2

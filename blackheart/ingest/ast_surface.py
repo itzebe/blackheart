@@ -48,17 +48,29 @@ def _source_for(sources: list[str], index: int) -> str:
 
 
 def _slice(text: str, src: Any) -> str:
+    """Cut the source using solc's ``src``, which is a *byte* offset/length.
+
+    Slicing the ``str`` directly is only correct for pure-ASCII files: a single
+    multi-byte character (an em dash in a doc comment, a unicode string) shifts
+    every later ``src`` ahead of its character index, and the statement slice
+    comes back short at the front -- e.g. ``require(x, "y")`` reads ``e(x, " ")``.
+    Decode the bytes so the offset means what solc says it means.
+    """
     start, length, _ = _src(src)
-    if length <= 0 or start < 0 or start >= len(text):
+    if length <= 0 or start < 0:
         return ""
-    return text[start:start + length]
+    data = text.encode("utf-8")
+    if start >= len(data):
+        return ""
+    return data[start:start + length].decode("utf-8", errors="replace")
 
 
 def _line(text: str, src: Any) -> int:
     start, _, _ = _src(src)
     if start < 0:
         return 1
-    return text.count("\n", 0, start) + 1
+    prefix = text.encode("utf-8")[:start].decode("utf-8", errors="replace")
+    return prefix.count("\n") + 1
 
 
 def _type_string(node: dict) -> str:
