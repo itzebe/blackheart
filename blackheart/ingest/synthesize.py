@@ -475,6 +475,11 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 values = tuple(_eval(arg, state, actor, params, ctx)
                                for arg in args)
                 bound = dict(zip(helper.params, values))
+                # A view condition cannot enumerate its own opaques; probe the
+                # declared representative so the condition can be evaluated.
+                for key, domain in helper.opaque_domains:
+                    if key not in bound and domain:
+                        bound[key] = domain[0]
                 trial = copy.deepcopy(state)
                 if target.apply_ordered(trial, helper, actor, bound):
                     return _eval_function_values(
@@ -2898,7 +2903,26 @@ class SynthesizedTarget(Target, PureState):
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
                                       _stack=stack):
-                return False
+                # A view/pure helper cannot change state; if it cannot run,
+                # its return is a bounded input, never an assumed success.
+                if model.mutability not in ("view", "pure", "constant"):
+                    return False
+                if not call.assign_fallback and not call.assign_fallbacks:
+                    return False
+                locals_ = ctx.setdefault("locals", {})
+                try:
+                    if call.assign_fallbacks:
+                        values = tuple(_eval(fb, state, actor, params, ctx)
+                                       for fb in call.assign_fallbacks)
+                        for target, value in zip(call.assign_targets, values):
+                            if target and target in locals_:
+                                locals_[target] = value
+                    else:
+                        locals_[call.assign_to] = _eval(
+                            call.assign_fallback, state, actor, params, ctx)
+                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                    return False
+                return True
         if call.assign_targets:
             try:
                 # A helper's returns are evaluated in its own frame: the
