@@ -119,6 +119,41 @@ def test_symbolic_byte_and_signextend_are_reported_not_guessed():
     assert sx.paths and sx.paths[0].halt.startswith("unsupported")
 
 
+def test_a_call_is_a_symbolic_success_with_both_branches_reachable():
+    # CALL with a concrete return window: the success is a fresh symbolic 0/1,
+    # so a JUMPI on it forks and both the success and failure branches are
+    # reachable (a bounded over-approximation, recorded in ``notes``).
+    code = bytes([0x60, 0x00] * 7 + [0xF1, 0x60, 0x13, 0x57, 0x00, 0x5B, 0x00])
+    result = explore(code)
+    assert not result.unsupported
+    assert any("external-call:call" in n for n in result.notes)
+    assert len(result.paths) == 2
+    assert all(p.halt == "stop" for p in result.paths)
+
+
+def test_a_call_with_a_symbolic_return_window_is_unsupported():
+    # A symbolic retLength cannot be modelled soundly -> unsupported, never a
+    # guessed return value.
+    code = bytes([0x60, 0x00, 0x35] + [0x60, 0x00] * 6 + [0xF1, 0x00])
+    result = explore(code, inputs={"cd0": (0, 1000)})
+    assert "call(symbolic return window)" in result.unsupported
+
+
+def test_delegatecall_is_unsupported():
+    # DELEGATECALL runs in the caller's storage and can rewrite it arbitrarily;
+    # it is reported unsupported, never treated as clean.
+    result = explore(bytes([0x60, 0x00] * 6 + [0xF4, 0x00]))
+    assert "delegatecall(external)" in result.unsupported
+
+
+def test_create_returns_a_symbolic_address():
+    # CREATE returns a fresh symbolic address (0/1); the path continues.
+    code = bytes([0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0xF0, 0x00])
+    result = explore(code)
+    assert not result.unsupported
+    assert any("external-call:create" in n for n in result.notes)
+
+
 def test_sha3_of_concrete_memory_matches_keccak():
     empty = _final(bytes([0x60, 0x00, 0x60, 0x00, 0x20, 0x00]))
     assert empty == Const(int.from_bytes(keccak256(b""), "big"))

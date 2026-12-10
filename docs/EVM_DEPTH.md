@@ -15,11 +15,20 @@ stops rather than guesses.
   which is what a mapping slot needs. Symbolic memory or a symbolic offset is
   reported as `unsupported`.
 - **A symbolic input to a concrete-only opcode halts, never guesses.** `BYTE`,
-  `SIGNEXTEND`, `EXP`, `SHA3` and the external-call opcodes fold exactly on
-  concrete operands and halt with a **named** `unsupported` reason on a symbolic
-  one (`unsupported:call`, `unsupported:delegatecall`, `unsupported:create2`, ...,
-  never a bare opcode). `tests/test_symbolic_opcode_depth.py` pins both halves for
-  every one of them.
+  `SIGNEXTEND`, `EXP` and `SHA3` fold exactly on concrete operands and halt with
+  a **named** `unsupported` reason on a symbolic one (never a bare opcode).
+  `tests/test_symbolic_opcode_depth.py` pins both halves for every one of them.
+- **An external call is a bounded, sound over-approximation, not a wall.**
+  `CALL`/`CALLCODE`/`STATICCALL` return a fresh symbolic `0`/`1` success (so a
+  `JUMPI` on it forks and both branches are reachable) and fill the return window
+  with unconstrained symbolic words; the caller's storage is assumed unchanged
+  (a declared approximation: no reentrancy, no value flow). `CREATE`/`CREATE2`
+  return a fresh symbolic address. The approximation is recorded in
+  `EvmExploration.notes`, so a run never presents it as an exact model. A
+  symbolic return window, and `DELEGATECALL` (which runs in the caller's storage
+  and can rewrite it arbitrarily), stay `unsupported` -- sound, never guessed.
+  `tests/test_symbolic_evm.py` pins the fork, the symbolic-return halt, the
+  delegatecall halt and the create model.
 - **A bounded symbolic key or memory offset is enumerated, not guessed.**
   `MLOAD`/`MSTORE`, `SLOAD`/`SSTORE` and `TLOAD`/`TSTORE` fork over a *small*
   declared domain (at most 16 values, memory offsets restricted to multiples of

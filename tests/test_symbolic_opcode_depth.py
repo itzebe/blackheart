@@ -93,7 +93,11 @@ def test_exp_is_exact_on_concrete_and_unsupported_on_symbolic():
 
 # -- external calls (0xf1 / 0xf4 / 0xf5) -------------------------------------
 
-def test_external_calls_are_unsupported_never_guessed():
-    names = {"0xf1": "call", "0xf4": "delegatecall", "0xf5": "create2"}
-    for opcode, name in names.items():
-        _symbolic_halt(bytes([int(opcode, 16)]), f"{name}(external)")
+def test_external_calls_are_modelled_or_unsupported():
+    # CALL/CREATE2/STATICCALL are bounded models (a symbolic success/address,
+    # recorded in notes); DELEGATECALL stays unsupported (caller storage).
+    for opcode, name in (("0xf1", "call"), ("0xf5", "create2"), ("0xfa", "staticcall")):
+        result = explore(bytes([0x60, 0x00] * 7 + [int(opcode, 16)]))
+        assert any(f"external-call:{name}" in n for n in result.notes), name
+        assert not result.unsupported, name
+    _symbolic_halt(bytes([0x60, 0x00] * 7 + [0xF4]), "delegatecall(external)")

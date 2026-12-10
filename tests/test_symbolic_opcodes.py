@@ -176,13 +176,17 @@ def test_bounded_symbolic_transient_key_is_enumerated():
 # External calls / contract creation -- named, never a bare opcode
 # --------------------------------------------------------------------------- #
 
-def test_external_calls_and_creates_are_named_unsupported():
+def test_external_calls_and_creates_are_modelled_or_unsupported():
+    # CALL/CALLCODE/STATICCALL/CREATE/CREATE2 are bounded models (a symbolic
+    # success/address), recorded in ``notes``; DELEGATECALL stays unsupported.
     for opcode, name in ((0xF0, "create"), (0xF1, "call"), (0xF2, "callcode"),
-                         (0xF4, "delegatecall"), (0xF5, "create2"),
-                         (0xFA, "staticcall")):
+                         (0xF5, "create2"), (0xFA, "staticcall")):
         code = bytes([0x60, 0x00] * 7 + [opcode])
         exploration = explore(code)
-        assert f"{name}(external)" in exploration.unsupported, name
+        assert any(f"external-call:{name}" in n for n in exploration.notes), name
+        assert not exploration.unsupported, name
+    delegate = explore(bytes([0x60, 0x00] * 7 + [0xF4]))
+    assert "delegatecall(external)" in delegate.unsupported
 
 
 def test_a_bounded_symbolic_witness_renders_a_runnable_poc():

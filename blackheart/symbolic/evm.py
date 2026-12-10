@@ -176,6 +176,9 @@ class EvmExploration:
     domains: dict[str, tuple[int, int]]
     truncated: bool = False
     unsupported: list[str] = field(default_factory=list)
+    #: Bounded over-approximations the run applied (e.g. a symbolic external
+    #: call): sound, but not an exact model of the callee.
+    notes: list[str] = field(default_factory=list)
     solver: str = "builtin"
 
     @property
@@ -188,6 +191,7 @@ class EvmExploration:
             "reverted": len(self.reverted_paths),
             "truncated": self.truncated,
             "unsupported": list(self.unsupported),
+            "notes": list(self.notes),
             "domains": {k: list(v) for k, v in self.domains.items()},
             "solver": self.solver,
         }
@@ -272,8 +276,10 @@ def _wrap_sub(state: EvmPath, left: Expr, right: Expr,
 
 def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
               valid: frozenset[int], unsupported: set[str],
-              wrap_symbolic: bool = False) -> list[EvmPath]:
+              wrap_symbolic: bool = False,
+              notes: Optional[set[str]] = None) -> list[EvmPath]:
     """Execute one instruction. Returns successor states (0, 1 or 2)."""
+    notes = notes if notes is not None else set()
     pc = state.pc
     op = code[pc]
     state.steps += 1
@@ -699,11 +705,58 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
     # the bounded explorer does not model. They halt as a *named* unsupported so
     # the report says ``call``/``delegatecall``/``create2``, never a bare opcode
     # -- and a halted path is never treated as safe.
-    if op in (0xF0, 0xF1, 0xF2, 0xF4, 0xF5, 0xFA):
-        names = {0xF0: "create", 0xF1: "call", 0xF2: "callcode",
-                 0xF4: "delegatecall", 0xF5: "create2", 0xFA: "staticcall"}
-        _halt(state, f"unsupported:{names[op]}")
-        unsupported.add(f"{names[op]}(external)")
+    if op in (0xF1, 0xF2, 0xFA):  # CALL / CALLCODE / STATICCALL
+        # Bounded, sound model: the callee is unknown. The call's success is a
+        # fresh symbolic 0/1 (both branches reachable), its return data is
+        # unconstrained symbolic words, and the caller's storage is assumed
+        # unchanged -- a declared approximation (no reentrancy, no value flow).
+        arity = 6 if op == 0xFA else 7
+        args = [pop() for _ in range(arity)]
+        if any(a is None for a in args):
+            _halt(state, "stack_underflow")
+            return [state]
+        if op == 0xFA:
+            _gas, _to, _ao, _al, ret_off, ret_len = args
+        else:
+            _gas, _to, _value, _ao, _al, ret_off, ret_len = args
+        co, cl = _const(ret_off), _const(ret_len)
+        if co is None or cl is None or cl > 4096:
+            _halt(state, "unsupported:call_return")
+            unsupported.add("call(symbolic return window)")
+            return [state]
+        for word in range(0, (cl + 31) // 32):
+            name = f"ret_{pc}_{word}"
+            domains.setdefault(name, (0, MASK))
+            state.memory[(co // 32) + word] = Var(name)
+        name = f"call_{pc}"
+        domains.setdefault(name, (0, 1))
+        push(Var(name))
+        call_name = {0xF1: "call", 0xF2: "callcode", 0xFA: "staticcall"}[op]
+        notes.add(f"external-call:{call_name} at pc {pc}: "
+                  "bounded model (symbolic success + return, callee state unmodelled)")
+        state.pc = pc + 1
+        return [state]
+
+    if op in (0xF0, 0xF5):  # CREATE / CREATE2
+        arity = 3 if op == 0xF0 else 4
+        args = [pop() for _ in range(arity)]
+        if any(a is None for a in args):
+            _halt(state, "stack_underflow")
+            return [state]
+        name = f"create_{pc}"
+        domains.setdefault(name, (0, 1))
+        push(Var(name))
+        notes.add(f"external-call:{'create2' if op == 0xF5 else 'create'} at pc {pc}: "
+                  "bounded model (symbolic address)")
+        state.pc = pc + 1
+        return [state]
+
+    if op == 0xF4:  # DELEGATECALL
+        # A delegatecall runs in the CALLER's storage and can rewrite it
+        # arbitrarily; a symbolic executor cannot model that soundly, so the
+        # path is halted unsupported rather than guessed clean.
+        _halt(state, "unsupported:delegatecall")
+        unsupported.add("delegatecall(external)")
         return [state]
 
     _halt(state, f"unsupported:0x{op:02x}")
@@ -730,6 +783,7 @@ def explore(
     domains = dict(inputs or {"cd0": (0, 1_000)})
     valid = _jumpdests(code)
     unsupported: set[str] = set()
+    notes: set[str] = set()
     work: list[EvmPath] = [EvmPath()]
     paths: list[EvmPath] = []
     truncated = False
@@ -751,13 +805,13 @@ def explore(
             truncated = True
             continue
         successors = _exec_one(state, code, domains, valid, unsupported,
-                               wrap_symbolic=wrap_symbolic)
+                               wrap_symbolic=wrap_symbolic, notes=notes)
         if not successors:
             continue
         work.extend(successors)
     return EvmExploration(paths=paths, domains=domains, truncated=truncated,
                           solver="z3" if current_backend() is not None else "builtin",
-                          unsupported=sorted(unsupported))
+                          unsupported=sorted(unsupported), notes=sorted(notes))
 
 
 def find_witness(
