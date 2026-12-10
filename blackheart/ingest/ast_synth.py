@@ -207,9 +207,12 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
     if re.search(rf"\b{re.escape(variable)}\b", body_text):
         unmodelled.append("for loop body reads its index")
         return False
-    statements = (body.get("statements")
-                  if isinstance(body, dict) and body.get("nodeType") == "Block"
-                  else [body])
+    statements: list[Any] = []
+    if isinstance(body, dict) and body.get("nodeType") == "Block":
+        found = body.get("statements")
+        statements = found if isinstance(found, list) else []
+    else:
+        statements = [body]
     # A break/continue nested inside an if is control flow this unroll cannot
     # follow; refuse it rather than silently continuing past it. A top-level
     # break/continue is handled below and is sound.

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from .ast_surface import _line, _slice, _src
+from .ast_surface import _line, _src
 
 
 SUPPORTED_STATEMENTS = frozenset({
@@ -455,7 +455,7 @@ def compile_ast(path: str | Path, *, solc: str = "solc",
     payload, _end = decoder.raw_decode(raw[start:])
     if isinstance(payload, dict) and isinstance(payload.get("sources"), dict):
         sources = payload["sources"]
-        first = next(iter(sources.values()), {})
+        first: object = next(iter(sources.values()), {})
         ast = first.get("ast") if isinstance(first, dict) else None
         source_map = {}
         for index, value in enumerate(sources.values()):

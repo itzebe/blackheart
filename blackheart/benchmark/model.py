@@ -19,7 +19,7 @@ counted as a pass.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, cast
 
 from ..discovery.certify import certify_exhaustive
 from ..discovery.corpus import modelled_cases
@@ -140,8 +140,10 @@ def run_model_benchmark(*, max_depth: int = 4,
     for case in modelled_cases():
         if wanted and case.case_id not in wanted:
             continue
-        vulnerable = certify_exhaustive(case.vulnerable(), max_depth=max_depth)
-        patched = certify_exhaustive(case.patched(), max_depth=max_depth)
+        if case.vulnerable is None or case.patched is None:
+            continue
+        vulnerable = certify_exhaustive(cast(Any, case.vulnerable()), max_depth=max_depth)
+        patched = certify_exhaustive(cast(Any, case.patched()), max_depth=max_depth)
         results.append(ModelCaseResult(
             case_id=case.case_id,
             title=case.title,

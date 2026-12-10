@@ -10,7 +10,7 @@ as open scope.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 ADDRESS_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")

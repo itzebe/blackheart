@@ -4267,7 +4267,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return 0 if result.status == "PASS" else (
             2 if result.status == "BLOCKED" else 1)
 
-    from .mcp.study import McpAuthorization, McpAuthorizationError, study
+    from .mcp.study import McpAuthorization, study
 
     try:
         authorization = McpAuthorization.load(args.authorization)

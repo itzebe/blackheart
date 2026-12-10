@@ -10,7 +10,7 @@ a passing call is not a vulnerability and a reverting call is not safety.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Iterable
 
 
 @dataclass(frozen=True)

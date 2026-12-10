@@ -27,7 +27,7 @@ from typing import Any, Mapping
 
 from ..control import load_source_tree
 from ..pipeline import _contract_registry, _source_contracts
-from .model_coverage import MODELLED, UNMODELLED, coverage_for_contract, render_gap
+from .model_coverage import MODELLED, coverage_for_contract, render_gap
 from .synthesize import _parse_statements, synthesize
 
 #: The default corpus is versioned with the repository, not discovered by walking.
