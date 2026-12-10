@@ -130,12 +130,11 @@ def _resolve(name: str, install_dir: str = "") -> Optional[Path]:
     """Locate a tool the way the engine adapters do.
 
     Doctor must agree with the adapter, or it reports a blocker that does not
-    exist. The adapter prepends ``~/.foundry/bin`` and Slither's venv to PATH;
-    so does this. ``shutil.which`` alone would call a working setup broken.
+    exist. Explicit install locations win over PATH: a pinned tool must not be
+    shadowed by a different version that happens to be earlier on the shell's
+    PATH (a ``solc-select`` current-version ``solc`` on PATH once made a pinned
+    0.8.26 install read as a 0.9.0 mismatch). PATH is the last resort.
     """
-    found = shutil.which(name)
-    if found:
-        return Path(found)
     dirs: list[Path] = []
     if install_dir:
         dirs.append(Path(install_dir).expanduser())
@@ -148,7 +147,8 @@ def _resolve(name: str, install_dir: str = "") -> Optional[Path]:
         candidate = directory / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    return None
+    found = shutil.which(name)
+    return Path(found) if found else None
 
 
 def _run_version(binary: Path, args: list[str]) -> str:
@@ -231,7 +231,17 @@ def _probe_toolchain(name: str, spec: dict[str, Any]) -> CheckResult:
     expected = str(spec.get("version") or "")
     result = CheckResult(name=name, kind=str(spec.get("kind") or ""),
                          expected_version=expected)
-    binary = _resolve(name, str(spec.get("install_dir") or ""))
+    install_dir = str(spec.get("install_dir") or "")
+    binary: Optional[Path] = None
+    if spec.get("kind") == "solc-select" and install_dir and expected:
+        # Resolve the exact pinned build, not whatever solc-select calls current:
+        # a newer `solc` in a shared venv must not read as the pin.
+        versioned = (Path(install_dir).expanduser()
+                     / f"solc-{expected}" / f"solc-{expected}")
+        if versioned.is_file() and os.access(versioned, os.X_OK):
+            binary = versioned
+    if binary is None:
+        binary = _resolve(name, install_dir)
     if binary is None:
         result.state = "MISSING"
         result.problems.append(f"{name} is not installed")

@@ -170,3 +170,30 @@ def test_bootstrap_check_reports_the_gap_without_installing(capsys):
     assert "required" in payload and "missing" in payload
     assert payload["install"] == ("./install.sh --core" if payload["missing"] else "")
     assert code == (0 if payload["ready"] else 2)
+
+
+def test_a_pinned_binary_is_not_shadowed_by_a_path_binary(monkeypatch, tmp_path):
+    """A newer tool on PATH must not hide the pinned ``~/.blackheart/bin`` copy.
+
+    ``solc-select``'s current-version ``solc`` on PATH once made a pinned 0.8.26
+    install read as a 0.9.0 mismatch. Explicit install locations win over PATH.
+    """
+    from blackheart.engines import toolchain as tc
+
+    bin_root = tmp_path / "bin"
+    bin_root.mkdir()
+    pinned = bin_root / "solc"
+    pinned.write_text("#!/bin/sh\n")
+    pinned.chmod(0o755)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(tc, "BIN_ROOT", bin_root)
+    monkeypatch.setattr(tc, "VENV_ROOT", empty)
+    monkeypatch.setattr(tc.Path, "home", classmethod(lambda cls: empty))
+    path_solc = tmp_path / "path-solc"
+    path_solc.write_text("#!/bin/sh\n")
+    path_solc.chmod(0o755)
+    monkeypatch.setattr(
+        tc.shutil, "which", lambda name: str(path_solc) if name == "solc" else None)
+
+    assert tc._resolve("solc", "") == pinned
