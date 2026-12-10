@@ -107,6 +107,24 @@ def test_the_alphabet_lets_the_actor_fund_itself():
     assert ("victim", {"to": "victim", "__value__": 1}) in donate
 
 
+def test_value_directed_symbols_precede_the_diagonal_filler():
+    """A truncated search must try the exploit shapes before the filler.
+
+    ``build_alphabet`` builds the value-directed probes first and then sorted its
+    output lexicographically, discarding that priority -- so a budget that cut the
+    search short spent it on the diagonal filler before the deposit-to-self shape.
+    The order now carries the rank: for one operation the acting-on-self probe
+    sorts ahead of every assignment that does not name the actor.
+    """
+    surfaces = {c.name: c for c in scan_source(REENTRANCE, "Reentrance.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True, roots=("Reentrance",))
+    donate = [e for e in build_alphabet(target)
+              if e.op == "Reentrance.donate" and e.actor == "attacker"]
+    self_i = next(i for i, e in enumerate(donate) if e.params.get("to") == "attacker")
+    other_i = next((i for i, e in enumerate(donate) if e.params.get("to") != "attacker"), None)
+    assert other_i is None or self_i < other_i
+
+
 def test_the_canonical_reentrancy_attack_is_the_reported_witness():
     """The reported witness must be the attacker's, and it must be priced.
 

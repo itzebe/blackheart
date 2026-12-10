@@ -436,7 +436,7 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
     only its own operations, so it passes ``("attacker",)`` and never sees another
     actor's top-level call -- which is a separate transaction.
     """
-    alphabet: list[AlphabetEntry] = []
+    ranked: list[tuple[int, AlphabetEntry]] = []
     keep_actors = set(actor_filter)
     ops = target.ops()
     known_actors = frozenset(a for op in ops for a in (getattr(op, "actors", []) or []))
@@ -459,18 +459,28 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
             limit = max_assignments + (1 if directed else 0) + (1 if actor_min else 0)
             seen: set[tuple] = set()
             lead = ([actor_min] if actor_min else []) + ([directed] if directed else [])
-            for params in lead + probes + combos:
+            # Rank 0: the value-directed probes (act on self, smallest amount).
+            # Rank 1: the per-contract pointer probes. Rank 2: the diagonal
+            # covering filler. A truncated search must spend its budget on the
+            # shapes an exploit needs before the filler, so the order carries the
+            # rank -- the set is unchanged, only the truncation order improves.
+            ranked_params = ([(0, p) for p in lead]
+                             + [(1, p) for p in probes]
+                             + [(2, p) for p in combos])
+            for rank, params in ranked_params:
                 if len(seen) >= limit:
                     break
                 key = tuple((k, _freeze(v)) for k, v in sorted(params.items()))
                 if key in seen:
                     continue
                 seen.add(key)
-                alphabet.append(AlphabetEntry(actor=actor, op=op.name, params=params))
-    # Deterministic order (stable, so a run is reproducible and diffable).
-    alphabet.sort(key=lambda e: (e.actor, e.op,
-                                 tuple((k, repr(v)) for k, v in sorted(e.params.items()))))
-    return alphabet
+                ranked.append((rank, AlphabetEntry(actor=actor, op=op.name, params=params)))
+    # Deterministic order, value-directed first (stable, so a run is reproducible
+    # and diffable), then lexicographic so identical runs diff to nothing.
+    ranked.sort(key=lambda pair: (
+        pair[0], pair[1].actor, pair[1].op,
+        tuple((k, repr(v)) for k, v in sorted(pair[1].params.items()))))
+    return [entry for _rank, entry in ranked]
 
 
 def _sequence_of(symbols: list[AlphabetEntry], target_name: str) -> list[AttackStep]:
