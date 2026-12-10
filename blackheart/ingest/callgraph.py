@@ -144,7 +144,8 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
     seen: set[tuple[str, str, str, str]] = set()
     for caller, surface in sorted(contracts.items()):
         bodies = {f.name: f.body for f in surface.functions
-                  if f.body and not f.declaration_only}
+                  if f.body and not f.declaration_only
+                  and f.mutability not in ("view", "pure", "constant")}
         for func in surface.functions:
             if not func.externally_callable:
                 continue
