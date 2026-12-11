@@ -11,6 +11,12 @@ blackheart engage target add --name acme-vault \
 
 # 2. The operator names a target and asks BLACKHEART to find it
 blackheart engage target add --name acme --discover --sources github,defillama
+
+# 3. A deployed address, or an authorized HTTP service
+blackheart engage target add --name vault --address 0x... --authorized \
+  --program Acme --policy program.json --scope 0x...
+blackheart engage target add --name api --service https://api.acme.example \
+  --authorized --authorization authorization.json --scope https://api.acme.example
 ```
 
 A discovered candidate is registered as a **lead**: `authorized` is `False`, the
@@ -36,6 +42,7 @@ records what was *actually* modelled:
 | `infra` | `blackheart.scan.infra` | container, compose, Kubernetes, Terraform, nginx, CI, systemd |
 | `surface` | `ingest.*` | contracts / modules / packages / classes for Solidity, Vyper, Rust, Go, Java |
 | `policy` | `program_intel` | the program's scope and its uncertainties |
+| `service` | `environments.http-service` | a read-only HTTP inspection of an authorized endpoint |
 | `deployment` | `deployment_fetch` | a read-only deployment read for an address target |
 
 Every step is `MODELLED`, `PARTIAL`, `UNMODELLED`, `BLOCKED` or
@@ -60,6 +67,13 @@ blackheart engage target continue acme-vault --depth 4 --poc
 `continue` re-models the target and then runs the deepest engine the model
 supports — the source pipeline (certifier, value engine, independent verifier)
 — and records the engine's **own** verdict in the run. It never upgrades it.
+
+A service target is inspected only with the operator's own verified
+`AuthorizationRecord` (`--authorization authorization.json`): the central gate
+refuses a synthesised one, and without it the step is `UNMODELLED` with that
+reason. The inspection is a single read-only GET through the pinned transport;
+a private/loopback destination needs the explicit `--allow-private` opt-in, which
+is recorded in the egress audit trail.
 
 `next_action` is a concrete command, not advice. When the model is executable it
 names the mission that goes on to a bounty determination:

@@ -6,6 +6,7 @@ from blackheart.engage.targets import (
     BLOCKED,
     MODELLED,
     PARTIAL,
+    UNMODELLED,
     DiscoveryOutcome,
     TargetLedger,
     continue_target,
@@ -189,3 +190,96 @@ def test_a_policy_is_normalised_and_its_uncertainties_are_kept(tmp_path):
     step = run.step("policy")
     assert step.status == MODELLED
     assert step.evidence["in_scope"]
+
+
+def _serve(tmp_path: Path):
+    import http.server
+    import threading
+
+    root = tmp_path / "www"
+    root.mkdir()
+    (root / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(root), **kwargs)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}/"
+
+
+def _authorization(tmp_path: Path, asset: str) -> str:
+    """A record that passes the central gate, written the way the operator path does."""
+    import json
+
+    from blackheart.authz import new_record
+
+    record = new_record(program="Local", platform="direct",
+                        target_url=asset, scope_url="local://scope")
+    record.assets[asset] = "AUTHORIZED"
+    record.program_active = True
+    record.safe_harbor = True
+    record.zero_cost = True
+    record.nigerian_eligible = True
+    record.payout_feasible = True
+    record.verified = True
+    record.retrieved_scope = {"source_url": "local://scope", "text": "asset is in scope"}
+    record.evidence = ["evidence://scope-capture"]
+    path = tmp_path / "authorization.json"
+    path.write_text(json.dumps(record.to_dict()), encoding="utf-8")
+    return str(path)
+
+
+def test_an_authorized_service_is_inspected_read_only(tmp_path):
+    server, url = _serve(tmp_path)
+    try:
+        ledger = TargetLedger(tmp_path / "targets")
+        spec = ledger.add("Local", "service", url, authorized=True, program="Local",
+                          scope=(url,), authorization=_authorization(tmp_path, url))
+        run = model_target(spec, workdir=tmp_path / "work", allow_private=True)
+        step = run.step("service")
+        assert step.status == MODELLED, step.detail
+        assert step.evidence["status"] == 200
+        assert step.evidence["missing_security_headers"]
+    finally:
+        server.shutdown()
+
+
+def test_a_service_without_an_authorization_record_is_never_inspected(tmp_path):
+    server, url = _serve(tmp_path)
+    try:
+        ledger = TargetLedger(tmp_path / "targets")
+        spec = ledger.add("Local", "service", url, authorized=True,
+                          program="Local", scope=(url,))
+        run = model_target(spec, workdir=tmp_path / "work", allow_private=True)
+        step = run.step("service")
+        assert step.status == UNMODELLED
+        assert "authorization record" in step.detail
+    finally:
+        server.shutdown()
+
+
+def test_a_service_outside_the_policy_is_not_inspected_and_never_clean(tmp_path):
+    server, url = _serve(tmp_path)
+    try:
+        ledger = TargetLedger(tmp_path / "targets")
+        spec = ledger.add("Local", "service", url, authorized=True, program="Local",
+                          scope=(url,), authorization=_authorization(tmp_path, url))
+        run = model_target(spec, workdir=tmp_path / "work")  # allow_private=False
+        step = run.step("service")
+        assert step.status == UNMODELLED
+        assert run.verdict != MODELLED
+    finally:
+        server.shutdown()
+
+
+def test_a_locator_that_looks_like_an_option_is_refused(tmp_path):
+    import pytest
+
+    ledger = TargetLedger(tmp_path / "targets")
+    with pytest.raises(ValueError):
+        ledger.add("Evil", "repository", "--upload-pack=touch /tmp/x")

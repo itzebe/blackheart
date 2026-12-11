@@ -36,7 +36,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "plus 7 infrastructure kinds (container, manifest, IaC, CI, proxy, unit "
         "file), "
         "the surface scanner for Solidity/Vyper/Rust/Go/Java, the program's "
-        "policy and a read-only deployment read. Each run is appended to a "
+        "policy, a read-only deployment read, and a read-only HTTP inspection of "
+        "an authorized service through the central gate. Each run is appended to a "
         "durable ledger, so the next session continues from the last one, and "
         "the run names the command that moves the work forward.",
         "`python3 -m blackheart engage target add|list|show|run|continue`; "

@@ -1394,8 +1394,12 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   to `research/private/targets/<id>/target.json` so the next session continues
   from it; `continue` then runs the deepest engine the model supports (the
   source pipeline) and records that engine's own verdict, never an upgrade. A
-  repository or address target cannot be run before the operator declares it
-  authorized, and `next_action` names the command that moves the work forward.
+  repository, address or service target cannot be run before the operator
+  declares it authorized, and a service is inspected only through
+  `environments.http-service` with the operator's own verified
+  `AuthorizationRecord` (`--authorization`), read-only, with `--allow-private`
+  needed for a loopback destination. `next_action` names the command that moves
+  the work forward.
   Acceptance bar: `tests/test_engage_targets.py`; see `docs/ENGAGE_TARGETS.md`.
 - **Infrastructure is part of the model, in the same ledger.**
   `blackheart/scan/infra.py` adds seven packs (Dockerfile, Docker Compose,

@@ -62,6 +62,9 @@ class TargetSpec:
     policy: str = ""
     scope: tuple[str, ...] = ()
     authorized: bool = False
+    #: Path to the operator's verified AuthorizationRecord (JSON). The central
+    #: gate reads it; this layer never invents one.
+    authorization: str = ""
     notes: str = ""
     created_at: str = ""
     updated_at: str = ""
@@ -81,6 +84,7 @@ class TargetSpec:
             "target_id": self.target_id, "name": self.name, "kind": self.kind,
             "locator": self.locator, "program": self.program, "policy": self.policy,
             "scope": list(self.scope), "authorized": self.authorized,
+            "authorization": self.authorization,
             "notes": self.notes, "created_at": self.created_at,
             "updated_at": self.updated_at, "state": dict(self.state),
             "runs": [dict(run) for run in self.runs],
@@ -94,6 +98,7 @@ class TargetSpec:
             program=payload.get("program", ""), policy=payload.get("policy", ""),
             scope=tuple(payload.get("scope") or ()),
             authorized=bool(payload.get("authorized", False)),
+            authorization=payload.get("authorization", ""),
             notes=payload.get("notes", ""),
             created_at=payload.get("created_at", ""),
             updated_at=payload.get("updated_at", ""),
@@ -112,6 +117,11 @@ class TargetLedger:
         return self.root / target_id / "target.json"
 
     def add(self, name: str, kind: str, locator: str, **kwargs) -> TargetSpec:
+        locator = str(locator)
+        # A locator is handed to git and to a URL parser; one that starts with a
+        # dash is an option, not a target.
+        if locator.startswith("-") or any(ord(ch) < 32 for ch in locator):
+            raise ValueError(f"refusing a locator that is not a plain path or URL: {locator!r}")
         target_id = kwargs.pop("target_id", "") or slugify(name)
         existing = self.get(target_id)
         if existing is not None:
@@ -164,7 +174,7 @@ class TargetLedger:
         self.save(updated)
         run_dir = self.path(spec.target_id).parent / "runs"
         run_dir.mkdir(parents=True, exist_ok=True)
-        stamp = payload["finished_at"].replace(":", "").replace("-", "")[:15]
+        stamp = re.sub(r"[^0-9T]", "", payload["finished_at"])[:20]
         (run_dir / f"{stamp}.json").write_text(json.dumps(payload, indent=2),
                                                encoding="utf-8")
         return updated
@@ -363,6 +373,76 @@ def _deployment_step(spec: TargetSpec, rpc: str) -> ModelStep:
                      {"status": status, "address": spec.locator})
 
 
+def _service_step(spec: TargetSpec, *, allow_private: bool,
+                  timeout: float = 10.0) -> ModelStep:
+    """Inspect an authorized HTTP endpoint, read-only, through the central gate."""
+    if spec.kind != "service":
+        return ModelStep("service", "environments.http-service", NOT_APPLICABLE,
+                         "target is not a service")
+    from urllib.parse import urlsplit
+
+    from ..environments.adapter import ProbeRequest
+    from ..environments.destination import DestinationPolicy
+    from ..environments.http_service import HttpServiceAdapter
+
+    asset = spec.scope[0] if spec.scope else (urlsplit(spec.locator).netloc or spec.locator)
+    record = _authorization_record(spec)
+    if record is None:
+        return ModelStep(
+            "service", "environments.http-service", UNMODELLED,
+            "service not inspected: no verified authorization record; pass the "
+            "record that names this asset in scope with --authorization (the "
+            "central gate refuses a synthesised one)",
+        )
+    adapter = HttpServiceAdapter(
+        timeout_s=timeout,
+        policy=DestinationPolicy(allow_private=allow_private),
+        follow_redirects=False,
+    )
+    try:
+        observation = adapter.execute(ProbeRequest(
+            target=spec.locator, target_type="http-service", operation="inspect",
+            authorization=record, asset=asset,
+        ))
+    except Exception as exc:  # noqa: BLE001 -- a refused probe is a gap, not clean
+        return ModelStep("service", "environments.http-service", UNMODELLED,
+                         f"service not inspected: {type(exc).__name__}: {exc}")
+    if not observation.ok:
+        return ModelStep("service", "environments.http-service", UNMODELLED,
+                         "service not inspected: "
+                         + (observation.limitation or observation.raw[:200]
+                            or observation.evidence_tier))
+    facts = observation.facts or {}
+    headers = facts.get("headers") or {}
+    missing = [name for name in ("strict-transport-security", "content-security-policy",
+                                 "x-frame-options") if name not in
+               {str(key).casefold() for key in headers}]
+    return ModelStep(
+        "service", "environments.http-service", MODELLED,
+        f"HTTP {facts.get('status')} from {facts.get('peer_address')}; "
+        f"security headers absent: {', '.join(missing) or 'none'}",
+        {"status": facts.get("status"), "tls_verified": facts.get("tls_verified", False),
+         "server": next((value for key, value in headers.items()
+                         if str(key).casefold() == "server"), ""),
+         "missing_security_headers": missing},
+    )
+
+
+def _authorization_record(spec: TargetSpec):
+    """The operator's own record, loaded from disk. Never synthesised."""
+    from ..models import AuthorizationRecord
+
+    if not spec.authorization:
+        return None
+    path = Path(spec.authorization).expanduser()
+    if not path.is_file():
+        return None
+    try:
+        return AuthorizationRecord.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+
+
 def _chain_hint(spec: TargetSpec) -> int:
     try:
         return int(spec.state.get("chain_id", 0) or 0)
@@ -371,7 +451,8 @@ def _chain_hint(spec: TargetSpec) -> int:
 
 
 def model_target(spec: TargetSpec, *, workdir: str | Path = ".agent_tmp/targets",
-                 keep: bool = False, rpc: str = "", policy_text: str = "") -> TargetRun:
+                 keep: bool = False, rpc: str = "", policy_text: str = "",
+                 allow_private: bool = False) -> TargetRun:
     """Run every model step that applies and record what was actually modelled."""
     started = _now()
     workdir_path = Path(workdir)
@@ -417,6 +498,7 @@ def model_target(spec: TargetSpec, *, workdir: str | Path = ".agent_tmp/targets"
         ))
         steps.append(_surface_step(tree, languages))
 
+    steps.append(_service_step(spec, allow_private=allow_private))
     steps.append(_policy_step(spec, policy_text))
     steps.append(_deployment_step(spec, rpc))
 
@@ -472,6 +554,15 @@ def _next_action(spec: TargetSpec, steps: list[ModelStep], verdict: str) -> str:
         return (f"a production language has no rule pack ({blocked}); "
                 "add a pack or record an explicit --allow-unscanned exception")
     surface = by_key.get("surface")
+    if spec.kind == "service":
+        service = by_key.get("service")
+        if service is not None and service.status == MODELLED:
+            return ("read-only inspection only: review the missing security headers "
+                    "and the exposed surface, then decide whether a deeper "
+                    "engagement is in scope")
+        return ("the service was not inspected: confirm the asset is in the "
+                "authorization record and, for a local engagement only, pass "
+                "--allow-private")
     if spec.kind == "address":
         deployment = by_key.get("deployment")
         if deployment is not None and deployment.status != MODELLED:
@@ -526,14 +617,15 @@ def render_markdown(spec: TargetSpec, run: TargetRun) -> str:
 # --------------------------------------------------------------------------- #
 def continue_target(spec: TargetSpec, *, workdir: str | Path = ".agent_tmp/targets",
                     depth: int = 4, poc: bool = False, rpc: str = "",
-                    policy_text: str = "", keep: bool = False) -> tuple[TargetRun, dict]:
+                    policy_text: str = "", keep: bool = False,
+                    allow_private: bool = False) -> tuple[TargetRun, dict]:
     """Model the target again, then run the deepest engine the model supports.
 
     Returns the run and the engine result (empty when no engine applies). The
     result is the engine's own verdict -- this layer never upgrades it.
     """
     run = model_target(spec, workdir=workdir, keep=keep, rpc=rpc,
-                       policy_text=policy_text)
+                       policy_text=policy_text, allow_private=allow_private)
     result: dict = {}
     surface = run.step("surface")
     if surface is None or surface.status != MODELLED:

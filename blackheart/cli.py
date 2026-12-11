@@ -14251,12 +14251,16 @@ def build_parser() -> argparse.ArgumentParser:
     eta.add_argument("--repo", default="", help="a repository URL to clone read-only")
     eta.add_argument("--path", default="", help="a local tree or file")
     eta.add_argument("--address", default="", help="a deployed contract address")
+    eta.add_argument("--service", default="", help="an authorized HTTP endpoint (read-only)")
     eta.add_argument("--program", default="", help="the bounty program this target belongs to")
     eta.add_argument("--policy", default="", help="the program's policy file")
     eta.add_argument("--scope", action="append", default=[], help="an in-scope asset (repeatable)")
     eta.add_argument("--authorized", action="store_true",
                      help="the operator's declaration that this target is authorized; a "
                           "repository or address target cannot be run without it")
+    eta.add_argument("--authorization", default="",
+                     help="the operator's verified AuthorizationRecord (JSON); a "
+                          "service target cannot be inspected without it")
     eta.add_argument("--notes", default="")
     eta.add_argument("--discover", action="store_true",
                      help="search the early-discovery sources for --name instead of taking a locator")
@@ -14283,6 +14287,9 @@ def build_parser() -> argparse.ArgumentParser:
     etr.add_argument("--rpc", default="", help="read-only RPC for an address target")
     etr.add_argument("--policy-text", default="", help="the policy text, when it is not a file")
     etr.add_argument("--keep", action="store_true", help="keep a cloned tree")
+    etr.add_argument("--allow-private", action="store_true",
+                     help="permit a private/loopback destination for a deliberate "
+                          "local engagement (recorded, never inferred)")
     etr.add_argument("--json", action="store_true")
     etr.set_defaults(func=cmd_engage)
 
@@ -14294,6 +14301,7 @@ def build_parser() -> argparse.ArgumentParser:
     etc.add_argument("--poc", action="store_true")
     etc.add_argument("--rpc", default="")
     etc.add_argument("--keep", action="store_true")
+    etc.add_argument("--allow-private", action="store_true")
     etc.add_argument("--json", action="store_true")
     etc.set_defaults(func=cmd_engage)
 
@@ -14422,13 +14430,21 @@ def cmd_engage(args: argparse.Namespace) -> int:
                 locator, kind = args.repo, "repository"
             elif args.address:
                 locator, kind = args.address, "address"
+            elif args.service:
+                locator, kind = args.service, "service"
             if not locator:
-                print("engage target: give --path, --repo or --address", file=sys.stderr)
+                print("engage target: give --path, --repo, --address or --service",
+                      file=sys.stderr)
                 return 2
             name = args.name or Path(locator).name or locator
-            spec = ledger.add(name, kind, locator, program=args.program,
-                              policy=args.policy, scope=tuple(args.scope),
-                              authorized=bool(args.authorized), notes=args.notes)
+            try:
+                spec = ledger.add(name, kind, locator, program=args.program,
+                                  policy=args.policy, scope=tuple(args.scope),
+                                  authorized=bool(args.authorized),
+                                  authorization=args.authorization, notes=args.notes)
+            except ValueError as exc:
+                print(f"engage target: {exc}", file=sys.stderr)
+                return 2
             print(json.dumps(spec.to_dict(), indent=2) if args.json
                   else f"registered {spec.target_id} ({spec.kind}) at {spec.locator}")
             return 0
@@ -14468,7 +14484,7 @@ def cmd_engage(args: argparse.Namespace) -> int:
             print(render_markdown(spec, last))
             return 0
 
-        if spec.kind in ("repository", "address") and not spec.authorized:
+        if spec.kind in ("repository", "address", "service") and not spec.authorized:
             print(f"engage target: {spec.target_id} is a {spec.kind} target and is not "
                   "authorized; re-register it with --authorized once scope is confirmed",
                   file=sys.stderr)
@@ -14476,7 +14492,8 @@ def cmd_engage(args: argparse.Namespace) -> int:
 
         if command == "run":
             run = model_target(spec, workdir=args.workdir, keep=args.keep,
-                               rpc=args.rpc, policy_text=args.policy_text)
+                               rpc=args.rpc, policy_text=args.policy_text,
+                               allow_private=args.allow_private)
             ledger.record(spec, run)
             if args.json:
                 print(json.dumps(run.to_dict(), indent=2))
@@ -14489,7 +14506,8 @@ def cmd_engage(args: argparse.Namespace) -> int:
 
         if command == "continue":
             run, result = continue_target(spec, workdir=args.workdir, depth=args.depth,
-                                          poc=args.poc, rpc=args.rpc, keep=args.keep)
+                                          poc=args.poc, rpc=args.rpc, keep=args.keep,
+                                          allow_private=args.allow_private)
             ledger.record(spec, run)
             payload = {"run": run.to_dict(), "engine": result}
             if args.json:
