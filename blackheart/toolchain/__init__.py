@@ -113,6 +113,13 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
             NativeTool("Foundry", "https://book.getfoundry.sh/",
                        ("business logic", "access control", "invariant violation",
                         "reentrancy", "arithmetic", "oracle manipulation")),
+            # The in-engine compiler path (ingest/solc.py) is a first-class
+            # tool: it is what emits the source-unit AST and the deployed
+            # runtime the binding is proved against. A gate that cannot admit
+            # the compiler the engine itself runs blocks its own execution.
+            NativeTool("solc", "https://docs.soliditylang.org/en/latest/using-the-compiler.html",
+                       ("compilation", "source-unit AST", "deployed runtime",
+                        "storage layout")),
             NativeTool("Slither", "https://github.com/crytic/slither",
                        ("static analysis", "reentrancy", "access control",
                         "dangerous constructs")),

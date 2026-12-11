@@ -511,3 +511,22 @@ def test_the_template_a_mission_writes_is_a_record_the_gate_can_read(tmp_path):
         CompatibilityRecord.from_dict({"langauge": "Rust"})
     # Commentary keys are ignored, not fatal.
     assert CompatibilityRecord.from_dict({"_policy": "x"}).language == ""
+
+
+def test_the_engine_compiler_is_a_verified_solidity_tool():
+    """The gate must admit the compiler the engine itself runs.
+
+    ``ingest/solc.py`` compiles a source tree with ``solc`` to the source-unit
+    AST and the deployed runtime the binding is proved against. While ``solc``
+    was absent from the registry, ``compat check`` refused every solc-based
+    execution with "not a verified tool", so the engine could not authorise its
+    own compiler path -- a gate that blocks the tool it ships. The entry carries
+    official documentation like every other, so the proof is the registry.
+    """
+    solidity = resolve_language("Solidity")
+    assert solidity is not None
+    names = [tool.name for tool in solidity.tools]
+    assert "solc" in names
+    assert evidence_is_official("registry:Solidity/solc", solidity, "solc")
+    assert admit(_complete_record(tool="solc",
+                                  compatibility_evidence="registry:Solidity/solc")).admitted

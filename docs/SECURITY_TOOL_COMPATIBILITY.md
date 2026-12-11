@@ -79,7 +79,7 @@ native approaches, and the known incompatibilities.
 
 | Language | Native tooling (examples, not exhaustive) |
 |---|---|
-| Solidity | Foundry, Slither, Echidna, Medusa |
+| Solidity | Foundry, solc, Slither, Echidna, Medusa |
 | Rust/Substrate | Cargo, FRAME tests, Rust integration harnesses, proptest, cargo-fuzz |
 | Python | pytest, Hypothesis, Bandit |
 | Go | go test, native fuzzing, govulncheck |
@@ -304,6 +304,7 @@ that is `python3 -m blackheart tools verify`.
 | Native tool | Official documentation | Vulnerability classes |
 |---|---|---|
 | Foundry | https://book.getfoundry.sh/ | business logic, access control, invariant violation, reentrancy, arithmetic, oracle manipulation |
+| solc | https://docs.soliditylang.org/en/latest/using-the-compiler.html | compilation, source-unit AST, deployed runtime, storage layout |
 | Slither | https://github.com/crytic/slither | static analysis, reentrancy, access control, dangerous constructs |
 | Echidna | https://github.com/crytic/echidna | property-based fuzzing, invariant violation, stateful sequences |
 | Medusa | https://github.com/crytic/medusa | stateful fuzzing, invariant violation, coverage |
