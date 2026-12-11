@@ -39,6 +39,18 @@ def test_mission_writes_json_and_markdown_with_the_pipeline_verdict(tmp_path):
     assert "not a deployment claim" in markdown
 
 
+def test_a_run_with_no_witness_claims_no_reproduction(tmp_path):
+    """A bounded negative has no reproduction to describe."""
+    from blackheart.mission import _reproduction_status
+    from blackheart.pipeline import PipelineResult
+
+    empty = PipelineResult(address="local:Vault", chain_id=0, status="NO_VIOLATION")
+    assert _reproduction_status(empty) == ""
+    witnessed = PipelineResult(address="local:Vault", chain_id=0, status="INCOMPLETE")
+    witnessed.invariant_id = "conservation:balanceOf-totalSupply"
+    assert _reproduction_status(witnessed) == "MODEL"
+
+
 POLICY = """Acme Labs
 Rewards
 Critical 50000

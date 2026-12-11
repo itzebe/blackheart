@@ -664,3 +664,37 @@ def test_auto_control_can_be_disabled(tmp_path):
         max_depth=3, certify_max_sequences=200_000, auto_control=False,
         in_scope=True, authorization_gate_passed=True, scope_reference="lab"))
     assert not (result.auto_control or {})
+
+
+def _compiler_available() -> bool:
+    from blackheart.ingest.compile import find_compiler
+
+    return find_compiler() is not None
+
+
+def test_the_compiler_ast_front_is_never_weaker_than_the_lexer():
+    """Both fronts must certify the same witness on the same tree.
+
+    The compiler front used to model ``withdraw`` as a no-op: a ``//`` comment
+    above the payout made the statement parser drop the call, and the solvency
+    witness became unreachable -- with the coverage ledger still reporting the
+    model complete. A front end that loses an edge and calls itself complete is
+    the worst shape a false clean can take.
+    """
+    import pytest
+
+    if not _compiler_available():
+        pytest.skip("no solc/forge on this host: the AST front cannot run")
+    base = dict(source_path="tests/fixtures/solvency", contract_name="VulnerableBank",
+                max_depth=4, certify_max_sequences=50_000, protocol=True,
+                write_finding=False, write_report=False)
+    lexer = run_source_pipeline(PipelineConfig(compiler_ast=False, **base)).to_dict()
+    ast = run_source_pipeline(PipelineConfig(compiler_ast=True, **base)).to_dict()
+    assert lexer["status"] == "REPRODUCED", lexer["reasons"]
+    assert ast["status"] == "REPRODUCED", ast["reasons"]
+    assert ast["invariant_id"] == lexer["invariant_id"]
+    assert (ast.get("model") or {}).get("binding", {}).get("surface_source") == "ast"
+    assert (lexer.get("model") or {}).get("binding", {}).get("surface_source") == "scanner"
+    paths = {(ast.get("model") or {}).get("protocol", {}).get("contracts", {})
+             .get(name, {}).get("path") for name in ("VulnerableBank", "SolvencyToken")}
+    assert paths == {"Solvency.sol"}, paths

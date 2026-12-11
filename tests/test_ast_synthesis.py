@@ -685,3 +685,109 @@ def test_the_ast_walk_still_fails_closed_on_a_while_loop():
         [("Loop.sol", ast)], {"Loop.sol": source}, contract_name="Loop")
     assert "spin" in report.unmodelled_ops
     assert any("while" in s for s in report.unmodelled_statements)
+
+
+COMMENTED = """contract Bank {
+    address public token;
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalAssets;
+
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        // BUG: the balance is not decremented, so the same deposit pays twice.
+        token.transfer(msg.sender, amount);
+        totalAssets -= amount;
+    }
+}
+"""
+
+
+def test_a_comment_before_a_call_does_not_delete_the_call():
+    """A comment is whitespace, not an ignored statement.
+
+    The statement splitter joins a ``//`` line to the statement that follows it
+    (a comment carries no ``;``). The lexer parser then read the joined text as
+    an ignored prefix and dropped the call, so the operation modelled as a no-op
+    and the target read clean. This is the AST front's failure mode too: its
+    surface feeds the same parser.
+    """
+    ast = {
+        "nodeType": "SourceUnit", "src": f"0:{len(COMMENTED)}:0", "nodes": [{
+            "nodeType": "ContractDefinition", "name": "Bank",
+            "contractKind": "contract",
+            "src": _span(COMMENTED, COMMENTED[COMMENTED.index("contract Bank"):]),
+            "nodes": [
+                {"nodeType": "VariableDeclaration", "name": "token",
+                 "stateVariable": True,
+                 "typeDescriptions": {"typeString": "contract Token"},
+                 "src": _span(COMMENTED, "address public token;")},
+                {"nodeType": "VariableDeclaration", "name": "balanceOf",
+                 "stateVariable": True,
+                 "typeDescriptions": {"typeString": "mapping(address => uint256)"},
+                 "src": _span(COMMENTED, "mapping(address => uint256) public balanceOf;")},
+                {"nodeType": "VariableDeclaration", "name": "totalAssets",
+                 "stateVariable": True,
+                 "typeDescriptions": {"typeString": "uint256"},
+                 "src": _span(COMMENTED, "uint256 public totalAssets;")},
+                {"nodeType": "FunctionDefinition", "name": "withdraw",
+                 "kind": "function", "visibility": "external",
+                 "stateMutability": "nonpayable",
+                 "src": _span(COMMENTED, COMMENTED[COMMENTED.index("function withdraw"):]),
+                 "parameters": {"nodeType": "ParameterList", "parameters": [
+                     _param("amount", "uint256")]},
+                 "returnParameters": {"nodeType": "ParameterList", "parameters": []},
+                 "modifiers": [],
+                 "body": {"nodeType": "Block", "statements": [
+                     _expr(COMMENTED, "require(balanceOf[msg.sender] >= amount);"),
+                     _expr(COMMENTED, "token.transfer(msg.sender, amount);"),
+                     _expr(COMMENTED, "totalAssets -= amount;"),
+                 ]}},
+            ],
+        }],
+    }
+    surface = surfaces_from_ast(ast, [COMMENTED], paths=["Bank.sol"])[0]
+    assert "// BUG" in surface.functions[0].body
+    target, report = synthesize(surface)
+    op = target._op_models["withdraw"]
+    assert [(call.receiver, call.op) for call in op.calls] == [("token", "transfer")], (
+        report.unmodelled_statements)
+    # The compiler spelling is normalised to the surface's own vocabulary, so the
+    # same link resolver serves both fronts.
+    assert dict(surface.state_types)["token"] == "Token"
+
+
+def test_a_block_comment_before_a_statement_is_not_a_no_op():
+    surface_text = """contract Bank {
+    uint256 public total;
+    function bump(uint256 n) external {
+        /* a plan for later */ total += n;
+    }
+}
+"""
+    ast = {
+        "nodeType": "SourceUnit", "src": f"0:{len(surface_text)}:0", "nodes": [{
+            "nodeType": "ContractDefinition", "name": "Bank",
+            "contractKind": "contract",
+            "src": _span(surface_text, surface_text[surface_text.index("contract Bank"):]),
+            "nodes": [
+                {"nodeType": "VariableDeclaration", "name": "total",
+                 "stateVariable": True,
+                 "typeDescriptions": {"typeString": "uint256"},
+                 "src": _span(surface_text, "uint256 public total;")},
+                {"nodeType": "FunctionDefinition", "name": "bump", "kind": "function",
+                 "visibility": "external", "stateMutability": "nonpayable",
+                 "src": _span(surface_text, surface_text[surface_text.index("function bump"):]),
+                 "parameters": {"nodeType": "ParameterList", "parameters": [
+                     _param("n", "uint256")]},
+                 "returnParameters": {"nodeType": "ParameterList", "parameters": []},
+                 "modifiers": [],
+                 "body": {"nodeType": "Block", "statements": [
+                     _expr(surface_text, "/* a plan for later */ total += n;"),
+                 ]}},
+            ],
+        }],
+    }
+    surface = surfaces_from_ast(ast, [surface_text], paths=["Bank.sol"])[0]
+    target, report = synthesize(surface)
+    op = target._op_models["bump"]
+    assert [effect.kind for effect in op.effects] == ["add"], report.unmodelled_statements

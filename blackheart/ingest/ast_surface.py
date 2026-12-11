@@ -15,6 +15,7 @@ no-op. A source unit with no contract definitions returns an empty tuple.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Optional
 
 from .solidity import ContractSurface, FunctionSurface
@@ -80,15 +81,30 @@ def _line(text: str, src: Any) -> int:
     return prefix.count("\n") + 1
 
 
+_CONTRACT_TYPE = re.compile(r"^(?:contract|interface|library)\s+(\w+)")
+_LOCATION_SUFFIX = re.compile(r"\s+(?:storage\s+(?:pointer|ref)|memory|calldata)$")
+
+
 def _type_string(node: dict) -> str:
+    """The declared type in the surface's own vocabulary.
+
+    solc spells a user-defined type ``contract Vault storage pointer``; the
+    scanner spells it ``Vault``. Both front ends feed the same link resolver, so
+    the compiler spelling must be normalised here or a call through a declared
+    contract type becomes an unresolved external call -- and an edge the model
+    silently drops.
+    """
     desc = node.get("typeDescriptions") or {}
     value = desc.get("typeString") if isinstance(desc, dict) else ""
-    if value:
-        return str(value)
-    name = node.get("typeName") or {}
-    if isinstance(name, dict):
-        return str(name.get("name") or name.get("typeString") or "")
-    return ""
+    if not value:
+        name = node.get("typeName") or {}
+        value = (name.get("name") or name.get("typeString") or "") \
+            if isinstance(name, dict) else ""
+    if not value:
+        return ""
+    text = _LOCATION_SUFFIX.sub("", str(value))
+    match = _CONTRACT_TYPE.match(text)
+    return match.group(1) if match else text
 
 
 def _param(node: dict) -> str:

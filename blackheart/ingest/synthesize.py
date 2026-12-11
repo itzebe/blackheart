@@ -1438,6 +1438,44 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
     return True
 
 
+def _strip_comments(text: str) -> str:
+    """Remove Solidity comments, leaving string and character literals intact.
+
+    A comment is whitespace, never a no-op. A statement that is only a comment
+    becomes empty; a comment glued in front of a real statement (the statement
+    splitter joins them, because a comment carries no ``;``) must not make that
+    statement disappear. It used to: ``// BUG: ...`` followed by
+    ``token.transfer(msg.sender, amount);`` was dropped as an ignored prefix, so
+    the operation modelled as a no-op and the target read clean.
+    """
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in "\"'":
+            end = index + 1
+            while end < length and text[end] != char:
+                if text[end] == "\\":
+                    end += 1
+                end += 1
+            out.append(text[index:end + 1])
+            index = end + 1
+            continue
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            index = length if end < 0 else end
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = length if end < 0 else end + 2
+            out.append(" ")
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -1460,7 +1498,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     ``x += 1; require(x < 5);`` mean what Solidity means.
     """
     raw = stmt
-    stmt = _lower_legacy(stmt)
+    stmt = _lower_legacy(_strip_comments(stmt))
     stmt = " ".join(stmt.split())
     if stmt.endswith(("++", "--")) and ("[" in stmt or "." in stmt):
         # ``proposals[id].votes++`` is ``+= 1`` on a complex lvalue; the unary

@@ -1091,6 +1091,22 @@ def _load_ast_roots(path: str) -> list[dict]:
     return [ast for _, ast in _load_ast_units(path)]
 
 
+def _tree_path(source_path: str, files: dict[str, str]) -> str:
+    """The tree-relative name of a compiled source, for evidence.
+
+    A compiler names a source by its own path (``src/Solvency.sol`` for a Foundry
+    project); the tree reader names the same file ``Solvency.sol``. Evidence and
+    control matching both key on the tree path, so the surface must carry it.
+    """
+    if source_path in files:
+        return source_path
+    wanted = Path(source_path).name
+    matches = [key for key in files
+               if Path(key).name == wanted or key.endswith(source_path)
+               or source_path.endswith(key)]
+    return min(matches, key=len) if matches else source_path
+
+
 def _source_text_for(source_path: str, files: dict[str, str]) -> str:
     if source_path in files:
         return files[source_path]
@@ -1106,7 +1122,7 @@ def _ast_contracts_units(units: list[tuple[str, dict]], files: dict[str, str]):
 
     named = [(path, ast) for path, ast in units if path]
     texts = [_source_text_for(path, files) for path, _ in named]
-    paths = [path for path, _ in named]
+    paths = [_tree_path(path, files) for path, _ in named]
     contracts = []
     for _, ast in units:
         # A named unit belongs to the compilation's ordered source list. An
@@ -1125,6 +1141,7 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
         for a in artifacts.values() if getattr(a, "ast", None)
     })
     texts = [_source_text_for(path, files) for path in source_paths]
+    tree_paths = [_tree_path(path, files) for path in source_paths]
     # Every artifact carries its own file's source-unit AST, so iterating them
     # yields each contract once per artifact. Keep one surface per definition.
     seen: set[tuple[str, str, int]] = set()
@@ -1133,7 +1150,7 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
         ast = getattr(artifact, "ast", None)
         if not ast:
             continue
-        for surface in surfaces_from_ast(ast, texts, paths=source_paths):
+        for surface in surfaces_from_ast(ast, texts, paths=tree_paths):
             key = (surface.name, surface.path, surface.line)
             if key in seen:
                 continue

@@ -446,6 +446,11 @@ def gate(record: CandidateRecord) -> GateOutcome:
 
     # -- Gate B: is this a real, reproduced finding? -------------------------
     status = (record.reproduction_status or "").strip().upper()
+    if not status:
+        out.disposition = Disposition.NOT_ASSESSED
+        out.blockers.append(
+            "no reproduction: the run produced no witness to assess")
+        return out
     if status in _DISPROVEN:
         out.disposition = Disposition.INVALID
         out.reasons.append("reproduction disproved the claim")

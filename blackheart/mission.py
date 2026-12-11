@@ -158,7 +158,14 @@ def _target_names(result: PipelineResult, config: PipelineConfig) -> set[str]:
 
 
 def _reproduction_status(result: PipelineResult) -> str:
-    """Map the pipeline's own outcome onto the gate's reproduction vocabulary."""
+    """Map the pipeline's own outcome onto the gate's reproduction vocabulary.
+
+    A run that produced no witness has no reproduction to describe: an empty
+    status says so, where a default of ``MODEL`` would claim a model-level
+    reproduction the run never made.
+    """
+    if not result.invariant_id and not (result.poc or {}).get("status"):
+        return ""
     if result.confirmed:
         return "CONFIRMED"
     status = str((result.poc or {}).get("status") or "").strip().upper()
