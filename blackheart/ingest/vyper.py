@@ -114,6 +114,10 @@ def strip_vyper_noise(source: str) -> str:
     return _STRING_RE.sub(blank, _COMMENT_RE.sub(blank, source))
 
 
+def _balanced_parens(text: str) -> bool:
+    return text.count("(") > 0 and text.count("(") == text.count(")")
+
+
 def scan_vyper(source: str, path: str = "<memory>") -> VyperSurfaceReport:
     """Recover functions, decorators and module-level state variables."""
     report = VyperSurfaceReport(path=path)
@@ -144,23 +148,31 @@ def scan_vyper(source: str, path: str = "<memory>") -> VyperSurfaceReport:
             # function mis-scoped the real ones and lost the pool surface.
             i += 1
             continue
-        match = _FUNCTION_RE.match(stripped)
-        if match:
-            name, params = match.group(1), match.group(2)
-            body_lines: list[str] = []
+        if stripped.startswith("def "):
+            # A signature may span lines (``def exchange(\n  i: int128,\n ...``).
+            # Reading only the first line loses the whole function silently.
+            signature = [stripped]
             j = i + 1
-            while j < len(lines):
-                nxt = lines[j]
-                if nxt and not nxt[0].isspace():
-                    break
-                body_lines.append(nxt)
+            while j < len(lines) and not _balanced_parens("\n".join(signature)):
+                signature.append(lines[j].strip())
                 j += 1
-            report.functions.append(
-                VyperFunction(name, tuple(decorators), params,
-                              "\n".join(body_lines), i + 1))
-            decorators = []
-            i = j
-            continue
+            match = _FUNCTION_RE.match("\n".join(signature))
+            if match:
+                name, params = match.group(1), match.group(2)
+                body_lines: list[str] = []
+                k = j
+                while k < len(lines):
+                    nxt = lines[k]
+                    if nxt and not nxt[0].isspace():
+                        break
+                    body_lines.append(nxt)
+                    k += 1
+                report.functions.append(
+                    VyperFunction(name, tuple(decorators), params,
+                                  "\n".join(body_lines), i + 1))
+                decorators = []
+                i = k
+                continue
         if stripped and not stripped.startswith("#"):
             decorators = []
         i += 1

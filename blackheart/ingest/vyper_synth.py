@@ -127,6 +127,24 @@ def _lower_builtins(text: str) -> str:
     return _rewrite_unsafe(text)
 
 
+def _wrap_tuple_target(text: str) -> str:
+    """``a, b = expr`` -> ``(a, b) = expr`` so the model binds both returns."""
+    depth = 0
+    for i, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "=" and depth == 0:
+            if (i and text[i - 1] in "=!<>") or (i + 1 < len(text) and text[i + 1] == "="):
+                continue
+            lhs, rhs = text[:i].strip(), text[i + 1:].strip()
+            if "," in lhs and "[" not in lhs and "(" not in lhs:
+                return f"({lhs}) = {rhs}"
+            return text
+    return text
+
+
 _FOR_RANGE_RE = re.compile(r"for\s+([A-Za-z_]\w*)\s+in\s+range\((.+)\)\s*:\s*$")
 _IF_RE = re.compile(r"if\s+(.+?)\s*:\s*$")
 _ELIF_RE = re.compile(r"elif\s+(.+?)\s*:\s*$")
@@ -242,6 +260,8 @@ def _to_solidity_body(body: str) -> str:
             if local is not None:
                 name, typ, value = local.group(1), local.group(2).strip(), local.group(3)
                 text = f"{typ} {name}" + (f" = {value.strip()}" if value else "")
+            else:
+                text = _wrap_tuple_target(text)
         lines.append((indent, text))
     if not lines:
         return ""

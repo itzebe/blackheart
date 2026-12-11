@@ -102,6 +102,23 @@ def get_owner() -> address:
     assert [f.name for f in report.functions] == ["set_owner", "get_owner"]
 
 
+def test_a_multiline_signature_is_recovered():
+    # ``def exchange(\n  i: int128,\n ...`` must not be dropped because its
+    # closing ``)`` is on a later line -- that hid every core swap function.
+    src = '''
+@external
+def exchange(
+    i: int128,
+    j: int128,
+    dx: uint256,
+) -> uint256:
+    return dx
+'''
+    report = scan_vyper(src, "pool.vy")
+    assert [f.name for f in report.functions] == ["exchange"]
+    assert "i: int128" in report.functions[0].params
+
+
 def test_every_vyper_category_exists_in_the_objective_catalog():
     from blackheart.objectives import _OBJECTIVE_CATALOG
 

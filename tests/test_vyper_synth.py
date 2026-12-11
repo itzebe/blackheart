@@ -150,3 +150,21 @@ def transfer(b: address, v: uint256):
     _, report = synthesize_vyper(src, name="Guards")
     assert "mint" in report.modelled_ops
     assert "transfer" in report.modelled_ops
+
+
+def test_tuple_unpacking_from_an_internal_call_is_modelled():
+    # ``a, b = self._two(x)`` binds both returns; the model wants ``(a, b) =``.
+    src = '''
+total: public(uint256)
+@internal
+def _two(x: uint256) -> (uint256, uint256):
+    return x, x + 1
+@external
+def f(x: uint256):
+    a: uint256 = 0
+    b: uint256 = 0
+    a, b = self._two(x)
+    self.total = a + b
+'''
+    _, report = synthesize_vyper(src, name="Tuple")
+    assert "f" in report.modelled_ops
