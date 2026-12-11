@@ -947,6 +947,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             producer_engine=config.producer_engine,
             verifier_engine=_verifier_engine(config, result),
             require_distinct_engine=config.require_independent_engine,
+            require_distinct_semantics=config.require_independent_engine,
         ),
     )
     from .adversary.search import resolve_actor
@@ -2014,6 +2015,7 @@ def _run_protocol_source_pipeline(
             producer_engine=config.producer_engine,
             verifier_engine=_verifier_engine(config, result),
             require_distinct_engine=config.require_independent_engine,
+            require_distinct_semantics=config.require_independent_engine,
         ),
     )
     violation_obj = Violation(
@@ -2623,6 +2625,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             producer_engine=config.producer_engine,
             verifier_engine=_verifier_engine(config, result),
             require_distinct_engine=config.require_independent_engine,
+            require_distinct_semantics=config.require_independent_engine,
         ),
     )
     violation_obj = Violation(

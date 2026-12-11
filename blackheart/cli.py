@@ -4000,6 +4000,34 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     return 2 if report.verdict == "INCOMPLETE" else 0
 
 
+def cmd_semantics(args: argparse.Namespace) -> int:
+    """Name the semantics family of an engine, and decide distinctness."""
+    from .semantics import describe, distinct_semantics, render
+
+    producer = getattr(args, "producer", None)
+    verifier = getattr(args, "verifier", None)
+    if producer and verifier:
+        verdict = distinct_semantics(producer, verifier)
+        payload = {
+            "producer": describe(producer),
+            "verifier": describe(verifier),
+            "distinct_semantics": verdict,
+        }
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=2))
+        else:
+            state = {True: "DISTINCT", False: "SAME SEMANTICS", None: "UNCLASSIFIED"}[verdict]
+            print(f"semantics: {state} -- {payload['producer']['engine']} is "
+                  f"{payload['producer']['semantics']}, {payload['verifier']['engine']} is "
+                  f"{payload['verifier']['semantics']}")
+        return 0 if verdict is True else 1
+    if getattr(args, "engine", None):
+        print(json.dumps(describe(args.engine), indent=2))
+        return 0
+    print(render())
+    return 0
+
+
 def cmd_spec(args: argparse.Namespace) -> int:
     """Mine the claims a source makes, and audit the derived invariants."""
     from .spec import mine, validate
@@ -11322,6 +11350,16 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    sem = sub.add_parser(
+        "semantics",
+        help="the semantics family of each engine, and whether two are distinct",
+    )
+    sem.add_argument("--engine")
+    sem.add_argument("--producer")
+    sem.add_argument("--verifier")
+    sem.add_argument("--json", action="store_true")
+    sem.set_defaults(func=cmd_semantics)
 
     sp = sub.add_parser(
         "spec", help="mine the claims a source makes and audit the derived invariants")
