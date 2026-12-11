@@ -4000,6 +4000,42 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     return 2 if report.verdict == "INCOMPLETE" else 0
 
 
+def cmd_spec(args: argparse.Namespace) -> int:
+    """Mine the claims a source makes, and audit the derived invariants."""
+    from .spec import mine, validate
+
+    path = Path(args.source)
+    if not path.exists():
+        print(f"spec: no such source: {path}", file=sys.stderr)
+        return 2
+    source = path.read_text(encoding="utf-8", errors="replace")
+    action = getattr(args, "spec_command", "mine")
+    if action == "validate":
+        result = validate(source, path=str(path),
+                          max_depth=int(getattr(args, "depth", 2)))
+        weak = [row for row in result.audit if row.get("status") == "SURVIVED"]
+        errors = [row for row in result.audit if row.get("status") == "ERROR"]
+    else:
+        result = mine(source, path=str(path))
+        weak, errors = [], []
+    if getattr(args, "json", False):
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(f"spec: {len(result.claims)} claim(s), "
+              f"{len(result.unevaluated)} unevaluated by the mutation set")
+        for claim in result.claims:
+            print(f"  {claim.kind:14} {claim.contract}.{claim.function}: {claim.text}")
+        for row in result.audit:
+            print(f"  audit {row.get('status', ''):10} {row.get('name','')} "
+                  f"{row.get('invariant','') or row.get('reason','')}")
+    if errors:
+        return 2
+    if weak:
+        print(f"spec: {len(weak)} mutation(s) survived; the invariant set is weak "
+              "evidence on this target", file=sys.stderr)
+    return 0
+
+
 def cmd_lift(args: argparse.Namespace) -> int:
     """Lift runtime bytecode to the shared IR and prove the lift before use."""
     from .ir.differential import verify_lift
@@ -11286,6 +11322,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    sp = sub.add_parser(
+        "spec", help="mine the claims a source makes and audit the derived invariants")
+    sp_sub = sp.add_subparsers(dest="spec_command")
+    sp_mine = sp_sub.add_parser("mine", help="list the claims the source makes")
+    sp_mine.add_argument("--source", required=True)
+    sp_mine.add_argument("--json", action="store_true")
+    sp_val = sp_sub.add_parser(
+        "validate", help="mutate the source and audit the derived invariant set")
+    sp_val.add_argument("--source", required=True)
+    sp_val.add_argument("--depth", type=int, default=2)
+    sp_val.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_spec, spec_command="mine")
 
     lf = sub.add_parser(
         "lift",
