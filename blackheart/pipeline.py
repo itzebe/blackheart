@@ -237,6 +237,14 @@ class PipelineConfig:
         }
 
 
+def _unmet_checks(verification: dict) -> list[str]:
+    """The verifier checks that did not pass, named with their own detail."""
+    checks = (verification or {}).get("checks") or {}
+    return [f"{name}: {check.get('detail') or 'did not pass'}"
+            for name, check in checks.items()
+            if isinstance(check, dict) and check.get("passed") is not True]
+
+
 @dataclass
 class PipelineResult:
     """The whole loop, with the one honest status a caller can gate on."""
@@ -307,9 +315,10 @@ class PipelineResult:
                 line += f". Finding {self.finding_id} ({self.finding_status})."
             return line
         if self.status == "REPRODUCED":
+            unmet = _unmet_checks(self.verification)
             return (f"REPRODUCED, NOT CONFIRMED: {self.invariant_id} reproduced in a "
-                    f"fresh model, but " + "; ".join(self.reasons or
-                    ["the discriminating control or scope was not established"]) +
+                    f"fresh model, but " + "; ".join(self.reasons or unmet or
+                    ["the verifier did not establish it"]) +
                     ". This is a strong lead, not a confirmed vulnerability.")
         if self.status == "CERTIFIED_LEAD":
             return (f"CERTIFIED LEAD: {self.invariant_id} has a reproducible model "

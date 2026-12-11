@@ -105,6 +105,14 @@ def test_without_a_control_the_finding_stays_strongly_supported(tmp_path):
     assert "not confirmed" in result.verdict_line().lower()
 
 
+def test_a_reproduced_verdict_names_the_check_that_failed(tmp_path):
+    """An operator who passed scope must not be told scope is missing."""
+    result = _run(tmp_path, control=False)
+    line = result.verdict_line()
+    assert "control_integrity" in line
+    assert "scope_and_authorization" not in line
+
+
 def test_without_a_runtime_binding_the_finding_is_not_confirmed(tmp_path):
     result = _run(tmp_path, bind_runtime=False)
     assert result.status == "VERIFIED"
