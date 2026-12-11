@@ -149,6 +149,80 @@ def test_a_mission_with_a_policy_stops_at_a_potentially_payable_determination(tm
     assert "does not render a submission package" in markdown
 
 
+def test_a_policy_read_from_its_own_source_cites_the_headings_it_parsed(tmp_path):
+    """The policy is read, not retyped: its headings become the citation.
+
+    ``--policy-url`` builds the program record from the document (text, retrieval
+    time, content hash) and the sections come from the headings the normalizer
+    actually read. So the Gate B citation names clauses the official text
+    carries, and the record can be submission-ready without a human listing them.
+    """
+    from blackheart.mission import assess_payability, program_from_policy_source
+
+    policy_path = tmp_path / "policy.txt"
+    policy_path.write_text(POLICY, encoding="utf-8")
+    program = program_from_policy_source(str(policy_path), program="Acme", severity="high")
+    assert program["policy_text"] == POLICY
+    assert program["retrieved_at"]
+    assert program["policy_revision"].startswith("sha256:")
+    assert not program.get("policy_sections")
+
+    programme = dict(program, component="Vault", reward_available=True,
+                     duplicate_check="searched, no strong match")
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=False,
+                            evidence_root=str(tmp_path / "evidence"))
+    confirmed = _confirmed(deployment={"bound": True, "truth": TRUTH,
+                                       "address": "0x" + "1" * 40})
+    result = assess_payability(confirmed, config, program=programme,
+                               corpus=_novel_corpus(),
+                               evidence_root=str(tmp_path / "evidence"),
+                               severity="high")
+    assert result.disposition == "A_SUBMISSION_READY", result.blockers
+    assert result.determination == "PAYABLE", result.blockers
+    # The citation came from the policy's own headings, not from the operator.
+    assert "official policy section" in " ".join(result.reasons)
+
+
+def test_the_mission_artifact_names_the_policy_it_was_priced_against(tmp_path):
+    """A payout decision records the document it cites, not just the words.
+
+    The artifact carries the policy URL, retrieval time and content hash plus the
+    headings the gate cited, so a reader can re-fetch the exact policy and see
+    which clauses decided the determination. An unreadable policy records that
+    instead of an empty success.
+    """
+    from blackheart.mission import _policy_provenance
+
+    block = _policy_provenance({
+        "program": "Acme", "policy_url": "https://acme.example/scope",
+        "retrieved_at": "2026-01-01T00:00:00Z", "policy_revision": "sha256:abc",
+        "policy_text": POLICY})
+    assert block["verified"] is True
+    assert block["policy_url"] == "https://acme.example/scope"
+    assert block["cited_sections"] == ["Rewards", "In scope", "Out of scope",
+                                       "Proof of concept required"]
+    assert len(block["policy_text_sha256"]) == 64
+
+    empty = _policy_provenance({"program": "Acme", "retrieval_error": "no such file"})
+    assert empty["verified"] is False
+    assert empty["retrieval_error"] == "no such file"
+
+
+def test_a_policy_that_cannot_be_read_is_blocked_not_guessed(tmp_path):
+    """An unreadable policy leaves the record empty; the gate blocks it."""
+    from blackheart.mission import assess_payability, program_from_policy_source
+
+    program = program_from_policy_source(str(tmp_path / "missing.txt"), program="Acme")
+    assert program["policy_text"] == ""
+    assert "retrieval_error" in program
+
+    result = assess_payability(_confirmed(), PipelineConfig(source_path="x.sol"),
+                               program=program, corpus=_novel_corpus(), severity="high")
+    assert result.determination == "UNRESOLVED"
+    assert result.disposition == "F_NOT_ASSESSED"
+
+
 def test_a_mission_without_policy_text_is_unresolved(tmp_path):
     source = tmp_path / "Vault.sol"
     source.write_text(VULNERABLE, encoding="utf-8")

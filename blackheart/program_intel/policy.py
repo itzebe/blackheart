@@ -158,6 +158,9 @@ class NormalizedPolicy:
     #: Scope that begins later in the season, preserved as published.
     scope_effective_from: str = ""
     staged_components: list[str] = field(default_factory=list)
+    #: The policy's own headings that were actually read and used. A citation
+    #: must name a clause the text carries, never one a caller asserts.
+    sections: list[str] = field(default_factory=list)
     uncertainties: list[str] = field(default_factory=list)
 
     # -- provenance ----------------------------------------------------- #

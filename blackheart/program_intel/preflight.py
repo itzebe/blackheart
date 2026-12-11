@@ -208,6 +208,16 @@ def read_document(source: str, *, kind: str = "policy",
     return _read(source, kind=kind, timeout=timeout)[0]
 
 
+def read_policy(source: str, *, timeout: float = 25.0) -> tuple[Document, str]:
+    """Read the official policy itself: its record and its text.
+
+    This is the provenance the eligibility gate needs. The caller gets the
+    document's retrieval time and content hash with the text, so a program record
+    built from a fetched policy names what it read instead of restating it.
+    """
+    return _read(source, kind="policy", timeout=timeout)
+
+
 def slugify(program: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", program.strip().lower()).strip("-")
     return slug or "program"

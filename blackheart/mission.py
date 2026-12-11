@@ -270,6 +270,35 @@ def _resolve_deployment(result: PipelineResult, config: PipelineConfig,
     return True, truth, [], dict(supplied)
 
 
+def program_from_policy_source(source: str, *, program: str = "", severity: str = "",
+                               timeout: float = 25.0) -> dict:
+    """Build the gate's program record from the official policy itself.
+
+    The text, its retrieval time and a revision naming its content hash come from
+    the document, so the record names what it read instead of restating it. A
+    source that cannot be read returns an empty record, which the gate refuses as
+    ``BLOCKED -- OFFICIAL BOUNTY POLICY NOT VERIFIED``; it never guesses a policy.
+    """
+    from .program_intel.preflight import read_policy
+
+    document, text = read_policy(source, timeout=timeout)
+    if not text.strip():
+        return {
+            "program": program,
+            "policy_url": source,
+            "policy_text": "",
+            "retrieval_error": document.error or "the document was empty",
+        }
+    return {
+        "program": program or source,
+        "policy_url": source,
+        "policy_text": text,
+        "retrieved_at": document.retrieved_at,
+        "policy_revision": f"sha256:{document.sha256[:16]}",
+        "severity": severity,
+    }
+
+
 REVIEW_INSTRUCTIONS = """You are an independent adversarial reviewer. Your job is to \
 falsify the finding below, not to agree with it. Decide only from the material.
 
@@ -494,7 +523,11 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
             if program.get("reward_available") is not None
             else pricing.reward_available),
         expected_payout=str(program.get("expected_payout") or pricing.payout or ""),
-        policy_sections=list(program.get("policy_sections") or []),
+        # A citation must name a clause the official text carries. When the
+        # operator supplied none, cite the headings the normalizer actually read;
+        # a policy with no recognised heading still has no sections, and the gate
+        # refuses it rather than inventing a citation.
+        policy_sections=list(program.get("policy_sections") or policy.sections),
     )
 
     # The program's own known-issue screen is mandatory. With no corpus the
@@ -524,6 +557,38 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         deployment=deployment_used or None,
         pricing=pricing.to_dict(),
     )
+
+
+def _policy_provenance(program: dict) -> dict:
+    """The policy document the determination rests on, without its full text.
+
+    A payout decision is only as good as the policy it cites, so the artifact
+    names the document (URL, retrieval time, content hash) and the headings the
+    gate cited. The text itself stays out of the artifact; ``policy_text_sha256``
+    proves which version was read.
+    """
+    text = str(program.get("policy_text") or program.get("text") or "")
+    if not text:
+        return {"verified": False,
+                "retrieval_error": str(program.get("retrieval_error") or "")}
+    from hashlib import sha256
+
+    from .program_intel.normalize import PolicyNormalizer
+
+    policy = PolicyNormalizer().normalize(
+        text, program=str(program.get("program") or ""),
+        source_url=str(program.get("policy_url") or ""),
+        version=str(program.get("policy_revision") or ""),
+        retrieved_at=str(program.get("retrieved_at") or "") or None)
+    return {
+        "program": policy.program,
+        "policy_url": policy.source_url,
+        "retrieved_at": policy.retrieved_at,
+        "policy_revision": str(program.get("policy_revision") or ""),
+        "policy_text_sha256": sha256(text.encode("utf-8")).hexdigest(),
+        "cited_sections": list(program.get("policy_sections") or policy.sections),
+        "verified": policy.is_verified(),
+    }
 
 
 def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
@@ -563,6 +628,8 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
     payload = result.to_dict()
     if deployment_notes:
         payload["deployment_notes"] = list(deployment_notes)
+    if program is not None:
+        payload["program"] = _policy_provenance(program)
     if payable is not None:
         payload["payable"] = payable.to_dict()
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

@@ -184,6 +184,9 @@ class PolicyNormalizer:
             new_section, inline = _current_section(raw, section)
             if new_section != section:
                 section = new_section
+                heading = raw.strip().lstrip("#").strip().rstrip(":").strip()
+                if heading and heading not in policy.sections:
+                    policy.sections.append(heading[:160])
                 if not inline:
                     continue
                 # The heading carried a value on the same line: absorb it under

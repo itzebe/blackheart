@@ -9537,10 +9537,25 @@ def cmd_mission(args: argparse.Namespace) -> int:
     try:
         program = None
         policy_ref = getattr(args, "policy", "")
+        policy_url = getattr(args, "policy_url", "")
         if policy_ref:
             program = json.loads(Path(policy_ref).read_text(encoding="utf-8"))
             if not isinstance(program, dict):
                 raise ValueError("the policy file must be a JSON object")
+        elif policy_url:
+            # The official policy is read, not retyped: its text, retrieval time
+            # and content hash come from the document itself. An unreadable
+            # policy leaves the record empty, and the gate blocks the eligibility as unverified.
+            from .mission import program_from_policy_source
+
+            program = program_from_policy_source(
+                policy_url, program=getattr(args, "program", ""),
+                severity=getattr(args, "severity", ""))
+            if not program.get("policy_text"):
+                print(f"mission: the official policy at {policy_url!r} could not be "
+                      f"read ({program.get('retrieval_error', 'unknown error')}); "
+                      "the eligibility gate will report the policy as unverified",
+                      file=sys.stderr)
         corpus = None
         known_ref = getattr(args, "known_issues", "")
         if known_ref:
@@ -9550,7 +9565,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
                 print(f"mission: no known-issue corpus for {known_ref!r}; run "
                       f"`blackheart preflight` first", file=sys.stderr)
                 return 2
-        if policy_ref and corpus is None:
+        if program is not None and corpus is None:
             print("mission: a policy-gated mission needs the program's own "
                   "known-issue corpus before any payable determination; run "
                   "`blackheart preflight --program ... --doc ...` and pass "
@@ -13523,6 +13538,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="compile locally and use solc's AST (default)")
     ms.add_argument("--scanner", dest="compiler_ast", action="store_false",
                     help="force the dependency-free lexer")
+    ms.add_argument("--policy-url", default="",
+                    help="the official bounty policy URL or file; the text, its "
+                         "retrieval time and content hash are read from it")
+    ms.add_argument("--program", default="", help="program name for --policy-url")
     ms.add_argument("--project-root", default="",
                     help="project root for foundry.toml/remappings/libs")
     ms.add_argument("--depth", type=int, default=4)
