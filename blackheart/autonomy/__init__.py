@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+
+from .. import store_paths
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -64,7 +66,7 @@ class MissionSpec:
     #: ``KnownIssueCorpus``. It is required for a payable determination: with
     #: none, the gate records UNVERIFIED and stops at NOT_ASSESSED.
     known_issues: Any = None
-    evidence_root: str = "research/private/evidence"
+    evidence_root: str = field(default_factory=store_paths.evidence_root)
     poc_runner: Any = None
     review: Any = None
     deployment: Any = None

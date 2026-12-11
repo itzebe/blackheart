@@ -34,6 +34,23 @@ def repo_root() -> Path:
     return ROOT
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _isolated_durable_stores(tmp_path_factory):
+    """Point the durable stores at a temporary tree for the whole session.
+
+    A fixture run reproduces the same witness as an operator's run, so a
+    content-addressed finding id is shared. Without this, running the suite
+    rewrote a live finding's status in ``research/private`` with the unconfirmed
+    state of the fixture -- a test silently editing the operator's evidence.
+    """
+    import os
+
+    root = tmp_path_factory.mktemp("stores")
+    for kind in ("findings", "evidence", "reports"):
+        os.environ[f"BLACKHEART_{kind.upper()}_ROOT"] = str(root / kind)
+    yield root
+
+
 @pytest.fixture(autouse=True)
 def _repository_self_test_authority():
     """Run the suite under the repository's own compatibility record.

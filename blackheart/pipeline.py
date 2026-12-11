@@ -30,6 +30,8 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace as _replace
+
+from . import store_paths
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -137,9 +139,9 @@ class PipelineConfig:
     #: default to the Sourcify source identity, which the result prints.
     repository: str = ""
     commit: str = ""
-    findings_root: str = "research/private/findings"
-    evidence_root: str = "research/private/evidence"
-    reports_root: str = "research/private/reports"
+    findings_root: str = field(default_factory=store_paths.findings_root)
+    evidence_root: str = field(default_factory=store_paths.evidence_root)
+    reports_root: str = field(default_factory=store_paths.reports_root)
     write_finding: bool = True
     write_report: bool = False
     reviewer: str = "deterministic-verifier"
