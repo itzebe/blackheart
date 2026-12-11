@@ -235,3 +235,55 @@ def test_read_source_tree_skips_harness_trees(tmp_path):
     files = read_source_tree(tmp_path)
     assert "src/Vault.sol" in files
     assert "test/Vault.t.sol" not in files
+
+
+def test_a_bind_searches_the_compiler_settings_when_the_deployment_has_none(monkeypatch):
+    """A local source tree carries no build settings, and a real deployment was
+    built with whatever its project configured. The bind searches a bounded
+    settings space, records the combination that reproduced the runtime, and a
+    mismatch names every combination tried.
+    """
+    import blackheart.ingest.solc as solc
+    from blackheart.ingest.verified import bind_verified_source
+
+    from blackheart.ingest.truth import local_attestation
+
+    runtime = bytes.fromhex("6000")
+    seen: list[dict] = []
+
+    def fake_recompiler(deployed, *, optimizer=None, optimizer_runs=None,
+                        evm_version="", **_kw):
+        seen.append({"optimizer": optimizer, "optimizer_runs": optimizer_runs,
+                     "evm_version": evm_version})
+
+        def _compile(files, compiler):
+            # Only the optimized 200-run build reproduces the runtime.
+            return runtime if optimizer is True and optimizer_runs == 200 else bytes.fromhex("6001")
+        return _compile
+
+    monkeypatch.setattr(solc, "default_recompiler", fake_recompiler)
+    att = local_attestation(1, "0x" + "0" * 40, {"src/Vault.sol": SOURCE})
+    binding = bind_verified_source(att, runtime)
+    assert binding.bound, binding.detail
+    assert binding.settings == {"optimizer": True, "optimizer_runs": 200,
+                                "evm_version": "default"}
+    assert len(seen) >= 3
+    assert binding.to_dict()["settings"]["optimizer_runs"] == 200
+
+
+def test_a_bind_that_matches_no_settings_names_what_it_tried(monkeypatch):
+    import blackheart.ingest.solc as solc
+    from blackheart.ingest.verified import bind_verified_source
+    from blackheart.ingest.truth import local_attestation
+
+    def fake_recompiler(deployed, **_kw):
+        return lambda files, compiler: bytes.fromhex("6001")
+
+    monkeypatch.setattr(solc, "default_recompiler", fake_recompiler)
+    att = local_attestation(1, "0x" + "0" * 40, {"src/Vault.sol": SOURCE})
+    binding = bind_verified_source(att, bytes.fromhex("6000"))
+    assert not binding.bound
+    assert binding.status == "MISMATCH"
+    assert "none reproduced the runtime" in binding.detail
+    payload = binding.to_dict()
+    assert payload["searched"] and all("evm_version" in s for s in payload["searched"])
