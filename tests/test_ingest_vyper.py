@@ -47,14 +47,36 @@ def test_rules_flag_the_unguarded_and_clear_the_guarded_twin():
     report = scan_vyper(SAMPLE, "vault.vy")
     flags = evaluate_vyper(report)
     rules = {(f.rule, f.function) for f in flags}
-    assert ("vyper-missing-nonreentrant", "withdraw") in rules
-    assert ("vyper-missing-nonreentrant", "deposit") in rules
+    assert ("vyper-missing-nonreentrant", "withdraw") in rules  # writes state and send()
+    # deposit writes state but makes no external call: there is no callee to re-enter.
+    assert ("vyper-missing-nonreentrant", "deposit") not in rules
     assert ("vyper-missing-nonreentrant", "safe_withdraw") not in rules
     assert ("vyper-payable-without-guard", "deposit") in rules
     # takeover writes owner but checks msg.sender: it is the guarded form.
     assert ("vyper-unguarded-privileged-write", "takeover") not in rules
     assert ("vyper-ownerless-init", "withdraw") in rules
     assert all(f.category for f in flags)
+
+
+def test_reentrancy_lead_requires_an_external_call():
+    # A state write alone is not a reentrancy lead; a state write plus a real
+    # external call (raw_call/send/extcall/interface call) is. This is the
+    # guarded twin: the same write, one with a callee and one without.
+    src = '''balance: public(uint256)
+
+@external
+def quiet(x: uint256):
+    self.balance = x
+
+@external
+def dangerous(x: uint256):
+    self.balance = x
+    raw_call(msg.sender, b"")
+'''
+    flags = evaluate_vyper(scan_vyper(src, "twin.vy"))
+    rules = {(f.rule, f.function) for f in flags}
+    assert ("vyper-missing-nonreentrant", "dangerous") in rules
+    assert ("vyper-missing-nonreentrant", "quiet") not in rules
 
 
 def test_every_vyper_category_exists_in_the_objective_catalog():

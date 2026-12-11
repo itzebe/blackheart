@@ -24,6 +24,15 @@ _STATE_RE = re.compile(r"^([A-Za-z_]\w*)\s*:\s*(.+)$")
 _NON_DECL = ("def ", "@", "from ", "import ", "struct ", "event ", "interface ",
              "implements ", "enum ", "flag ", "pass")
 
+# A real external call in Vyper: a low-level ``raw_call``/``send``, an
+# ``extcall``/``staticcall``, or an interface call ``SomeInterface(addr).method(``.
+# A state write alone is not a reentrancy lead — there is no callee to re-enter.
+_EXTERNAL_CALL_RE = re.compile(
+    r"\b(?:raw_call|send)\s*\("
+    r"|\bextcall\b|\bstaticcall\b"
+    r"|\b[A-Z]\w*\s*\([^)]*\)\s*\.\w+\s*\("
+)
+
 
 @dataclass(frozen=True)
 class VyperFunction:
@@ -47,6 +56,9 @@ class VyperFunction:
 
     def writes_state(self) -> bool:
         return re.search(r"\bself\.[A-Za-z_]\w*\s*(?:\[[^\]]*\])?\s*(?:=|\+=|-=)", self.body) is not None
+
+    def has_external_call(self) -> bool:
+        return _EXTERNAL_CALL_RE.search(self.body) is not None
 
 
 @dataclass
@@ -158,9 +170,9 @@ def evaluate_vyper(report: VyperSurfaceReport) -> list[VyperFlag]:
     for fn in report.functions:
         if not fn.external:
             continue
-        if fn.writes_state() and not fn.nonreentrant:
+        if fn.writes_state() and fn.has_external_call() and not fn.nonreentrant:
             add("vyper-missing-nonreentrant", "callback-reentrancy", "medium", fn,
-                f"@external {fn.name} writes self.* without @nonreentrant",
+                f"@external {fn.name} writes self.* and makes an external call without @nonreentrant",
                 "an external call during the write can re-enter the same state")
         if "raw_call(" in fn.body:
             add("vyper-raw-call", "callback-reentrancy", "medium", fn,
