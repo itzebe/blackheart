@@ -193,11 +193,24 @@ def _evidence_refs(result: PipelineResult, evidence_root: str) -> list[str]:
             refs.append(store.put_json(payload, kind=kind, description=description).evidence_id)
         except OSError:
             continue
-    solidity = str((result.poc or {}).get("solidity") or "")
+    poc = result.poc or {}
+    solidity = str(poc.get("solidity") or "")
     if solidity:
         try:
             refs.append(store.put_text(solidity, kind="poc-source",
                                        description="rendered Foundry PoC").evidence_id)
+        except OSError:
+            pass
+    sources = poc.get("sources") or {}
+    if solidity and isinstance(sources, dict) and sources:
+        # A multi-contract PoC is only runnable with the files it imports, so
+        # the bundle keeps the test, its sources and the command together.
+        try:
+            refs.append(store.put_json(
+                {"solidity": solidity, "sources": sources,
+                 "run_command": str(poc.get("run_command") or "")},
+                kind="poc-bundle",
+                description="rendered Foundry PoC with its source files").evidence_id)
         except OSError:
             pass
     return refs

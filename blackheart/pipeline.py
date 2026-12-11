@@ -398,6 +398,22 @@ class PipelineResult:
         }
 
 
+def _record_poc_source(result: PipelineResult, candidate: Any,
+                       outcome: Any) -> None:
+    """Keep the rendered test beside its outcome, so the evidence is runnable.
+
+    An outcome that says PASS without the test is a claim, not a reproduction.
+    The rendered ``.t.sol`` and the source files it imports travel with the
+    result, so the evidence store holds a PoC a reviewer can run unchanged.
+    """
+    payload = outcome.as_dict()
+    if candidate.rendered:
+        payload["solidity"] = candidate.solidity
+        payload["sources"] = dict(candidate.sources)
+        payload["run_command"] = "forge test --match-test " + candidate.test_name
+    result.poc = payload
+
+
 def _stage(result: PipelineResult, stage: str, status: str,
            summary: str, detail: Optional[dict] = None) -> None:
     result.stages.append(PipelineStage(stage, status, summary, detail or {}))
@@ -863,9 +879,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
                 runner=getattr(config, "poc_runner", None),
                 fork_url=config.rpc, fork_block=config.block,
             )
-            result.poc = outcome.as_dict()
+            _record_poc_source(result, candidate, outcome)
             _stage(result, "poc", outcome.status, outcome.detail,
-                   outcome.as_dict())
+                   result.poc)
     else:
         _stage(result, "poc", "SKIPPED", "run_poc is disabled")
 
@@ -1940,9 +1956,9 @@ def _run_protocol_source_pipeline(
                             timeout=config.poc_timeout,
                             runner=getattr(config, "poc_runner", None),
                         )
-                    result.poc = outcome.as_dict()
+                    _record_poc_source(result, candidate, outcome)
                     _stage(result, "poc", outcome.status, outcome.detail,
-                           outcome.as_dict())
+                           result.poc)
                     if candidate.control_test_name:
                         # The guarded twin must reject the same witness: a control
                         # that reproduces means the test is not specific.
@@ -2567,9 +2583,9 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                         timeout=config.poc_timeout,
                         runner=getattr(config, "poc_runner", None),
                     )
-                result.poc = outcome.as_dict()
+                _record_poc_source(result, candidate, outcome)
                 _stage(result, "poc", outcome.status, outcome.detail,
-                       outcome.as_dict())
+                       result.poc)
             except CompatibilityError as exc:
                 result.poc = {"status": "BLOCKED", "detail": str(exc)}
                 _stage(result, "poc", "BLOCKED", str(exc))

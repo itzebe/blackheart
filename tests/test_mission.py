@@ -149,6 +149,39 @@ def test_a_mission_with_a_policy_stops_at_a_potentially_payable_determination(tm
     assert "does not render a submission package" in markdown
 
 
+def test_the_passed_poc_travels_into_the_evidence_store(tmp_path):
+    """A PASS is evidence only when the test that passed is stored with it.
+
+    The rendered ``.t.sol`` and the files it imports are written as
+    ``poc-source`` / ``poc-bundle`` evidence, so a reviewer can re-run the exact
+    test instead of trusting an outcome string.
+    """
+    import json
+
+    from blackheart.mission import _evidence_refs
+    from blackheart.pipeline import PipelineResult
+
+    result = PipelineResult(
+        address="", chain_id=0, status="VERIFIED", target="Vault",
+        invariant_id="conservation:balanceOf-totalSupply",
+        certificate={"witness": []},
+        poc={"status": "PASS", "solidity": "// SPDX-License-Identifier: MIT\ncontract T {}",
+             "sources": {"Vault.sol": "contract Vault {}"},
+             "run_command": "forge test --match-test test_x"},
+    )
+    refs = _evidence_refs(result, str(tmp_path / "evidence"))
+
+    from blackheart.evidence import EvidenceStore
+
+    store = EvidenceStore(str(tmp_path / "evidence"))
+    kinds = {store.get(ref).kind for ref in refs}
+    assert {"poc-source", "poc-bundle"}.issubset(kinds), kinds
+    bundle_id = next(ref for ref in refs if store.get(ref).kind == "poc-bundle")
+    bundle = json.loads(store.read(bundle_id))
+    assert bundle["sources"] == {"Vault.sol": "contract Vault {}"}
+    assert bundle["run_command"] == "forge test --match-test test_x"
+
+
 def test_a_policy_read_from_its_own_source_cites_the_headings_it_parsed(tmp_path):
     """The policy is read, not retyped: its headings become the citation.
 
