@@ -256,6 +256,50 @@ def donate(pool: StablePool, coin: int, amount: int) -> StablePool:
     return pool._with(actual=tuple(actual))
 
 
+def get_virtual_price(pool: StablePool) -> int:
+    """The base LP token's virtual price: ``D * PRECISION / total_supply``."""
+    if pool.total_supply == 0:
+        return PRECISION
+    return get_D(pool.xp(), pool.amp) * PRECISION // pool.total_supply
+
+
+def exchange_underlying(meta: StablePool, base: StablePool, i: int, j: int,
+                        dx: int) -> tuple[int, StablePool, StablePool]:
+    """Swap underlying ``i`` -> ``j`` across the base and meta pools.
+
+    Underlying indices: ``0..n_base-1`` are the base coins; ``n_base + k`` is the
+    meta coin at index ``k + 1`` (the meta pool's coin 0 is the base LP token).
+    The meta pool's base-LP rate is refreshed from the base pool's virtual price
+    at the start, exactly as ``_stored_rates`` does.
+    """
+    n_base = base.n
+    rates = list(meta.rates)
+    rates[0] = get_virtual_price(base)
+    meta = meta._with(rates=tuple(rates))
+
+    def meta_coin(k: int) -> int:
+        return k - n_base + 1
+
+    if i < n_base and j < n_base:                     # base coin -> base coin
+        amounts = [0] * n_base
+        amounts[i] = dx
+        lp, base2 = add_liquidity(base, amounts)
+        dy, base3 = remove_liquidity_one_coin(base2, lp, j)
+        return dy, meta, base3
+    if i < n_base:                                    # base coin -> meta coin
+        amounts = [0] * n_base
+        amounts[i] = dx
+        lp, base2 = add_liquidity(base, amounts)
+        dy, meta2 = exchange(meta, 0, meta_coin(j), lp)
+        return dy, meta2, base2
+    if j < n_base:                                    # meta coin -> base coin
+        lp, meta2 = exchange(meta, meta_coin(i), 0, dx)
+        dy, base2 = remove_liquidity_one_coin(base, lp, j)
+        return dy, meta2, base2
+    dy, meta2 = exchange(meta, meta_coin(i), meta_coin(j), dx)   # meta coin -> meta coin
+    return dy, meta2, base
+
+
 def _value(pool: StablePool, amounts: Sequence[int]) -> int:
     return sum(amounts[k] * pool.rates[k] // PRECISION for k in range(pool.n))
 

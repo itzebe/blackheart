@@ -17,6 +17,8 @@ from blackheart.venues.stableswap_pool import (
     add_liquidity,
     donate,
     exchange,
+    exchange_underlying,
+    get_virtual_price,
     remove_liquidity,
     remove_liquidity_imbalance,
     remove_liquidity_one_coin,
@@ -115,3 +117,31 @@ def test_imbalanced_withdrawal_beyond_the_balance_is_refused():
     pool = _pool()
     with pytest.raises(ValueError):
         remove_liquidity_imbalance(pool, (2_000_000 * E18, 0), max_burn=10**30)
+
+
+def _meta_base():
+    base = StablePool(
+        balances=(1_000_000 * E18,) * 3, actual=(1_000_000 * E18,) * 3,
+        rates=(E18,) * 3, amp=100, fee=4_000_000, total_supply=3_000_000 * E18)
+    meta = StablePool(
+        balances=(3_000_000 * E18, 1_000_000 * E18),
+        actual=(3_000_000 * E18, 1_000_000 * E18),
+        rates=(get_virtual_price(base), E18), amp=100, fee=4_000_000,
+        total_supply=4_000_000 * E18)
+    return meta, base
+
+
+def test_underlying_round_trip_loses_the_fee():
+    meta, base = _meta_base()
+    dy, meta2, base2 = exchange_underlying(meta, base, 0, 3, 10_000 * E18)
+    assert dy > 0
+    back, _, _ = exchange_underlying(meta2, base2, 3, 0, dy)
+    assert back < 10_000 * E18       # the round trip loses the fee
+
+
+def test_a_base_pool_donation_does_not_raise_a_meta_swap_output():
+    meta, base = _meta_base()
+    dy0, _, _ = exchange_underlying(meta, base, 3, 0, 10_000 * E18)
+    donated = donate(base, 0, 100_000 * E18)   # inflates the base LP virtual price
+    dy1, _, _ = exchange_underlying(meta, donated, 3, 0, 10_000 * E18)
+    assert dy1 <= dy0               # the donation benefits LPs, not the swapper
