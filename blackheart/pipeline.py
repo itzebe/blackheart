@@ -103,6 +103,10 @@ class PipelineConfig:
     control_address: str = ""
     control_source: str = ""
     control_contract: str = ""
+    #: Look for a guarded twin in the target's own tree when no control was
+    #: supplied. Discovery only selects a genuinely different implementation of the
+    #: same interface; when there is none the record names the gap.
+    auto_control: bool = True
     max_depth: int = 4
     #: Hard cap on sequences the bounded-exhaustive certifier may execute. A
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
@@ -207,6 +211,7 @@ class PipelineConfig:
             "remappings": list(self.remappings),
             "control_source": self.control_source,
             "control_contract": self.control_contract,
+            "auto_control": self.auto_control,
             "control_address": self.control_address.lower(),
             "max_depth": self.max_depth,
             "time_budget": self.time_budget,
@@ -267,6 +272,8 @@ class PipelineResult:
     #: A declarative reproduction run on a fork, when a spec was supplied.
     fork_repro: dict = field(default_factory=dict)
     mutation: dict = field(default_factory=dict)
+    #: The control-discovery outcome (``assurance.control.AutoControl``).
+    auto_control: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
     finding_id: str = ""
@@ -372,6 +379,7 @@ class PipelineResult:
             "manipulation": self.manipulation,
             "poc": self.poc,
             "mutation": self.mutation,
+            "auto_control": self.auto_control,
             "economic": self.economic,
             "verification": self.verification,
             "finding_id": self.finding_id,
@@ -1111,11 +1119,20 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
         for a in artifacts.values() if getattr(a, "ast", None)
     })
     texts = [_source_text_for(path, files) for path in source_paths]
+    # Every artifact carries its own file's source-unit AST, so iterating them
+    # yields each contract once per artifact. Keep one surface per definition.
+    seen: set[tuple[str, str, int]] = set()
     contracts = []
     for artifact in artifacts.values():
         ast = getattr(artifact, "ast", None)
-        if ast:
-            contracts.extend(surfaces_from_ast(ast, texts))
+        if not ast:
+            continue
+        for surface in surfaces_from_ast(ast, texts):
+            key = (surface.name, surface.path, surface.line)
+            if key in seen:
+                continue
+            seen.add(key)
+            contracts.append(surface)
     return tuple(contracts)
 
 
@@ -1780,22 +1797,24 @@ def _run_protocol_source_pipeline(
 
     control_factory = None
     control_reason = ""
-    if config.control_source:
-        control_files = _read_source_files(config.control_source)
+    control_source, control_contract_name = _discover_control(
+        config, files, config.contract_name or "", result)
+    if control_source:
+        control_files = _read_source_files(control_source)
         control_surfaces = _contract_registry(_source_contracts(control_files))
         if not control_surfaces:
             control_reason = "the control source has no contract surface"
         else:
             control_roots: tuple[str, ...] = ()
-            if (config.control_contract and config.contract_name
-                    and config.control_contract != config.contract_name
-                    and config.control_contract in control_surfaces):
+            if (control_contract_name and config.contract_name
+                    and control_contract_name != config.contract_name
+                    and control_contract_name in control_surfaces):
                 # A differently-named guarded twin (e.g. SafeBank for
                 # VulnerableBank) is still a valid control. Rename it to the
                 # target's name and drop the original vulnerable contract, so the
                 # witness steps and the invariant id replay on the patched body.
                 control_surfaces.pop(config.contract_name, None)
-                fixed = _replace(control_surfaces.pop(config.control_contract),
+                fixed = _replace(control_surfaces.pop(control_contract_name),
                                  name=config.contract_name)
                 control_surfaces[config.contract_name] = fixed
                 control_roots = (config.contract_name,)
@@ -1804,7 +1823,7 @@ def _run_protocol_source_pipeline(
             try:
                 control_target, _control_report = build_protocol(
                     control_surfaces, infer_links=config.protocol_infer_links,
-                    name=config.control_contract or "protocol-control",
+                    name=control_contract_name or "protocol-control",
                     roots=control_roots)
                 control_target.name = identity.name
                 _apply_model_config(control_target, config)
@@ -1978,6 +1997,36 @@ def _poc_gate(config: "PipelineConfig", identity) -> tuple:
     return None, identity.repository, identity.commit
 
 
+def _discover_control(config: PipelineConfig, files: dict[str, str],
+                      contract_name: str, result: PipelineResult) -> tuple[str, str]:
+    """The control to verify against: supplied, or discovered in the target's tree.
+
+    Returns ``(control_source, control_contract)``; an empty source means no
+    control was established, and the record keeps that gap. Discovery never
+    invents a control: it selects a different implementation of the same
+    interface (``assurance.control.find_guarded_twin``) or reports why not.
+    """
+    if config.control_source or not config.auto_control:
+        return config.control_source, config.control_contract
+    # Discovery runs once per result: a later stage reuses the record instead of
+    # re-deciding, so a control found before the search is the one a witness is
+    # verified against.
+    if result.auto_control:
+        if result.auto_control.get("status") == "FOUND":
+            return config.source_path, str(result.auto_control.get("contract") or "")
+        return "", ""
+    from .assurance.control import find_guarded_twin
+
+    auto = find_guarded_twin(_source_contracts(files), contract_name)
+    result.auto_control = auto.to_dict()
+    if auto.found:
+        _stage(result, "control", "DISCOVERED", auto.reason, auto.to_dict())
+        return config.source_path, auto.contract
+    result.reasons.append(f"auto control {auto.status}: {auto.reason}")
+    _stage(result, "control", auto.status, auto.reason, auto.to_dict())
+    return "", ""
+
+
 def _apply_model_config(target: Any, config: PipelineConfig) -> None:
     """Attach a declared seed and caller invariants to a built target."""
     if config.seed:
@@ -2046,6 +2095,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = [f"no Solidity source found at {config.source_path!r}"]
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
+    if not config.control_source and config.auto_control and config.contract_name:
+        # Discover the control as soon as the tree is readable, so the record
+        # names it (or why not) even when the search finds nothing to verify.
+        _discover_control(config, files, config.contract_name, result)
 
     _run_fork_repro(config, result)
 
@@ -2115,11 +2168,35 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     result.target = identity.name
     result.identity = identity.to_dict()
 
+    chosen_surface = {"source": surface_source}
+
     def _synthesise():
+        from .ingest.model_coverage import coverage_for_contract
+
         if surface_source == "ast" and ast_units:
             from .ingest.ast_synth import synthesize_ast_units
-            return synthesize_ast_units(
+
+            ast_target, ast_report = synthesize_ast_units(
                 ast_units, files, contract_name=contract.name, registry=registry)
+            ast_cov = coverage_for_contract(contract, ast_report, ast_target,
+                                            tree=registry)
+            if ast_cov.complete:
+                return ast_target, ast_report
+            # The compiler AST is the precise surface, but it can recover fewer
+            # statements than the lexer (an AST body the statement reader cannot
+            # slice). Keep whichever model covers more of the contract, and name
+            # the switch, so a surface limitation never reads as a clean model.
+            lex_target, lex_report = synthesize(contract, registry=registry)
+            lex_cov = coverage_for_contract(contract, lex_report, lex_target,
+                                            tree=registry)
+            if len(lex_cov.gaps) < len(ast_cov.gaps):
+                chosen_surface["source"] = "lexer"
+                chosen_surface["note"] = (
+                    f"the compiler AST left {len(ast_cov.gaps)} reachable gap(s) that "
+                    f"the lexer models ({len(lex_cov.gaps)}); the lexer model was used "
+                    f"and measured the same way")
+                return lex_target, lex_report
+            return ast_target, ast_report
         return synthesize(contract, registry=registry)
 
     try:
@@ -2160,16 +2237,41 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             reasons.append(token_reason)
         if link_reason:
             reasons.append(link_reason)
+        surface_note = chosen_surface.get("note", "")
         return _run_protocol_source_pipeline(
             config, result, files, contracts,
-            "scanner" if surface_source == "ast" else surface_source,
-            (ast_reason + "; " if ast_reason else "") + "; ".join(reasons),
+            "scanner" if chosen_surface["source"] == "ast" else chosen_surface["source"],
+            "; ".join(x for x in (ast_reason, surface_note) if x) + "; "
+            + "; ".join(reasons),
             roots=(contract.name,))
 
     from .ingest.model_coverage import coverage_for_contract
 
     model_coverage = coverage_for_contract(
         contract, report, target, tree=registry).to_dict()
+
+    linked = [g for g in (model_coverage.get("gaps") or [])
+              if str(g.get("status", "")).upper() == "LINKED"]
+    if linked and not model_coverage.get("complete", True):
+        # A call through a state variable whose declared type is a contract in
+        # the same tree can be modelled — by the composition, not by a single
+        # contract's frame. Composing is the honest answer; leaving it as a gap
+        # would report a model that cannot express the token movement.
+        names = ", ".join(sorted({str(g.get("callee_op") or g.get("callee") or "")
+                                  for g in linked}))
+        # The composition is built from the lexical surface, the one whose
+        # declared receiver types resolve to tree contracts; the compiler AST
+        # keeps its advantage (exact statements) in the single-contract frame.
+        # Coverage is measured on whichever model runs, so the choice cannot
+        # turn a gap into a clean result.
+        composition_contracts = _source_contracts(files)
+        return _run_protocol_source_pipeline(
+            config, result, files, composition_contracts, "scanner",
+            (f"the single-contract model leaves linked call(s) "
+             f"({names or 'in-tree receiver'}) outside its frame; composed the "
+             f"lexical surface to model them"),
+            roots=(contract.name,))
+
     result.model_coverage = model_coverage
     model_status = ("UNMODELLED" if not report.modelled_ops else
                     "INCOMPLETE" if not model_coverage.get("complete", True) else
@@ -2179,11 +2281,11 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         "contract": contract.name,
         "source_bound": False,
         "binding": {"source": "local", "path": config.source_path,
-                    "surface_source": surface_source,
+                    "surface_source": chosen_surface["source"],
                     "repository": identity.repository, "commit": identity.commit},
         "report": report.__dict__,
         "model_coverage": model_coverage,
-        "reasons": [ast_reason] if ast_reason else [],
+        "reasons": [x for x in (ast_reason, chosen_surface.get("note", "")) if x],
     }
     _stage(result, "coverage",
            "COMPLETE" if model_coverage.get("complete") else "INCOMPLETE",
@@ -2194,7 +2296,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
            model_coverage)
     _stage(result, "model", result.model["status"],
            f"{contract.name}: {len(report.modelled_ops)} modelled, "
-           f"{len(report.unmodelled_ops)} unmodelled via {surface_source}"
+           f"{len(report.unmodelled_ops)} unmodelled via {chosen_surface['source']}"
            + (f" ({ast_reason})" if ast_reason else ""), result.model)
     if not report.modelled_ops:
         result.status = "UNMODELLED"
@@ -2322,13 +2424,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
            if economic.get("financial_impact_established") else
            "state changed but no tracked value movement", economic)
 
-    # Optional guarded control from a second source tree/contract.
+    # A guarded control: supplied, or discovered in the target's own tree.
     control_factory = None
     control_reason = ""
-    if config.control_source:
-        control_files = _read_source_files(config.control_source)
+    control_source, control_contract_name = _discover_control(
+        config, files, contract.name, result)
+    if control_source:
+        control_files = _read_source_files(control_source)
         control_contracts = _source_contracts(control_files)
-        control_contract = _pick_contract(control_contracts, config.control_contract)
+        control_contract = _pick_contract(control_contracts, control_contract_name)
         if control_contract is None:
             control_reason = "the control source has no matching contract"
         else:

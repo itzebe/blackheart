@@ -568,3 +568,99 @@ def test_a_declared_invariant_and_seed_reach_the_guarded_control(tmp_path):
     assert result.status == "REPRODUCED", result.to_dict()
     assert result.invariant_id == "Bank:bank-solvency"
     assert result.verification["checks"]["control_integrity"]["passed"] is True
+
+
+# --------------------------------------------------------------------------- #
+# Auto control discovery and the better-covering surface
+# --------------------------------------------------------------------------- #
+
+SOURCES = {
+    "Bank.sol": """
+pragma solidity ^0.8.20;
+contract Token { mapping(address => uint256) public balanceOf;
+  function transfer(address to, uint256 amount) external returns (bool) { return true; } }
+contract VulnerableBank {
+    Token public token;
+    mapping(address => uint256) public balanceOf;
+    function deposit(uint256 amount) external { token.transferFrom(msg.sender, address(this), amount);
+        balanceOf[msg.sender] += amount; }
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        token.transfer(msg.sender, amount);
+    }
+}
+contract SafeBank {
+    Token public token;
+    mapping(address => uint256) public balanceOf;
+    function deposit(uint256 amount) external { token.transferFrom(msg.sender, address(this), amount);
+        balanceOf[msg.sender] += amount; }
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        balanceOf[msg.sender] -= amount;
+        token.transfer(msg.sender, amount);
+    }
+}
+""",
+}
+
+
+def test_auto_control_is_found_in_the_target_tree(tmp_path):
+    from blackheart.assurance.control import find_guarded_twin
+    from blackheart.ingest.solidity import scan_source
+
+    for name, text in SOURCES.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    surfaces = [s for name, text in SOURCES.items() for s in scan_source(text, name)]
+    auto = find_guarded_twin({s.name: s for s in surfaces}, "VulnerableBank")
+    assert auto.status == "FOUND", auto.reason
+    assert auto.contract == "SafeBank"
+    assert auto.interface_overlap >= 0.6
+
+
+def test_auto_control_refuses_a_twin_with_an_identical_body(tmp_path):
+    from blackheart.assurance.control import find_guarded_twin
+    from blackheart.ingest.solidity import scan_source
+
+    same = SOURCES["Bank.sol"].replace("contract SafeBank {", "contract CopyBank {")
+    same = same.replace("        balanceOf[msg.sender] -= amount;\n", "")
+    surfaces = list(scan_source(same, "Bank.sol"))
+    auto = find_guarded_twin({s.name: s for s in surfaces}, "VulnerableBank")
+    # CopyBank is byte-identical in body to VulnerableBank, so it cannot prove a fix.
+    assert auto.status == "NOT_FOUND", auto.reason
+    assert any("identical body" in reason for _name, reason in auto.rejected)
+
+
+def test_auto_control_is_not_found_without_a_twin():
+    from blackheart.assurance.control import find_guarded_twin
+    from blackheart.ingest.solidity import scan_source
+
+    only = SOURCES["Bank.sol"].split("contract SafeBank")[0]
+    surfaces = list(scan_source(only, "Bank.sol"))
+    auto = find_guarded_twin({s.name: s for s in surfaces}, "VulnerableBank")
+    assert auto.status == "NOT_FOUND"
+
+
+def test_the_pipeline_records_the_discovered_control(tmp_path):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    for name, text in SOURCES.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), contract_name="VulnerableBank",
+        max_depth=3, certify_max_sequences=200_000,
+        in_scope=True, authorization_gate_passed=True, scope_reference="lab"))
+    auto = (result.auto_control or {})
+    assert auto.get("status") == "FOUND", auto
+    assert auto.get("contract") == "SafeBank"
+
+
+def test_auto_control_can_be_disabled(tmp_path):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    for name, text in SOURCES.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), contract_name="VulnerableBank",
+        max_depth=3, certify_max_sequences=200_000, auto_control=False,
+        in_scope=True, authorization_gate_passed=True, scope_reference="lab"))
+    assert not (result.auto_control or {})

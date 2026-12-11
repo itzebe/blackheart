@@ -9745,6 +9745,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         remappings=tuple(getattr(args, "remapping", []) or ()),
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
+        auto_control=not getattr(args, "no_auto_control", False),
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
@@ -13607,6 +13608,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",
                     help="with --control-source, the guarded contract to use")
+    pl.add_argument("--no-auto-control", action="store_true",
+                    help="do not look for a guarded twin in the target's own tree; "
+                         "supply --control-source instead")
     pl.add_argument("--chain-id", type=int, default=None)
     pl.add_argument("--address", default="")
     pl.add_argument("--control-address", default="",

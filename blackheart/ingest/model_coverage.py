@@ -275,9 +275,26 @@ def receiver_contracts(contract: ContractSurface,
     call text. A declaration-only target (an interface, an abstract stub) is not
     a link: a composition has no body to compose, so it stays an unresolved call.
     """
-    return {var: type_name for var, type_name in contract.state_types
-            if type_name in tree and type_name != contract.name
-            and _has_body(tree[type_name])}
+    out: dict[str, str] = {}
+    for var, type_name in contract.state_types:
+        # A surface may record the type as the source spells it
+        # (``contract SolvencyToken``); the tree is keyed by the bare name.
+        name = _bare_type(type_name)
+        if name in tree and name != contract.name and _has_body(tree[name]):
+            out[var] = name
+    return out
+
+
+_TYPE_PREFIXES = ("contract ", "interface ", "library ", "abstract contract ")
+
+
+def _bare_type(type_name: str) -> str:
+    text = str(type_name or "").strip()
+    for prefix in _TYPE_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return text.split("[", 1)[0].strip()
 
 
 def _statement_line(func: FunctionSurface, statement: str) -> int:
