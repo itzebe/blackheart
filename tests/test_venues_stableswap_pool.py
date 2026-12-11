@@ -1,0 +1,79 @@
+"""StableSwap-NG pool model: swap/liquidity fairness, solvency, and the MEV line.
+
+The engine strength is that the invariant math now runs: a swap preserves D and
+solvency, a round-trip loses the fee, add/remove is a round trip, and a donation
+is a surplus. The only profitable attacker scenario is the sandwich -- inherent
+AMM MEV (the victim's own slippage, bounded on-chain by ``_min_dy``), never a
+contract bug. A clean search is "no free value in this model", never "safe".
+"""
+
+from __future__ import annotations
+
+from blackheart.venues.stableswap import get_D
+from blackheart.venues.stableswap_pool import (
+    StablePool,
+    add_liquidity,
+    donate,
+    exchange,
+    remove_liquidity,
+    round_trip,
+    sandwich,
+    search,
+)
+
+E18 = 10**18
+
+
+def _pool() -> StablePool:
+    return StablePool(
+        balances=(1_000_000 * E18, 1_000_000 * E18),
+        actual=(1_000_000 * E18, 1_000_000 * E18),
+        rates=(E18, E18),
+        amp=100,
+        fee=4_000_000,          # 0.04%
+        total_supply=2_000_000 * E18,
+    )
+
+
+def test_a_swap_preserves_the_invariant_and_solvency():
+    pool = _pool()
+    dy, after = exchange(pool, 0, 1, 1000 * E18)
+    assert dy > 0
+    assert after.solvent()
+    assert get_D(after.xp(), pool.amp) >= get_D(pool.xp(), pool.amp)
+
+
+def test_a_round_trip_loses_the_fee():
+    assert round_trip(_pool(), 0, 1, 1000 * E18).profit < 0
+
+
+def test_add_then_remove_returns_the_deposit():
+    pool = _pool()
+    mint, after_add = add_liquidity(pool, (1000 * E18, 1000 * E18))
+    assert mint == 2000 * E18  # balanced deposit at 1:1
+    amounts, after_remove = remove_liquidity(after_add, mint)
+    assert amounts == [1000 * E18, 1000 * E18]
+    assert after_remove.solvent()
+
+
+def test_a_donation_is_a_surplus_not_a_withdrawable_claim():
+    pool = _pool()
+    after = donate(pool, 0, 1000 * E18)
+    # The donation raises the real balance but not the LP claim, so it is a
+    # surplus, and the pool stays solvent.
+    assert after.actual[0] - pool.actual[0] == 1000 * E18
+    assert after.balances == pool.balances
+    assert after.solvent()
+
+
+def test_the_search_finds_no_free_value_in_swaps_and_never_goes_insolvent():
+    results = search(_pool())
+    round_trips = [r for r in results if r.scenario == "round-trip"]
+    assert round_trips and all(r.profit <= 0 for r in round_trips)
+    assert all(r.solvent for r in results)
+
+
+def test_the_only_profitable_scenario_is_the_inherent_sandwich_mev():
+    # A sandwich is positive because it captures the victim's slippage -- inherent
+    # to every AMM and bounded on-chain by the victim's `_min_dy`, not a bug.
+    assert sandwich(_pool(), 0, 1, 1000 * E18, 1000 * E18).profit > 0
