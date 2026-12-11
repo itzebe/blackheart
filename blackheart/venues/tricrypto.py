@@ -140,3 +140,25 @@ def newton_y(ANN: int, gamma: int, x: tuple[int, int, int] | list[int], D: int,
             return y
 
     raise ValueError("newton_y did not converge")
+
+
+def get_dy(ANN: int, gamma: int, D: int, xp_raw: tuple[int, ...] | list[int],
+           price_scale: tuple[int, ...] | list[int], precisions: tuple[int, ...] | list[int],
+           i: int, j: int, dx: int, fee: int = 0) -> int:
+    """``get_dy``: the output of swapping ``dx`` of coin ``i`` for coin ``j``.
+
+    ``xp_raw`` are the raw balances; ``dx`` is added raw, then every coin is scaled
+    by its precision and price scale before ``newton_y``. ``fee`` is the dynamic fee
+    in 1e10 units (0 for the raw swap).
+    """
+    xp = list(xp_raw)
+    xp[i] += dx
+    xp[0] *= precisions[0]
+    for k in range(N_COINS - 1):
+        xp[k + 1] = xp[k + 1] * price_scale[k] * precisions[k + 1] // WAD
+    y = newton_y(ANN, gamma, xp, D, j)
+    dy = xp[j] - y - 1
+    if j > 0:
+        dy = dy * WAD // price_scale[j - 1]
+    dy //= precisions[j]
+    return dy - fee * dy // 10**10

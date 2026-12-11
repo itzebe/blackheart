@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from blackheart.venues.tricrypto import (
     A_MULTIPLIER,
+    WAD,
     _icbrt,
     _sort,
     newton_D,
@@ -58,3 +59,18 @@ def test_newton_y_recovers_the_balance_given_D():
     for i in range(3):
         y = newton_y(ANN, GAMMA, x, d, i)
         assert abs(y - x[i]) <= x[i] // 10**6   # y[i] recovers x[i]
+
+
+def test_a_swap_loses_value_and_preserves_D():
+    from blackheart.venues.tricrypto import get_dy, newton_y
+    xp = [10**24, 10**24, 10**24]
+    d = newton_D(ANN, GAMMA, xp)
+    ps = [WAD, WAD]
+    prec = [1, 1, 1]
+    dx = 10**21
+    dy = get_dy(ANN, GAMMA, d, xp, ps, prec, 0, 1, dx)
+    assert 0 < dy < dx                       # a swap loses value even without a fee
+    after = list(xp)
+    after[0] += dx
+    after[1] = newton_y(ANN, GAMMA, after, d, 1)
+    assert abs(newton_D(ANN, GAMMA, after) - d) <= d // 10**6
