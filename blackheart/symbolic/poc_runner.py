@@ -118,7 +118,9 @@ def interpret_forge_json(stdout: str, test_name: str) -> tuple[Optional[str], st
     if start > 0:
         text = text[start:]
     try:
-        payload = json.loads(text)
+        # ``forge test --json`` interleaves progress lines with the report, so
+        # decode the first complete JSON value and ignore whatever follows it.
+        payload, _end = json.JSONDecoder().raw_decode(text)
     except (ValueError, TypeError):
         return None, "forge output is not JSON"
     if not isinstance(payload, dict):
@@ -205,6 +207,14 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
         status, detail = interpret_forge_json(proc.stdout, test_name)
         output = (proc.stdout or proc.stderr or "")[:4000]
         if status is None:
+            if "Compiler run failed" in output or "Error (" in output:
+                # A compiler diagnosis is not a failed reproduction: name it.
+                first = next((line.strip() for line in output.splitlines()
+                              if line.strip().startswith("Error")), "")
+                return PocRunOutcome(
+                    "COMPILE_FAILED",
+                    f"forge could not compile the PoC: {first or 'see output'}",
+                    test_name, output, str(project) if keep_dir else "")
             return PocRunOutcome("INCOMPLETE", detail, test_name, output,
                                  str(project) if keep_dir else "")
         return PocRunOutcome(status, detail, test_name, output,
