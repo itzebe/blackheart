@@ -3948,10 +3948,11 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                     symbolic_unsupported.append(
                         f"{name}: {type(exc).__name__}: {exc}")
             symbolic_payload = {"unsupported": symbolic_unsupported}
-    elif language in ("rust", "go", "java", "php"):
+    elif language in ("rust", "go", "java", "php", "csharp"):
         from .ingest import (
-            evaluate_go, evaluate_java, evaluate_php, evaluate_rust, ingest_go,
-            ingest_java, ingest_php, ingest_rust,
+            evaluate_csharp, evaluate_go, evaluate_java, evaluate_php,
+            evaluate_rust, ingest_csharp, ingest_go, ingest_java, ingest_php,
+            ingest_rust,
         )
 
         if language == "rust":
@@ -3959,6 +3960,9 @@ def cmd_completeness(args: argparse.Namespace) -> int:
                             "suppressed": ()}
         elif language == "java":
             leads_report = {"leads": evaluate_java(ingest_java(args.path)),
+                            "suppressed": ()}
+        elif language == "csharp":
+            leads_report = {"leads": evaluate_csharp(ingest_csharp(args.path)),
                             "suppressed": ()}
         elif language == "php":
             leads_report = {"leads": evaluate_php(ingest_php(args.path)),
@@ -4733,6 +4737,33 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 text + "\n", encoding="utf-8")
         print(text)
         return 1 if java_report.errors else 0
+
+    if language == "csharp":
+        from .ingest import evaluate_csharp, ingest_csharp
+        from .ingest.report import csharp_as_dict, render_csharp_markdown
+
+        csharp_report = ingest_csharp(args.path)
+        csharp_flags = evaluate_csharp(csharp_report)
+        payload = csharp_as_dict(csharp_report, csharp_flags)
+        payload["language_coverage"] = coverage.to_dict()
+        text = render_csharp_markdown(csharp_report, csharp_flags)
+        allowed = {a.casefold() for a in (getattr(args, "allow_unscanned", []) or ())}
+        not_read = tuple(
+            n for n in unread_sources(args.path, "csharp")
+            if not any(a in n.casefold() for a in allowed)
+        )
+        if not_read:
+            payload["not_read"] = list(not_read)
+            text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
+        if args.json:
+            text = json.dumps(payload, indent=2)
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / ("surface.json" if args.json else "surface.md")).write_text(
+                text + "\n", encoding="utf-8")
+        print(text)
+        return 1 if csharp_report.errors else 0
 
     if language == "php":
         from .ingest import evaluate_php, ingest_php

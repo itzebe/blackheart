@@ -485,6 +485,97 @@ def render_java_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def csharp_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
+    """The machine-readable form of a C# surface scan."""
+    by_rule: dict[str, int] = {}
+    for flag in flags:
+        by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    return {
+        "language": "csharp",
+        "root": report.root,
+        "files_scanned": len(report.files),
+        "classes": len(report.classes),
+        "methods": len(report.methods),
+        "entry_points": len(report.entries),
+        "handlers": len(report.handlers),
+        "leads": len(flags),
+        "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": list(report.errors),
+        "disclaimer": DISCLAIMER,
+        "surface": [
+            {
+                "namespace": klass.namespace,
+                "path": klass.path,
+                "class": klass.name,
+                "kind": klass.kind,
+                "attributes": list(klass.attribute_names),
+                "controller": klass.is_controller,
+                "fields": [
+                    {"name": f.name, "type": f.type, "line": f.line}
+                    for f in klass.fields
+                ],
+                "entry_points": [
+                    {"name": m.name, "line": m.line, "attributes": list(m.attribute_names),
+                     "visibility": m.visibility, "handler": m.is_handler,
+                     "state_changing": m.is_state_changing,
+                     "auth_guard": m.has_auth_guard}
+                    for m in klass.methods if m.is_entry
+                ],
+            }
+            for klass in report.classes
+        ],
+        "lead_details": [flag.as_dict() for flag in flags],
+    }
+
+
+def render_csharp_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+    """The human-readable form of a C# surface scan."""
+    lines: list[str] = []
+    lines.append("# Attack-surface ingestion (C#)")
+    lines.append("")
+    lines.append(f"- root: `{report.root}`")
+    lines.append(f"- files scanned: {len(report.files)}")
+    lines.append(f"- classes: {len(report.classes)}")
+    lines.append(f"- methods: {len(report.methods)}")
+    lines.append(f"- entry points: {len(report.entries)}")
+    lines.append(f"- HTTP handlers: {len(report.handlers)}")
+    lines.append(f"- leads: {len(flags)}")
+    lines.append("")
+    if report.errors:
+        lines.append("## Read errors")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- {error}")
+        lines.append("")
+    lines.append("## Entry points")
+    lines.append("")
+    if not report.entries:
+        lines.append("No reachable entry point was recovered.")
+        lines.append("")
+    for method in report.entries:
+        flags_here = [f.rule for f in flags
+                      if f.path == method.path and f.function == method.name]
+        lines.append(
+            f"- `{method.class_name}.{method.name}` `{method.path}:{method.line}` "
+            f"({method.visibility}"
+            + (f", {', '.join(method.attribute_names)}" if method.attribute_names else "")
+            + ")"
+            + (f" — leads: {', '.join(sorted(set(flags_here)))}" if flags_here else ""))
+    lines.append("")
+    if flags:
+        lines.append("## Leads")
+        lines.append("")
+        for flag in flags:
+            lines.append(
+                f"- **{flag.rule}** ({flag.severity_hint}, {flag.category}) "
+                f"`{flag.contract}.{flag.function}` `{flag.path}:{flag.line}`")
+            lines.append(f"  - {flag.evidence}")
+            lines.append(f"  - question: {flag.question}")
+        lines.append("")
+    lines.append(DISCLAIMER)
+    return "\n".join(lines) + "\n"
+
+
 def php_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
     """The machine-readable form of a PHP surface scan."""
     by_rule: dict[str, int] = {}

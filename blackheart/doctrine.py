@@ -346,6 +346,8 @@ NATIVE_TESTING_METHODS: dict[str, tuple[str, ...]] = {
              "OWASP Dependency-Check"),
     "PHP": ("PHPUnit", "Composer", "Psalm", "PHPStan", "Semgrep",
             "Composer Audit"),
+    "C#": ("xUnit", "NUnit", "MSTest", ".NET CLI", "Roslyn analyzers",
+           "Semgrep", "dotnet list package"),
 }
 
 # D. Mixed-language protocols: every security-relevant component is its own target.

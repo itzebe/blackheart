@@ -139,6 +139,13 @@ def _scan_java(root: str) -> tuple[int, list[str]]:
     return len(report.classes), list(report.errors)
 
 
+def _scan_csharp(root: str) -> tuple[int, list[str]]:
+    from ..ingest.csharp import ingest_csharp
+
+    report = ingest_csharp(root)
+    return len(report.classes), list(report.errors)
+
+
 def _scan_php(root: str) -> tuple[int, list[str]]:
     from ..ingest.php import ingest_php
 
@@ -155,6 +162,7 @@ _SCANNERS = {
     "typescript": ("scan_tree", _scan_js_ts),
     "python": ("scan_tree", _scan_python),
     "java": ("ingest_java", _scan_java),
+    "csharp": ("ingest_csharp", _scan_csharp),
     "php": ("ingest_php", _scan_php),
 }
 

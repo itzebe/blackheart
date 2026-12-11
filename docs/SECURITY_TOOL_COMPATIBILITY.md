@@ -615,6 +615,41 @@ Known incompatibilities:
 
 ---
 
+### C#
+
+- **Versions:** .NET 8 LTS; the version the project's csproj pins
+- **Frameworks:** ASP.NET Core, Blazor, Entity Framework Core, WCF
+- **Runtime:** .NET (CoreCLR) / Mono
+- **Verified:** 2026-12-10
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| xUnit | https://xunit.net/ | unit tests, integration tests, theory data |
+| NUnit | https://nunit.org/ | unit tests, parameterised tests |
+| MSTest | https://learn.microsoft.com/dotnet/core/testing/unit-testing-with-mstest | unit tests, integration tests |
+| .NET CLI | https://learn.microsoft.com/dotnet/core/tools/ | build, test, dependency resolution |
+| Roslyn analyzers | https://learn.microsoft.com/dotnet/fundamentals/code-analysis/overview | static analysis, bug patterns, nullable flow |
+| Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| dotnet list package | https://learn.microsoft.com/dotnet/core/tools/dotnet-list-package | dependency vulnerabilities, known-CVE matching |
+
+Native approaches:
+
+- the project's own runner (dotnet test / xUnit / NUnit) for reproductions
+- Roslyn analyzers plus Semgrep as a first pass over the recovered surface
+- an ASP.NET integration test (WebApplicationFactory) that sends the attacker's
+  value to the real controller, not a mock of it
+
+Known incompatibilities:
+
+- a C# analyser sees the source or IL, not the runtime value a caller can
+  actually send
+- ASP.NET attributes are applied by the framework pipeline; a static analyser
+  does not prove the guard is actually installed
+- the framework version (.NET Framework vs .NET) differs; test the one the
+  product ships
+
+---
+
 ## How future missions inherit this policy
 
 The policy is not pasted into each mission; it is carried by every layer the

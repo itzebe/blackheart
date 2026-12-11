@@ -457,6 +457,43 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
         ),
         verified_at="2026-12-10",
     ),
+    LanguageToolchain(
+        language="C#",
+        versions=".NET 8 LTS; the version the project's csproj pins",
+        frameworks=("ASP.NET Core", "Blazor", "Entity Framework Core", "WCF"),
+        runtime=".NET (CoreCLR) / Mono",
+        tools=(
+            NativeTool("xUnit", "https://xunit.net/",
+                       ("unit tests", "integration tests", "theory data")),
+            NativeTool("NUnit", "https://nunit.org/",
+                       ("unit tests", "parameterised tests")),
+            NativeTool("MSTest", "https://learn.microsoft.com/dotnet/core/testing/unit-testing-with-mstest",
+                       ("unit tests", "integration tests")),
+            NativeTool(".NET CLI", "https://learn.microsoft.com/dotnet/core/tools/",
+                       ("build", "test", "dependency resolution")),
+            NativeTool("Roslyn analyzers", "https://learn.microsoft.com/dotnet/fundamentals/code-analysis/overview",
+                       ("static analysis", "bug patterns", "nullable flow")),
+            NativeTool("Semgrep", "https://semgrep.dev/docs/",
+                       ("static analysis", "injection", "insecure defaults")),
+            NativeTool("dotnet list package", "https://learn.microsoft.com/dotnet/core/tools/dotnet-list-package",
+                       ("dependency vulnerabilities", "known-CVE matching")),
+        ),
+        native_approaches=(
+            "the project's own runner (dotnet test / xUnit / NUnit) for reproductions",
+            "Roslyn analyzers plus Semgrep as a first pass over the recovered surface",
+            "an ASP.NET integration test (WebApplicationFactory) that sends the "
+            "attacker's value to the real controller, not a mock of it",
+        ),
+        known_incompatibilities=(
+            "a C# analyser sees the source or IL, not the runtime value a caller "
+            "can actually send",
+            "ASP.NET attributes are applied by the framework pipeline; a static "
+            "analyser does not prove the guard is actually installed",
+            "the framework version (.NET Framework vs .NET) differs; test the one "
+            "the product ships",
+        ),
+        verified_at="2026-12-10",
+    ),
 )
 
 TOOLCHAIN_BY_LANGUAGE: dict[str, LanguageToolchain] = {
@@ -533,6 +570,8 @@ FOREIGN_TOKENS: dict[str, tuple[str, ...]] = {
     "JavaScript/TypeScript": ("React", "Next.js", "Express", "Node.js"),
     "Java": ("Spring Boot", "Jakarta EE", "Micronaut", "Quarkus", "JUnit",
              "Maven", "Gradle", "Android", "JVM"),
+    "C#": ("ASP.NET", "ASP.NET Core", ".NET", "dotnet", "xUnit", "NUnit",
+           "MSTest", "Roslyn", "Blazor", "CoreCLR"),
 }
 
 

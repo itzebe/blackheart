@@ -57,6 +57,10 @@ from .golang_calls import (
 from .golang_flags import GO_RULES, GoRule, evaluate_go
 from .java import JavaClass, JavaField, JavaMethod, JavaSurfaceReport, ingest_java
 from .java_flags import JAVA_RULES, JavaRule, evaluate_java
+from .csharp import (
+    CSharpClass, CSharpField, CSharpMethod, CSharpSurfaceReport, ingest_csharp,
+)
+from .csharp_flags import CSHARP_RULES, CSharpRule, evaluate_csharp
 from .php import PhpClass, PhpField, PhpMethod, PhpSurfaceReport, ingest_php
 from .php_flags import PHP_RULES, PhpRule, evaluate_php
 from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
@@ -262,15 +266,23 @@ __all__ = [
     "detect_language",
     "language_census",
     "evaluate",
+    "evaluate_csharp",
     "evaluate_go",
     "evaluate_java",
     "evaluate_php",
     "evaluate_rust",
     "ingest",
+    "ingest_csharp",
     "ingest_go",
     "ingest_java",
     "ingest_php",
     "ingest_rust",
+    "CSharpClass",
+    "CSharpField",
+    "CSharpMethod",
+    "CSharpSurfaceReport",
+    "CSHARP_RULES",
+    "CSharpRule",
     "JavaClass",
     "JavaField",
     "JavaMethod",
