@@ -116,10 +116,13 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     print(json.dumps({"registry": str(args.out), "summary": summary}, indent=2))
     for r in records:
         print(f"  {r.name:12} {r.status:18} {r.version:14} {r.notes}")
-    # Non-zero exit if any expected tool is missing/unsupported.
+    # Fail closed: a tool that is missing or unusable is not "clean". The exit
+    # code is what CI and install.sh read, so a warning alone let a host with
+    # half its scanners absent report success.
     bad = [r.name for r in records if r.status in ("missing", "unsupported")]
     if bad:
         print(f"\nWARNING: tools not usable: {', '.join(bad)}", file=sys.stderr)
+        return 1
     return 0
 
 
