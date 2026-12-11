@@ -7,6 +7,8 @@ missing tool must be reported `missing`, never `functional`.
 
 from __future__ import annotations
 
+import pytest
+
 from blackheart.engines.solidity.base import _candidate_dirs
 from blackheart.tools import (
     DEFAULT_TOOLCHAIN,
@@ -197,3 +199,77 @@ def test_a_pinned_binary_is_not_shadowed_by_a_path_binary(monkeypatch, tmp_path)
         tc.shutil, "which", lambda name: str(path_solc) if name == "solc" else None)
 
     assert tc._resolve("solc", "") == pinned
+
+
+# --- pinned download URLs -------------------------------------------------- #
+#
+# A registry entry nobody can install is a lie about the toolchain. These tests
+# check the manifest itself (offline) and, with `-m live`, that every pinned
+# asset actually resolves. A 404 is a failure; a network outage is a skip with
+# its reason, never a pass.
+
+def _pinned_releases():
+    import json
+    from pathlib import Path
+
+    from blackheart.engines.toolchain import release_url
+
+    manifest = json.loads(
+        (Path(__file__).resolve().parents[1]
+         / "blackheart" / "engines" / "toolchain.json").read_text(encoding="utf-8"))
+    for group in ("engines", "toolchain", "bytecode_tools"):
+        for name, spec in (manifest.get(group) or {}).items():
+            if not isinstance(spec, dict) or spec.get("kind") != "github-release":
+                continue
+            yield group, name, spec, release_url(spec)
+
+
+def test_every_pinned_release_url_is_well_formed() -> None:
+    seen = set()
+    for group, name, spec, url in _pinned_releases():
+        assert url.startswith("https://github.com/"), (group, name, url)
+        assert "{" not in url and "}" not in url, (group, name, url)
+        assert str(spec.get("version") or "").strip(), (group, name)
+        digest = str(spec.get("sha256") or "")
+        per_arch = spec.get("sha256_by_arch") or {}
+        if digest:
+            assert len(digest) == 64, (group, name, digest)
+        for arch, value in per_arch.items():
+            assert value == "" or len(value) == 64, (group, name, arch, value)
+        seen.add((group, name))
+    assert ("toolchain", "solc") in seen
+
+
+def test_the_solc_pin_names_the_asset_that_exists() -> None:
+    # 0.8.26 ships one bare `solc-static-linux`, not the older versioned
+    # tarball; the wrong template 404s and every fresh install fails.
+    for group, name, spec, url in _pinned_releases():
+        if name != "solc":
+            continue
+        assert url.endswith("/v0.8.26/solc-static-linux"), url
+        assert spec.get("asset_is_binary") is True
+        return
+    raise AssertionError("solc is not pinned")
+
+
+@pytest.mark.live
+def test_every_pinned_release_asset_resolves() -> None:
+    import urllib.error
+    import urllib.request
+
+    failures = []
+    for group, name, spec, url in _pinned_releases():
+        request = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                if response.status >= 400:
+                    failures.append(f"{name}: HTTP {response.status} {url}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                failures.append(f"{name}: 404 {url}")
+            else:
+                pytest.skip(f"{name}: HTTP {exc.code} (not a missing asset)")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            pytest.skip(f"network unavailable while checking {name}: {exc}")
+    assert not failures, "pinned assets that do not exist:\n" + "\n".join(failures)
+

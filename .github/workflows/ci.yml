@@ -173,3 +173,51 @@ jobs:
           assert states <= {"installed", "missing", "manual"}, states
           print(f"external doctor ok: {len(rows)} tools, states={sorted(states)}")
           PY
+
+  toolchain-install:
+    # B6: the repository's own installer must bring the pinned toolchain to zero
+    # missing tools on a clean host. A registry entry that 404s or a tool that
+    # never installs is a failure here, not a warning.
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Every pinned release asset resolves (no 404)
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest tests/test_toolchain.py -q -m live
+      - name: Install the pinned toolchain from the repository installer
+        run: ./install.sh
+      - name: Engines doctor reports zero missing
+        run: |
+          set +e
+          python -m blackheart engines doctor > doctor.out 2>&1
+          rc=$?
+          set -e
+          cat doctor.out
+          if [ "$rc" -ne 0 ]; then echo "engines doctor: missing tools after install"; exit 1; fi
+      - name: Tools verify reports zero missing
+        run: |
+          set +e
+          python -m blackheart tools verify > verify.out 2>&1
+          rc=$?
+          set -e
+          tail -40 verify.out
+          if [ "$rc" -ne 0 ]; then echo "tools verify: missing tools after install"; exit 1; fi
+      - name: Smoke test a real engine through the compatibility gate
+        run: |
+          # With every engine installed, an engine run without a compatibility
+          # record must still exit 2 before invoking the tool.
+          set +e
+          python -m blackheart engines run --target harnesses/historical-corpus/src \
+            --engines slither --allow-local > gate.out 2>&1
+          rc=$?
+          set -e
+          cat gate.out
+          if [ "$rc" -ne 2 ]; then echo "engine boundary admitted an unauthorised run (exit $rc)"; exit 1; fi
+          grep -qi "compatibility" gate.out
+          python -m blackheart scan harnesses/historical-corpus/src --sarif >/dev/null
+          echo "engine boundary refused an unauthorised run; scan produced SARIF"
