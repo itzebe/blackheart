@@ -28,6 +28,27 @@ class Capability:
 
 CAPABILITIES: tuple[Capability, ...] = (
     Capability(
+        "universal-target-intake",
+        "partial",
+        "Register a target in any form -- a local tree or file, a repository, a "
+        "deployed address, or a name to search for -- and model what can be "
+        "modelled: intake, the rule pack over 30 languages -- 23 code languages "
+        "plus 7 infrastructure kinds (container, manifest, IaC, CI, proxy, unit "
+        "file), "
+        "the surface scanner for Solidity/Vyper/Rust/Go/Java, the program's "
+        "policy and a read-only deployment read. Each run is appended to a "
+        "durable ledger, so the next session continues from the last one, and "
+        "the run names the command that moves the work forward.",
+        "`python3 -m blackheart engage target add|list|show|run|continue`; "
+        "tests/test_engage_targets.py, tests/test_scan_infra.py",
+        "Infrastructure is scanned, not executed: a container or manifest "
+        "yields leads, never a certified model. A language without an "
+        "executable surface engine stays PARTIAL by construction, and a "
+        "language without a pack is BLOCKED -- never clean. A repository or "
+        "address target cannot be run until the operator declares it "
+        "authorized.",
+    ),
+    Capability(
         "research-doctrine",
         "yes",
         "Six-phase lifecycle, objectives, hypotheses, validation gates and verdicts.",
@@ -1193,7 +1214,8 @@ def as_dict() -> dict:
         "can_find_payable_bug_unaided": False,
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, models 30 of 30 objective categories (three with a live-validation caveat), "
-            "scans any tree with a fail-closed rule pack for 23 languages, "
+            "scans any tree with a fail-closed rule pack for 30 languages (23 code "
+            "languages plus 7 infrastructure kinds in one ledger), "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
             "source-ordered requires, bounded loop unrolling, statement-level external "
@@ -1243,7 +1265,8 @@ def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, scan any tree with a fail-closed rule pack for 23 languages, search "
+        "classes, scan any tree with a fail-closed rule pack for 30 languages (23 code "
+        "languages plus 7 infrastructure kinds), search "
         "state machines, read real source, synthesise a model for a common "
         "statement subset (branches, struct fields, arrays, inheritance, source-ordered "
         "requires, bounded loops, statement-level external calls), bind a recompilation "

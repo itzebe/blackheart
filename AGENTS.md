@@ -1383,6 +1383,32 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `--require-belief` an untested target returns `UNFALSIFIED` (exit 2), and without it an
   untested belief can never yield `NO_VIOLATION` (it is `INCOMPLETE`). Acceptance bar:
   `tests/test_belief.py`; see `docs/BELIEF.md`.
+- **A target arrives in any form, and the work resumes.**
+  `blackheart engage target {add,list,show,run,continue}`
+  (`blackheart/engage/targets.py`) registers a target from details
+  (`--path`/`--repo`/`--address`, plus the program, policy and scope) or from a
+  name to search for (`--discover`, which reads the early-discovery sources and
+  registers the hit as an **unauthorized lead**). `run` composes `intake` ->
+  `scan` -> `surface` -> `policy` -> `deployment` and records each step as
+  `MODELLED`/`PARTIAL`/`UNMODELLED`/`BLOCKED` with its reason, appending the run
+  to `research/private/targets/<id>/target.json` so the next session continues
+  from it; `continue` then runs the deepest engine the model supports (the
+  source pipeline) and records that engine's own verdict, never an upgrade. A
+  repository or address target cannot be run before the operator declares it
+  authorized, and `next_action` names the command that moves the work forward.
+  Acceptance bar: `tests/test_engage_targets.py`; see `docs/ENGAGE_TARGETS.md`.
+- **Infrastructure is part of the model, in the same ledger.**
+  `blackheart/scan/infra.py` adds seven packs (Dockerfile, Docker Compose,
+  Kubernetes, Terraform, nginx, GitHub Actions, systemd) to the universal
+  scanner, so `scan_tree` opens a tree's deployment surface beside its code: a
+  mounted Docker socket, `privileged: true`, `hostPath`, `runAsUser: 0`, a
+  security group open to `0.0.0.0/0`, a public bucket ACL, a committed
+  credential, a plaintext proxy upstream, `pull_request_target`, an unpinned
+  action, a shell in `ExecStart`. Each rule maps to a category in
+  `objectives._OBJECTIVE_CATALOG` and has a guarded twin. A kind is recognised
+  from the path, or from a manifest's own `apiVersion:`/`kind:` pair, so a
+  `deploy/*.yaml` is opened and an unrelated fixture is not. Acceptance bar:
+  `tests/test_scan_infra.py`.
 - **Universal intake** (`blackheart/intake/`, `blackheart intake`) walks *any* tree — old,
   huge, mixed, malformed, binary, oversized, symlinked — without crashing, detects the
   language of every file by extension then shebang/content, opens the languages that have

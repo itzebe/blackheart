@@ -14244,6 +14244,59 @@ def build_parser() -> argparse.ArgumentParser:
     er.add_argument("--keep", action="store_true")
     er.add_argument("--json", action="store_true")
     er.set_defaults(func=cmd_engage)
+    et = engsub.add_parser("target", help="register a target in any form, model it, resume it")
+    etsub = et.add_subparsers(dest="target_command", required=True)
+    eta = etsub.add_parser("add", help="register a target from details, or from a name to find")
+    eta.add_argument("--name", default="", help="the target's name (default: derived from the locator)")
+    eta.add_argument("--repo", default="", help="a repository URL to clone read-only")
+    eta.add_argument("--path", default="", help="a local tree or file")
+    eta.add_argument("--address", default="", help="a deployed contract address")
+    eta.add_argument("--program", default="", help="the bounty program this target belongs to")
+    eta.add_argument("--policy", default="", help="the program's policy file")
+    eta.add_argument("--scope", action="append", default=[], help="an in-scope asset (repeatable)")
+    eta.add_argument("--authorized", action="store_true",
+                     help="the operator's declaration that this target is authorized; a "
+                          "repository or address target cannot be run without it")
+    eta.add_argument("--notes", default="")
+    eta.add_argument("--discover", action="store_true",
+                     help="search the early-discovery sources for --name instead of taking a locator")
+    eta.add_argument("--sources", default="github", help="comma-separated discovery sources")
+    eta.add_argument("--target-root", default="", help="where the ledger lives")
+    eta.add_argument("--json", action="store_true")
+    eta.set_defaults(func=cmd_engage)
+
+    etl = etsub.add_parser("list", help="every registered target and its last verdict")
+    etl.add_argument("--target-root", default="")
+    etl.add_argument("--json", action="store_true")
+    etl.set_defaults(func=cmd_engage)
+
+    ets = etsub.add_parser("show", help="one target, its runs and its next action")
+    ets.add_argument("target_id")
+    ets.add_argument("--target-root", default="")
+    ets.add_argument("--json", action="store_true")
+    ets.set_defaults(func=cmd_engage)
+
+    etr = etsub.add_parser("run", help="model the target: intake, scan (code + infrastructure), surface, policy, deployment")
+    etr.add_argument("target_id")
+    etr.add_argument("--target-root", default="")
+    etr.add_argument("--workdir", default=".agent_tmp/targets")
+    etr.add_argument("--rpc", default="", help="read-only RPC for an address target")
+    etr.add_argument("--policy-text", default="", help="the policy text, when it is not a file")
+    etr.add_argument("--keep", action="store_true", help="keep a cloned tree")
+    etr.add_argument("--json", action="store_true")
+    etr.set_defaults(func=cmd_engage)
+
+    etc = etsub.add_parser("continue", help="model the target and run the deepest engine the model supports")
+    etc.add_argument("target_id")
+    etc.add_argument("--target-root", default="")
+    etc.add_argument("--workdir", default=".agent_tmp/targets")
+    etc.add_argument("--depth", type=int, default=4)
+    etc.add_argument("--poc", action="store_true")
+    etc.add_argument("--rpc", default="")
+    etc.add_argument("--keep", action="store_true")
+    etc.add_argument("--json", action="store_true")
+    etc.set_defaults(func=cmd_engage)
+
     erp = engsub.add_parser("report", help="render a finding to Markdown, email and PDF")
     erp.add_argument("--finding", required=True)
     erp.add_argument("--out", default="report")
@@ -14322,6 +14375,134 @@ def cmd_engage(args: argparse.Namespace) -> int:
             for note in result.notes:
                 print(f"note: {note}")
         return 0 if result.status != "BLOCKED" else 2
+
+    if args.engage_command == "target":
+        from .engage.targets import (
+            DEFAULT_TARGET_ROOT,
+            TargetLedger,
+            continue_target,
+            discover,
+            model_target,
+            render_markdown,
+        )
+
+        root = getattr(args, "target_root", "") or DEFAULT_TARGET_ROOT
+        ledger = TargetLedger(root)
+        command = args.target_command
+
+        if command == "add":
+            specs = []
+            if getattr(args, "discover", False):
+                if not args.name:
+                    print("engage target: --discover needs --name", file=sys.stderr)
+                    return 2
+                outcome = discover(args.name, sources=tuple(
+                    part.strip() for part in args.sources.split(",") if part.strip()))
+                if outcome.status == "GAP":
+                    print(f"engage target: the search for {args.name!r} had gaps: "
+                          f"{outcome.gaps}", file=sys.stderr)
+                    return 2
+                if outcome.status == "NO_MATCH":
+                    print(f"engage target: {outcome.searched} candidate(s) searched, none "
+                          f"matched {args.name!r}; the early-discovery sources list new "
+                          "targets, so an established one must be supplied with --repo",
+                          file=sys.stderr)
+                    return 1
+                if args.json:
+                    print(json.dumps(outcome.to_dict(), indent=2))
+                else:
+                    for spec in outcome.specs:
+                        print(f"{spec['kind']:12} {spec['name']}  {spec['locator']}")
+                    print(f"\n{len(outcome.specs)} of {outcome.searched} candidate(s) matched; "
+                          "each is an unauthorized lead -- confirm scope, then register "
+                          "with --authorized")
+                return 0
+            locator, kind = args.path, "tree"
+            if args.repo:
+                locator, kind = args.repo, "repository"
+            elif args.address:
+                locator, kind = args.address, "address"
+            if not locator:
+                print("engage target: give --path, --repo or --address", file=sys.stderr)
+                return 2
+            name = args.name or Path(locator).name or locator
+            spec = ledger.add(name, kind, locator, program=args.program,
+                              policy=args.policy, scope=tuple(args.scope),
+                              authorized=bool(args.authorized), notes=args.notes)
+            print(json.dumps(spec.to_dict(), indent=2) if args.json
+                  else f"registered {spec.target_id} ({spec.kind}) at {spec.locator}")
+            return 0
+
+        if command == "list":
+            specs = ledger.all()
+            if args.json:
+                print(json.dumps([s.to_dict() for s in specs], indent=2))
+            else:
+                for spec in specs:
+                    print(f"{spec.target_id:32} {spec.kind:11} "
+                          f"{(spec.state.get('verdict') or '-'):10} {spec.locator}")
+            return 0
+
+        spec = ledger.get(args.target_id)
+        if spec is None:
+            print(f"engage target: no target {args.target_id!r} in {root}", file=sys.stderr)
+            return 2
+
+        if command == "show":
+            if args.json:
+                print(json.dumps(spec.to_dict(), indent=2))
+                return 0
+            run = spec.runs[-1] if spec.runs else None
+            if run is None:
+                print(f"# Target: {spec.name}\n\nregistered, never modelled")
+                return 0
+            from .engage.targets import ModelStep, TargetRun
+            last = TargetRun(
+                target_id=run["target_id"], started_at=run["started_at"],
+                finished_at=run["finished_at"],
+                steps=tuple(ModelStep(**step) for step in run["steps"]),
+                verdict=run["verdict"], next_action=run["next_action"],
+                languages=run.get("languages") or {}, leads=run.get("leads", 0),
+                notes=tuple(run.get("notes") or ()),
+            )
+            print(render_markdown(spec, last))
+            return 0
+
+        if spec.kind in ("repository", "address") and not spec.authorized:
+            print(f"engage target: {spec.target_id} is a {spec.kind} target and is not "
+                  "authorized; re-register it with --authorized once scope is confirmed",
+                  file=sys.stderr)
+            return 2
+
+        if command == "run":
+            run = model_target(spec, workdir=args.workdir, keep=args.keep,
+                               rpc=args.rpc, policy_text=args.policy_text)
+            ledger.record(spec, run)
+            if args.json:
+                print(json.dumps(run.to_dict(), indent=2))
+            else:
+                for step in run.steps:
+                    print(f"{step.key:10} {step.status:14} {step.detail}")
+                print(f"verdict: {run.verdict}")
+                print(f"next: {run.next_action}")
+            return 0 if run.verdict != "BLOCKED" else 2
+
+        if command == "continue":
+            run, result = continue_target(spec, workdir=args.workdir, depth=args.depth,
+                                          poc=args.poc, rpc=args.rpc, keep=args.keep)
+            ledger.record(spec, run)
+            payload = {"run": run.to_dict(), "engine": result}
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                for step in run.steps:
+                    print(f"{step.key:10} {step.status:14} {step.detail}")
+                print(f"verdict: {run.verdict}")
+                if result:
+                    print(f"engine: {result.get('status')} {result.get('contract', '')} "
+                          f"{result.get('reason', '')}".rstrip())
+                print(f"next: {run.next_action}")
+            return 0 if run.verdict != "BLOCKED" else 2
 
     if args.engage_command == "report":
         from .findings import FindingRepository
