@@ -269,6 +269,7 @@ class PipelineResult:
     manipulation: dict = field(default_factory=dict)
     belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
+    poc_control: dict = field(default_factory=dict)
     #: A declarative reproduction run on a fork, when a spec was supplied.
     fork_repro: dict = field(default_factory=dict)
     mutation: dict = field(default_factory=dict)
@@ -434,7 +435,9 @@ def _run_fork_repro(config: PipelineConfig, result: PipelineResult) -> None:
 
 def _verifier_engine(config: PipelineConfig, result: PipelineResult) -> str:
     """The engine that actually re-ran the witness, never an assumed one."""
-    if (result.poc or {}).get("status") == "PASS":
+    poc_status = (result.poc or {}).get("status")
+    control_status = (result.poc_control or {}).get("status")
+    if poc_status == "PASS" and (not control_status or control_status == "FAIL"):
         return "foundry"
     return config.verifier_engine
 
@@ -941,6 +944,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             "binding": model.binding,
             "certificate": certificate,
             "poc": result.poc,
+            "poc_control": result.poc_control,
             "mutation": result.mutation,
             "economic": result.economic,
             "verification": result.verification,
@@ -1840,6 +1844,7 @@ def _run_protocol_source_pipeline(
 
     if config.run_poc:
         from .pocgen import execute_source_poc, render_protocol_poc
+        from .symbolic.poc_runner import run_poc_text
 
         if config.constructor_args:
             result.poc = {
@@ -1849,7 +1854,11 @@ def _run_protocol_source_pipeline(
             }
             _stage(result, "poc", "UNSUPPORTED", result.poc["detail"])
         else:
-            candidate = render_protocol_poc(files, surfaces, steps, invariant_id)
+            auto = result.auto_control or {}
+            control_name = (str(auto.get("contract") or "")
+                            if auto.get("status") == "FOUND" else "")
+            candidate = render_protocol_poc(
+                files, surfaces, steps, invariant_id, control_name=control_name)
             if not candidate.rendered:
                 result.poc = candidate.to_dict()
                 _stage(result, "poc", candidate.status, candidate.reason,
@@ -1868,6 +1877,23 @@ def _run_protocol_source_pipeline(
                     result.poc = outcome.as_dict()
                     _stage(result, "poc", outcome.status, outcome.detail,
                            outcome.as_dict())
+                    if candidate.control_test_name:
+                        # The guarded twin must reject the same witness: a control
+                        # that reproduces means the test is not specific.
+                        control_outcome = run_poc_text(
+                            candidate.solidity,
+                            test_name=candidate.control_test_name,
+                            compatibility=poc_compat,
+                            target_component=identity.name,
+                            repository=poc_repo, commit=poc_commit,
+                            timeout=config.poc_timeout,
+                            runner=getattr(config, "poc_runner", None),
+                            sources=candidate.sources,
+                        )
+                        result.poc_control = control_outcome.as_dict()
+                        _stage(result, "poc-control", control_outcome.status,
+                               control_outcome.detail,
+                               control_outcome.as_dict())
                 except CompatibilityError as exc:
                     result.poc = {"status": "BLOCKED", "detail": str(exc)}
                     _stage(result, "poc", "BLOCKED", str(exc))

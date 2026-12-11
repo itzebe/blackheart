@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .models import AttackStep
 from .symbolic.poc_runner import PocRunOutcome, run_poc_text
@@ -46,6 +46,7 @@ class PocCandidate:
     status: str
     solidity: str = ""
     test_name: str = "test_certificate_witness"
+    control_test_name: str = ""
     reason: str = ""
     invariant_id: str = ""
     constructor_args: tuple = ()
@@ -62,6 +63,7 @@ class PocCandidate:
         return {
             "status": self.status,
             "test_name": self.test_name,
+            "control_test_name": self.control_test_name,
             "reason": self.reason,
             "invariant_id": self.invariant_id,
             "solidity_len": len(self.solidity),
@@ -102,6 +104,92 @@ def _literal(value: Any) -> str:
 _PRIMITIVE_PARAM_DEFAULT: dict[str, Any] = {
     "bool": False,
 }
+
+
+
+def call_param_types(files: dict[str, str]) -> dict[str, dict[str, list[str]]]:
+    """Declared parameter types per ``(contract, function)``.
+
+    A witness carries values, not types: an address domain is a small integer,
+    so rendering it as ``0`` does not compile (``int_const 0`` is not an
+    ``address``). The scanner's surface has the declared types, so a call is
+    rendered against them instead of guessed.
+    """
+    from .ingest.solidity import scan_source
+
+    source = "\n".join(files.values())
+    out: dict[str, dict[str, list[str]]] = {}
+    for surface in scan_source(source, "source.sol"):
+        functions: dict[str, list[str]] = {}
+        for fn in getattr(surface, "functions", ()):
+            types: list[str] = []
+            for param in getattr(fn, "params", ()):
+                parts = str(param).split()
+                if len(parts) < 2:
+                    types = []
+                    break
+                types.append(parts[0])
+            if types or not getattr(fn, "params", ()):
+                functions[getattr(fn, "name", "")] = types
+        out[surface.name] = functions
+    return out
+
+
+def _typed_literal(
+    value: Any,
+    type_name: str,
+    resolve: "Callable[[str], str] | None" = None,
+) -> str:
+    """Render ``value`` as Solidity of the declared ``type_name``.
+
+    ``resolve`` maps an in-tree contract name to the Solidity expression of its
+    deployed address, so a witness that names ``VulnerableBank`` in an address
+    position is not reduced to ``0``.
+    """
+    if isinstance(value, RawSolidity):
+        return value.text
+    name = type_name.strip().rstrip("[]")
+    if not name:
+        return _literal(value)
+    text = str(value)
+    if name == "bool":
+        return "true" if (value is True or text.lower() == "true") else "false"
+    if name == "address" or name == "addresspayable":
+        if text in ("attacker", "victim"):
+            return text
+        if resolve is not None:
+            resolved = resolve(text)
+            if resolved:
+                return resolved
+        if text == "admin":
+            return "address(0xAD)"
+        if text.startswith("0x") and len(text) == 42:
+            return f"address(uint160({int(text, 16)}))"
+        if text == "0x":
+            return "address(0)"
+        if text.lstrip("-").isdigit():
+            number = int(text)
+            return f"address(uint160({number}))" if number >= 0 else _literal(value)
+        return _literal(value)
+    if name.startswith(("uint", "int")):
+        return str(int(text)) if text.lstrip("-").isdigit() else _literal(value)
+    if name in ("string", "bytes"):
+        return _literal(value)
+    if name.startswith("bytes"):
+        return "bytes32(0)" if int(name[5:] or 32, 10) else _literal(value)
+    return _literal(value)
+
+
+def _render_args(
+    params: dict,
+    types: list[str],
+    resolve: "Callable[[str], str] | None" = None,
+) -> str:
+    """Render a step's arguments against its declared types when they line up."""
+    values = list(params.values())
+    if types and len(types) == len(values):
+        return ", ".join(_typed_literal(v, t, resolve) for v, t in zip(values, types))
+    return ", ".join(_literal(v) for v in values)
 
 
 def infer_deployment(
@@ -254,6 +342,7 @@ def render_source_poc(
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason=f"contract name {contract!r} is not an identifier")
     contract_path = _source_path(contract, files, contract_path)
+    _types = call_param_types(files)
     if not contract_path or not contract_path.endswith(".sol"):
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason="the contract path is unknown")
@@ -312,7 +401,11 @@ def render_source_poc(
                 f"        {actor}Actor.{method}{{value: {value}}}"
                 f"(abi.encodeWithSignature(\"{action}()\"));")
             continue
-        args = ", ".join(_literal(v) for v in _ordinary_params(step).values())
+        args = _render_args(
+            _ordinary_params(step),
+            _types.get(contract, {}).get(action, []),
+            lambda name: "address(target)" if name == contract else "",
+        )
         value_clause = f"{{value: {value}}}" if value != "0" else ""
         body.append(f"        vm.prank({actor});")
         body.append(f"        target.{action}{value_clause}({args});")
@@ -567,6 +660,105 @@ def _plan_protocol_deploys(
     return order, rendered_args, ""
 
 
+def _protocol_body(
+    steps: list[AttackStep],
+    concrete: dict[str, Any],
+    target_name: str,
+    invariant_id: str,
+    _types: dict[str, dict[str, list[str]]],
+) -> tuple[list[str], str, str, "Optional[PocCandidate]"]:
+    """The call sequence, the pre-state snapshot and the violation assertion.
+
+    The rendered test asserts the *violation*, so a reproduced witness makes the
+    test PASS (``require`` fails when the protocol is sound). That is what lets
+    the guarded twin be a control: the same test on it must FAIL.
+    """
+    conservation = _CONSERVATION.match(invariant_id)
+    authorization = _AUTHORIZATION.match(invariant_id)
+    solvency = _SOLVENCY.match(invariant_id)
+    bounded = _BOUNDED.match(invariant_id)
+    body: list[str] = []
+    for step in steps:
+        action = step.action
+        contract = step.target_contract
+        if "." in action:
+            prefix, suffix = action.split(".", 1)
+            if prefix in concrete:
+                contract = contract or prefix
+                action = suffix
+        if not contract:
+            contract = target_name if len(concrete) == 1 else ""
+        if contract not in concrete:
+            return [], "", "", PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason=f"step {step.index} names contract {contract!r}, which is not "
+                       "a deployed concrete contract",
+            )
+        if not _IDENT.match(action):
+            return [], "", "", PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                                reason=f"operation {action!r} is not an identifier")
+        actor = _actor(step.actor)
+        if actor is None:
+            return [], "", "", PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
+                                reason=f"actor {step.actor!r} has no rendered address")
+        ordinary = {k: v for k, v in step.params.items() if not k.startswith("__")}
+        args = _render_args(
+            ordinary,
+            _types.get(contract, {}).get(action, []),
+            lambda name: (f"address({_protocol_var(name)})"
+                          if name in concrete else ""),
+        )
+        value = _step_value(step)
+        value_clause = f"{{value: {value}}}" if value != "0" else ""
+        body.append(f"        vm.prank({actor});")
+        body.append(f"        {_protocol_var(contract)}.{action}{value_clause}({args});")
+
+    var = _protocol_var(target_name)
+    if conservation:
+        mapping, total = conservation.groups()
+        assertion = (
+            f"        uint256 observed = {var}.{mapping}(attacker) + "
+            f"{var}.{mapping}(victim);\n"
+            f"        require(observed != {var}.{total}(), "
+            f"\"invariant held: no violation\");")
+        snapshot = ""
+    elif authorization:
+        field = authorization.group(1)
+        snapshot = f"        address initialOwner = {var}.{field}();\n"
+        assertion = (f"        require({var}.{field}() != initialOwner, "
+                     f"\"authorization held: owner unchanged\");")
+    elif solvency:
+        asset, liability = solvency.groups()
+        snapshot = ""
+        if liability in concrete and liability != target_name:
+            token = concrete[liability]
+            target = concrete[target_name]
+            if not ("balanceOf" in getattr(token, "state_vars", ())
+                    or any(fn.name == "balanceOf" for fn in getattr(token, "functions", ()))):
+                return [], "", "", PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason=f"cross-contract solvency needs {liability}.balanceOf(address)")
+            if not (asset in getattr(target, "state_vars", ())
+                    or any(fn.name == asset for fn in getattr(target, "functions", ()))):
+                return [], "", "", PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason=f"cross-contract solvency needs {target_name}.{asset}(address)")
+            token_var = _protocol_var(liability)
+            assertion = (
+                f"        require({token_var}.balanceOf(address({var})) < "
+                f"{var}.{asset}(attacker), "
+                f"\"assets still cover liabilities: no violation\");")
+        else:
+            assertion = (f"        require({var}.{asset}() < {var}.{liability}(), "
+                         f"\"assets still cover liabilities: no violation\");")
+    else:
+        field, bound = bounded.groups()
+        snapshot = ""
+        assertion = (f"        require({var}.{field}() > {bound}, "
+                     f"\"bound held: field within bound\");")
+    return body, snapshot, assertion, None
+
+
 def render_protocol_poc(
     files: dict[str, str],
     contracts: dict[str, Any],
@@ -574,8 +766,14 @@ def render_protocol_poc(
     invariant_id: str,
     *,
     constructor_args: Optional[dict[str, list[Any]]] = None,
+    control_name: str = "",
 ) -> PocCandidate:
     """Render a multi-contract witness as one Foundry test.
+
+    With ``control_name`` (a guarded twin in the same tree) the file also carries
+    ``test_control_rejects``: the same steps and the same violation assertion
+    against the control, which must FAIL. A control that passes means the witness
+    is not specific to the vulnerability.
 
     Each concrete contract is deployed once, then every step calls the contract
     named by ``target_contract`` or the ``Contract.function`` prefix. A witness
@@ -631,7 +829,11 @@ def render_protocol_poc(
                    "bounded:<field>-<bound>",
         )
 
+    _types = call_param_types(files)
     needed: set[str] = {target_name} if target_name else set()
+    wanted_control = bool(control_name) and control_name != target_name
+    if wanted_control and control_name in contracts:
+        needed.add(control_name)
     for step in steps:
         if step.target_contract:
             needed.add(step.target_contract)
@@ -701,77 +903,39 @@ def render_protocol_poc(
             f"({', '.join(rendered_args[name])});"
         )
 
-    body: list[str] = []
-    for step in steps:
-        action = step.action
-        contract = step.target_contract
-        if "." in action:
-            prefix, suffix = action.split(".", 1)
-            if prefix in contracts:
-                contract = contract or prefix
-                action = suffix
-        if not contract:
-            contract = target_name if len(concrete) == 1 else ""
-        if contract not in concrete:
-            return PocCandidate(
-                "UNSUPPORTED", invariant_id=invariant_id,
-                reason=f"step {step.index} names contract {contract!r}, which is not "
-                       "a deployed concrete contract",
-            )
-        if not _IDENT.match(action):
-            return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
-                                reason=f"operation {action!r} is not an identifier")
-        actor = _actor(step.actor)
-        if actor is None:
-            return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
-                                reason=f"actor {step.actor!r} has no rendered address")
-        args = ", ".join(_literal(value) for value in step.params.values())
-        body.append(f"        vm.prank({actor});")
-        body.append(f"        {_protocol_var(contract)}.{action}({args});")
+    body, snapshot, assertion, error = _protocol_body(
+        steps, concrete, target_name, assertion_id, _types)
+    if error is not None:
+        return error
 
-    var = _protocol_var(target_name)
-    if conservation:
-        mapping, total = conservation.groups()
-        assertion = (
-            f"        uint256 observed = {var}.{mapping}(attacker) + "
-            f"{var}.{mapping}(victim);\n"
-            f"        require(observed != {var}.{total}(), "
-            f"\"invariant held: no violation\");")
-        snapshot = ""
-    elif authorization:
-        field = authorization.group(1)
-        snapshot = f"        address initialOwner = {var}.{field}();\n"
-        assertion = (f"        require({var}.{field}() != initialOwner, "
-                     f"\"authorization held: owner unchanged\");")
-    elif solvency:
-        asset, liability = solvency.groups()
-        snapshot = ""
-        if liability in concrete and liability != target_name:
-            token = concrete[liability]
-            target = concrete[target_name]
-            if not ("balanceOf" in getattr(token, "state_vars", ())
-                    or any(fn.name == "balanceOf" for fn in getattr(token, "functions", ()))):
-                return PocCandidate(
-                    "UNSUPPORTED", invariant_id=invariant_id,
-                    reason=f"cross-contract solvency needs {liability}.balanceOf(address)")
-            if not (asset in getattr(target, "state_vars", ())
-                    or any(fn.name == asset for fn in getattr(target, "functions", ()))):
-                return PocCandidate(
-                    "UNSUPPORTED", invariant_id=invariant_id,
-                    reason=f"cross-contract solvency needs {target_name}.{asset}(address)")
-            token_var = _protocol_var(liability)
-            assertion = (
-                f"        require({token_var}.balanceOf(address({var})) >= "
-                f"{var}.{asset}(attacker), "
-                f"\"solvency held: assets cover liabilities\");")
-        else:
-            assertion = (f"        require({var}.{asset}() < {var}.{liability}(), "
-                         f"\"solvency held: assets cover liabilities\");")
-    else:
-        field, bound = bounded.groups()
-        snapshot = ""
-        assertion = (f"        require({var}.{field}() > {bound}, "
-                     f"\"bound held: field within bound\");")
+    control_function = ""
+    control_test_name = ""
+    if wanted_control and control_name in concrete:
+        remapped = [
+            AttackStep(
+                index=step.index, actor=step.actor,
+                action=(f"{control_name}." + step.action.split(".", 1)[1]
+                        if "." in step.action and step.action.split(".", 1)[0] == target_name
+                        else step.action),
+                params=dict(step.params),
+                target_contract=(control_name if step.target_contract.split(":")[-1]
+                                 == target_name else step.target_contract),
+            )
+            for step in steps
+        ]
+        cbody, csnapshot, cassertion, cerror = _protocol_body(
+            remapped, concrete, control_name, assertion_id, _types)
+        if cerror is None:
+            control_test_name = "test_control_rejects"
+            control_function = f"""
+    function {control_test_name}() public {{
+        address attacker = address(0xA11CE);
+        address victim = address(0xB0B);
+{chr(10).join(deploy_lines)}
+{csnapshot}{chr(10).join(cbody)}
+{cassertion}
+    }}
+"""
 
     import_lines = "\n".join(
         f"import {{{', '.join(sorted(names))}}} from \"{path}\";"
@@ -800,10 +964,11 @@ contract BlackheartProtocolTest {{
 {snapshot}{chr(10).join(body)}
 {assertion}
     }}
-}}
+{control_function}}}
 """
     return PocCandidate("RENDERED", solidity=solidity,
                         test_name="test_protocol_witness",
+                        control_test_name=control_test_name,
                         invariant_id=invariant_id,
                         sources=_poc_sources(
                             files,

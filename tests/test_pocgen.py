@@ -390,3 +390,117 @@ def test_a_source_witness_runs_as_a_foundry_poc_and_fails_on_the_guarded_twin():
         target_component="ingest:Vault", repository="blackheart", timeout=600)
     assert reproduced.status == "PASS", reproduced.detail
     assert controlled.status == "FAIL", controlled.detail
+
+
+# --------------------------------------------------------------------------- #
+# Typed arguments and the differential control test
+# --------------------------------------------------------------------------- #
+
+PROTOCOL_SOURCES = {"Bank.sol": """
+pragma solidity ^0.8.20;
+contract Token {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    function mint(address to, uint256 amount) external { balanceOf[to] += amount; }
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount; return true; }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOf[msg.sender] >= amount); balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount; return true; }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(allowance[from][msg.sender] >= amount);
+        allowance[from][msg.sender] -= amount;
+        require(balanceOf[from] >= amount);
+        balanceOf[from] -= amount; balanceOf[to] += amount; return true; }
+}
+contract Bank {
+    Token public token;
+    mapping(address => uint256) public balanceOf;
+    constructor(Token t) { token = t; }
+    function deposit(uint256 amount) external {
+        token.transferFrom(msg.sender, address(this), amount);
+        balanceOf[msg.sender] += amount; }
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        token.transfer(msg.sender, amount); }
+}
+contract SafeBank {
+    Token public token;
+    mapping(address => uint256) public balanceOf;
+    constructor(Token t) { token = t; }
+    function deposit(uint256 amount) external {
+        token.transferFrom(msg.sender, address(this), amount);
+        balanceOf[msg.sender] += amount; }
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        balanceOf[msg.sender] -= amount;
+        token.transfer(msg.sender, amount); }
+}
+"""}
+
+
+def _protocol_witness():
+    from blackheart.models import AttackStep
+
+    return [
+        AttackStep(index=0, actor="attacker", action="Token.approve",
+                   params={"spender": "Bank", "amount": 1}),
+        AttackStep(index=1, actor="attacker", action="Token.mint",
+                   params={"to": "attacker", "amount": 2}),
+        AttackStep(index=2, actor="attacker", action="Bank.deposit",
+                   params={"amount": 1}),
+        AttackStep(index=3, actor="attacker", action="Bank.withdraw",
+                   params={"amount": 1}),
+    ]
+
+
+def _render_protocol(control_name=""):
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pocgen import render_protocol_poc
+
+    files = dict(PROTOCOL_SOURCES)
+    surfaces = {s.name: s for s in scan_source("\n".join(files.values()), "Bank.sol")}
+    return render_protocol_poc(
+        files, surfaces, _protocol_witness(),
+        "Bank:solvency:balanceOf-Token", control_name=control_name)
+
+
+def test_an_address_typed_argument_naming_a_contract_renders_its_address():
+    candidate = _render_protocol()
+    assert candidate.rendered, candidate.reason
+    assert "approve(address(bank), 1)" in candidate.solidity, candidate.solidity
+    assert "approve(0, 1)" not in candidate.solidity
+
+
+def test_a_value_parameter_is_not_passed_as_an_argument():
+    from blackheart.models import AttackStep
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pocgen import render_protocol_poc
+
+    files = dict(PROTOCOL_SOURCES)
+    surfaces = {s.name: s for s in scan_source("\n".join(files.values()), "Bank.sol")}
+    steps = _protocol_witness()
+    steps[2] = AttackStep(index=2, actor="attacker", action="Bank.deposit",
+                          params={"amount": 1, "__value__": 7})
+    candidate = render_protocol_poc(files, surfaces, steps,
+                                    "Bank:solvency:balanceOf-Token")
+    assert candidate.rendered, candidate.reason
+    assert "bank.deposit{value: 7}(1)" in candidate.solidity, candidate.solidity
+
+
+def test_the_control_test_is_rendered_when_a_twin_is_named():
+    candidate = _render_protocol(control_name="SafeBank")
+    assert candidate.rendered, candidate.reason
+    assert candidate.control_test_name == "test_control_rejects"
+    assert "function test_control_rejects()" in candidate.solidity
+    # The control function routes the same steps to the control's variable.
+    control_body = candidate.solidity.split("function test_control_rejects()", 1)[1]
+    assert "safeBank." in control_body
+    assert "require(token.balanceOf(address(safeBank)) < safeBank.balanceOf(attacker)" \
+        in control_body
+
+
+def test_no_control_test_without_a_twin():
+    candidate = _render_protocol()
+    assert candidate.control_test_name == ""
+    assert "test_control_rejects" not in candidate.solidity
