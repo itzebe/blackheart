@@ -58,11 +58,17 @@ gate a CI step or a sandbox setup script. `doctor` exits the same way.
 | Python ≥ 3.11 | builds the engine venvs | the interpreter running blackheart |
 | `git`, `curl` | clone, download release binaries | system |
 | **Foundry** (`forge`) | crytic-compile compiles a Foundry target through it; Slither, Echidna and Medusa all need it | `curl -L https://foundry.paradigm.xyz \| bash && foundryup` |
-| **solc** | the compiler for non-Foundry targets | `solc-select install 0.8.26 && solc-select use 0.8.26` (solc-select ships in the slither venv) |
+| **solc** | the compiler for non-Foundry targets | `solc-select install 0.8.26 && solc-select use 0.8.26` (solc-select ships in the slither venv), or the pinned `solc-static-linux` asset that `engines bootstrap` installs into `~/.blackheart/bin` |
 
 `doctor` reports `forge` and `solc` under **toolchain** and fails if either is
 missing, because an engine whose compiler is absent would exit non-zero — and a
 non-zero exit must never be mistaken for a clean scan.
+
+The direct solc pin names the asset the 0.8.26 release actually ships
+(`solc-static-linux`); the older versioned tarball does not exist for that tag,
+and a 404 there made every fresh install report the compiler missing.
+`tests/test_toolchain.py` checks every pinned release URL offline and, with
+`-m live`, that each one resolves.
 
 Foundry is the one prerequisite bootstrap does not install (it is a shell
 installer, not a pinned artefact). If `doctor` reports `forge` missing:
