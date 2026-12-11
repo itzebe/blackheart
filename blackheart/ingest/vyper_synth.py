@@ -18,7 +18,7 @@ from typing import Optional
 
 from .solidity import ContractSurface, FunctionSurface
 from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
-from .vyper import VyperFunction, scan_vyper
+from .vyper import VyperFunction, scan_vyper, strip_vyper_noise
 
 
 def _split_top(text: str, sep: str = ",") -> list[str]:
@@ -265,13 +265,39 @@ def _normalize_type(typ: str) -> str:
     return typ.strip()
 
 
-def _to_solidity_body(body: str) -> str:
+_CONSTANT_DECL_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*:\s*constant\s*\([^)]*\)\s*=\s*(.+?)\s*$")
+
+
+def _constant_values(source: str) -> dict[str, str]:
+    """True ``NAME: constant(T) = <int expr>`` values, evaluated to literals.
+
+    A Vyper ``constant`` is compile-time, unlike an ``immutable`` (deployment
+    time). Substituting its literal lets an expression like ``x * PRECISION``
+    model instead of failing closed on an unresolved identifier.
+    """
+    values: dict[str, str] = {}
+    for line in strip_vyper_noise(source).splitlines():
+        match = _CONSTANT_DECL_RE.match(line.strip())
+        if not match or not re.fullmatch(r"[\d\s+\-*/%()]+", match.group(2)):
+            continue
+        try:
+            values[match.group(1)] = str(eval(match.group(2), {"__builtins__": {}}))  # noqa: S307
+        except Exception:
+            continue
+    return values
+
+
+def _to_solidity_body(body: str, constants: Optional[dict[str, str]] = None) -> str:
     lines: list[tuple[int, str]] = []
     for raw in _logical_lines(body):
         if not raw.strip() or raw.strip().startswith("#"):
             continue
         indent = len(raw) - len(raw.lstrip())
         text = raw.strip()
+        if constants:
+            for cname, cvalue in constants.items():
+                text = re.sub(rf"\b{re.escape(cname)}\b", cvalue, text)
         if text in ("pass", "..."):
             continue
         if re.match(r"log\s+[A-Za-z_]\w*\s*\(", text):
@@ -304,7 +330,8 @@ def _to_solidity_body(body: str) -> str:
     return "; ".join(out)
 
 
-def _function(fn: VyperFunction, contract: str) -> FunctionSurface:
+def _function(fn: VyperFunction, contract: str,
+              constants: Optional[dict[str, str]] = None) -> FunctionSurface:
     decorators = set(fn.decorators)
     visibility = "external" if fn.external else "internal"
     if "@view" in decorators or "@pure" in decorators:
@@ -323,7 +350,7 @@ def _function(fn: VyperFunction, contract: str) -> FunctionSurface:
         mutability=mutability,
         modifiers=modifiers,
         params=params,
-        body=_to_solidity_body(fn.body),
+        body=_to_solidity_body(fn.body, constants),
         line=fn.line,
     )
 
@@ -331,7 +358,8 @@ def _function(fn: VyperFunction, contract: str) -> FunctionSurface:
 def vyper_to_surface(source: str, name: str = "Vyper", path: str = "<vyper>") -> ContractSurface:
     """Recover a ``ContractSurface`` from Vyper source without guessing."""
     report = scan_vyper(source, path)
-    functions = tuple(_function(fn, name) for fn in report.functions)
+    constants = _constant_values(source)
+    functions = tuple(_function(fn, name, constants) for fn in report.functions)
     modifiers = ("nonreentrant",) if any(f.nonreentrant for f in report.functions) else ()
     state_vars = list(report.state_vars)
     # ``implements: ERC20`` supplies totalSupply/balanceOf/allowance without a

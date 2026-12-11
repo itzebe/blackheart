@@ -201,3 +201,17 @@ def outer(n: uint256) -> uint256:
 '''
     _, report = synthesize_vyper(src, name="Tail")
     assert "outer" in report.unmodelled_ops
+
+
+def test_a_file_level_constant_is_resolved():
+    # A ``constant`` is compile-time; ``x * PRECISION`` must model, not fail
+    # closed on an unresolved identifier.
+    src = '''
+PRECISION: constant(uint256) = 10 ** 18
+total: public(uint256)
+@external
+def f(x: uint256):
+    self.total = x * PRECISION
+'''
+    _, report = synthesize_vyper(src, name="Const")
+    assert "f" in report.modelled_ops
