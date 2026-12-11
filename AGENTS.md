@@ -1381,6 +1381,51 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `known_or_fixed`) and `watch cycle --dedupe` (per-changed-target `known_issue`).
   Acceptance bar: `tests/test_search_dedupe.py`; see `docs/SEARCH.md`.
 
+## Capability depth: proven, not modelled (W0–W10)
+
+Each of these closes a "modelled → proven" gap and reports the limit it does not
+close. Register: `docs/ROAD_TO_9.md`.
+
+- **Evidence-backed scorecard** (`blackheart/scorecard.py`, `blackheart
+  scorecard`): nine weighted dimensions, each read from a named artifact. An
+  unmeasured dimension is excluded (a provisional rating, never a zero), and a
+  false clean disqualifies the whole rating. Ratings are persisted in a chained
+  log. Acceptance bar: `tests/test_scorecard.py`.
+- **Typed IR** (`blackheart/ir/`): an EVM decoder (`interp.decode`), an executable
+  subset with a total interpreter (`interp.run` — stack, memory, storage, arithmetic
+  with 256-bit wrapping semantics, jumps, calls into the same world), a lift with
+  dispatcher recovery (`lift`), and a differential that runs machine and IR on the
+  same program and classifies `UNSUPPORTED` / `LIFT_INCOMPLETE` / a mismatch
+  (`differential.verify_lift`). `blackheart lift --bytecode` drives it. An
+  unsupported opcode is named, never treated as safe. Acceptance bar:
+  `tests/test_ir.py`.
+- **Mined specifications** (`blackheart/spec/`, `blackheart spec mine|validate`):
+  the claims a contract makes about itself — guards, authorization comparisons,
+  conservation writes, the standard shape it exposes (ERC-20/4626/Ownable, counted
+  by shape and public getters, never a name in a comment). A claim no mutation
+  disturbs is **unevaluated**, never validated; the behavioural audit synthesises
+  the root contract and runs `assurance.mutation.audit_mutations`, so a `SURVIVED`
+  mutant is a warning about the oracle. Acceptance bar: `tests/test_spec.py`.
+- **Verification independence by semantics** (`blackheart/semantics.py`,
+  `blackheart semantics`): each engine carries a family (declarative-model,
+  symbolic, bytecode-interpreter, concrete-foundry, fuzz, static, dynamic-python).
+  `distinct_semantics` is three-valued and `None` never passes, so a rename is
+  `SAME_SEMANTICS` — `REPRODUCED`, never `INDEPENDENTLY_VERIFIED` — and strict
+  pipeline mode requires the family, not the name. Acceptance bar:
+  `tests/test_semantics.py`.
+- **Immutables are code** (`blackheart/ingest/immutables.py`): a plain recompile
+  zeroes an immutable, so `check_equivalence` runs the creation code on the IR
+  interpreter with `constructor_args` and reports `IMMUTABLES_UNRECONCILED` with
+  the variable names when it cannot. Acceptance bar: `tests/test_immutables.py`.
+- **Post-quantum artifact signing** (`blackheart/pqc/artifact_sig.py`,
+  `blackheart artifact sign|verify`): FIPS 204 ML-DSA-65 only, pinned by
+  parameter sizes; ECDSA/Ed25519/RSA are refused by name, the library is optional
+  and its absence is `BLOCKED`. Acceptance bar: `tests/test_artifact_sig.py`.
+- **Dependency provenance** (`blackheart/provenance.py`, `blackheart provenance`):
+  git sources, tarball URLs, private registry overrides and install-time remote
+  execution, with the line. `NO_MANIFEST` is not clean; exit 2 on either non-clean
+  state. Acceptance bar: `tests/test_provenance.py`.
+
 ## Research-depth additions (keep these wired, not decorative)
 
 - **Manipulation ideation** (`blackheart/manipulation/`, `blackheart manipulation`) — the

@@ -1,0 +1,132 @@
+# The road to 9: what shipped, what it proves, what it does not
+
+This document is the evidence register for the capability workstreams W0–W10.
+Each row names the module, the command, the acceptance bar, and the limitation an
+operator must read before trusting the result. Nothing here is a claim of
+completeness: a workstream marked **done** means its acceptance bar passes, not
+that the class it addresses is closed.
+
+The one rule that governs every row: a lead is not a finding, a clean scan is not
+a secure protocol, and a missing tool is `BLOCKED`, never a pass.
+
+## Status
+
+| # | Workstream | Status | Acceptance bar |
+|---|---|---|---|
+| W0 | Evidence-backed scorecard | done | `tests/test_scorecard.py` |
+| W1+W2 | Typed IR, executable subset, verified lift | done | `tests/test_ir.py` |
+| W3 | Universal target intake (B9) | done | see `docs/INTAKE.md` |
+| W4 | Mined specifications + mutation audit | done | `tests/test_spec.py` |
+| W5 | Self-evaluation and the ranked gap list | partial | `docs/SELF_EVALUATION.md` |
+| W6 | Verification independence by semantics | done | `tests/test_semantics.py` |
+| W7 | Deployment truth: immutables reconciled | done | `tests/test_immutables.py` |
+| W8 | Bounty gate and autonomy to a determination | done | `tests/test_mission.py`, `tests/test_driver.py`, `tests/test_autonomy.py` |
+| W9 | Findings repository, SARIF, baseline, triage gate | done | `tests/test_findings.py`, `tests/test_sarif.py`, `tests/test_baseline.py`, `tests/test_acceptance.py` |
+| W10 | The scoring differentiators | partial | this document |
+
+## W4 — mined specifications (`blackheart spec`)
+
+`blackheart spec mine --source FILE` derives the claims a contract makes: each
+`require`/`assert` is a guard, an owner comparison is an authorization claim, a
+write to an accounting quantity is a conservation claim, and the shape a contract
+exposes (transfer + approve + transferFrom + balanceOf + totalSupply) is an
+ERC-20 claim. Public state a standard exposes as a getter counts, because
+`balanceOf` is a public variable in half the real corpus.
+
+`blackheart spec validate --source FILE` mutates the source, re-mines, and then
+runs the *behavioural* audit: the root contract is synthesised and
+`assurance.mutation.audit_mutations` certifies each mutant. On
+`tests/fixtures/solvency/Solvency.sol` both mutations (`increment-first-numeric`,
+`zero-first-numeric`) are `CAUGHT` by `conservation:balanceOf-totalSupply`.
+
+Two honesty rules are load-bearing:
+
+* a text claim no mutation disturbs is **unevaluated**, never "validated" — that
+  is a statement about the mutation set, not a verdict on the claim;
+* a `SURVIVED` mutant is a warning about the **oracle** (the invariant set), not a
+  bug in the target, and the command says so on stderr.
+
+Limit: the mutation set is source-text level, so a claim expressed only in a
+modifier body, or a guard whose removal does not change the mined text, is
+reported as unevaluated rather than exercised.
+
+## W6 — verification independence by semantics (`blackheart semantics`)
+
+`statespace.verify._engine_independence` used to compare two strings, so
+`bounded-exhaustive` and `statespace` counted as independent and a fresh instance
+under a new label was a confirmation. Engines now carry a semantics family
+(`blackheart/semantics.py`): declarative-model, symbolic, bytecode-interpreter,
+concrete-foundry, fuzz, static, dynamic-python.
+
+`distinct_semantics(producer, verifier)` is three-valued: `True` different
+families, `False` the same family under two names, `None` an unclassified engine.
+`None` never passes. The verifier records `SAME_SEMANTICS` beside `SAME_ENGINE`,
+fails `independent_engine`, and in strict pipeline mode
+(`--require-independent-engine`) a witness verified only by a rename is
+`REPRODUCED`, never `INDEPENDENTLY_VERIFIED`.
+
+Limit: the table is curated. A new engine that nobody classifies is `unknown`,
+which fails the semantics requirement — deliberate, because an unclassified engine
+is not evidence.
+
+## W7 — deployment truth and immutables (`blackheart deployment bind`)
+
+`deployment bind` is the default path from a source witness to a bound deployment:
+resolve the RPC, fetch the verified source, recompile, compare the runtime, record
+`source_bound` and the equivalence evidence. `METADATA_ONLY` is a byte match with
+a different metadata tail; it is **not** equivalence on its own and the record says
+so.
+
+An `immutable` is code. A plain recompile zeroes it, so the byte comparison fails;
+`ingest/immutables.py` names the variables and runs the creation code on the IR
+interpreter with the constructor arguments as calldata. Supplying
+`--constructor-args HEX` (or `constructor_args=` in the API) reproduces the deployed
+runtime and the report reaches `EQUIVALENT`; without them the status is
+`IMMUTABLES_UNRECONCILED`, naming the variables — never a generic mismatch, never
+`EQUIVALENT`. `RECOMPILE_FAILED`, `STALE_SOURCE` and `UNKNOWN` stay non-confirmed.
+
+Limit: a constructor that makes an external call is refused by the interpreter
+(the refusal is reported as the reason), and an immutable set by a constructor
+argument the caller cannot derive stays unreconciled.
+
+## W10 — differentiators
+
+* **Signing (W10.4, done).** `blackheart artifact sign|verify` uses FIPS 204
+  ML-DSA-65 only, pinned by parameter sizes (pk 1952, sk 4032, sig 3309), not by a
+  library's marketing name. `ecdsa`, `secp256k1`, `ed25519`, `rsa` and
+  `secp256r1` are refused by name. The library (`pqcrypto`) is optional; without
+  it the answer is `BLOCKED -- no post-quantum library`, never a weaker signature.
+  A signature proves integrity and authenticity, never truth. Acceptance:
+  `tests/test_artifact_sig.py` (skipped, not passed, when the library is absent).
+* **Dependency provenance (W10.1, done).** `blackheart provenance PATH` names git
+  sources, tarball URLs, private registry overrides and install-time remote
+  execution, with the line. Statuses `CLEAN` / `PROVENANCE_RISK` / `NO_MANIFEST`;
+  the command exits 2 on either non-clean state. It is a manifest check, not a CVE
+  scan. Acceptance: `tests/test_provenance.py`.
+* **Not done.** W10.2 (DNS-rebinding guard on live HTTP probes), W10.3
+  (constant-time comparison on every secret path), W10.5 (distributed worker
+  coordination beyond the epoch-fenced lease) and W10.6 (a second-language
+  capability matrix) were assessed and **not implemented** in this pass. They are
+  named here so their absence is not mistaken for coverage.
+
+## The honest answer to "can BLACKHEART find a payable bug unaided?"
+
+**Still no, and the reason is now narrower and named.**
+
+What is proven to work end to end: a source tree is ingested and synthesised into
+a declarative target; a bounded-exhaustive search finds a witness; the witness is
+re-run in a fresh instance; a guarded twin rejects it; a Foundry test executes it
+when Foundry is installed; the deployment can be bound to its runtime with
+constructor arguments when the contract has immutables; the bounty gate prices the
+result against the program's own policy and refuses `PAYABLE` without a verified
+deployment. The repo has driven a real mission to `PAYABLE` at the final step.
+
+What still blocks "unaided": the statement model is incomplete (an unmodelled
+construction is a coverage gap, so a clean result is `INCOMPLETE`, not safe); the
+spec mining is text-level, so a claim written only in a modifier is reported
+unevaluated; and the deep, ordered, gated bugs the corpus records still need the
+corpus-guided fuzzer and the certifier to be pointed at the right model.
+
+Every one of those limits is reported by the tool at the point it applies. That is
+the difference between a tool that cannot yet find every bug and a tool that lies
+about the ones it misses.
