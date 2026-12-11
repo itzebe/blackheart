@@ -190,6 +190,8 @@ class CDPPool:
     user_shares: dict[int, int]
     min_band: int
     max_band: int
+    base_price: int = 0
+    active_band: int = 0
     dead_shares: int = DEAD_SHARES
     borrowed_precision: int = 1
     collateral_precision: int = 1
@@ -282,3 +284,40 @@ def get_dynamic_fee(p_o: int, p_o_up: int, A: int) -> int:
     if p_o > p_c_u:
         return (p_o - p_c_u) * (WAD // 4) // p_o
     return 0
+
+
+def get_xy_up_pool(pool: CDPPool, p_o: int, A: int, use_y: bool) -> int:
+    """``get_xy_up`` over the user's whole position: per-band value weighted by the user's share.
+
+    Mirrors the Vyper loop: each band's value is weighted by ``user_share /
+    (total_shares + DEAD_SHARES)``, the active-band split gives collateral above
+    and borrowed below the active band, and the per-band ``p_o_up`` steps down by
+    ``(A-1)/A``. A band the user does not hold contributes nothing.
+    """
+    ns = sorted(pool.user_shares)
+    if not ns or pool.user_shares[ns[0]] <= 0:
+        return 0
+    if pool.base_price <= 0:
+        raise ValueError("base_price required for a pool valuation")
+    p_o_down = p_oracle_up(ns[0], pool.base_price, A)
+    total = 0
+    for n in range(ns[0], ns[-1] + 1):
+        p_o_up = p_o_down
+        p_o_down = p_o_up * (A - 1) // A
+        band = pool.bands[n]
+        x = band.x if n <= pool.active_band else 0
+        y = band.y if n >= pool.active_band else 0
+        if x == 0 and y == 0:
+            continue
+        total_share = band.total_shares
+        user_share = pool.user_shares[n]
+        if total_share == 0 or user_share == 0:
+            continue
+        total_share += pool.dead_shares
+        total += _get_xy_up(x, y, p_o, p_o_up, A, use_y) * user_share // total_share
+    return total
+
+
+def health_pool(pool: CDPPool, p_o: int, A: int, debt: int, discount: int) -> int:
+    """``_health`` driven by the multi-band ``get_x_down``."""
+    return health(get_xy_up_pool(pool, p_o, A, False), debt, discount)

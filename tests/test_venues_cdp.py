@@ -19,9 +19,11 @@ from blackheart.venues.cdp import (
     get_dynamic_fee,
     get_f_remove,
     get_x_down,
+    get_xy_up_pool,
     get_y_up,
     health,
     health_from_band,
+    health_pool,
     limit_p_o,
     liquidate_accounting,
     liquidation_split,
@@ -188,3 +190,50 @@ def test_dynamic_fee_is_zero_in_band_and_bounded():
     assert get_dynamic_fee((p_o_up + p_o_down) // 2, p_o_up, A) == 0
     assert get_dynamic_fee(p_o_down, p_o_up, A) >= 0
     assert get_dynamic_fee(2 * p_o_up, p_o_up, A) < WAD // 4
+
+
+def _three_band_pool(p_o):
+    ts = 10**6 * WAD
+    return CDPPool(
+        bands={n: Band(x=1000 * WAD, y=WAD, total_shares=ts) for n in (0, 1, 2)},
+        user_shares={n: ts for n in (0, 1, 2)}, min_band=0, max_band=2,
+        base_price=p_o, active_band=1,
+    )
+
+
+def test_single_band_pool_matches_the_single_band_valuation():
+    A = 100
+    p_o = 3000 * WAD
+    ts = 10**6 * WAD
+    pool = CDPPool(bands={0: Band(x=1000 * WAD, y=WAD, total_shares=ts)},
+                   user_shares={0: ts}, min_band=0, max_band=0,
+                   base_price=p_o, active_band=0)
+    p_o_up = p_oracle_up(0, p_o, A)
+    expected = get_x_down(1000 * WAD, WAD, p_o, p_o_up, A) * ts // (ts + DEAD_SHARES)
+    assert get_xy_up_pool(pool, p_o, A, False) == expected
+
+
+def test_a_multi_band_position_sums_its_bands():
+    A = 100
+    p_o = 3000 * WAD
+    pool = _three_band_pool(p_o)
+    total = get_xy_up_pool(pool, p_o, A, False)
+    expected = 0
+    p_o_down = p_oracle_up(0, p_o, A)
+    ts = 10**6 * WAD
+    for n in (0, 1, 2):
+        p_o_up = p_o_down
+        p_o_down = p_o_up * (A - 1) // A
+        x = 1000 * WAD if n <= 1 else 0     # borrowed below the active band
+        y = WAD if n >= 1 else 0            # collateral above the active band
+        expected += get_x_down(x, y, p_o, p_o_up, A) * ts // (ts + DEAD_SHARES)
+    assert total == expected
+
+
+def test_multi_band_health_is_zero_at_the_discounted_value():
+    A = 100
+    p_o = 3000 * WAD
+    pool = _three_band_pool(p_o)
+    x_down = get_xy_up_pool(pool, p_o, A, False)
+    discount = WAD // 10
+    assert health_pool(pool, p_o, A, x_down * (WAD - discount) // WAD, discount) == 0
