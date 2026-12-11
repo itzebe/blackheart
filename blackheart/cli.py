@@ -2079,6 +2079,7 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         rpc_url=args.rpc, component=args.component,
         smoke_test=args.smoke_test, timeout=args.timeout,
         include_paths=args.include_path, remappings=args.remapping,
+        equivalence=getattr(args, "equivalence", True),
     )
     if args.out:
         write_binding(binding, args.out)
@@ -9535,6 +9536,20 @@ def cmd_mission(args: argparse.Namespace) -> int:
             if not isinstance(loaded, dict):
                 raise ValueError("the deployment binding must be a JSON object")
             deployment = loaded
+        elif getattr(args, "deployment_address", ""):
+            # `deployment bind` is the default path: one command resolves the
+            # chain, fetches the verified source, recompiles it, binds the
+            # runtime, records equivalence and emits the record. A blocked bind
+            # is carried as-is so the mission reports the blocker instead of
+            # treating the deployment as unknown.
+            from .ingest.deployment import bind_deployment
+
+            deployment = bind_deployment(
+                args.deployment_address, args.deployment_chain,
+                repository=getattr(args, "repository", ""),
+                commit=getattr(args, "commit", ""),
+                rpc_url=getattr(args, "deployment_rpc", ""),
+                component=args.contract or "").to_dict()
         cache = None
         if getattr(args, "dedupe", False) and not getattr(args, "no_cache", False):
             from .intelligence import QueryCache, default_cache_dir
@@ -10648,6 +10663,9 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--remapping", action="append", default=[], dest="remapping",
                     help="solc remapping (repeatable), e.g. "
                          "@openzeppelin/=node_modules/@openzeppelin/")
+    db.add_argument("--no-equivalence", dest="equivalence",
+                    action="store_false", default=True,
+                    help="skip the recompiled-source selector/layout equivalence check")
     db.add_argument("--out", default="")
     db.add_argument("--json", action="store_true")
     db.set_defaults(func=cmd_deployment)
@@ -13413,6 +13431,16 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--deployment", default="",
                     help="with --policy, a `deployment bind` record (JSON) that "
                          "establishes the affected deployment")
+    ms.add_argument("--deployment-address", default="",
+                    help="with --policy, run `deployment bind` automatically for "
+                         "this address (needs --repository and --commit)")
+    ms.add_argument("--deployment-chain", type=int, default=1)
+    ms.add_argument("--deployment-rpc", default="")
+    ms.add_argument("--repository", default="",
+                    help="with --deployment-address, the source repository")
+    ms.add_argument("--commit", default="",
+                    help="with --deployment-address, the commit the source was "
+                         "verified against")
     ms.add_argument("--severity", default="",
                     help="with --policy, the severity you assess for the impact "
                          "(low|medium|high|critical); the program's own table "

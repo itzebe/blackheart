@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from .solc import compile_sources
 from .verified import bind_runtime
@@ -52,6 +52,7 @@ class EquivalenceReport:
     def to_dict(self) -> dict:
         return {"status": self.status, "equivalent": self.equivalent,
                 "detail": self.detail, "binding": dict(self.binding),
+                "bytecode_match": str(self.binding.get("status") or ""),
                 "source_selectors": list(self.source_selectors),
                 "deployed_selectors": list(self.deployed_selectors),
                 "missing_in_deployment": list(self.missing_in_deployment),
@@ -172,6 +173,11 @@ def check_equivalence(
     expected_ast: Optional[dict | str] = None,
     runner: Any = None,
     timeout: int = 180,
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
 ) -> EquivalenceReport:
     """Compile, bind and compare the source's selectors with the deployment's."""
     if not files:
@@ -183,7 +189,11 @@ def check_equivalence(
         from ..engines.solidity.base import resolve_tool
         if resolve_tool("solc") is not None:
             requested = "solc"
-    outcome = compile_sources(files, compiler=requested, timeout=timeout, runner=runner)
+    outcome = compile_sources(
+        files, compiler=requested, timeout=timeout, runner=runner,
+        optimizer=optimizer, optimizer_runs=optimizer_runs,
+        evm_version=evm_version, include_paths=include_paths,
+        remappings=remappings)
     if not outcome.ok:
         status = "NO_COMPILER" if outcome.status == "NO_COMPILER" else "INCOMPLETE"
         return EquivalenceReport(status, outcome.reason, compiler=outcome.tool)

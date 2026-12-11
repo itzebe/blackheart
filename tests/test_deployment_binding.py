@@ -51,6 +51,9 @@ def _bind(**overrides):
         client=_Chain(), source_client=_Source(),
         recompile=lambda files, compiler: bytes.fromhex("6000"),
         smoke_test="passed",
+        # The chain below is a fake, so the real recompiled-source equivalence
+        # check cannot match it. Tests that exercise equivalence opt in.
+        equivalence=False,
     )
     kwargs.update(overrides)
     return bind_deployment(
@@ -114,3 +117,72 @@ def test_automatic_smoke_test_compiles_the_verified_source():
     binding = _bind(smoke_test="auto")
     assert binding.bound, binding.reason
     assert binding.smoke_test == "passed"
+
+
+def test_equivalence_evidence_is_recorded_and_a_mismatch_blocks(monkeypatch):
+    import blackheart.ingest.deployment as deployment_mod
+    from blackheart.ingest.equivalence import EquivalenceReport
+
+    def equivalent(*args, **kwargs):
+        return EquivalenceReport("EQUIVALENT", "selectors dispatched",
+                                 binding={"status": "METADATA_ONLY", "bound": True},
+                                 source_selectors=["deadbeef"],
+                                 deployed_selectors=["deadbeef"])
+
+    monkeypatch.setattr(deployment_mod, "check_equivalence", equivalent)
+    binding = _bind(equivalence=True)
+    assert binding.bound, binding.reason
+    assert binding.equivalence["equivalent"] is True
+    assert binding.equivalence["bytecode_match"] == "METADATA_ONLY"
+    assert binding.truth["equivalence"]["status"] == "EQUIVALENT"
+    from blackheart.ingest.truth import validate_deployment_truth
+    ok, _ = validate_deployment_truth(binding.truth)
+    assert ok
+
+    def mismatch(*args, **kwargs):
+        return EquivalenceReport("SELECTOR_MISMATCH", "1 source selector is not dispatched",
+                                 binding={"status": "EXACT", "bound": True},
+                                 source_selectors=["deadbeef"],
+                                 deployed_selectors=[])
+
+    monkeypatch.setattr(deployment_mod, "check_equivalence", mismatch)
+    blocked = _bind(equivalence=True)
+    assert blocked.status == "BLOCKED"
+    assert "equivalence" in blocked.missing
+    assert "not equivalent" in blocked.reason
+    assert blocked.truth["equivalence"]["equivalent"] is False
+
+
+def test_validate_deployment_truth_refuses_a_failed_equivalence_record():
+    from blackheart.ingest.truth import validate_deployment_truth
+
+    truth = {
+        "status": "SOURCE_VERIFIED", "address": "0xabc", "chain_id": 1,
+        "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+        "equivalence": {"status": "BYTECODE_MISMATCH", "equivalent": False,
+                        "detail": "runtime differs"},
+    }
+    ok, reason = validate_deployment_truth(truth)
+    assert not ok
+    assert "equivalence" in reason
+
+    truth["equivalence"] = {"status": "EQUIVALENT", "equivalent": True}
+    ok, _ = validate_deployment_truth(truth)
+    assert ok
+
+
+def test_a_real_solc_recompile_records_equivalence():
+    from blackheart.ingest.solc import compile_sources
+    from blackheart.ingest.equivalence import check_equivalence
+
+    outcome = compile_sources({"src/Vault.sol": SOURCE}, compiler="")
+    if not outcome.ok:
+        pytest.skip(f"no solc: {outcome.reason}")
+    artifact = next(iter(outcome.artifacts.values()))
+    runtime = bytes.fromhex(artifact.runtime_bytecode.removeprefix("0x"))
+    report = check_equivalence({"src/Vault.sol": SOURCE}, runtime,
+                               compiler=outcome.tool)
+    assert report.equivalent, report.detail
+    assert report.status == "EQUIVALENT"
+    assert report.binding["status"] in ("EXACT", "METADATA_ONLY")

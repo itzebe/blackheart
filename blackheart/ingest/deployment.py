@@ -22,9 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from ..deployed import verify_contract
 from ..rpc import resolve_rpc
 from ..toolchain import CompatibilityRecord, admit
 from ..verified_source import attest
+from .equivalence import check_equivalence
 from .truth import deployment_truth, validate_deployment_truth
 from .solc import compile_sources
 from .solidity import scan_source
@@ -48,6 +50,9 @@ class DeploymentBinding:
     missing: list[str] = field(default_factory=list)
     source_files: list[str] = field(default_factory=list)
     smoke_test: str = "not-run"
+    #: A recompiled-source/deployment equivalence record (selectors, layout,
+    #: binding). ``None`` means the check did not run, never "equivalent".
+    equivalence: dict = field(default_factory=dict)
 
     @property
     def bound(self) -> bool:
@@ -69,6 +74,7 @@ class DeploymentBinding:
             "missing": list(self.missing),
             "source_files": list(self.source_files),
             "smoke_test": self.smoke_test,
+            "equivalence": dict(self.equivalence),
         }
 
 
@@ -91,12 +97,18 @@ def bind_deployment(
     timeout: int = 300,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    equivalence: bool = True,
 ) -> DeploymentBinding:
     """Bind a deployment to a component and emit a compatibility record.
 
     ``client`` and ``source_client`` are injectable for tests and for a caller
     that already fetched the chain/source facts. ``recompile`` is passed to the
     runtime-binding step; the default uses the native Solidity compiler.
+
+    When ``equivalence`` is true (the default) the source is recompiled a second
+    time and its ABI selectors are compared with the deployment's dispatcher.
+    A mismatch blocks the binding: a verified source, and even a bytecode match
+    on its own, is not the equivalence evidence a record must carry.
     """
     if not repository.strip():
         return _blocked(address=address, chain_id=chain_id,
@@ -190,6 +202,29 @@ def bind_deployment(
                         missing=["smoke_test"], source_files=sorted(files),
                         smoke_test=smoke)
 
+    equivalence_payload: dict = {}
+    if equivalence:
+        deployed = verify_contract(target, rpc_url, client=client)
+        runtime_text = str(deployed.code or "").removeprefix("0x")
+        runtime = bytes.fromhex(runtime_text) if runtime_text else b""
+        bundle = att.bundle
+        report = check_equivalence(
+            files, runtime, compiler=compiler, timeout=timeout,
+            optimizer=(bundle.optimizer if bundle is not None else None),
+            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
+            evm_version=(bundle.evm_version if bundle is not None else ""),
+            include_paths=include_paths, remappings=remappings)
+        equivalence_payload = report.to_dict()
+        truth_dict["equivalence"] = equivalence_payload
+        if not report.equivalent:
+            return _blocked(
+                address=address, chain_id=chain_id, component=component,
+                repository=repository, commit=commit, truth=truth_dict,
+                reason=("source is not equivalent to the deployment: "
+                        f"{report.status}: {report.detail}"),
+                missing=["equivalence"], source_files=sorted(files),
+                smoke_test=smoke, equivalence=equivalence_payload)
+
     limitations = "; ".join(truth.limitations) or "bounded source model; not a proof of safety"
     record = CompatibilityRecord(
         target_component=component,
@@ -221,6 +256,7 @@ def bind_deployment(
         record=record.to_dict(), decision=decision.to_dict(),
         missing=list(record.missing_fields()),
         source_files=sorted(files), smoke_test=smoke,
+        equivalence=equivalence_payload,
     )
     if smoke_detail:
         result.reason += f"; smoke: {smoke_detail}"

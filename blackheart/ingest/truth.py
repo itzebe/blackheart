@@ -231,4 +231,14 @@ def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
             "runtime binding is "
             f"{binding.get('status') or 'missing'}; expected one of "
             + ", ".join(BOUND_STATUSES))
+    # A record that carries an equivalence check must pass it. An equivalence
+    # record is evidence, so a failure is a failure even when the raw bytes
+    # matched: the dispatcher the source claims is not the one deployed.
+    equivalence = payload.get("equivalence")
+    if isinstance(equivalence, dict) and equivalence:
+        if equivalence.get("equivalent") is not True:
+            return False, (
+                "source equivalence is "
+                f"{equivalence.get('status') or 'missing'}: "
+                f"{equivalence.get('detail') or 'no detail'}")
     return True, "verified source is bound to the deployed runtime"
