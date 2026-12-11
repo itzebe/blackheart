@@ -433,6 +433,24 @@ def _run_fork_repro(config: PipelineConfig, result: PipelineResult) -> None:
         _stage(result, "fork-repro", "ERROR", result.fork_repro["reason"])
 
 
+def _control_stage_detail(status: str, detail: str) -> str:
+    """What a ``poc-control`` result means, in the words that say it.
+
+    The control runs the same steps against the guarded twin with the same
+    violation assertion, so the control *must fail*: its invariant holds and the
+    assertion cannot. A bare ``FAIL`` reads as a problem when it is the best
+    possible answer, so the stage says so.
+    """
+    if status == "FAIL":
+        return ("the guarded control rejected the witness (its invariant held), so "
+                "the PoC is specific to the vulnerable target")
+    if status == "PASS":
+        return ("the control also reproduced the witness: the invariant does not "
+                "distinguish the target from the patched twin, so this is not "
+                "specific to the vulnerability")
+    return detail
+
+
 def _verifier_engine(config: PipelineConfig, result: PipelineResult) -> str:
     """The engine that actually re-ran the witness, never an assumed one."""
     poc_status = (result.poc or {}).get("status")
@@ -1105,6 +1123,26 @@ def _tree_path(source_path: str, files: dict[str, str]) -> str:
                if Path(key).name == wanted or key.endswith(source_path)
                or source_path.endswith(key)]
     return min(matches, key=len) if matches else source_path
+
+
+def _composition_surfaces(
+    contracts: tuple[Any, ...],
+    surface_source: str,
+    files: dict[str, str],
+) -> tuple[tuple[Any, ...], str]:
+    """The surfaces a composition is built from, and the label it reports.
+
+    A protocol composition used to fall back to the lexical surface even when
+    the operator asked for the compiler: the AST surface's declared contract
+    types did not resolve to the link resolver's vocabulary, and its bodies lost
+    a commented statement. Both are fixed, so when the compiler front produced
+    the surfaces, the composition is built from them -- and the label says which
+    surface actually ran. A compilate that yielded nothing keeps the scanner and
+    says why through ``ast_reason``.
+    """
+    if surface_source == "ast" and contracts:
+        return tuple(contracts), "ast"
+    return _source_contracts(files), surface_source
 
 
 def _source_text_for(source_path: str, files: dict[str, str]) -> str:
@@ -1911,7 +1949,8 @@ def _run_protocol_source_pipeline(
                         )
                         result.poc_control = control_outcome.as_dict()
                         _stage(result, "poc-control", control_outcome.status,
-                               control_outcome.detail,
+                               _control_stage_detail(control_outcome.status,
+                                                     control_outcome.detail),
                                control_outcome.as_dict())
                 except CompatibilityError as exc:
                     result.poc = {"status": "BLOCKED", "detail": str(exc)}
@@ -2283,9 +2322,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         if link_reason:
             reasons.append(link_reason)
         surface_note = chosen_surface.get("note", "")
+        composition_contracts, composition_source = _composition_surfaces(
+            contracts, chosen_surface["source"], files)
         return _run_protocol_source_pipeline(
-            config, result, files, contracts,
-            "scanner" if chosen_surface["source"] == "ast" else chosen_surface["source"],
+            config, result, files, composition_contracts, composition_source,
             "; ".join(x for x in (ast_reason, surface_note) if x) + "; "
             + "; ".join(reasons),
             roots=(contract.name,))
@@ -2309,12 +2349,13 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         # keeps its advantage (exact statements) in the single-contract frame.
         # Coverage is measured on whichever model runs, so the choice cannot
         # turn a gap into a clean result.
-        composition_contracts = _source_contracts(files)
+        composition_contracts, composition_source = _composition_surfaces(
+            contracts, chosen_surface["source"], files)
         return _run_protocol_source_pipeline(
-            config, result, files, composition_contracts, "scanner",
+            config, result, files, composition_contracts, composition_source,
             (f"the single-contract model leaves linked call(s) "
              f"({names or 'in-tree receiver'}) outside its frame; composed the "
-             f"lexical surface to model them"),
+             f"{composition_source} surface to model them"),
             roots=(contract.name,))
 
     result.model_coverage = model_coverage

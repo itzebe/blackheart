@@ -50,9 +50,16 @@ blackheart pipeline --source PATH --ast FILE
 blackheart pipeline --source PATH --compiler-ast
 ```
 
-`pipeline --source --ast` and `--compiler-ast` now synthesise through the AST walk
-when statement nodes are available. The protocol composition path still uses the
-lexer synthesiser for now.
+`pipeline --source --ast` and `--compiler-ast` synthesise through the AST walk
+when statement nodes are available. A protocol composition is built from the
+compiler's surfaces when the compiler front produced them (the label
+`binding.surface_source` names the surface that actually ran); the composition's
+per-contract statements still go through the lexer synthesiser, because
+`build_protocol` synthesises each sub-state, so an AST-only construct (a loop the
+statement reader cannot slice) is a coverage gap there, not a silent clean. Both
+fronts must model the same call: a comment before a statement is whitespace, and
+`test_the_compiler_ast_front_is_never_weaker_than_the_lexer` pins that the two
+fronts certify the same witness on the solvency fixture.
 
 ## Honest limits
 

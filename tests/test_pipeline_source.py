@@ -698,3 +698,31 @@ def test_the_compiler_ast_front_is_never_weaker_than_the_lexer():
     paths = {(ast.get("model") or {}).get("protocol", {}).get("contracts", {})
              .get(name, {}).get("path") for name in ("VulnerableBank", "SolvencyToken")}
     assert paths == {"Solvency.sol"}, paths
+
+
+def test_a_composition_built_from_the_compiler_surface_says_so():
+    """The composition must use the surface the run says it used.
+
+    A protocol composition used to fall back to the lexical surfaces even when
+    the compiler front had produced exact ones, while still reporting
+    ``surface_source: ast`` from the single-contract frame -- so the label was
+    true of a model that had not run. The selection is now explicit: the AST
+    surfaces when the compiler produced them, the lexical ones otherwise, and
+    the label names the choice.
+    """
+    from blackheart.pipeline import _composition_surfaces
+
+    class Surface:
+        path = "Solvency.sol"
+
+    ast_surfaces = (Surface(),)
+    files = {"Solvency.sol": "contract A { function f() public {} }"}
+
+    chosen, label = _composition_surfaces(ast_surfaces, "ast", files)
+    assert label == "ast"
+    assert chosen is ast_surfaces
+
+    chosen, label = _composition_surfaces(ast_surfaces, "scanner", files)
+    assert label == "scanner"
+    assert chosen is not ast_surfaces
+    assert [c.name for c in chosen] == ["A"]

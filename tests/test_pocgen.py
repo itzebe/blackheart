@@ -504,3 +504,36 @@ def test_no_control_test_without_a_twin():
     candidate = _render_protocol()
     assert candidate.control_test_name == ""
     assert "test_control_rejects" not in candidate.solidity
+
+
+def test_a_control_that_rejects_the_witness_reads_as_the_good_answer():
+    """``poc-control FAIL`` is the specific-PoC case, and must say so.
+
+    The control runs the same steps with the same violation assertion against
+    the guarded twin; its invariant holds, so the assertion cannot. The stage
+    used to report the raw "its assertion did not hold", which reads as a failed
+    check when it is the strongest result the run can produce.
+    """
+    from blackheart.pipeline import _control_stage_detail
+
+    rejected = _control_stage_detail("FAIL", "its assertion did not hold")
+    assert "rejected the witness" in rejected
+    assert "specific to the vulnerable target" in rejected
+    reproduced = _control_stage_detail("PASS", "its assertion held")
+    assert "not specific" in reproduced
+    assert _control_stage_detail("BLOCKED", "no compatibility record") == (
+        "no compatibility record")
+
+
+def test_only_a_passing_poc_with_a_rejecting_control_is_a_distinct_engine():
+    from blackheart.pipeline import PipelineConfig, PipelineResult, _verifier_engine
+
+    result = PipelineResult(status="VERIFIED", target="ingest:Bank",
+                            invariant_id="Bank:solvency:balanceOf-Token",
+                            address="0x" + "1" * 40, chain_id=1)
+    config = PipelineConfig(source_path=".", verifier_engine="statespace")
+    result.poc = {"status": "PASS"}
+    result.poc_control = {"status": "FAIL"}
+    assert _verifier_engine(config, result) == "foundry"
+    result.poc_control = {"status": "PASS"}
+    assert _verifier_engine(config, result) == "statespace"
