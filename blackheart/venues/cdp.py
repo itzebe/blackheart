@@ -6,10 +6,11 @@ the ``_health`` formula, the rounded-up debt split in ``liquidate``, and the
 liquidator split. These are where a rounding or fraction bug would let a
 liquidator take more than the discount allows.
 
-The band/EMA oracle math -- ``get_xy_up`` (``get_x_down``/``get_y_up``) and
-``p_oracle_up`` -- is **not** modelled here. That is the named gap: the value of
-a band's collateral under an adiabatic trade is a multi-band, price-dependent
-computation. A clean result here is "the liquidation accounting is consistent",
+The single-band band valuation (``p_oracle_up``, ``get_y0``, ``get_xy_up`` ->
+``get_x_down``/``get_y_up``) and the multi-band ``AMM.withdraw`` are modelled, so
+a CDP position's collateral value and its withdrawal are faithful. The EMA price
+limiter ``limit_p_o`` (and its dynamic fee) is **not** modelled -- that is the
+remaining gap. A clean result here means "the modelled CDP paths are consistent",
 never "the CDP is safe".
 """
 
