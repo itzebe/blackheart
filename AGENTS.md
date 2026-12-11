@@ -213,6 +213,15 @@ program's own table then decides whether it pays
 (`blackheart.bounty.pricing.price_severity`, enforced in the gate: a table that
 does not pay a severity outranks an asserted reward). Acceptance bar:
 `tests/test_mission.py`, `tests/test_bounty_pricing.py`.
+The reviewer is handed what it needs to decide: the **guarded control's actual
+run** (and its assertion), the universal value ledger, and the solvency evidence,
+because a material that only says `control_integrity: passed=True` is
+unfalsifiable and a real independent model answers `REJECT`. A policy scope line
+that annotates its asset (`https://github.com/acme/x` -- the Vault contracts,
+`Vault at 0x...`, `ACME Vault (Solidity)`) still names it, matched on whole tokens
+so `VaultRegistry` never matches `Vault`. Acceptance bars:
+`tests/test_mission.py::test_a_scope_line_that_annotates_the_asset_still_names_it`,
+`::test_the_review_material_carries_the_control_run_and_the_value_ledger`.
 
 **The last mile to PAYABLE is wired, and it is evidence-gated at every step.**
 A source run records `SOURCE_ONLY`, so `FindingRecord.confirm()` refuses it. When
@@ -1009,7 +1018,11 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   cannot pay is not capital, and cash is attributed to the actor who moved it
   (`__ether__: {actor: received - sent}` beside the contract's `__balance__`). A
   composed target is priced through `value_snapshot` (flat `Bank.balanceOf`), so a
-  nested sub-snapshot is never read as "no value". Acceptance bar:
+  nested sub-snapshot is never read as "no value". A **token-backed solvency
+  invariant** (`Bank:solvency:balanceOf-Token`) is backed by the paired token's
+  balance at the contract, not by ether: reading the ether ledger priced an ERC20
+  bank's unpayable claim as 0 and its theft as "value created". An unreadable
+  backing says the shortfall is *unknown*, never zero. Acceptance bar:
   `tests/test_value.py`, `tests/test_synthesize.py`, `tests/test_adaptive_discovery.py`.
   See `docs/VALUE.md`.
 - **Universal research intake** lives in four packages and makes the research
@@ -1345,6 +1358,15 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
 
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
+
+- **The durable stores are movable, and the suite moves them.**
+  `blackheart/store_paths.py` resolves the findings/evidence/reports roots from
+  `BLACKHEART_FINDINGS_ROOT` / `_EVIDENCE_ROOT` / `_REPORTS_ROOT` (defaults
+  unchanged: `research/private/...`), `PipelineConfig` and `MissionSpec` take
+  their defaults from it, and `tests/conftest.py` points them at a session temp
+  directory. Without that, a suite run re-saved a live finding under the same
+  content-addressed id with the unconfirmed state of the fixture. Acceptance bar:
+  `tests/test_store_paths.py`.
 
 - **Search is cached and de-duplicated, and findings are checked for duplicates.**
   `blackheart search <query>` and `blackheart dedupe --finding ID` run through
