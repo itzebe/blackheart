@@ -20,9 +20,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
-
-from . import detect_language
+from typing import Any, Callable, Iterator
 
 __all__ = [
     "DerivedModel", "ModelNotDerivable", "derive_model_target", "source_authority",
@@ -44,10 +42,9 @@ class DerivedModel:
 
     @property
     def language(self) -> str:
-        if self.kind in ("javascript", "typescript", "python",
-                         "java", "csharp", "php", "ruby"):
-            return self.kind
-        return "rust" if self.kind in ("pallet", "anchor") else "solidity"
+        if self.kind in ("pallet", "anchor"):
+            return "rust"
+        return self.kind
 
 
 @contextmanager
@@ -71,75 +68,114 @@ def source_authority() -> Iterator[None]:
 def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
     """Build the one model ``path`` yields, or raise :class:`ModelNotDerivable`.
 
-    ``contract`` selects the root of a Solidity composition; without it every
-    contract in the tree is composed. The message names what was looked for, so
-    an operator can tell "the program is genuinely unmodelled" from "the model
-    found nothing to constrain".
+    Which languages can yield a model here is *not* decided in this module: the
+    language registry (:mod:`blackheart.languages`) names the tier and the model
+    families, and this function only knows how to derive the families listed in
+    :data:`DERIVERS`. A language whose model lives behind another command names
+    that command in the registry, so the refusal is specific instead of a shrug.
     """
-    language = detect_language(str(path))
-    if language == "solidity":
-        return _identified(_solidity_model(str(path), contract), str(path))
-    if language in ("javascript", "typescript"):
-        from .js_ts_synth import synthesize_js_ts
+    from . import detect_language as _detect
 
-        js_synthesis = synthesize_js_ts(str(path))
-        if js_synthesis.target is not None:
-            return _identified(
-                DerivedModel(js_synthesis.target, js_synthesis.target.name, language),
-                str(path))
+    from .. import languages
+
+    detected = _detect(str(path))
+    language = languages.canonical(detected)
+    if not language:
+        # ``detect_language`` knows the languages ingest can model; a tree it
+        # calls "unknown" may still hold a language the registry declares, so
+        # the refusal names that language instead of shrugging.
+        from ..intake import intake as _intake
+
+        report = _intake(str(path))
+        for identifier in report.languages:
+            if languages.canonical(identifier):
+                language = languages.canonical(identifier)
+                detected = identifier
+                break
+    entry = languages.get(language)
+    if entry is None:
+        raise ModelNotDerivable(
+            f"source language is {detected!r}, which is not in the language "
+            "registry: no model is claimed, and none is guessed")
+    if entry.tier != languages.TIER_EXECUTABLE:
+        raise ModelNotDerivable(
+            f"source language is {language!r}: tier {entry.tier}, not "
+            f"{languages.TIER_EXECUTABLE}. "
+            + (f"Run {entry.command!r}. " if entry.command else "")
+            + entry.limitation)
+    for family in entry.models:
+        deriver = DERIVERS.get(family)
+        if deriver is not None:
+            return _identified(deriver(str(path), contract, detected), str(path))
+    raise ModelNotDerivable(
+        f"source language is {language!r}: its model ({', '.join(entry.models)}) "
+        f"is derived by another command"
+        + (f" -- run {entry.command!r}" if entry.command else "")
+        + ". Nothing is guessed here")
+
+
+def _js_ts_model(path: str, contract: str = "", detected: str = "javascript") -> DerivedModel:
+    from .js_ts_synth import synthesize_js_ts
+
+    synthesis = synthesize_js_ts(path)
+    if synthesis.target is None:
         raise ModelNotDerivable(
             "no model: a JavaScript/TypeScript class needs a balances map and a "
             "value-moving method")
-    if language == "python":
-        from .py_synth import synthesize_python
+    return DerivedModel(synthesis.target, synthesis.target.name, detected)
 
-        py_synthesis = synthesize_python(str(path))
-        if py_synthesis.target is not None:
-            return _identified(
-                DerivedModel(py_synthesis.target, py_synthesis.target.name, "python"),
-                str(path))
+
+def _python_model(path: str, contract: str = "", detected: str = "python") -> DerivedModel:
+    from .py_synth import synthesize_python
+
+    synthesis = synthesize_python(path)
+    if synthesis.target is None:
         raise ModelNotDerivable(
-            "no model: a Python class needs a balances map and a value-moving "
-            "method")
-    if language in ("java", "csharp", "php", "ruby"):
+            "no model: a Python class needs a balances map and a value-moving method")
+    return DerivedModel(synthesis.target, synthesis.target.name, "python")
+
+
+def _ledger_model(language_name: str):
+    def derive(path: str, contract: str = "", detected: str = "") -> DerivedModel:
         from .ledger_synth import synthesize_ledger
 
-        ledger = synthesize_ledger(str(path), language)
-        if ledger.target is not None:
-            return _identified(
-                DerivedModel(ledger.target, ledger.target.name, language), str(path))
+        ledger = synthesize_ledger(path, language_name)
+        if ledger.target is None:
+            raise ModelNotDerivable(
+                f"no model: a {language_name} class needs a balances map and a "
+                "value-moving method")
+        return DerivedModel(ledger.target, ledger.target.name, language_name)
+
+    return derive
+
+
+def _vyper_model(path: str, contract: str = "", detected: str = "vyper") -> DerivedModel:
+    """Vyper modules become the same ContractSurface the certifier consumes."""
+    from .protocol import build_protocol
+    from .vyper_synth import vyper_to_surface
+
+    root = Path(path).expanduser()
+    files = [root] if root.is_file() else sorted(root.rglob("*.vy"))
+    surfaces: dict[str, Any] = {}
+    for candidate in files:
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        surface = vyper_to_surface(text, name=candidate.stem, path=str(candidate))
+        surfaces[surface.name] = surface
+    if not surfaces:
+        raise ModelNotDerivable(f"no Vyper source found at {path!r}")
+    if contract and contract not in surfaces:
         raise ModelNotDerivable(
-            f"no model: a {language} class needs a balances map and a "
-            "value-moving method")
-    if language != "rust":
-        raise ModelNotDerivable(
-            f"source language is {language!r}: a Solidity tree, an Anchor program, "
-            "a Substrate pallet, a JavaScript/TypeScript token, a Python token and "
-            "a Java/C#/PHP/Ruby ledger have a model today; nothing else is derived")
-    return _identified(_rust_model(str(path)), str(path))
-
-
-def _rust_model(path: str) -> DerivedModel:
-    from .rust import ingest_rust
-    from .rust_synth import synthesize_pallet
-
-    report = ingest_rust(path)
-    try:
-        synthesis = synthesize_pallet(report)
-    except Exception as exc:  # noqa: BLE001 -- reported with its cause
-        raise ModelNotDerivable(f"pallet synthesis failed: {exc}") from exc
-    if synthesis.target is not None:
-        return DerivedModel(synthesis.target, synthesis.target.name, "pallet")
-
-    from .anchor_target import build_solana_target
-
-    anchor = build_solana_target(report)
-    if anchor is not None:
-        return DerivedModel(anchor, anchor.name, "anchor")
-    raise ModelNotDerivable(
-        "no model: a Substrate pallet needs a Total value and a Balances map, "
-        "and an Anchor program needs a #[program] module with #[derive(Accounts)] "
-        "structs")
+            f"contract {contract!r} is not in {path!r}; found: "
+            + ", ".join(sorted(surfaces)))
+    roots = (contract,) if contract else ()
+    name = contract or root.stem or "vyper"
+    with source_authority():
+        target, _report = build_protocol(surfaces, infer_links=True, name=name,
+                                         roots=roots)
+    return DerivedModel(target, target.name, "vyper")
 
 
 def _source_files(path: str) -> dict[str, str]:
@@ -198,3 +234,70 @@ def _solidity_model(path: str, contract: str) -> DerivedModel:
         target, _report = build_protocol(
             {s.name: s for s in surfaces}, infer_links=True, name=name, roots=roots)
     return DerivedModel(target, target.name, "solidity")
+
+
+def _rust_model(path: str) -> DerivedModel:
+    from .rust import ingest_rust
+    from .rust_synth import synthesize_pallet
+
+    report = ingest_rust(path)
+    try:
+        synthesis = synthesize_pallet(report)
+    except Exception as exc:  # noqa: BLE001 -- reported with its cause
+        raise ModelNotDerivable(f"pallet synthesis failed: {exc}") from exc
+    if synthesis.target is not None:
+        return DerivedModel(synthesis.target, synthesis.target.name, "pallet")
+
+    from .anchor_target import build_solana_target
+
+    anchor = build_solana_target(report)
+    if anchor is not None:
+        return DerivedModel(anchor, anchor.name, "anchor")
+    raise ModelNotDerivable(
+        "no model: a Substrate pallet needs a Total value and a Balances map, "
+        "and an Anchor program needs a #[program] module with #[derive(Accounts)] "
+        "structs")
+
+
+def _ledger_language(path: str) -> str:
+    root = Path(path).expanduser()
+    if root.is_file():
+        return _LEDGER_SUFFIX.get(root.suffix.lower(), "")
+    for suffix, language in _LEDGER_SUFFIX.items():
+        if next(root.rglob(f"*{suffix}"), None) is not None:
+            return language
+    return ""
+
+
+def _ledger_model_for(path: str, contract: str = "", detected: str = "") -> DerivedModel:
+    language = _ledger_language(path)
+    if not language:
+        raise ModelNotDerivable(
+            "no model: no Java, C#, PHP or Ruby source found at "
+            f"{path!r}")
+    return _ledger_model(language)(path, contract)
+
+
+def _solidity_deriver(path: str, contract: str = "", detected: str = "") -> DerivedModel:
+    return _solidity_model(path, contract)
+
+
+def _pallet_deriver(path: str, contract: str = "", detected: str = "") -> DerivedModel:
+    return _rust_model(path)
+
+
+#: Model family (from :mod:`blackheart.languages`) -> the derivation in-engine.
+#: Every deriver takes the same three arguments, so the dispatch cannot drift
+#: into an arity mismatch.
+Deriver = Callable[[str, str, str], DerivedModel]
+DERIVERS: dict[str, Deriver] = {
+    "synthesize": _solidity_deriver,
+    "vyper-synthesize": _vyper_model,
+    "pallet": _pallet_deriver,
+    "js-ts": _js_ts_model,
+    "python": _python_model,
+    "ledger": _ledger_model_for,
+}
+
+#: Suffix -> ledger language (the same four :mod:`ingest.ledger_synth` reads).
+_LEDGER_SUFFIX = {".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby"}

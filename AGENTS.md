@@ -426,7 +426,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
-  `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`.
+  `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -678,6 +678,21 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   is `MODELLED` as a bounded re-entry, while `delegatecall` to an unknown receiver
   stays a gap. Acceptance bars: `tests/test_control.py`, `tests/test_synthesize.py`,
   `tests/test_model_coverage.py`.
+- **The language boundary is one registry** (`blackheart/languages.py`,
+  `blackheart languages`). Every language BLACKHEART claims to know is one entry
+  with a computed tier — `EXECUTABLE` (a model is derived and searched),
+  `REPRO_ONLY` (an operator spec is executed), `LEADS_ONLY` (a rule pack) or
+  `INFRA` (a manifest, never executed) — plus the module that earns the tier, the
+  command that sets it apart, and a mandatory named limitation. The scan packs,
+  the arsenal plan, `ingest.coverage`, the `source_model` dispatch, the target
+  ledger and the capability statement all read it, and `tests/test_languages.py`
+  fails if any layer drifts. `languages.validate(packs=...)` runs at import from
+  `scan/packs.py`, so a pack without an entry cannot be imported. Current:
+  **30 languages** (23 code + 7 infra) — 11 executable, 2 repro-only, 10 leads
+  only, 7 infra. Closing the boundary fixed three real lies: the arsenal claimed
+  "no FunC scanner yet" after the TON pack shipped, the capability counted "four
+  deep environments" while eleven had a model, and `hunt --source` refused a
+  Vyper tree. See `docs/LANGUAGES.md`.
 - **Language coverage is fail-closed.** `blackheart/ingest/coverage.py` compares
   the production languages detected in a tree against the scanner that actually
   ran. `FULL` means every language carrying production code was opened; a tree

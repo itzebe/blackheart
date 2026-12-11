@@ -1,0 +1,236 @@
+"""The one language boundary: every layer agrees with ``blackheart.languages``.
+
+The registry is worth nothing if a layer keeps its own list. These tests are the
+acceptance bar: a language the scanner opens must be in the registry (and the
+reverse), a tier must name the module that earns it, a refusal must name the
+command that does the work, and the ledger may never record a lead-only language
+as MODELLED.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from blackheart import arsenal, languages
+from blackheart.cli import build_parser
+from blackheart.engage import targets as engage_targets
+from blackheart.ingest import coverage as ingest_coverage
+from blackheart.ingest import source_model
+from blackheart.scan.packs import GENERIC, RULES, SUPPORTED_LANGUAGES
+
+
+def _subcommands() -> set[str]:
+    parser = build_parser()
+    sub = next(a for a in parser._actions
+               if isinstance(a, argparse._SubParsersAction))
+    return set(sub.choices)
+
+
+# --------------------------------------------------------------------------- #
+# The registry itself
+# --------------------------------------------------------------------------- #
+
+def test_the_registry_is_internally_consistent():
+    languages.validate()  # raises on a duplicate alias, an unnamed tier, etc.
+    assert len(languages.names()) == len(set(languages.names()))
+
+
+def test_the_tiers_partition_the_registry():
+    counts = languages.counts()
+    assert counts["total"] == len(languages.all_languages())
+    assert counts["code"] + counts["infra"] == counts["total"]
+    assert sum(counts[tier] for tier in languages.TIERS) == counts["total"]
+    assert counts["EXECUTABLE"] > 0 and counts["LEADS_ONLY"] > 0
+
+
+def test_every_executable_language_names_a_module_that_imports():
+    for language in languages.with_tier(languages.TIER_EXECUTABLE):
+        assert language.models, language.name
+        assert language.model_module, language.name
+        importlib.import_module(language.model_module)
+
+
+def test_every_repro_language_names_a_module_that_imports():
+    for language in languages.with_tier(languages.TIER_REPRO_ONLY):
+        assert language.repro_module, language.name
+        importlib.import_module(language.repro_module)
+
+
+def test_every_limitation_is_named():
+    for language in languages.all_languages():
+        assert len(language.limitation) > 20, language.name
+
+
+def test_validate_refuses_a_drifted_pack_set():
+    with pytest.raises(RuntimeError):
+        languages.validate(packs=set(SUPPORTED_LANGUAGES) - {"Solidity"})
+    with pytest.raises(RuntimeError):
+        languages.validate(packs=set(SUPPORTED_LANGUAGES) | {"Haskell"})
+
+
+def test_unknown_names_are_empty_not_a_guess():
+    assert languages.canonical("haskell") == ""
+    assert languages.get("haskell") is None
+    assert languages.tier("haskell") == ""
+
+
+# --------------------------------------------------------------------------- #
+# The layers read the registry
+# --------------------------------------------------------------------------- #
+
+def test_the_scan_packs_are_exactly_the_registry():
+    assert set(SUPPORTED_LANGUAGES) == set(languages.names())
+    assert set(RULES) - {GENERIC} == set(languages.names())
+
+
+def test_the_arsenal_resolves_every_detection_id():
+    for detection, canonical in arsenal.CANON.items():
+        assert canonical == languages.canonical(detection), detection
+        assert languages.get(detection) is not None
+    from blackheart.engines.external import EXTERNAL_TOOLS
+    for tools in arsenal.LANGUAGE_TOOLS.values():
+        assert set(tools) <= set(EXTERNAL_TOOLS)
+
+
+def test_the_arsenal_no_longer_claims_a_closed_gap():
+    """The registry once said "no FunC scanner yet" after the pack shipped."""
+    hints = " ".join(hint for hints in arsenal.ENGINE_HINTS.values()
+                     for hint in hints)
+    assert "no FunC scanner yet" not in hints
+    assert "no Tact scanner yet" not in hints
+    assert languages.tier("func") == languages.TIER_EXECUTABLE
+    assert languages.tier("tact") == languages.TIER_EXECUTABLE
+
+
+def test_ingest_reads_its_scanners_from_the_registry():
+    assert ingest_coverage.SCANNER_FOR_LANGUAGE == dict(languages.SCANNERS)
+    for module in languages.SCANNER_MODULES.values():
+        importlib.import_module(module)
+
+
+def test_every_model_family_is_derived_or_names_its_command():
+    derived = set(source_model.DERIVERS)
+    families = {family for language in languages.all_languages()
+                for family in language.models}
+    assert derived <= families, derived - families
+    for family in families - derived:
+        owner = next(language for language in languages.all_languages()
+                     if family in language.models)
+        assert owner.command.startswith("blackheart "), (owner.name, family)
+
+
+def test_every_named_command_is_a_real_subcommand():
+    commands = _subcommands()
+    for language in languages.all_languages():
+        if not language.command:
+            continue
+        name = language.command.split()[1]
+        assert name in commands, (language.name, name)
+
+
+def test_the_capability_statement_counts_from_the_registry():
+    from blackheart.capability import as_dict
+
+    text = json.dumps(as_dict())
+    assert f"{languages.counts()['total']} languages" in text
+
+
+def test_the_cli_renders_the_boundary(tmp_path: Path):
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "languages", "--json"],
+        capture_output=True, text=True, cwd=str(Path(__file__).resolve().parents[1]))
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["counts"] == languages.counts()
+    assert [entry["name"] for entry in payload["languages"]] == list(languages.names())
+
+
+# --------------------------------------------------------------------------- #
+# The derive gate refuses honestly
+# --------------------------------------------------------------------------- #
+
+def test_a_leads_only_language_is_refused_by_name(tmp_path: Path):
+    (tmp_path / "app.kt").write_text("class A { fun f() {} }\n")
+    with pytest.raises(source_model.ModelNotDerivable) as caught:
+        source_model.derive_model_target(str(tmp_path))
+    message = str(caught.value)
+    assert "LEADS_ONLY" in message
+    assert "A rule pack only" in message
+
+
+def test_a_model_behind_another_command_names_that_command(tmp_path: Path):
+    (tmp_path / "main.go").write_text("package main\nfunc main(){}\n")
+    with pytest.raises(source_model.ModelNotDerivable) as caught:
+        source_model.derive_model_target(str(tmp_path))
+    assert "blackheart cosmos from-go" in str(caught.value)
+
+
+def test_vyper_now_derives_a_certifiable_target(tmp_path: Path):
+    """Vyper was tier EXECUTABLE but `derive_model_target` refused it."""
+    (tmp_path / "bank.vy").write_text(
+        "balances: public(HashMap[address, uint256])\n"
+        "owner: public(address)\n\n"
+        "@external\ndef __init__():\n    self.owner = msg.sender\n\n"
+        "@external\ndef deposit():\n    self.balances[msg.sender] += msg.value\n\n"
+        "@external\ndef withdraw(amount: uint256):\n"
+        "    self.balances[msg.sender] -= amount\n    send(msg.sender, amount)\n")
+    model = source_model.derive_model_target(str(tmp_path))
+    assert model.kind == "vyper"
+    assert model.target is not None
+    assert model.target.commit  # the tree digest identifies the model
+
+
+# --------------------------------------------------------------------------- #
+# The target ledger states the tier, and never upgrades it
+# --------------------------------------------------------------------------- #
+
+def _model(tmp_path: Path, files: dict[str, str]) -> engage_targets.TargetRun:
+    root = tmp_path / "tree"
+    root.mkdir()
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    ledger = engage_targets.TargetLedger(tmp_path / "targets")
+    spec = ledger.add("t", "tree", str(root))
+    return engage_targets.model_target(spec, workdir=tmp_path / "work")
+
+
+def test_a_leads_only_language_is_recorded_as_leads_only(tmp_path: Path):
+    run = _model(tmp_path, {"A.kt": "class A { fun f() {} }\n"})
+    step = run.step("surface")
+    assert step.status == engage_targets.LEADS_ONLY
+    assert step.evidence["language"] == "Kotlin"
+    assert run.verdict != engage_targets.MODELLED
+
+
+def test_a_repro_only_language_is_recorded_as_repro_only(tmp_path: Path):
+    run = _model(tmp_path, {"a.cairo": "fn f() {}\n"})
+    step = run.step("surface")
+    assert step.status == engage_targets.REPRO_ONLY
+    assert "lang-repro" in step.detail
+
+
+def test_infrastructure_alone_is_recorded_as_infra(tmp_path: Path):
+    run = _model(tmp_path, {"Dockerfile": "FROM alpine\n"})
+    step = run.step("surface")
+    assert step.status == engage_targets.INFRA_ONLY
+
+
+def test_a_solidity_target_names_its_tier_and_model(tmp_path: Path):
+    run = _model(tmp_path, {"Bank.sol": (
+        "pragma solidity ^0.8.0;\ncontract Bank {\n"
+        "  mapping(address => uint256) public balances;\n"
+        "  function deposit() external payable { balances[msg.sender] += msg.value; }\n"
+        "}\n")})
+    step = run.step("surface")
+    assert step.status == engage_targets.MODELLED
+    assert step.evidence["language"] == "Solidity"
+    assert "tier EXECUTABLE" in step.detail

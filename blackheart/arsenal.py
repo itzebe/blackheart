@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import languages
 from .engines.external import EXTERNAL_TOOLS, ExternalOutcome, run_external
 
 #: Extension -> language. A file with no entry is ignored.
@@ -36,42 +37,33 @@ EXCLUDE_DIRS: frozenset[str] = frozenset({
     ".pytest_cache", ".mypy_cache", ".ruff_cache",
 })
 
-#: Language -> the external tools worth running. Only tools registered in
-#: ``EXTERNAL_TOOLS`` are included; a missing tool is reported, never skipped
-#: silently.
+#: Language -> the external tools worth running, and the deeper engines worth
+#: naming. Both come from the one registry (:mod:`blackheart.languages`), so a
+#: plan cannot claim a tool the registry does not verify or a gap the registry
+#: has already closed. Only tools registered in ``EXTERNAL_TOOLS`` are included;
+#: a missing tool is reported, never skipped silently.
 LANGUAGE_TOOLS: dict[str, tuple[str, ...]] = {
-    "go": ("gosec", "govulncheck", "staticcheck", "semgrep"),
-    "rust": ("semgrep",),
-    "solidity": ("semgrep",),
-    "vyper": ("semgrep",),
-    "python": ("bandit", "semgrep"),
-    "javascript": ("njsscan", "retire", "semgrep"),
-    "typescript": ("njsscan", "retire", "semgrep"),
-    "cpp": ("cppcheck", "semgrep"),
-    "move": (),
-    "cairo": (),
-    "func": (),
-    "tact": (),
+    detection: tuple(tool for tool in languages.tools_for(detection)
+                     if tool in EXTERNAL_TOOLS)
+    for detection in sorted(set(EXTENSIONS.values()))
 }
 
 #: The deeper engines, which are not external scanners. Named so a plan says
 #: what else to run, rather than implying semgrep is the whole audit.
 ENGINE_HINTS: dict[str, tuple[str, ...]] = {
-    "solidity": ("slither", "wake", "halmos", "echidna", "medusa"),
-    "vyper": ("slither", "wake"),
-    "rust": ("cargo-audit", "cargo-deny", "cargo-fuzz"),
-    "go": ("blackheart ingest --language go", "blackheart interrogate --language go"),
-    "func": ("no FunC scanner yet; manual review",),
-    "tact": ("no Tact scanner yet; manual review",),
+    detection: tuple(languages.engine_hints_for(detection))
+    + tuple(languages.engines_for(detection))
+    for detection in sorted(set(EXTENSIONS.values()))
 }
-
 
 #: Detected language -> the registry's canonical name.
 CANON: dict[str, str] = {
-    "javascript": "JavaScript/TypeScript", "typescript": "JavaScript/TypeScript",
-    "solidity": "Solidity", "cpp": "C/C++", "go": "Go", "rust": "Rust/Substrate",
-    "python": "Python", "vyper": "Vyper", "move": "Move", "cairo": "Cairo",
+    detection: languages.canonical(detection)
+    for detection in sorted(set(EXTENSIONS.values()))
 }
+if not all(CANON.values()):  # a detection id the registry does not know
+    raise RuntimeError(f"arsenal detection ids missing from the registry: "
+                       f"{sorted(k for k, v in CANON.items() if not v)}")
 
 #: External tool -> the canonical languages it is verified for in the registry.
 #: ``run_plan`` derives a per-tool compatibility record from this map, because a

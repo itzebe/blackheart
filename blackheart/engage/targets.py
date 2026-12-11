@@ -30,6 +30,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import languages
+
 KINDS = ("tree", "repository", "address", "service", "discovered")
 
 MODELLED = "MODELLED"
@@ -37,6 +39,11 @@ PARTIAL = "PARTIAL"
 UNMODELLED = "UNMODELLED"
 BLOCKED = "BLOCKED"
 NOT_APPLICABLE = "NOT_APPLICABLE"
+#: The language tiers that are *not* an executable model, kept verbatim from
+#: :mod:`blackheart.languages` so a ledger line cannot soften one into MODELLED.
+REPRO_ONLY = "REPRO_ONLY"
+LEADS_ONLY = "LEADS_ONLY"
+INFRA_ONLY = "INFRA"
 
 DEFAULT_TARGET_ROOT = "research/private/targets"
 
@@ -253,36 +260,78 @@ def _resolve_tree(spec: TargetSpec, workdir: Path, *, keep: bool) -> tuple[Path 
 # --------------------------------------------------------------------------- #
 # The model
 # --------------------------------------------------------------------------- #
+#: Language -> the module that opens it, read from the one registry. A language
+#: with a model but no dedicated scanner (JS/TS, Python) is opened by the rule
+#: pack and its model module.
 _SURFACE_ENGINES = {
-    "Solidity": "ingest.solidity",
-    "Vyper": "ingest.vyper",
-    "Rust/Substrate": "ingest.rust",
-    "Go": "ingest.golang",
-    "Java": "ingest.java",
-    "JavaScript/TypeScript": "scan",
-    "Python": "scan",
+    language.name: (language.scanner_module and f"ingest.{language.scanner_module}"
+                    or (f"ingest.{language.scanner}" if language.scanner
+                        else (language.model_module or "scan")))
+    for language in languages.all_languages()
+    if language.scanner or language.models
 }
 
 
-def _surface_step(root: Path, languages: dict) -> ModelStep:
-    """Recover the surface of the strongest language present."""
-    from ..ingest.coverage import SCANNER_FOR_LANGUAGE
+def _surface_step(root: Path, found: dict, infra: dict | None = None) -> ModelStep:
+    """Recover the surface of the strongest language present, and state its tier.
 
-    normalized = {name.casefold(): count for name, count in languages.items()}
-    candidates = [name for name in _SURFACE_ENGINES
-                  if normalized.get(name.casefold())]
-    if not candidates:
-        detail = ("no in-engine surface scanner for the languages present: "
-                  + ", ".join(sorted(languages))) if languages else "no production language found"
-        return ModelStep("surface", "ingest", UNMODELLED, detail)
-    language = max(candidates, key=lambda name: normalized.get(name.casefold(), 0))
-    engine = _SURFACE_ENGINES[language]
-    if engine == "scan":
+    The tier is not decided here: it is read from the language registry, so the
+    ledger can never call a lead-only language modelled (or the reverse).
+    """
+    from .. import languages as registry
+
+    normalized = {name.casefold(): count for name, count in found.items()}
+    entries = [entry for entry in registry.all_languages()
+               if normalized.get(entry.name.casefold())]
+    if not entries:
+        if infra:
+            return ModelStep(
+                "surface", "scan/infra", INFRA_ONLY,
+                "no code language; infrastructure opened by the scan step: "
+                + ", ".join(sorted(infra)),
+                {"languages": {}, "kinds": dict(infra)},
+            )
+        detail = ("no registry language found in this tree: "
+                  + ", ".join(sorted(found))) if found else "no production language found"
+        return ModelStep("surface", "registry", UNMODELLED, detail)
+
+    entries.sort(key=lambda e: (e.tier != registry.TIER_EXECUTABLE,
+                                -normalized.get(e.name.casefold(), 0)))
+    entry = entries[0]
+    coiled = ", ".join(f"{e.name}={e.tier}" for e in entries)
+    if entry.tier == registry.TIER_INFRA:
+        return ModelStep(
+            "surface", "scan/infra", INFRA_ONLY,
+            f"infrastructure only ({coiled}); a manifest is scanned, never executed",
+            {"languages": {e.name: e.tier for e in entries}},
+        )
+    if entry.tier == registry.TIER_LEADS_ONLY:
+        return ModelStep(
+            "surface", "scan", LEADS_ONLY,
+            f"{entry.name} has a rule pack but no executable model ({coiled}); "
+            + entry.limitation,
+            {"language": entry.name, "languages": {e.name: e.tier for e in entries}},
+        )
+    if entry.tier == registry.TIER_REPRO_ONLY:
+        return ModelStep(
+            "surface", entry.repro_module or "repro", REPRO_ONLY,
+            f"{entry.name} has no in-engine model; a spec can be replayed: "
+            f"{entry.command}",
+            {"language": entry.name, "languages": {e.name: e.tier for e in entries}},
+        )
+    language = entry.name
+    engine = _SURFACE_ENGINES.get(language, "scan")
+    if not entry.scanner:
+        # The rule pack opens it; the model is derived from the surface by the
+        # model family in `continue`. The surface step says PARTIAL rather than
+        # MODELLED because no structural scanner recovered functions here.
         return ModelStep(
             "surface", "scan", PARTIAL,
-            f"{language} is modelled by the rule pack only; no executable surface "
-            "engine exists for it",
-            {"language": language},
+            f"{language}: no dedicated surface scanner; the rule pack opens it and "
+            f"{', '.join(entry.models)} derive a model in `continue` (tier "
+            f"{entry.tier}). " + entry.limitation,
+            {"language": language, "tier": entry.tier,
+             "model_module": entry.model_module},
         )
     try:
         if language == "Solidity":
@@ -309,22 +358,29 @@ def _surface_step(root: Path, languages: dict) -> ModelStep:
             go = ingest_go(root)
             contracts = len(go.packages)
             functions = sum(len(package.functions) for package in go.packages)
-        else:
+        elif language == "Java":
             from ..ingest.java import ingest_java
             java = ingest_java(root)
             contracts = len(java.classes)
             functions = sum(len(cls.methods) for cls in java.classes)
+        else:
+            return ModelStep(
+                "surface", engine, UNMODELLED,
+                f"{language} is tier {entry.tier} but no surface scanner is wired "
+                "into the target ledger; the registry and this step disagree",
+                {"language": language, "tier": entry.tier})
     except Exception as exc:  # noqa: BLE001 -- a scanner failure is a gap, not a clean
         return ModelStep("surface", engine, UNMODELLED,
                          f"{engine} failed on this tree: {type(exc).__name__}: {exc}",
                          {"language": language})
     status = MODELLED if contracts else UNMODELLED
-    detail = (f"{engine}: {contracts} contract(s), {functions} function(s)"
+    detail = (f"{engine}: {contracts} contract(s), {functions} function(s); "
+              f"tier {entry.tier} ({', '.join(entry.models)})"
               if contracts else f"{engine} recovered no surface")
     return ModelStep("surface", engine, status, detail,
                      {"language": language, "contracts": contracts,
                       "functions": functions,
-                      "scanner": SCANNER_FOR_LANGUAGE.get(language, "")})
+                      "scanner": languages.SCANNERS.get(language, "")})
 
 
 def _policy_step(spec: TargetSpec, policy_text: str) -> ModelStep:
@@ -496,7 +552,7 @@ def model_target(spec: TargetSpec, *, workdir: str | Path = ".agent_tmp/targets"
             if infra else "no infrastructure file (container, manifest, IaC, CI) found",
             {"kinds": infra},
         ))
-        steps.append(_surface_step(tree, languages))
+        steps.append(_surface_step(tree, languages, infra))
 
     steps.append(_service_step(spec, allow_private=allow_private))
     steps.append(_policy_step(spec, policy_text))

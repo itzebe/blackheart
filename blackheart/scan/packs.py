@@ -1016,9 +1016,17 @@ from .infra import INFRA_RULES  # noqa: E402  (import after ScanRule is defined)
 
 RULES.update(INFRA_RULES)
 
+#: The languages with a pack come from the one registry
+#: (:mod:`blackheart.languages`), which also states each language's tier; the
+#: registry is validated *against these keys* right here, so a pack without a
+#: registry entry (or an entry without a pack) cannot be imported at all.
 SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(
     sorted(name for name in RULES if name != GENERIC)
 )
+
+from ..languages import validate as _validate_languages  # noqa: E402
+
+_validate_languages(packs=SUPPORTED_LANGUAGES)
 
 
 def rules_for(language: str) -> tuple[ScanRule, ...]:

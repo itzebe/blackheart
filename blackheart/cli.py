@@ -4008,6 +4008,28 @@ def cmd_capability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_languages(args: argparse.Namespace) -> int:
+    """Print the language registry, optionally filtered to one tier."""
+    from . import languages
+
+    if getattr(args, "json", False):
+        payload = languages.as_dict()
+        if getattr(args, "tier", None):
+            payload["languages"] = [
+                entry for entry in payload["languages"]
+                if entry["tier"] == args.tier]
+        print(json.dumps(payload, indent=2))
+        return 0
+    if getattr(args, "tier", None):
+        entries = languages.with_tier(args.tier)
+        lines = [f"{args.tier}: {len(entries)} language(s)", ""]
+        lines += [f"  {entry.name:22} {entry.limitation}" for entry in entries]
+        print("\n".join(lines))
+        return 0
+    print(languages.render_markdown())
+    return 0
+
+
 def cmd_limits(args: argparse.Namespace) -> int:
     """Print every way the engine can miss a bug, and gate the taxonomy."""
     from .limits import as_dict, inconsistencies, render_markdown
@@ -11105,6 +11127,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cap.add_argument("--json", action="store_true", help="emit the matrix as JSON")
     cap.set_defaults(func=cmd_capability)
+
+    lang = sub.add_parser(
+        "languages",
+        help="the one language boundary: every language, its tier, model and limitation",
+    )
+    lang.add_argument("--json", action="store_true", help="emit the registry as JSON")
+    lang.add_argument(
+        "--tier",
+        choices=("EXECUTABLE", "REPRO_ONLY", "LEADS_ONLY", "INFRA"),
+        help="show only the languages at one tier",
+    )
+    lang.set_defaults(func=cmd_languages)
 
     lim = sub.add_parser(
         "limits",

@@ -18,20 +18,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import languages
 from ..toolchain.detect import detect_stack
 
 #: Scanner names (as the CLI spells them) mapped to the canonical stack names
-#: used by :mod:`blackheart.toolchain.detect`.
-SCANNER_FOR_LANGUAGE: dict[str, str] = {
-    "Solidity": "solidity",
-    "Rust/Substrate": "rust",
-    "Vyper": "vyper",
-    "Go": "go",
-    "Java": "java",
-    "C#": "csharp",
-    "PHP": "php",
-    "Ruby": "ruby",
-}
+#: used by :mod:`blackheart.toolchain.detect`. Read from the one language
+#: registry, so a surface scanner cannot exist without a registry entry.
+SCANNER_FOR_LANGUAGE: dict[str, str] = dict(languages.SCANNERS)
 LANGUAGE_FOR_SCANNER: dict[str, str] = {v: k for k, v in SCANNER_FOR_LANGUAGE.items()}
 
 

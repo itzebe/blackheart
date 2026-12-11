@@ -43,11 +43,12 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`python3 -m blackheart engage target add|list|show|run|continue`; "
         "tests/test_engage_targets.py, tests/test_scan_infra.py",
         "Infrastructure is scanned, not executed: a container or manifest "
-        "yields leads, never a certified model. A language without an "
-        "executable surface engine stays PARTIAL by construction, and a "
-        "language without a pack is BLOCKED -- never clean. A repository or "
-        "address target cannot be run until the operator declares it "
-        "authorized.",
+        "yields leads, never a certified model. The tier of every language is "
+        "read from one registry (`blackheart/languages.py`, `blackheart "
+        "languages`), so a lead-only language is recorded as LEADS_ONLY and a "
+        "repro-only one as REPRO_ONLY -- never as MODELLED. A language without "
+        "a pack is BLOCKED -- never clean. A repository or address target "
+        "cannot be run until the operator declares it authorized.",
     ),
     Capability(
         "research-doctrine",
@@ -1168,10 +1169,13 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "JavaScript/TypeScript, Java, PHP, Ruby and C# were detected by `compat detect` "
         "but had no in-engine rule set, so a bug there was invisible.",
         "partial",
-        "`blackheart scan` adds a dependency-free rule pack for 23 languages and a "
-        "generic secrets/debug pack over every text file, with a fail-closed coverage "
-        "ledger and a static triage of every lead. The deep engines remain the four "
-        "above; the rest are breadth, not a certified model.",
+        "Every language now has a declared tier in one registry "
+        "(`blackheart languages`), and none of the tiers is a guess. Eleven code "
+        "languages derive an in-engine model from source (Solidity, Vyper, "
+        "Rust/Substrate incl. Anchor, Go/Cosmos, JavaScript/TypeScript, Python, "
+        "Java, C#, PHP, Ruby, TON FunC/Tact); Cairo and Move have no model but a "
+        "replay adapter; ten have a rule pack only; seven infrastructure kinds are "
+        "scanned, never executed. The rest is breadth, and it says so.",
     ),
     Diagnosis(
         "A rule lead was not triaged in-engine outside Solidity",
