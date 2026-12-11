@@ -49,3 +49,12 @@ def test_newton_D_converges_for_unbalanced_balances():
     x = [10**24, 2 * 10**24, 5 * 10**24]
     d = newton_D(ANN, GAMMA, x)
     assert 0 < d < sum(x)                  # D never exceeds the sum
+
+
+def test_newton_y_recovers_the_balance_given_D():
+    from blackheart.venues.tricrypto import newton_y
+    x = [10**24, 2 * 10**24, 3 * 10**24]
+    d = newton_D(ANN, GAMMA, x)
+    for i in range(3):
+        y = newton_y(ANN, GAMMA, x, d, i)
+        assert abs(y - x[i]) <= x[i] // 10**6   # y[i] recovers x[i]

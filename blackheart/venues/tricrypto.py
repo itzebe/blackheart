@@ -93,3 +93,50 @@ def newton_D(ANN: int, gamma: int, x_unsorted: tuple[int, int, int] | list[int],
             return D
 
     raise ValueError("newton_D did not converge")
+
+
+def newton_y(ANN: int, gamma: int, x: tuple[int, int, int] | list[int], D: int,
+             i: int) -> int:
+    """``newton_y``: the balance ``x[i]`` given the other balances and ``D``."""
+    x_sorted = list(x)
+    x_sorted[i] = 0
+    x_sorted = _sort(x_sorted)
+
+    y = D // N_COINS
+    K0_i = WAD
+    S_i = 0
+    convergence_limit = max(max(x_sorted[0] // 10**14, D // 10**14), 100)
+    for j in range(2, N_COINS + 1):
+        _x = x_sorted[N_COINS - j]
+        y = y * D // (_x * N_COINS)
+        S_i += _x
+    for j in range(N_COINS - 1):
+        K0_i = K0_i * x_sorted[j] * N_COINS // D
+
+    for _ in range(255):
+        y_prev = y
+        K0 = K0_i * y * N_COINS // D
+        S = S_i + y
+
+        g1k0 = gamma + WAD
+        g1k0 = g1k0 - K0 + 1 if g1k0 > K0 else K0 - g1k0 + 1
+        mul1 = WAD * D // gamma * g1k0 // gamma * g1k0 * A_MULTIPLIER // ANN
+        mul2 = WAD + 2 * WAD * K0 // g1k0
+
+        yfprime = WAD * y + S * mul2 + mul1
+        dyfprime = D * mul2
+        if yfprime < dyfprime:
+            y = y_prev // 2
+            continue
+        yfprime -= dyfprime
+        fprime = yfprime // y
+
+        y_minus = mul1 // fprime
+        y_plus = (yfprime + WAD * D) // fprime + y_minus * WAD // K0
+        y_minus += WAD * S // fprime
+        y = y_prev // 2 if y_plus < y_minus else y_plus - y_minus
+
+        if abs(y - y_prev) < max(convergence_limit, y // 10**14):
+            return y
+
+    raise ValueError("newton_y did not converge")
