@@ -178,8 +178,17 @@ def check_equivalence(
     evm_version: str = "",
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    constructor_args: bytes = b"",
 ) -> EquivalenceReport:
-    """Compile, bind and compare the source's selectors with the deployment's."""
+    """Compile, bind and compare the source's selectors with the deployment's.
+
+    A contract with an ``immutable`` bakes the value into its runtime code, so a
+    plain recompile cannot match it: the constructor has to run with the same
+    arguments. When that is needed and no arguments are supplied the status is
+    ``IMMUTABLES_UNRECONCILED``, never a generic byte mismatch -- the operator
+    must be able to tell "you did not run the constructor" from "the source is
+    different".
+    """
     if not files:
         return EquivalenceReport("INCOMPLETE", "no source files")
     if not deployed_runtime:
@@ -202,6 +211,35 @@ def check_equivalence(
         return EquivalenceReport("INCOMPLETE", "the compiler produced no usable artifact",
                                  compiler=outcome.tool)
     binding = bind_runtime(code, deployed_runtime)
+    immutables: dict[str, list[str]] = {}
+    if not binding.bound:
+        from .immutables import declared_immutables, runtime_after_constructor
+
+        immutables = declared_immutables(files)
+        if immutables:
+            created = ""
+            if not constructor_args:
+                created = "no constructor arguments were supplied"
+            elif artifact.bytecode:
+                creation = bytes.fromhex(
+                    artifact.bytecode[2:] if artifact.bytecode.startswith("0x")
+                    else artifact.bytecode)
+                runtime, reason = runtime_after_constructor(creation, constructor_args)
+                if runtime:
+                    binding = bind_runtime(runtime, deployed_runtime)
+                    created = binding.detail
+                else:
+                    created = reason
+            if not binding.bound:
+                names = sorted({n for group in immutables.values() for n in group})
+                detail = (f"{created or binding.detail}; the source declares "
+                          f"immutable {', '.join(names)} and the constructor value "
+                          "could not be reproduced"
+                )
+                return EquivalenceReport(
+                    "IMMUTABLES_UNRECONCILED", detail, binding.to_dict(),
+                    [], [], [], [], outcome.tool, artifact.contract,
+                )
     source_selectors = selectors_from_abi(artifact.abi)
     if expected_abi is not None:
         source_selectors |= selectors_from_abi(expected_abi)

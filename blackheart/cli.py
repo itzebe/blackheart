@@ -10341,10 +10341,17 @@ def cmd_closure(args: argparse.Namespace) -> int:
                 encoding="utf-8")) if args.storage_layout else None)
             expected_ast = (json.loads(Path(args.ast).read_text(encoding="utf-8"))
                             if args.ast else None)
+            raw_args = (getattr(args, "constructor_args", "") or "").removeprefix("0x")
+            try:
+                constructor_args = bytes.fromhex(raw_args)
+            except ValueError:
+                print("closure: --constructor-args is not hex", file=sys.stderr)
+                return 2
             report = check_equivalence(files, runtime, compiler=args.compiler,
                                        expected_abi=expected_abi,
                                        expected_storage_layout=expected_layout,
-                                       expected_ast=expected_ast)
+                                       expected_ast=expected_ast,
+                                       constructor_args=constructor_args)
             return _closure_payload(args, report.to_dict())
 
         if kind == "deploy-plan":
@@ -14172,6 +14179,8 @@ def build_parser() -> argparse.ArgumentParser:
     ceq.add_argument("--storage-layout", default="",
                      help="expected solc storage-layout JSON file")
     ceq.add_argument("--ast", default="", help="expected solc AST JSON file")
+    ceq.add_argument("--constructor-args", default="", dest="constructor_args",
+                     help="hex constructor arguments, so an immutable can be reproduced")
     ceq.add_argument("--out")
     ceq.set_defaults(func=cmd_closure)
 

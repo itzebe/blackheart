@@ -120,6 +120,7 @@ def bind_deployment(
     local_source: Optional[dict[str, str]] = None,
     compiler: str = "",
     source_origin: str = "",
+    constructor_args: bytes = b"",
 ) -> DeploymentBinding:
     """Bind a deployment to a component and emit a compatibility record.
 
@@ -243,7 +244,8 @@ def bind_deployment(
             optimizer=(bundle.optimizer if bundle is not None else None),
             optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
             evm_version=(bundle.evm_version if bundle is not None else ""),
-            include_paths=include_paths, remappings=remappings)
+            include_paths=include_paths, remappings=remappings,
+            constructor_args=constructor_args)
         equivalence_payload = report.to_dict()
         truth_dict["equivalence"] = equivalence_payload
         if not report.equivalent:
