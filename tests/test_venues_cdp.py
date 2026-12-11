@@ -10,7 +10,10 @@ collateral than the debt fraction.
 from __future__ import annotations
 
 from blackheart.venues.cdp import (
+    DEAD_SHARES,
     WAD,
+    Band,
+    CDPPool,
     get_f_remove,
     get_x_down,
     get_y_up,
@@ -123,3 +126,34 @@ def test_health_from_band_is_zero_at_the_discounted_collateral_value():
     # debt equal to the discounted collateral value sits exactly on the line
     assert health_from_band(1000 * WAD, 2 * WAD, p_o, p_o_up, A,
                             x_down * (WAD - discount) // WAD, discount) == 0
+
+
+def test_multi_band_withdraw_pays_the_users_proportional_slice():
+    x, y, ts = 1_000_000, 1000, 1_000_000
+    bands = {n: Band(x=x, y=y, total_shares=ts) for n in (0, 1, 2)}
+    shares = {n: ts for n in (0, 1, 2)}
+    pool = CDPPool(bands=bands, user_shares=shares, min_band=0, max_band=2)
+    total_x, total_y = pool.withdraw(WAD)
+    per_x = (x + 1) * ts // (ts + DEAD_SHARES)
+    assert total_x == 3 * per_x
+    assert total_x <= 3 * x
+    for n in (0, 1, 2):
+        assert pool.bands[n].x == 0 and pool.bands[n].y == 0
+        assert pool.user_shares[n] == 0
+
+
+def test_withdraw_never_exceeds_the_bands_balance():
+    x = y = ts = 10**18
+    pool = CDPPool(bands={0: Band(x=x, y=y, total_shares=ts)},
+                   user_shares={0: ts}, min_band=0, max_band=0)
+    total_x, total_y = pool.withdraw(WAD)
+    assert total_x <= x and total_y <= y
+
+
+def test_a_partial_withdraw_leaves_the_rest_of_the_position():
+    x, y, ts = 1_000_000, 1000, 1_000_000
+    pool = CDPPool(bands={0: Band(x=x, y=y, total_shares=ts)},
+                   user_shares={0: ts}, min_band=0, max_band=0)
+    total_x, _ = pool.withdraw(WAD // 2)
+    assert 0 < total_x <= x // 2 + 1
+    assert 0 < pool.user_shares[0] <= ts // 2 + 1

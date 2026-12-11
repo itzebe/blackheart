@@ -161,3 +161,80 @@ def liquidate_accounting(
         stable_to_liquidator=stable_to_liquidator,
         liquidator_cost=cost,
     )
+
+
+DEAD_SHARES = 1000
+
+
+@dataclass
+class Band:
+    """One AMM band's state: borrowed ``x``, collateral ``y``, and total LP shares."""
+
+    x: int
+    y: int
+    total_shares: int
+
+
+@dataclass
+class CDPPool:
+    """The AMM band state a CDP position lives in, and ``AMM.withdraw`` over it.
+
+    ``bands`` and ``user_shares`` are keyed by band number. ``withdraw`` mutates
+    them exactly as the Vyper does: per band, remove ``frac * user_share`` and pay
+    out ``(x+1)*ds / (total_shares + DEAD_SHARES)`` -- floored, so the user never
+    receives more than their proportional slice.
+    """
+
+    bands: dict[int, Band]
+    user_shares: dict[int, int]
+    min_band: int
+    max_band: int
+    dead_shares: int = DEAD_SHARES
+    borrowed_precision: int = 1
+    collateral_precision: int = 1
+
+    def withdraw(self, frac: int) -> tuple[int, int]:
+        """``AMM.withdraw``: burn ``frac`` of the position; return ``(borrowed, collateral)``."""
+        if frac > WAD:
+            raise ValueError("frac > 100%")
+        ns0 = min(self.user_shares)
+        ns1 = max(self.user_shares)
+        if self.user_shares[ns0] <= 0:
+            raise ValueError("no deposits")
+        total_x = 0
+        total_y = 0
+        min_band = self.min_band
+        old_max_band = self.max_band
+        max_band = ns0 - 1
+        n = ns0
+        while True:
+            band = self.bands[n]
+            x, y = band.x, band.y
+            ds = frac * self.user_shares[n] // WAD
+            self.user_shares[n] -= ds
+            old_total = band.total_shares
+            new_shares = old_total - ds
+            band.total_shares = new_shares
+            s = old_total + self.dead_shares
+            dx = (x + 1) * ds // s
+            dy = (y + 1) * ds // s
+            x -= dx
+            y -= dy
+            if new_shares == 0:
+                x = 0
+                y = 0
+            if n == min_band and x == 0 and y == 0:
+                min_band += 1
+            if x > 0 or y > 0:
+                max_band = n
+            band.x = x
+            band.y = y
+            total_x += dx
+            total_y += dy
+            if n == ns1:
+                break
+            n += 1
+        self.min_band = min_band
+        if old_max_band <= ns1:
+            self.max_band = max_band
+        return total_x // self.borrowed_precision, total_y // self.collateral_precision
