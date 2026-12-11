@@ -574,6 +574,13 @@ class ProtocolTarget(Target, PureState):
 
     @staticmethod
     def _concrete(target: SynthesizedTarget) -> bool:
+        # An abstract contract or an interface has no deployable code even when
+        # it declares a body, so it is never a dispatch candidate. Excluding it
+        # is what lets a base-typed variable resolve to the one concrete
+        # implementation instead of reading as ambiguous.
+        kind = getattr(target.contract, "kind", "")
+        if "abstract" in kind or "interface" in kind:
+            return False
         return any(not func.declaration_only for func in target.contract.functions)
 
     def _receiver_contract(self, caller: str, receiver: str) -> str:

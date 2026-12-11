@@ -1406,7 +1406,10 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
                 wrapping=wrapping):
             return False
     try:
-        value = _parse_arg(value_text, opaques)
+        if _struct_literal_fields(value_text) is not None:
+            value = _parse_value(value_text)
+        else:
+            value = _parse_arg(value_text, opaques)
     except ValueError:
         unmodelled.append(stmt)
         return False
@@ -1622,8 +1625,18 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     # The brace guard rejects a block, not the `{value: x}` options a call
-    # carries: those are part of a call statement.
-    if "{" in _CALL_OPTIONS_RE.sub("", raw) or "}" in _CALL_OPTIONS_RE.sub("", raw):
+    # carries nor a `Foo({a: 1})` struct literal, which is a value expression.
+    stripped_options = _CALL_OPTIONS_RE.sub("", raw)
+    struct_value = (_struct_literal_fields(stripped_options)
+                    is not None)
+    push_match = _PUSH_RE.match(stmt)
+    struct_push = bool(push_match and _struct_literal_fields(
+        push_match.group(2)) is not None)
+    assign_match = _ASSIGN_SPLIT_RE.match(stmt)
+    struct_assign = bool(assign_match and _struct_literal_fields(
+        assign_match.group("value").strip()) is not None)
+    if (not struct_value and not struct_push and not struct_assign
+            and ("{" in stripped_options or "}" in stripped_options)):
         unmodelled.append(stmt)
         return False
     m = _REQUIRE_CALL_RE.match(stmt)
@@ -1795,7 +1808,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if m:
         target, value_text = m.groups()
         try:
-            value = _parse_arg(_first_arg(value_text), opaques)
+            if _struct_literal_fields(value_text) is not None:
+                value = _parse_value(value_text)
+            else:
+                value = _parse_arg(_first_arg(value_text), opaques)
         except ValueError:
             unmodelled.append(stmt)
             return False

@@ -73,6 +73,11 @@ class CallGraph:
 
 
 def _concrete(surface: ContractSurface) -> bool:
+    # An abstract contract or an interface is not deployable even when it
+    # declares a body, so it never makes a base-typed receiver ambiguous.
+    kind = getattr(surface, "kind", "")
+    if "abstract" in kind or "interface" in kind:
+        return False
     return any(not func.declaration_only for func in surface.functions)
 
 
