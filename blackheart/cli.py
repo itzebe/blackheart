@@ -4000,6 +4000,28 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     return 2 if report.verdict == "INCOMPLETE" else 0
 
 
+def cmd_scorecard(args: argparse.Namespace) -> int:
+    """The rating: weighted arithmetic over measured evidence, never a guess."""
+    from .scorecard import collect, record, render_markdown
+
+    rating = collect(
+        benchmark=getattr(args, "benchmark", None),
+        findings_root=getattr(args, "findings_dir", None),
+        lift=getattr(args, "lift", None),
+    )
+    if getattr(args, "record", False):
+        record(rating, getattr(args, "history", "research/private/rating.jsonl"))
+    if getattr(args, "json", False):
+        print(json.dumps(rating.as_dict(), indent=2))
+    else:
+        print(render_markdown(rating))
+    if rating.disqualified:
+        for d in rating.disqualified:
+            print(f"scorecard: DISQUALIFIED {d.key}: {d.note}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_capability(args: argparse.Namespace) -> int:
     """Print the honest capability matrix and self-diagnosis."""
     from .capability import as_dict, render_markdown
@@ -11209,6 +11231,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    sc = sub.add_parser(
+        "scorecard",
+        help="the rating: nine dimensions of measured evidence, weighted and printed",
+    )
+    sc.add_argument("--benchmark", help="benchmark scorecard JSON to read")
+    sc.add_argument("--findings-dir", help="findings repository to read")
+    sc.add_argument("--lift", help="lift report JSON to read")
+    sc.add_argument("--json", action="store_true", help="emit the rating as JSON")
+    sc.add_argument("--record", action="store_true",
+                    help="append the rating to the tamper-evident history")
+    sc.add_argument("--history", default="research/private/rating.jsonl")
+    sc.set_defaults(func=cmd_scorecard)
 
     cap = sub.add_parser(
         "capability",
