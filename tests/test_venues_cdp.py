@@ -11,14 +11,18 @@ from __future__ import annotations
 
 from blackheart.venues.cdp import (
     DEAD_SHARES,
+    MAX_P_O_CHG,
+    PREV_P_O_DELAY,
     WAD,
     Band,
     CDPPool,
+    get_dynamic_fee,
     get_f_remove,
     get_x_down,
     get_y_up,
     health,
     health_from_band,
+    limit_p_o,
     liquidate_accounting,
     liquidation_split,
     p_oracle_up,
@@ -157,3 +161,30 @@ def test_a_partial_withdraw_leaves_the_rest_of_the_position():
     total_x, _ = pool.withdraw(WAD // 2)
     assert 0 < total_x <= x // 2 + 1
     assert 0 < pool.user_shares[0] <= ts // 2 + 1
+
+
+def test_limit_p_o_clamps_an_abrupt_upward_move_and_fees_it():
+    old = 3000 * WAD
+    p_new, fee = limit_p_o(2 * old, old, 0, 0)
+    assert p_new == old * MAX_P_O_CHG // WAD     # clamped to the +25% band
+    assert 0 < fee < WAD                          # a real fee, never 100%
+
+
+def test_limit_p_o_clamps_an_abrupt_downward_move():
+    old = 3000 * WAD
+    p_new, _ = limit_p_o(old // 2, old, 0, 0)
+    assert p_new == old * WAD // MAX_P_O_CHG      # clamped to the -20% band
+
+
+def test_limit_p_o_keeps_an_in_range_move():
+    old = 3000 * WAD
+    assert limit_p_o(old, old, 0, PREV_P_O_DELAY) == (old, 0)
+
+
+def test_dynamic_fee_is_zero_in_band_and_bounded():
+    A = 100
+    p_o_up = p_oracle_up(0, 3000 * WAD, A)
+    p_o_down = p_o_up * (A - 1) // A
+    assert get_dynamic_fee((p_o_up + p_o_down) // 2, p_o_up, A) == 0
+    assert get_dynamic_fee(p_o_down, p_o_up, A) >= 0
+    assert get_dynamic_fee(2 * p_o_up, p_o_up, A) < WAD // 4

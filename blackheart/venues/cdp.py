@@ -239,3 +239,46 @@ class CDPPool:
         if old_max_band <= ns1:
             self.max_band = max_band
         return total_x // self.borrowed_precision, total_y // self.collateral_precision
+
+
+PREV_P_O_DELAY = 2 * 60
+MAX_P_O_CHG = 12500 * 10**14  # ~2**(1/3): max relative change so the fee stays < 50%
+
+
+def limit_p_o(p: int, old_p_o: int, old_dfee: int, dt_since_prev: int,
+              prev_p_o_delay: int = PREV_P_O_DELAY,
+              max_p_o_chg: int = MAX_P_O_CHG) -> tuple[int, int]:
+    """``limit_p_o``: clamp the oracle price move and derive the dynamic fee.
+
+    Returns ``(limited_price, fee)``. A move faster than ``max_p_o_chg`` over
+    ``prev_p_o_delay`` is clamped; the fee ``1 - ratio**3`` is kept below 100%.
+    """
+    p_new = p
+    dt = prev_p_o_delay - min(prev_p_o_delay, dt_since_prev)
+    ratio = 0
+    if dt > 0:
+        if p > old_p_o:
+            ratio = old_p_o * WAD // p
+            if ratio < 10**36 // max_p_o_chg:
+                p_new = old_p_o * max_p_o_chg // WAD
+                ratio = 10**36 // max_p_o_chg
+        else:
+            ratio = p * WAD // old_p_o
+            if ratio < 10**36 // max_p_o_chg:
+                p_new = old_p_o * WAD // max_p_o_chg
+                ratio = 10**36 // max_p_o_chg
+        ratio = min(((WAD + old_dfee - ratio ** 3 // 10**36) * dt) // prev_p_o_delay,
+                    WAD - 1)
+    return p_new, ratio
+
+
+def get_dynamic_fee(p_o: int, p_o_up: int, A: int) -> int:
+    """``get_dynamic_fee``: a quarter of the distance from p_o to the band edge, 0 in-band."""
+    am1 = A - 1
+    p_c_d = p_o ** 2 // p_o_up * p_o // p_o_up
+    p_c_u = p_c_d * A // am1 * A // am1
+    if p_o < p_c_d:
+        return (p_c_d - p_o) * (WAD // 4) // p_c_d
+    if p_o > p_c_u:
+        return (p_o - p_c_u) * (WAD // 4) // p_o
+    return 0
