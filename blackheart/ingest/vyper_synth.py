@@ -51,12 +51,80 @@ def _solidity_params(raw: str) -> tuple[str, ...]:
     return tuple(params)
 
 
+_NOT_IN_LIST_RE = re.compile(r"^(.+?)\s+not\s+in\s+\[([^\]]*)\]$")
+_IN_LIST_RE = re.compile(r"^(.+?)\s+in\s+\[([^\]]*)\]$")
+
+
+def _bool_ops(text: str) -> str:
+    """Vyper boolean operators -> the Solidity spelling the model parses."""
+    text = re.sub(r"\band\b", "&&", text)
+    text = re.sub(r"\bor\b", "||", text)
+    text = re.sub(r"\bnot\b", "!", text)
+    return text
+
+
+def _expand_in_list(condition: str) -> str:
+    """Lower Vyper ``x not in [a, b]`` / ``x in [a, b]`` and ``and``/``or``."""
+    text = condition.strip()
+    match = _NOT_IN_LIST_RE.match(text)
+    if match:
+        lhs, items = match.group(1).strip(), _split_top(match.group(2))
+        text = "(" + " and ".join(f"{lhs} != {it}" for it in items) + ")"
+    else:
+        match = _IN_LIST_RE.match(text)
+        if match:
+            lhs, items = match.group(1).strip(), _split_top(match.group(2))
+            text = "(" + " or ".join(f"{lhs} == {it}" for it in items) + ")"
+    return _bool_ops(text)
+
+
 def _strip_assert(line: str) -> Optional[str]:
     match = re.match(r"assert\s+(.+)$", line)
     if not match:
         return None
     condition = _split_top(match.group(1))[0]
-    return f"require({condition})"
+    return f"require({_expand_in_list(condition)})"
+
+
+_UNSAFE_RE = re.compile(r"\bunsafe_(add|sub|mul|div)\(")
+_UNSAFE_OP = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
+
+
+def _rewrite_unsafe(text: str) -> str:
+    """Lower ``unsafe_add(a, b)`` and friends to the operator the model reads.
+
+    ``unsafe_*`` wraps instead of reverting; the model reads the operator as a
+    bounded arithmetic step and records the op as modelled, not as proof the
+    wrap path is exact.
+    """
+    while True:
+        match = _UNSAFE_RE.search(text)
+        if match is None:
+            return text
+        open_idx = match.end() - 1
+        depth, i = 0, open_idx
+        while i < len(text):
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        if i >= len(text):
+            return text
+        args = _split_top(text[open_idx + 1:i])
+        if len(args) != 2:
+            return text
+        op = _UNSAFE_OP[match.group(1)]
+        text = text[:match.start()] + f"({args[0]} {op} {args[1]})" + text[i + 1:]
+
+
+def _lower_builtins(text: str) -> str:
+    text = re.sub(r"\bempty\(\s*address\s*\)", "address(0)", text)
+    text = re.sub(r"\bempty\([^()]*\)", "0", text)
+    text = re.sub(r"\bmax_value\(\s*uint256\s*\)", str(2**256 - 1), text)
+    return _rewrite_unsafe(text)
 
 
 _FOR_RANGE_RE = re.compile(r"for\s+([A-Za-z_]\w*)\s+in\s+range\((.+)\)\s*:\s*$")
@@ -108,7 +176,7 @@ def _emit_block(lines: list[tuple[int, str]], i: int, indent: int) -> tuple[list
                 out.extend(body)
             out.append("}")
         elif m_if:
-            out.append(f"if ({m_if.group(1)}) {{")
+            out.append(f"if ({_expand_in_list(m_if.group(1))}) {{")
             i += 1
             child = lines[i][0] if i < len(lines) else None
             if child is not None and child > ind:
@@ -122,7 +190,7 @@ def _emit_block(lines: list[tuple[int, str]], i: int, indent: int) -> tuple[list
                 me = _ELIF_RE.match(t)
                 mel = _ELSE_RE.match(t)
                 if me:
-                    out[-1] = f"}} else if ({me.group(1)}) {{"
+                    out[-1] = f"}} else if ({_expand_in_list(me.group(1))}) {{"
                     i += 1
                     child = lines[i][0] if i < len(lines) else None
                     if child is not None and child > ind:
@@ -160,7 +228,10 @@ def _to_solidity_body(body: str) -> str:
         if re.match(r"log\s+[A-Za-z_]\w*\s*\(", text):
             continue  # a Vyper event has no state effect; the interpreter cannot read it
         text = re.sub(r"\bself\.", "", text)
-        text = re.sub(r"\bself\b", "", text)
+        # A bare ``self`` in Vyper is the contract address (``address(this)``);
+        # it must not be erased, or a ``x not in [self, ...]`` guard loses a check.
+        text = re.sub(r"\bself\b", "address(this)", text)
+        text = _lower_builtins(text)
         assert_form = _strip_assert(text)
         if assert_form is not None:
             text = assert_form

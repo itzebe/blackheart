@@ -123,3 +123,30 @@ def loop(n: uint256):
 '''
     _, report = synthesize_vyper(src)
     assert "loop" in report.modelled_ops
+
+
+def test_vyper_guards_in_lists_and_internal_calls_are_lowered():
+    # ``x not in [self, empty(address)]``, ``and``/``or`` and a call to an
+    # internal helper all reach the model instead of dropping the operation.
+    src = '''
+balanceOf: public(HashMap[address, uint256])
+totalSupply: public(uint256)
+
+@internal
+def _move(a: address, b: address, v: uint256):
+    self.balanceOf[a] -= v
+    self.balanceOf[b] += v
+
+@external
+def mint(_to: address, value: uint256):
+    assert _to not in [self, empty(address)]
+    self.balanceOf[_to] += value
+    self.totalSupply += value
+
+@external
+def transfer(b: address, v: uint256):
+    self._move(msg.sender, b, v)
+'''
+    _, report = synthesize_vyper(src, name="Guards")
+    assert "mint" in report.modelled_ops
+    assert "transfer" in report.modelled_ops
