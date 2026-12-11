@@ -7,6 +7,9 @@ missing tool must be reported `missing`, never `functional`.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from blackheart.engines.solidity.base import _candidate_dirs
@@ -273,3 +276,30 @@ def test_every_pinned_release_asset_resolves() -> None:
             pytest.skip(f"network unavailable while checking {name}: {exc}")
     assert not failures, "pinned assets that do not exist:\n" + "\n".join(failures)
 
+
+
+def test_every_registry_pin_is_a_concrete_version() -> None:
+    """A pin of `0.24.x` is not a pin: it cannot be installed reproducibly."""
+    concrete = re.compile(r"^\d+(\.\d+)+")
+    for spec in ToolRegistry.specs():
+        assert concrete.match(spec.pinned), (
+            f"{spec.name} pin {spec.pinned!r} is not a concrete version")
+
+
+def test_install_sh_pins_what_it_installs() -> None:
+    """The installer must install the versions the registry claims it pins.
+
+    Every scanner used to be installed from `@latest` or an unpinned package
+    name, so `tools verify` could report a version the registry never named.
+    """
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "install.sh").read_text(encoding="utf-8")
+    assert "@latest" not in script
+    by_name = {s.name: s for s in ToolRegistry.specs()}
+    for name in ("semgrep", "sqlmap", "wafw00f", "arjun", "bandit",
+                 "pip-audit", "njsscan"):
+        assert f"{name}=={by_name[name].pinned}" in script, name
+    assert f"mythril=={by_name['myth'].pinned}" in script
+    assert f"retire@{by_name['retire'].pinned}" in script
+    for name in ("cargo-fuzz", "cargo-audit", "cargo-deny"):
+        assert f"{name}@{by_name[name].pinned}" in script, name

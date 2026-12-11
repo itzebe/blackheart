@@ -92,13 +92,17 @@ install_python_tools() {
   # system-wide install of semgrep also shadows this repository's `tests`
   # package. The tool registry resolves these venvs directly, so they never need
   # to be on PATH.
-  local tool
-  for tool in semgrep sqlmap wafw00f arjun bandit pip-audit njsscan; do
+  # Every pin here mirrors `blackheart/tools/__init__.py`; a test fails if the
+  # two drift, so the registry's `pinned` field is what actually gets installed.
+  local spec tool
+  for spec in semgrep==1.189.0 sqlmap==1.10.12 wafw00f==2.4.2 arjun==2.2.7 \
+              bandit==1.9.4 pip-audit==2.10.1 njsscan==1.0.2; do
+    tool="${spec%%==*}"
     if [ -x "$VENV_DIR/$tool/bin/$tool" ]; then say "$tool already present"; continue; fi
-    say "installing $tool in its own venv"
+    say "installing $spec in its own venv"
     python3 -m venv "$VENV_DIR/$tool" 2>/dev/null && \
-      "$VENV_DIR/$tool/bin/pip" install --quiet --disable-pip-version-check "$tool" 2>&1 | tail -1 || \
-      say "WARN: $tool install failed"
+      "$VENV_DIR/$tool/bin/pip" install --quiet --disable-pip-version-check "$spec" 2>&1 | tail -1 || \
+      say "WARN: $spec install failed"
   done
 
   install_solidity_engines
@@ -107,7 +111,7 @@ install_python_tools() {
   if [ ! -x "$VENV_DIR/mythril/bin/myth" ]; then
     say "installing mythril in an isolated venv"
     python3 -m venv "$VENV_DIR/mythril" 2>/dev/null && \
-      "$VENV_DIR/mythril/bin/pip" install --quiet mythril 'setuptools<81' 2>&1 | tail -2 || \
+      "$VENV_DIR/mythril/bin/pip" install --quiet 'mythril==0.24.8' 'setuptools<81' 2>&1 | tail -2 || \
       say "WARN: mythril install failed (optional)"
   fi
 
@@ -212,11 +216,13 @@ install_cargo_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
   [ "$NO_RUST" = 1 ] && return 0
   have cargo || { say "cargo unavailable; skipping cargo-* tools"; return 0; }
-  local tool
-  for tool in cargo-fuzz cargo-audit cargo-deny; do
+  local spec tool
+  for spec in cargo-fuzz@0.13.2 cargo-audit@0.23.0 cargo-deny@0.22.3; do
+    tool="${spec%@*}"
     if [ -x "$HOME/.cargo/bin/$tool" ]; then say "$tool already present"; continue; fi
-    say "installing $tool (compiles from source; this takes a few minutes)"
-    cargo install "$tool" --locked >/dev/null 2>&1 || say "WARN: $tool install failed"
+    say "installing $spec (compiles from source; this takes a few minutes)"
+    cargo install "$tool" --version "${spec##*@}" --locked >/dev/null 2>&1 || \
+      say "WARN: $spec install failed"
   done
 }
 
@@ -260,15 +266,15 @@ install_go_tools() {
     "github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.1" \
     "github.com/hahwul/dalfox/v2@v2.9.2" \
     "github.com/lc/gau/v2/cmd/gau@v2.2.3" \
-    "github.com/tomnomnom/waybackurls@latest" \
+    "github.com/tomnomnom/waybackurls@v0.1.0" \
     "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1" \
-    "github.com/securego/gosec/v2/cmd/gosec@latest" \
-    "golang.org/x/vuln/cmd/govulncheck@latest" \
-    "honnef.co/go/tools/cmd/staticcheck@latest" \
-    "github.com/google/osv-scanner/cmd/osv-scanner@latest" \
-    "github.com/anchore/grype/cmd/grype@latest" \
-    "github.com/anchore/syft/cmd/syft@latest" \
-    "github.com/aquasecurity/trivy/cmd/trivy@latest"; do
+    "github.com/securego/gosec/v2/cmd/gosec@v2.30.0" \
+    "golang.org/x/vuln/cmd/govulncheck@v1.11.0" \
+    "honnef.co/go/tools/cmd/staticcheck@v0.8.2" \
+    "github.com/google/osv-scanner/cmd/osv-scanner@v1.9.2" \
+    "github.com/anchore/grype/cmd/grype@v0.122.1" \
+    "github.com/anchore/syft/cmd/syft@v1.57.2" \
+    "github.com/aquasecurity/trivy/cmd/trivy@v0.76.2"; do
     module="${spec%@*}"
     name="$(basename "$module")"
     case "$name" in
@@ -302,7 +308,7 @@ install_npm_tools() {
   have npm || { say "npm unavailable; skipping retire"; return 0; }
   if have retire; then say "retire already present"; return 0; fi
   say "installing retire (JavaScript dependency scan)"
-  sudo npm install -g retire >/dev/null 2>&1 || npm install -g retire >/dev/null 2>&1 || \
+  sudo npm install -g retire@6.1.2 >/dev/null 2>&1 || npm install -g retire@6.1.2 >/dev/null 2>&1 || \
     say "WARN: retire install failed"
 }
 
