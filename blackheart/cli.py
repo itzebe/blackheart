@@ -9532,6 +9532,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         authorization_gate_passed=True if args.authorized else None,
         scope_reference=args.scope_reference or "",
         run_poc=args.poc,
+        severity=getattr(args, "severity", "") or "",
         dataflow=args.dataflow,
     )
     try:

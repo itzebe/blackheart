@@ -41,6 +41,10 @@ class PayableAssessment:
     dedupe: Optional[dict] = None
     deployment: Optional[dict] = None
     pricing: Optional[dict] = None
+    #: The gate record itself, so the submission package renders from exactly
+    #: what the gate read. It is not copied into ``to_dict`` (the artifact carries
+    #: its own ``candidate.json``).
+    record: Optional[Any] = field(default=None, repr=False, compare=False)
 
     @property
     def stops_here(self) -> bool:
@@ -569,6 +573,7 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         dedupe=dedupe_payload,
         deployment=deployment_used or None,
         pricing=pricing.to_dict(),
+        record=record,
     )
 
 
@@ -645,6 +650,14 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
         payload["program"] = _policy_provenance(program)
     if payable is not None:
         payload["payable"] = payable.to_dict()
+        if payable.record is not None:
+            # The candidate the gate judged, beside the determination. A
+            # submission package renders from this file, so what it renders is
+            # exactly what was gated -- never a rebuilt record.
+            candidate_path = root / "candidate.json"
+            candidate_path.write_text(
+                json.dumps(payable.record.to_dict(), indent=2), encoding="utf-8")
+            payload["candidate_path"] = str(candidate_path)
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     markdown_path.write_text(render_markdown(result, payable), encoding="utf-8")
     return MissionArtifacts(result, root, json_path, markdown_path, payable)

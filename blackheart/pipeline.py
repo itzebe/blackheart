@@ -161,6 +161,10 @@ class PipelineConfig:
     #: Render and run the certificate as a source-level Foundry test. A PoC that
     #: cannot be rendered is reported, never invented.
     run_poc: bool = False
+    #: The operator's impact assessment (low|medium|high|critical). It is
+    #: recorded on the finding so a report states it; whether the program pays
+    #: it is decided by the program's own table, never by this value.
+    severity: str = ""
     poc_timeout: int = 600
     #: Strict verification: INDEPENDENTLY_VERIFIED requires a distinct engine.
     #: A passing Foundry PoC supplies ``foundry``; without one the honest
@@ -226,6 +230,7 @@ class PipelineConfig:
             "rpc": bool(self.rpc),
             "block": self.block,
             "run_poc": self.run_poc,
+            "severity": self.severity,
             "require_independent_engine": self.require_independent_engine,
             "producer_engine": self.producer_engine,
             "verifier_engine": self.verifier_engine,
@@ -626,12 +631,13 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
     return FindingRecord(
         finding_id=_finding_id(config.chain_id, config.address, invariant_id,
                                certificate.get("witness", [])),
-        title=f"{invariant_id} violated in {contract} at {config.address.lower()}",
+        title=(f"{invariant_id} violated in {contract}"
+               + (f" at {config.address.lower()}" if config.address else "")),
         target=config.address.lower(),
-        component=f"ingest:{contract}",
+        component=(contract if ":" in contract else f"ingest:{contract}"),
         affected_version=identity.commit or model.binding.get("source_fingerprint", ""),
         category="value-conservation" if invariant_id.startswith("conservation:") else "invariant-violation",
-        severity="unrated",
+        severity=config.severity or "unrated",
         security_boundary="unprivileged actor",
         attack_prerequisites=["verified source is available", "the modelled surface is reachable"],
         root_cause_file=path,
@@ -690,14 +696,23 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
             + (f"Model coverage: {len(model.model_coverage.get('gaps') or [])} reachable "
                f"gap(s), fingerprint {model.model_coverage.get('fingerprint', '')}. "
                if model.model_coverage else "")
-            + "A model-level reproduction is not a Foundry PoC. "
-            "Severity is unrated: the program's official policy decides it."
+            + ("the witness also runs as a source-level Foundry test. "
+               if (poc or {}).get("status") == "PASS"
+               else "A model-level reproduction is not a Foundry PoC. ")
+            + (f"the impact class is the operator's assessment ({config.severity}); "
+               "the program's official policy decides whether it is paid."
+               if config.severity else
+               "Severity is unrated: the program's official policy decides it.")
         ),
         integrity_impact="value accounting or state invariant violated",
         affected_scope=(f"{contract} in {config.source_path}" if config.source_path
                         else f"{contract} at {config.address.lower()}"),
         exploit_prerequisites=["verified source", "reachable unprivileged operation"],
-        severity_justification="not assigned; eligibility and severity come from the program policy",
+        severity_justification=(
+            f"operator-assessed impact class: {config.severity}; the program's own "
+            "table decides whether that class is paid"
+            if config.severity else
+            "not assigned; eligibility and severity come from the program policy"),
         recommended_fix=f"restore {invariant_id}; add a regression test for the witness sequence",
         invariants_to_restore=[invariant_id],
         regression_tests=["re-run the witness and assert the invariant holds"],

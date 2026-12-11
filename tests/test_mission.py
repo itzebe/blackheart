@@ -149,6 +149,44 @@ def test_a_mission_with_a_policy_stops_at_a_potentially_payable_determination(tm
     assert "does not render a submission package" in markdown
 
 
+def test_the_operator_severity_reaches_the_finding_and_the_report(tmp_path):
+    """An assessment the operator made must appear in what they submit.
+
+    ``mission --severity high`` records the impact class on the finding, so the
+    rendered package states it instead of "unrated". The program's own table is
+    still what decides whether that class is paid -- the recorded value is the
+    operator's claim, and the gate prices from the policy.
+    """
+    from blackheart.pipeline import _make_record
+
+    class _Model:
+        contract = "ingest:VulnerableBank"
+        report = None
+        binding: dict = {}
+        model_coverage: dict = {}
+
+    class _Identity:
+        name = "VulnerableBank"
+        repository = "blackheart"
+        commit = "abc123"
+
+    config = PipelineConfig(source_path="x.sol", severity="high",
+                            evidence_root="")
+    record = _make_record(config, _Model(), [], "conservation:x",
+                          {"witness": [], "trace": []}, {},
+                          {"checks": {}}, [], _Identity())
+    assert record.severity == "high"
+    assert "operator-assessed impact class: high" in record.severity_justification
+    assert record.component == "ingest:VulnerableBank"
+    assert not record.title.endswith(" at ")
+
+    empty = PipelineConfig(source_path="x.sol")
+    assert empty.severity == ""
+    assert empty.to_dict()["severity"] == ""
+    stated = PipelineConfig(source_path="x.sol", severity="high")
+    assert stated.to_dict()["severity"] == "high"
+
+
 def test_the_passed_poc_travels_into_the_evidence_store(tmp_path):
     """A PASS is evidence only when the test that passed is stored with it.
 
