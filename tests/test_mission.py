@@ -1,5 +1,6 @@
 """A mission writes the pipeline's own result; it never upgrades it."""
 
+import json
 from pathlib import Path
 
 from blackheart.mission import run_mission
@@ -410,6 +411,40 @@ def test_cli_mission_with_a_policy_reports_the_determination(tmp_path, capsys):
                "--out", str(tmp_path / "mission")])
     assert rc == 0
     assert "payable: POTENTIALLY PAYABLE" in capsys.readouterr().out
+
+
+def test_cli_mission_reads_the_policy_from_a_document_and_writes_the_candidate(
+        tmp_path, capsys):
+    """The whole chain from a command line: policy document -> determination.
+
+    ``--policy-url`` names a policy file (or URL); the operator does not retype
+    the policy or list its sections. The run reaches POTENTIALLY PAYABLE on a
+    source-only witness and writes ``candidate.json`` -- the record the gate
+    judged -- so a submission package can render from it.
+    """
+    from blackheart.cli import main
+
+    source = tmp_path / "Vault.sol"
+    source.write_text(VULNERABLE, encoding="utf-8")
+    policy = tmp_path / "policy.txt"
+    policy.write_text(POLICY, encoding="utf-8")
+    corpus = tmp_path / "known.json"
+    _novel_corpus().save(corpus)
+    out = tmp_path / "mission"
+    rc = main(["mission", "--source", str(source), "--contract", "Vault",
+               "--depth", "3", "--no-finding",
+               "--policy-url", str(policy), "--program", "Acme",
+               "--known-issues", str(corpus), "--severity", "high",
+               "--evidence", str(tmp_path / "evidence"),
+               "--out", str(out)])
+    printed = capsys.readouterr().out
+    assert rc == 0, printed
+    assert "payable: POTENTIALLY PAYABLE" in printed
+    payload = json.loads((out / "mission.json").read_text(encoding="utf-8"))
+    assert payload["program"]["verified"] is True
+    assert payload["program"]["cited_sections"] == [
+        "Rewards", "In scope", "Out of scope", "Proof of concept required"]
+    assert Path(payload["candidate_path"]).exists()
 
 
 def test_cli_mission_refuses_a_policy_without_a_known_issue_corpus(tmp_path, capsys):

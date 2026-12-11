@@ -181,6 +181,48 @@ Binding the deployment removes the last blocker the operator controls. It does n
 by itself make a finding payable: the witness must also be confirmed by evidence
 (a passing Foundry PoC or an independent engine), which is what `--poc` supplies.
 
+## The policy is read, not retyped
+
+`mission --policy` takes a JSON program record a human assembled. That is a hand
+transcription, and its citation is whatever the human typed. `mission --policy-url`
+takes the official policy itself -- a URL or a local file -- through the preflight
+document reader:
+
+```bash
+blackheart mission --source ./src --contract Vault \
+  --policy-url https://program.example/security --program Acme \
+  --known-issues Acme --severity high
+```
+
+The program record is built from the document's own text, retrieval time and
+content hash. The Gate B citation is then the headings the normalizer actually
+recognised in that text (`In scope`, `Rewards`, ...); an operator who supplies
+`policy_sections` explicitly overrides it, and a document with no recognised
+heading has no sections -- the gate refuses rather than inventing a citation. A
+policy that cannot be read yields an empty record and `F_NOT_ASSESSED`, never a
+guess.
+
+The determination is priced by the program's table (`severity priced from the
+program's own table`), and `mission.json` records the policy provenance
+(`policy_url`, `retrieved_at`, `policy_text_sha256`, `cited_sections`) plus the
+exact record the gate judged (`candidate.json`), so a submission package renders
+from what was gated:
+
+```bash
+blackheart engage report --finding F-1 --gate-record mission/candidate.json \
+  --out submission/
+```
+
+`engage report` prints `gate A_SUBMISSION_READY (PAYABLE)` before it writes
+`report.md` / `email.txt` / `report.pdf`; a record the gate did not clear renders
+nothing. `--severity` is the operator's impact assessment and is recorded on the
+finding with that provenance stated; whether the program pays it is the program
+table's decision.
+
+The evidence a passing PoC contributes is the test itself: the rendered `.t.sol`
+and the source files it imports are stored as `poc-source` and `poc-bundle`, so a
+reviewer re-runs the exact witness instead of trusting an outcome string.
+
 ## Provenance is first class
 
 A `PolicySnapshot` records the exact source URL, retrieval date, a SHA-256 of the

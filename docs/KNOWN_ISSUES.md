@@ -125,7 +125,7 @@ existing corpus rather than replacing it.
 |---|---|
 | before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines; `… check --root-cause --category … --component …` for one structured candidate |
 | at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` (the gate cannot reach B/A without a `NOVEL` screen) |
-| in a mission | `blackheart mission --policy policy.json --known-issues Acme` (required with `--policy`) |
+| in a mission | `blackheart mission --policy policy.json --known-issues Acme` (or `--policy-url`; required whenever a policy is supplied) |
 | in autonomy | `"known_issues": "corpus.json"` in the mission spec |
 | in code | `apply_known_issues(record, corpus)` from `blackheart.bounty.known_gate` |
 
@@ -139,7 +139,7 @@ The gate then returns `VALID_NOT_PAYABLE` with the cited issue, whatever the
 reproduction status — there is no reason to reproduce what the program already
 documents. It returns `F_NOT_ASSESSED` when the screen is `POSSIBLY_KNOWN`,
 `UNVERIFIED` or absent, so an unscreened candidate can never be called payable.
-`blackheart mission --policy` requires `--known-issues`; the autonomy mission spec
+`blackheart mission --policy` (and `--policy-url`) requires `--known-issues`; the autonomy mission spec
 accepts a `known_issues` corpus path or object.
 
 ## Limitations
