@@ -4000,6 +4000,20 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     return 2 if report.verdict == "INCOMPLETE" else 0
 
 
+def cmd_provenance(args: argparse.Namespace) -> int:
+    """Where did this tree's dependencies come from? Exit 2 on a named risk."""
+    from .provenance import render, scan_tree
+
+    report = scan_tree(args.path)
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(render(report), end="")
+    if report.status == "NO_MANIFEST":
+        return 2
+    return 2 if report.status == "PROVENANCE_RISK" else 0
+
+
 def cmd_artifact(args: argparse.Namespace) -> int:
     """Sign and verify a produced artifact with ML-DSA-65. Never a weaker scheme."""
     from .pqc import artifact_sig
@@ -11415,6 +11429,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    prov = sub.add_parser(
+        "provenance",
+        help="check where a tree's dependencies come from (git, tarball, registry)")
+    prov.add_argument("path", nargs="?", default=".")
+    prov.add_argument("--json", action="store_true")
+    prov.set_defaults(func=cmd_provenance)
 
     art = sub.add_parser(
         "artifact", help="sign/verify an artifact with ML-DSA-65 (never ECDSA)")
