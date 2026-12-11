@@ -273,7 +273,11 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   marked `slow`; run them with `pytest tests/test_engines_live.py -m live`.
 - **Skills** live in `skills/` (Markdown + YAML frontmatter). **Agents** live in
   `agents/`. `blackheart provision` links both into `.openhands/{skills,agents}`
-  for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`.
+  for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`; the
+  triage skill — the gate that keeps a lead from being reported as a finding and
+  refuses to suppress uncertainty as a false positive — is
+  `skills/finding-triage/` (`tests/test_acceptance.py` binds it to
+  `doctrine.FINDING_VERDICTS`).
 - **Product surface**: `blackheart version` (and global `--version`),
   `blackheart info`, `blackheart guide`, `blackheart init`, `blackheart demo`,
   and `blackheart doctor --json`. `blackheart/product.py` holds the scaffold, the
