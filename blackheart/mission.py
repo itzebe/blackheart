@@ -99,6 +99,14 @@ def render_markdown(result: PipelineResult,
         f"- Invariant: `{result.invariant_id or 'none'}`",
         f"- Finding: `{result.finding_id or 'none'}` "
         f"(`{result.finding_status or 'none'}`)",
+    ]
+    if result.deployment:
+        truth = result.deployment.get("truth") or {}
+        lines.append(
+            f"- Deployment: `{truth.get('status', '')}` "
+            f"{truth.get('address', '')} (bound={result.deployment.get('bound')}, "
+            f"source_bound={truth.get('source_bound')})")
+    lines += [
         "",
         "## Stages",
         "",
@@ -522,6 +530,14 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
                 ) -> MissionArtifacts:
     """Run the source pipeline, gate the witness when a policy is supplied."""
     result = run_source_pipeline(config)
+    # The binding is evidence even when the run produced no finding: record it
+    # on the result so mission.json shows the deployment the model was measured
+    # against, and never present a local source model as a deployment claim.
+    if not result.deployment and deployment:
+        verified, truth, notes, used = _resolve_deployment(
+            result, config, deployment, program or {})
+        if used:
+            result.deployment = used
     deployment_notes = _bind_record_to_deployment(result, config, deployment, program or {})
     deployment_notes += _apply_review(result, config, review)
     payable = None
