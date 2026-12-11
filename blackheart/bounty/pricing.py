@@ -30,7 +30,13 @@ __all__ = ["SeverityPricing", "price_severity"]
 _NOT_PAID = (
     "not eligible", "ineligible", "not rewarded", "no reward", "not payable",
     "not applicable", "out of scope", "not accepted", "will not be rewarded",
-    "$0", "0 usd",
+)
+
+#: A stated zero amount. Matched as a whole figure: as a substring, "$0"/"0 usd"
+#: also matched inside "100000 USD", so every round payout tier read as unpaid.
+_ZERO_MONEY = (
+    re.compile(r"\$\s*0+(?:\.0+)?(?!\d)"),
+    re.compile(r"(?<![\d,.])0+(?:\.0+)?\s*(?:usd|eur|gbp|dollars)\b"),
 )
 
 #: Markers that a line states a payment.
@@ -72,7 +78,9 @@ def _by_band(mapping: dict[str, str]) -> dict[str, str]:
 
 def _states_no_payment(line: str) -> bool:
     low = line.lower()
-    return any(marker in low for marker in _NOT_PAID)
+    if any(marker in low for marker in _NOT_PAID):
+        return True
+    return any(pattern.search(low) for pattern in _ZERO_MONEY)
 
 
 def _states_payment(line: str) -> bool:

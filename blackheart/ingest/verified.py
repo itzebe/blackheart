@@ -40,15 +40,48 @@ class RuntimeBinding:
     detail: str = ""
     recompiled_length: int = 0
     deployed_length: int = 0
+    #: The compiler settings that reproduced the runtime, or every combination
+    #: tried when none did. The catalogue a bind searched is evidence too.
+    settings: dict = field(default_factory=dict)
+    searched: tuple = ()
 
     @property
     def bound(self) -> bool:
         return self.status in ("EXACT", "METADATA_ONLY")
 
     def to_dict(self) -> dict:
-        return {"status": self.status, "bound": self.bound, "detail": self.detail,
-                "recompiled_length": self.recompiled_length,
-                "deployed_length": self.deployed_length}
+        out = {"status": self.status, "bound": self.bound, "detail": self.detail,
+               "recompiled_length": self.recompiled_length,
+               "deployed_length": self.deployed_length}
+        if self.settings:
+            out["settings"] = dict(self.settings)
+        if self.searched:
+            out["searched"] = [dict(item) for item in self.searched]
+        return out
+
+
+#: Compiler settings a bind tries when the deployment's own are unknown -- a
+#: local source tree carries no build settings, and a real deployment is built
+#: with whatever the project configured. Etherscan-style verification searches
+#: the same bounded space; the first combination that reproduces the runtime is
+#: recorded, and none matching is a MISMATCH that names everything tried.
+SETTINGS_CANDIDATES: tuple[dict[str, Any], ...] = (
+    {"optimizer": None, "optimizer_runs": None, "evm_version": ""},
+    {"optimizer": False, "optimizer_runs": None, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 200, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 10000, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 1, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 200, "evm_version": "paris"},
+    {"optimizer": True, "optimizer_runs": 200, "evm_version": "shanghai"},
+    {"optimizer": False, "optimizer_runs": None, "evm_version": "paris"},
+    {"optimizer": False, "optimizer_runs": None, "evm_version": "shanghai"},
+)
+
+
+def _settings_label(settings: dict) -> dict:
+    return {"optimizer": settings.get("optimizer"),
+            "optimizer_runs": settings.get("optimizer_runs"),
+            "evm_version": settings.get("evm_version") or "default"}
 
 
 @dataclass
@@ -232,12 +265,48 @@ def bind_verified_source(
         return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied")
     if recompile is None and auto_recompile:
         from .solc import default_recompiler
+
         bundle = attestation.bundle
-        recompile = default_recompiler(
-            bytes(runtime_code), include_paths=include_paths, remappings=remappings,
-            optimizer=(bundle.optimizer if bundle is not None else None),
-            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
-            evm_version=(bundle.evm_version if bundle is not None else ""))
+        known = bundle is not None and (
+            bundle.optimizer is not None or bundle.optimizer_runs is not None
+            or bundle.evm_version)
+        if known:
+            settings = ({"optimizer": bundle.optimizer,
+                         "optimizer_runs": bundle.optimizer_runs,
+                         "evm_version": bundle.evm_version or ""},)
+        else:
+            settings = SETTINGS_CANDIDATES
+        tried: list[dict] = []
+        failures: list[RuntimeBinding] = []
+        for candidate in settings:
+            recompile_one = default_recompiler(
+                bytes(runtime_code), include_paths=include_paths,
+                remappings=remappings, optimizer=candidate.get("optimizer"),
+                optimizer_runs=candidate.get("optimizer_runs"),
+                evm_version=candidate.get("evm_version") or "")
+            attempt = _bind_source(files, attestation.compiler,
+                                   bytes(runtime_code), recompile_one)
+            label = _settings_label(candidate)
+            tried.append(label)
+            if attempt.bound:
+                attempt.settings = label
+                attempt.searched = tuple(tried)
+                return attempt
+            failures.append(attempt)
+        # Report the most informative failure: a build that could not run says
+        # more than a byte mismatch, and a mismatch names the closest settings.
+        best = next((f for f in failures
+                     if f.status in ("RECOMPILE_FAILED", "NO_RECOMPILE")), None)
+        if best is None and failures:
+            best = min(failures, key=lambda f: abs(
+                (f.recompiled_length or 0) - (f.deployed_length or 0)))
+        if best is None:
+            return RuntimeBinding("NO_RECOMPILE", "no compiler settings were tried")
+        best.searched = tuple(tried)
+        if best.status == "MISMATCH" and len(tried) > 1:
+            best.detail = (best.detail + f"; {len(tried)} compiler setting "
+                           "combination(s) tried, none reproduced the runtime")
+        return best
     return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
 
 

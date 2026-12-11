@@ -165,3 +165,36 @@ def test_the_table_fills_a_silent_reward_claim():
 def test_a_record_without_pricing_keeps_the_operator_stated_behaviour():
     out = gate_candidate(_record())
     assert out.disposition == Disposition.SUBMISSION_READY
+
+
+ROUND_TABLE = """Acme Labs
+In scope
+- Vault
+Rewards
+- Critical: up to 100000 USD
+- High: up to 25000 USD
+- Medium: up to 5000 USD
+- Low: up to 500 USD
+"""
+
+
+def test_a_round_thousand_payout_is_not_read_as_zero():
+    """`0 usd` as a substring also matched `100000 usd`.
+
+    Every program that pays round figures -- nearly all of them -- had its whole
+    table read as "the program's table does not pay", so a Critical came back
+    unpaid while the reason quoted the line that pays it. The zero marker has to
+    be a whole figure.
+    """
+    policy = _policy(ROUND_TABLE)
+    for band in ("critical", "high", "medium", "low"):
+        out = price_severity(policy, band)
+        assert out.reward_available is True, (band, out.reason)
+
+
+def test_a_stated_zero_payout_is_still_unpaid():
+    for line in ("Critical: $0", "Critical: 0 USD", "Critical: 0usd"):
+        out = price_severity(_policy(
+            "Acme Labs\nIn scope\n- Vault\nRewards\n" + line + "\n"), "critical")
+        assert out.reward_available is False, (line, out.reason)
+        assert "does not pay" in out.reason
