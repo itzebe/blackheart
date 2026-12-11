@@ -1,0 +1,51 @@
+"""Tricrypto-NG invariant solver: exactness of the helpers and scale invariance of D.
+
+A converged D means "the invariant is consistent for these balances", never "the
+pool is safe".
+"""
+
+from __future__ import annotations
+
+from blackheart.venues.tricrypto import (
+    A_MULTIPLIER,
+    _icbrt,
+    _sort,
+    newton_D,
+)
+
+ANN = 27 * 100 * A_MULTIPLIER     # A = 100
+GAMMA = 10**16                    # gamma = 0.01e18
+
+
+def test_icbrt_is_an_exact_floor_cube_root():
+    for k in range(1, 60):
+        c = k**3
+        assert _icbrt(c) == k
+        assert _icbrt(c + 1) == k          # floor
+        assert _icbrt(c - 1) == k - 1
+    assert _icbrt(0) == 0
+
+
+def test_sort_is_descending():
+    assert _sort((1, 3, 2)) == [3, 2, 1]
+    assert _sort((5, 5, 1)) == [5, 5, 1]
+    assert _sort((2, 9, 4)) == [9, 4, 2]
+
+
+def test_newton_D_on_equal_balances_is_three_times_x():
+    x = [10**24, 10**24, 10**24]
+    d = newton_D(ANN, GAMMA, x)
+    assert abs(d - 3 * 10**24) <= 3 * 10**24 // 10**6
+
+
+def test_newton_D_is_scale_invariant():
+    x = [10**24, 2 * 10**24, 3 * 10**24]
+    d1 = newton_D(ANN, GAMMA, x)
+    d2 = newton_D(ANN, GAMMA, [10 * v for v in x])
+    assert abs(d2 - 10 * d1) <= 10 * d1 // 10**6
+
+
+def test_newton_D_converges_for_unbalanced_balances():
+    x = [10**24, 2 * 10**24, 5 * 10**24]
+    d = newton_D(ANN, GAMMA, x)
+    assert 0 < d < sum(x)                  # D never exceeds the sum
