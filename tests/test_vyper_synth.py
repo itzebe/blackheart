@@ -168,3 +168,36 @@ def f(x: uint256):
 '''
     _, report = synthesize_vyper(src, name="Tuple")
     assert "f" in report.modelled_ops
+
+
+def test_a_tail_call_to_a_modelled_helper_is_modelled():
+    src = '''
+total: public(uint256)
+@internal
+def _bump(x: uint256) -> uint256:
+    self.total += x
+    return x
+@external
+def outer(x: uint256) -> uint256:
+    return self._bump(x)
+'''
+    _, report = synthesize_vyper(src, name="Tail")
+    assert "outer" in report.modelled_ops
+
+
+def test_a_tail_call_to_an_unmodelled_helper_is_unmodelled():
+    # Delegating to a helper the model cannot represent is a gap, not a no-op
+    # that reads as clean.
+    src = '''
+total: public(uint256)
+@internal
+def _hard(n: uint256) -> uint256:
+    for i in range(20):
+        self.total += i
+    return n
+@external
+def outer(n: uint256) -> uint256:
+    return self._hard(n)
+'''
+    _, report = synthesize_vyper(src, name="Tail")
+    assert "outer" in report.unmodelled_ops

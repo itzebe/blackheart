@@ -899,8 +899,8 @@ VYPER_LOOP = """# @version ^0.3.0
 balanceOf: public(HashMap[address, uint256])
 
 @external
-def loop(n: uint256):
-    for i in range(n):
+def loop():
+    for i in range(10):
         self.balanceOf[msg.sender] += 1
 """
 

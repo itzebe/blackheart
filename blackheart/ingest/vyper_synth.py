@@ -234,9 +234,40 @@ def _emit_block(lines: list[tuple[int, str]], i: int, indent: int) -> tuple[list
     return out, i
 
 
+def _logical_lines(source: str) -> list[str]:
+    """Join physical lines whose brackets are unbalanced (a multi-line call)."""
+    raw = source.splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        line = raw[i]
+        if not line.strip():
+            out.append(line)
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip())
+        text = line.strip()
+        while i + 1 < len(raw) and (text.count("(") != text.count(")")
+                                    or text.count("[") != text.count("]")):
+            i += 1
+            text += " " + raw[i].strip()
+        text = re.sub(r",\s*\)", ")", text)
+        out.append(" " * indent + text)
+        i += 1
+    return out
+
+
+def _normalize_type(typ: str) -> str:
+    """``DynArray[uint256, N]`` -> ``uint256[]`` so the local-decl regex reads it."""
+    match = re.match(r"DynArray\[\s*([A-Za-z_]\w*)\s*,", typ.strip())
+    if match:
+        return f"{match.group(1)}[]"
+    return typ.strip()
+
+
 def _to_solidity_body(body: str) -> str:
     lines: list[tuple[int, str]] = []
-    for raw in body.splitlines():
+    for raw in _logical_lines(body):
         if not raw.strip() or raw.strip().startswith("#"):
             continue
         indent = len(raw) - len(raw.lstrip())
@@ -250,6 +281,9 @@ def _to_solidity_body(body: str) -> str:
         # it must not be erased, or a ``x not in [self, ...]`` guard loses a check.
         text = re.sub(r"\bself\b", "address(this)", text)
         text = _lower_builtins(text)
+        # Vyper's ``default_return_value=True`` is a call hint for tokens that
+        # return no data; it is not an argument the call takes.
+        text = re.sub(r",\s*default_return_value\s*=\s*[^,)]*", "", text)
         assert_form = _strip_assert(text)
         if assert_form is not None:
             text = assert_form
@@ -258,7 +292,7 @@ def _to_solidity_body(body: str) -> str:
         if not text.endswith(":"):
             local = _VYPER_LOCAL_RE.match(text)
             if local is not None:
-                name, typ, value = local.group(1), local.group(2).strip(), local.group(3)
+                name, typ, value = local.group(1), _normalize_type(local.group(2)), local.group(3)
                 text = f"{typ} {name}" + (f" = {value.strip()}" if value else "")
             else:
                 text = _wrap_tuple_target(text)
@@ -299,13 +333,21 @@ def vyper_to_surface(source: str, name: str = "Vyper", path: str = "<vyper>") ->
     report = scan_vyper(source, path)
     functions = tuple(_function(fn, name) for fn in report.functions)
     modifiers = ("nonreentrant",) if any(f.nonreentrant for f in report.functions) else ()
+    state_vars = list(report.state_vars)
+    # ``implements: ERC20`` supplies totalSupply/balanceOf/allowance without a
+    # declaration in this file. Without the supply scalar the conservation
+    # invariant has nothing to pair, so the pool reads as "nothing to check".
+    if re.search(r"^\s*implements\s*:\s*ERC20", source, re.M):
+        for inherited in ("totalSupply", "balanceOf", "allowance"):
+            if inherited not in state_vars:
+                state_vars.append(inherited)
     return ContractSurface(
         name=name,
         kind="contract",
         path=path,
         line=1,
         functions=functions,
-        state_vars=tuple(report.state_vars),
+        state_vars=tuple(state_vars),
         modifiers_defined=modifiers,
     )
 

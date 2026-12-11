@@ -1472,6 +1472,23 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # treating it as a no-op would apply code Solidity never reaches.
         if allow_locals:
             return False
+        if stmt.startswith("return ") and internal_names:
+            # ``return self._helper(args)`` runs the helper's effects before it
+            # returns; a bare halt dropped them and modelled the whole
+            # delegating body (Curve's exchange -> _exchange) as a no-op.
+            expr = stmt[len("return "):].strip()
+            tail = re.match(r"^([A-Za-z_]\w*)\s*\((.*)\)$", expr, re.S)
+            if tail and tail.group(1) in internal_names:
+                try:
+                    tail_args: Optional[tuple] = tuple(
+                        _parse_arg(arg, opaques)
+                        for arg in _split_args(tail.group(2)))
+                except ValueError:
+                    tail_args = None
+                if tail_args is not None:
+                    tail_call = _Call("", tail.group(1), tail_args, condition)
+                    calls.append(tail_call)
+                    ordered.append(tail_call)
         effect = _Effect("halt", "", None, ("num", 1), condition)
         effects.append(effect)
         ordered.append(effect)
@@ -4092,6 +4109,14 @@ def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
                 return True
             continue
         text = item[1].strip()
+        if text.startswith(("for", "while", "do")):
+            # A loop body is part of the function: a write inside it is a write.
+            open_brace = text.find("{")
+            if open_brace != -1 and text.rfind("}") > open_brace:
+                inner = text[open_brace + 1:text.rfind("}")]
+                if _body_writes_state(inner, by_name, depth + 1):
+                    return True
+            continue
         if _UNSAFE_EFFECT_RE.search(text):
             return True
         if _LOCAL_DECL_RE.match(text):
@@ -4289,6 +4314,13 @@ def _fork_unresolvable_conditions(models: tuple[OpModel, ...],
     return notes
 
 
+def _tail_call_name(body: str) -> Optional[str]:
+    """The callee of a body that is exactly ``return callee(...)``."""
+    text = body.strip().rstrip(";").strip()
+    match = re.match(r"^return\s+(?:this\.)?([A-Za-z_]\w*)\s*\(.*\)$", text, re.S)
+    return match.group(1) if match else None
+
+
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None,
                solc_version: str = "",
@@ -4360,10 +4392,18 @@ def synthesize(contract: ContractSurface, *,
                 declarations.append(func.name)
             continue
         if func.externally_callable:
-            models.append(interpret(func, owner_var, internal_names,
-                                     structs_index, state_names, events,
-                                     bare_call_names=bare_names,
-                                     modifier_bodies=modifier_bodies))
+            model = interpret(func, owner_var, internal_names,
+                              structs_index, state_names, events,
+                              bare_call_names=bare_names,
+                              modifier_bodies=modifier_bodies)
+            tail = _tail_call_name(func.body)
+            if tail and tail in by_name and tail not in internal_names:
+                # The body delegates to an internal helper this model could not
+                # represent. That is a gap, not a no-op that reads as clean.
+                model = replace(
+                    model, modelled=False,
+                    unmodelled=tuple(model.unmodelled) + (func.body.strip(),))
+            models.append(model)
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
