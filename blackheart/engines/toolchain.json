@@ -127,19 +127,47 @@
   "toolchain": {
     "forge": {
       "version": "1.10.1",
-      "kind": "foundryup",
+      "kind": "github-release",
+      "repo": "foundry-rs/foundry",
+      "asset_template": "foundry_v{version}_{os}_{arch}.tar.gz",
+      "asset_arch": {
+        "x86_64": "amd64",
+        "aarch64": "arm64"
+      },
+      "sha256_by_arch": {
+        "x86_64": "577ba5548f74748c7e75bd324a98084b8812b1a34001b5c9527c832975ad06bc",
+        "aarch64": ""
+      },
+      "binary": "forge",
+      "provides": [
+        "forge",
+        "cast",
+        "anvil"
+      ],
+      "install_dir": "~/.blackheart/bin",
       "upstream": "https://github.com/foundry-rs/foundry",
       "license": "MIT OR Apache-2.0",
-      "install_dir": "~/.foundry/bin",
-      "resource_notes": "Required by crytic-compile's Foundry platform, which Slither, Echidna and Medusa all use to compile a Foundry target. Without it, compilation raises FileNotFoundError and the engine exits non-zero -- which must never be read as a clean scan."
+      "resource_notes": "One pinned archive provides forge, cast and anvil. Required by crytic-compile's Foundry platform (Slither, Echidna, Medusa) and by the source-level PoC runner. Without it, compilation raises FileNotFoundError and the engine exits non-zero -- which must never be read as a clean scan."
     },
     "solc": {
       "version": "0.8.26",
-      "kind": "solc-select",
+      "kind": "github-release",
+      "repo": "ethereum/solidity",
+      "asset_template": "solc-linux-{arch}-v{version}+commit.8a97fa7a",
+      "asset_arch": {
+        "x86_64": "amd64",
+        "aarch64": "arm64"
+      },
+      "sha256_by_arch": {
+        "x86_64": "d5f23436f443edb85d8e76906d12f0a86ce0490e7663a9e608efeb7a93f149ef",
+        "aarch64": ""
+      },
+      "asset_is_binary": true,
+      "binary": "solc",
+      "install_dir": "~/.blackheart/bin",
       "upstream": "https://github.com/ethereum/solidity",
       "license": "GPL-3.0",
-      "install_dir": "~/.solc-select/artifacts",
-      "resource_notes": "Installed through solc-select (in the slither venv). A target that pins a different pragma needs that version added; the adapter does not guess a compiler version."
+      "resource_notes": "The standalone compiler is the narrowest dependency: the in-engine standard-JSON compile needs no Foundry project and no human. A target that pins a different pragma needs that version installed; the adapter does not guess a compiler version and reports NO_COMPILER with the solc-select remedy."
     }
   },
   "notes": [

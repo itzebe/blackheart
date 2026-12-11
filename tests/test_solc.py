@@ -152,6 +152,7 @@ def test_entry_files_compile_only_the_import_closure(tmp_path):
 
     def runner(cmd, **kwargs):
         seen["cmd"] = cmd
+        seen["input"] = json.loads(kwargs.get("input") or "{}")
         payload = {"contracts": {"src/A.sol:A": {
             "abi": [], "bin": "6000", "bin-runtime": "6001"}}}
         return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
@@ -166,9 +167,12 @@ def test_entry_files_compile_only_the_import_closure(tmp_path):
         runner=runner,
     )
     assert outcome.status == "OK", outcome.reason
-    assert any(path.endswith("src/contracts/A.sol") for path in seen["cmd"])
-    assert any(path.endswith("src/contracts/B.sol") for path in seen["cmd"])
-    assert not any(path.endswith("Broken.sol") for path in seen["cmd"])
+    # The entry closure is what the compiler is asked to build: A and its import
+    # B, never the unrelated broken file.
+    sent = set(seen["input"]["sources"])
+    assert any(path.endswith("src/contracts/A.sol") for path in sent)
+    assert any(path.endswith("src/contracts/B.sol") for path in sent)
+    assert not any(path.endswith("Broken.sol") for path in sent)
 
 
 def test_a_missing_import_is_named_from_the_compiler(tmp_path):

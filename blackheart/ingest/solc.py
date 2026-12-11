@@ -32,10 +32,11 @@ except ImportError:  # pragma: no cover - the package requires 3.11
     tomllib = None  # type: ignore[assignment]
 
 from .compile import (
+    STANDARD_JSON_OUTPUTS,
     CompiledArtifact,
+    compile_standard_json,
     find_compiler,
     parse_forge_artifacts,
-    parse_solc_combined_json,
 )
 
 STATUSES = ("OK", "NO_COMPILER", "INCOMPLETE")
@@ -872,29 +873,40 @@ def compile_sources(
             # Foundry 1.10 no longer includes the AST unless asked; without
             # --ast the source binding silently falls back to the lexer.
             cmd = [path, "build", "--json", "--ast"]
-        else:
-            sol_files = sorted(str(p.relative_to(root))
-                               for p in src.rglob("*.sol"))
-            if not sol_files:
+            try:
+                proc = invoke(cmd, cwd=str(root), capture_output=True, text=True,
+                              timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 return SourceCompile("INCOMPLETE", tool=tool,
-                                     reason="the selected entry has no Solidity files")
+                                     reason=f"compiler failed: {exc}")
+            payload = None
+            try:
+                payload = json.loads(proc.stdout or "")
+            except (ValueError, TypeError):
+                pass
+            artifacts = parse_forge_artifacts(payload)
+            diagnostic = _compiler_diagnostic(payload, (proc.stdout or proc.stderr or ""))
+            if not artifacts or getattr(proc, "returncode", 0) != 0:
+                reason = ("the compiler produced no parseable artifacts "
+                          "(a build failure is not a clean build)")
+                if diagnostic:
+                    reason += f": {diagnostic}"
+                if unresolved:
+                    reason += "; unresolved imports: " + ", ".join(unresolved[:5])
+                return SourceCompile(
+                    "INCOMPLETE", tool=tool, reason=reason,
+                    output=(proc.stdout or proc.stderr or "")[:2000],
+                )
+            return SourceCompile("OK", tool=tool, artifacts=artifacts,
+                                 reason=f"compiled {len(artifacts)} contract(s) with {tool}")
+        else:
             version = _solc_version(Path(path).resolve())
             unknown = version == (0, 0, 0)
-            # solc option eras: --base-path arrived in 0.6.0, --include-path in
-            # 0.8.8, and combined-json storage-layout in 0.6.0. 0.4/0.5 reject
-            # all three, so passing them is a build failure, not a warning.
+            # solc option eras: --base-path arrived in 0.6.0 and --include-path
+            # in 0.8.8; 0.4/0.5 reject both, so passing them is a build failure,
+            # not a warning.
             base_path = unknown or version >= (0, 6, 0)
             include_path = unknown or version >= (0, 8, 8)
-            fields = "abi,bin,bin-runtime,ast"
-            if version >= (0, 6, 0):
-                fields += ",storage-layout"
-            cmd = [path]
-            if base_path:
-                cmd += ["--base-path", str(root)]
-            cmd += ["--combined-json", fields]
-            if include_path:
-                for include in includes:
-                    cmd += ["--include-path", include]
             solc_remaps = _solc_remappings(remaps, project, includes)
             allowed = [str(root), *includes]
             for include in includes:
@@ -906,42 +918,33 @@ def compile_sources(
                 for candidate in (target, os.path.realpath(target)):
                     if candidate and candidate not in allowed:
                         allowed.append(candidate)
-            cmd += ["--allow-paths", ",".join(allowed)]
-            cmd += solc_remaps
-            if optimizer is not None:
-                cmd += ["--optimize"] if optimizer else ["--no-optimize"]
-            if optimizer_runs is not None:
-                cmd += ["--optimize-runs", str(optimizer_runs)]
-            if evm_version:
-                cmd += ["--evm-version", evm_version]
-            cmd += sol_files
-        try:
-            proc = invoke(cmd, cwd=str(root), capture_output=True, text=True,
-                          timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return SourceCompile("INCOMPLETE", tool=tool,
-                                 reason=f"compiler failed: {exc}")
-        payload = None
-        try:
-            payload = json.loads(proc.stdout or "")
-        except (ValueError, TypeError):
-            pass
-        artifacts = (parse_forge_artifacts(payload) if tool == "forge"
-                     else parse_solc_combined_json(payload))
-        diagnostic = _compiler_diagnostic(payload, (proc.stdout or proc.stderr or ""))
-        if not artifacts or getattr(proc, "returncode", 0) != 0:
-            reason = ("the compiler produced no parseable artifacts "
-                      "(a build failure is not a clean build)")
-            if diagnostic:
-                reason += f": {diagnostic}"
-            if unresolved:
-                reason += "; unresolved imports: " + ", ".join(unresolved[:5])
-            return SourceCompile(
-                "INCOMPLETE", tool=tool, reason=reason,
-                output=(proc.stdout or proc.stderr or "")[:2000],
+            sources = {
+                str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace")
+                for p in src.rglob("*.sol")
+            }
+            # storageLayout is a 0.6.0+ output; asking an older compiler for it
+            # is a warning at best, so the request follows the same era rules.
+            outputs = STANDARD_JSON_OUTPUTS if version >= (0, 6, 0) else (
+                "abi", "evm.bytecode.object", "evm.deployedBytecode.object")
+            outcome = compile_standard_json(
+                sources, path, cwd=root,
+                base_path=str(root) if base_path else "",
+                include_paths=includes if include_path else [],
+                allow_paths=allowed,
+                remappings=solc_remaps,
+                optimizer=optimizer, optimizer_runs=optimizer_runs,
+                evm_version=evm_version, outputs=outputs,
+                timeout=timeout, runner=runner,
             )
-        return SourceCompile("OK", tool=tool, artifacts=artifacts,
-                             reason=f"compiled {len(artifacts)} contract(s) with {tool}")
+            if outcome.status != "OK":
+                reason = outcome.reason
+                if unresolved:
+                    reason += "; unresolved imports: " + ", ".join(unresolved[:5])
+                return SourceCompile("INCOMPLETE", tool=tool, reason=reason,
+                                     artifacts=outcome.artifacts,
+                                     output=outcome.output)
+            return SourceCompile("OK", tool=tool, artifacts=outcome.artifacts,
+                                 reason=f"compiled {len(outcome.artifacts)} contract(s) with {tool}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

@@ -227,11 +227,12 @@ def _probe_engine(name: str, spec: dict[str, Any],
 
 
 def _probe_toolchain(name: str, spec: dict[str, Any]) -> CheckResult:
-    """Verify a compiler/toolchain entry (forge, solc)."""
+    """Verify a compiler/toolchain entry (forge, solc, anvil)."""
     expected = str(spec.get("version") or "")
     result = CheckResult(name=name, kind=str(spec.get("kind") or ""),
                          expected_version=expected)
     install_dir = str(spec.get("install_dir") or "")
+    binary_name = str(spec.get("binary") or name)
     binary: Optional[Path] = None
     if spec.get("kind") == "solc-select" and install_dir and expected:
         # Resolve the exact pinned build, not whatever solc-select calls current:
@@ -241,7 +242,17 @@ def _probe_toolchain(name: str, spec: dict[str, Any]) -> CheckResult:
         if versioned.is_file() and os.access(versioned, os.X_OK):
             binary = versioned
     if binary is None:
-        binary = _resolve(name, install_dir)
+        binary = _resolve(binary_name, install_dir)
+    if binary is None and expected:
+        # A bootstrap may install a version-named compiler (solc-0.8.26); the
+        # pinned version must resolve to that copy, not a bare name on PATH.
+        for candidate in (
+            Path(install_dir).expanduser() / f"{binary_name}-{expected}",
+            BIN_ROOT / f"{binary_name}-{expected}",
+        ):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                binary = candidate
+                break
     if binary is None:
         result.state = "MISSING"
         result.problems.append(f"{name} is not installed")
@@ -325,14 +336,20 @@ def release_url(spec: dict[str, Any]) -> str:
     ``tag_template`` exists because not every project tags releases ``v<version>``
     and not every project's tag equals the version its binary prints. ``asset_os``
     exists because some assets name the platform as ``linux``/``macos`` rather
-    than only the architecture.
+    than only the architecture. When a template uses ``{os}`` and no per-arch
+    mapping is given, the host OS is used (Linux -> ``linux``, macOS -> ``darwin``).
     """
     repo = str(spec["repo"])
     version = str(spec["version"])
     tag = str(spec.get("tag_template") or "v{version}").format(version=version)
     arch = (spec.get("asset_arch") or {}).get(host_arch(), host_arch())
-    os_name = (spec.get("asset_os") or {}).get(host_arch(), "linux")
-    asset = str(spec["asset_template"]).format(version=version, arch=arch, os=os_name)
+    os_map = spec.get("asset_os") or {}
+    if host_arch() in os_map:
+        os_name = os_map[host_arch()]
+    else:
+        os_name = {"darwin": "darwin"}.get(platform.system().lower(), "linux")
+    asset = str(spec["asset_template"]).format(
+        version=version, arch=arch, os=os_name, commit=spec.get("commit", ""))
     return f"https://github.com/{repo}/releases/download/{tag}/{asset}"
 
 
@@ -376,6 +393,7 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
     expected_sha = pinned_sha256(spec, arch)
 
     dest_dir.mkdir(parents=True, exist_ok=True)
+    provides = [str(name) for name in (spec.get("provides") or [])] or [binary_name]
     with tempfile.TemporaryDirectory() as tmp:
         download = Path(tmp) / asset
         with urllib.request.urlopen(url, timeout=120) as response, \
@@ -398,13 +416,20 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
                     continue
                 member.name = os.path.basename(member.name)
                 tar.extract(member, path=tmp)
-        extracted = Path(tmp) / binary_name
-        if not extracted.is_file():
-            raise RuntimeError(f"{asset} did not contain {binary_name}")
-        target = dest_dir / binary_name
-        shutil.copy2(extracted, target)
-        target.chmod(0o755)
-        return target
+        installed: Optional[Path] = None
+        for name in provides:
+            extracted = Path(tmp) / name
+            if not extracted.is_file():
+                if name == binary_name:
+                    raise RuntimeError(f"{asset} did not contain {binary_name}")
+                continue
+            target = dest_dir / name
+            shutil.copy2(extracted, target)
+            target.chmod(0o755)
+            installed = installed or target
+        if installed is None:
+            raise RuntimeError(f"{asset} did not contain any of {provides}")
+        return installed
 
 
 def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
@@ -418,17 +443,20 @@ def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
     """
     data = manifest or load_manifest()
     engines = {**data.get("engines", {}), **(data.get("bytecode_tools") or {})}
+    toolchain = data.get("toolchain", {})
     say = log or (lambda _msg: None)
     interpreter = python or sys.executable
 
     wanted = only or list(engines)
-    unknown = [n for n in wanted if n not in engines]
+    unknown = [n for n in wanted if n not in engines and n not in toolchain]
     if unknown:
         raise KeyError(f"unknown engine(s): {', '.join(unknown)}")
 
     BIN_ROOT.mkdir(parents=True, exist_ok=True)
 
     for name in wanted:
+        if name not in engines:
+            continue
         spec = engines[name]
         kind = str(spec.get("kind") or "")
         if kind == "pip":
@@ -442,6 +470,21 @@ def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
             _download_release(spec, BIN_ROOT)
         else:
             raise ValueError(f"{name}: unsupported install kind {kind!r}")
+
+    # The compilers and the local EVM are pinned the same way as the engines: a
+    # floating solc/forge makes a compile unreproducible. A `github-release`
+    # toolchain entry is installed here; a legacy `solc-select`/`foundryup` entry
+    # is left to that upstream tool and reported by doctor if absent.
+    wanted_tc = [n for n in (only or list(toolchain)) if n in toolchain]
+    for name in wanted_tc:
+        spec = toolchain[name]
+        kind = str(spec.get("kind") or "")
+        if kind != "github-release":
+            say(f"skipping {name}: install kind {kind!r} is managed upstream")
+            continue
+        install_dir = Path(str(spec.get("install_dir") or BIN_ROOT)).expanduser()
+        say(f"downloading {name} {spec.get('version')} into {install_dir}")
+        _download_release(spec, install_dir)
 
     return doctor(manifest=data)
 

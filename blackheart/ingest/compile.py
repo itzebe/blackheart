@@ -77,10 +77,15 @@ def find_compiler() -> Optional[tuple[str, str]]:
     Uses the toolchain resolver, which searches the isolated install directories
     and ``PATH`` explicitly -- a compiler found only by luck of the shell is not
     found at all in the next process.
+
+    ``solc`` is preferred over ``forge``: a standalone compiler is the narrowest
+    dependency (one pinned binary, no project framework, no warm-cache quirks),
+    and it exposes the standard-JSON interface that carries the AST and bytecode
+    together. ``forge`` remains the fallback for a host that has only Foundry.
     """
     from ..engines.solidity.base import resolve_tool
 
-    for tool in ("forge", "solc"):
+    for tool in ("solc", "forge"):
         found = resolve_tool(tool)
         if found is not None:
             return tool, found.binary
@@ -226,8 +231,209 @@ def parse_solc_combined_json(payload: Any) -> dict[str, CompiledArtifact]:
 
 
 # --------------------------------------------------------------------------- #
+# Standard-JSON compile (in-engine, no framework)
+# --------------------------------------------------------------------------- #
+
+#: Outputs requested from the compiler. ``""`` is the per-source-unit selector
+#: that carries the AST; ``*`` selects every contract's ABI, bytecode and layout.
+STANDARD_JSON_OUTPUTS: tuple[str, ...] = (
+    "abi",
+    "evm.bytecode.object",
+    "evm.deployedBytecode.object",
+    "storageLayout",
+)
+
+
+def standard_json_input(
+    files: dict[str, str],
+    *,
+    entry_files: Optional[list[str]] = None,
+    remappings: list[str] | None = None,
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
+    outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
+) -> dict[str, Any]:
+    """Build a solc standard-JSON input from in-memory sources.
+
+    ``entry_files`` restricts the compile to a target's import closure; every
+    file it names must be present in ``files`` (a caller that wants a different
+    subset passes a filtered dict). Nothing is written to disk, so the compile
+    needs no Foundry project and no human.
+    """
+    chosen = {path: files[path] for path in (entry_files or files) if path in files}
+    settings: dict[str, Any] = {
+        "outputSelection": {
+            "*": {"*": list(outputs), "": ["ast"]},
+        },
+    }
+    if remappings:
+        settings["remappings"] = list(remappings)
+    if optimizer is not None:
+        settings["optimizer"] = {
+            "enabled": bool(optimizer),
+            **({"runs": int(optimizer_runs)} if optimizer_runs is not None else {}),
+        }
+    elif optimizer_runs is not None:
+        settings["optimizer"] = {"enabled": True, "runs": int(optimizer_runs)}
+    if evm_version:
+        settings["evmVersion"] = evm_version
+    return {
+        "language": "Solidity",
+        "sources": {path: {"content": text} for path, text in chosen.items()},
+        "settings": settings,
+    }
+
+
+def parse_solc_standard_json(payload: Any) -> dict[str, CompiledArtifact]:
+    """Parse ``solc --standard-json`` output into artifacts, keeping the AST.
+
+    An object without an ABI is not a contract; a source-unit AST is attached to
+    every contract defined in that file. A malformed shape yields no artifact
+    rather than a guessed one, so a caller sees a real gap.
+    """
+    out: dict[str, CompiledArtifact] = {}
+    if not isinstance(payload, dict):
+        return out
+    source_asts: dict[str, dict] = {}
+    for path, source in (payload.get("sources") or {}).items():
+        if isinstance(source, dict) and isinstance(source.get("ast"), dict):
+            source_asts[str(path)] = source["ast"]
+    contracts = payload.get("contracts")
+    if not isinstance(contracts, dict):
+        return out
+    for source_path, by_name in contracts.items():
+        if not isinstance(by_name, dict):
+            continue
+        for name, art in by_name.items():
+            if not isinstance(art, dict):
+                continue
+            abi = art.get("abi")
+            if not isinstance(abi, list):
+                continue
+            evm_raw = art.get("evm")
+            evm: dict[Any, Any] = evm_raw if isinstance(evm_raw, dict) else {}
+            bc_raw = evm.get("bytecode")
+            bc: dict[Any, Any] = bc_raw if isinstance(bc_raw, dict) else {}
+            dep_raw = evm.get("deployedBytecode")
+            dep: dict[Any, Any] = dep_raw if isinstance(dep_raw, dict) else {}
+            bytecode = bc.get("object", "")
+            deployed = dep.get("object", "")
+            layout = art.get("storageLayout")
+            out[str(name)] = CompiledArtifact(
+                contract=str(name),
+                abi=list(abi),
+                bytecode=str(bytecode or ""),
+                path=str(source_path),
+                runtime_bytecode=str(deployed or ""),
+                storage_layout=dict(layout or {}) if isinstance(layout, dict) else {},
+                ast=dict(source_asts.get(str(source_path)) or {}),
+            )
+    return out
+
+
+def solc_errors(payload: Any) -> list[str]:
+    """The compiler's error-severity diagnostics, never its warnings."""
+    if not isinstance(payload, dict):
+        return []
+    out: list[str] = []
+    for error in payload.get("errors") or []:
+        if isinstance(error, dict) and error.get("severity") == "error":
+            text = str(error.get("formattedMessage") or error.get("message") or "").strip()
+            if text:
+                out.append(text.splitlines()[0][:500])
+    return out
+
+
+def parse_solc_output(payload: Any) -> dict[str, CompiledArtifact]:
+    """Read a standard-JSON *or* combined-json payload, whichever it is.
+
+    Both shapes are produced by real solc invocations (``--standard-json`` and
+    ``--combined-json``), and a caller that only knows "solc printed this" should
+    not have to guess which. Standard-JSON is tried first because it is the one
+    that carries the AST; an empty result falls back to combined-json.
+    """
+    artifacts = parse_solc_standard_json(payload)
+    if artifacts:
+        return artifacts
+    return parse_solc_combined_json(payload)
+
+
+# --------------------------------------------------------------------------- #
 # Compile
 # --------------------------------------------------------------------------- #
+
+def compile_standard_json(
+    sources: dict[str, str],
+    compiler: str,
+    *,
+    cwd: Optional[str | Path] = None,
+    base_path: str = "",
+    include_paths: list[str] | None = None,
+    allow_paths: list[str] | None = None,
+    remappings: list[str] | None = None,
+    optimizer: Optional[bool] = None,
+    optimizer_runs: Optional[int] = None,
+    evm_version: str = "",
+    outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
+    timeout: int = 180,
+    runner=None,
+) -> CompileOutcome:
+    """Compile in-memory sources with ``solc --standard-json``.
+
+    This is the in-engine compile: it needs no Foundry project and no human, and
+    it returns ABI, creation/runtime bytecode, storage layout and the source-unit
+    AST in one pass. ``sources`` maps the compiler-visible path (as it appears in
+    an import) to its content; imports that resolve to files on disk are found
+    through ``base_path``/``include_paths``/``allow_paths``, exactly as the
+    command-line compiler finds them.
+
+    Fail-closed: a compiler that prints no parseable artifact, or reports an
+    error-severity diagnostic, is ``INCOMPLETE`` with the compiler's own reason --
+    never a clean build.
+    """
+    invoke = runner or subprocess.run
+    payload_in = standard_json_input(
+        sources,
+        remappings=remappings,
+        optimizer=optimizer,
+        optimizer_runs=optimizer_runs,
+        evm_version=evm_version,
+        outputs=outputs,
+    )
+    cmd = [compiler, "--standard-json"]
+    if base_path:
+        cmd += ["--base-path", base_path]
+    for include in include_paths or []:
+        cmd += ["--include-path", include]
+    if allow_paths:
+        cmd += ["--allow-paths", ",".join(allow_paths)]
+    for remap in remappings or []:
+        cmd.append(remap)
+    try:
+        proc = invoke(cmd, input=json.dumps(payload_in), cwd=str(cwd) if cwd else None,
+                      capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return CompileOutcome("solc", "INCOMPLETE", reason=f"compiler failed: {exc}")
+
+    payload = _loads(proc.stdout or "")
+    artifacts = parse_solc_output(payload)
+    errors = solc_errors(payload)
+    if getattr(proc, "returncode", 0) != 0 or errors or not artifacts:
+        reason = "the compiler produced no parseable artifacts (a build failure is not a clean build)"
+        detail = errors[0] if errors else ""
+        if not detail:
+            for line in (proc.stderr or proc.stdout or "").splitlines():
+                if line.strip():
+                    detail = line.strip()[:500]
+                    break
+        if detail:
+            reason += ": " + detail
+        return CompileOutcome("solc", "INCOMPLETE", artifacts=artifacts, reason=reason,
+                              output=(proc.stdout or proc.stderr or "")[:2000])
+    return CompileOutcome("solc", "OK", artifacts=artifacts,
+                          reason=f"compiled {len(artifacts)} contract(s) with solc")
+
 
 def compile_project(
     root: str | Path,
@@ -269,11 +475,24 @@ def compile_project(
             files = sorted(str(p) for p in root.rglob("*.sol"))
             if not files:
                 return CompileOutcome(tool, "INCOMPLETE", reason="no .sol files under root")
-            proc = subprocess.run([path, "--combined-json",
-                                   "abi,bin,bin-runtime,storage-layout,ast", *files],
-                                  cwd=str(root), capture_output=True, text=True,
-                                  timeout=timeout)
-            artifacts = parse_solc_combined_json(_loads(proc.stdout or ""))
+            sources: dict[str, str] = {}
+            for sol_path in files:
+                try:
+                    rel = Path(sol_path).resolve().relative_to(root.resolve()).as_posix()
+                except ValueError:
+                    rel = Path(sol_path).name
+                try:
+                    sources[rel] = Path(sol_path).read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+            outcome = compile_standard_json(
+                sources, path, cwd=root, base_path=str(root),
+                allow_paths=[str(root)], timeout=timeout)
+            artifacts = outcome.artifacts
+            if outcome.status != "OK":
+                return CompileOutcome(tool, "INCOMPLETE", artifacts=artifacts,
+                                      reason=outcome.reason, output=outcome.output)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return CompileOutcome(tool, "INCOMPLETE", reason=f"could not complete: {exc}")
 

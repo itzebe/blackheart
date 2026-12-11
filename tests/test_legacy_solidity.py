@@ -574,9 +574,11 @@ def test_compiler_option_eras_follow_the_installed_version(monkeypatch, tmp_path
     ]
     for version, base, inc, storage in cases:
         calls: list[list[str]] = []
+        payloads: list[dict] = []
 
         def fake_run(cmd, **kwargs):
             calls.append(list(cmd))
+            payloads.append(json.loads(kwargs.get("input") or "{}"))
             return subprocess.CompletedProcess(
                 cmd, 0, stdout=json.dumps(
                     {"contracts": {"T.sol:C": {"abi": "[]", "bin": "6000"}}}),
@@ -590,4 +592,5 @@ def test_compiler_option_eras_follow_the_installed_version(monkeypatch, tmp_path
         cmd = " ".join(calls[0])
         assert ("--base-path" in cmd) is base, version
         assert ("--include-path" in cmd) is inc, version
-        assert ("storage-layout" in cmd) is storage, version
+        outputs = payloads[0]["settings"]["outputSelection"]["*"]["*"]
+        assert ("storageLayout" in outputs) is storage, version
