@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from blackheart.models import AttackStep
 from blackheart.pocgen import execute_source_poc, render_source_poc
 from blackheart.toolchain.enforce import self_test_record
@@ -284,3 +286,107 @@ def test_a_fixture_target_under_tests_is_kept_while_other_tests_are_dropped():
     assert candidate.rendered
     assert "tests/fixtures/Bank.sol" in candidate.sources
     assert "tests/fixtures/Bank.t.sol" not in candidate.sources
+
+
+# --------------------------------------------------------------------------- #
+# B2: automatic harness completion -- infer what the surface makes inferable.
+# --------------------------------------------------------------------------- #
+
+ASSET_VAULT = """
+contract Token {
+    mapping(address => uint) public balanceOf;
+    uint public totalSupply;
+}
+
+contract Vault {
+    Token public asset;
+    uint public fee;
+    mapping(address => uint) public balance;
+    uint public totalSupply;
+    constructor(Token _asset, uint _fee) { asset = _asset; fee = _fee; }
+    function mint(uint amount) external { balance[msg.sender] += amount; }
+}
+"""
+
+UNINFERABLE_VAULT = """
+interface IAsset { function transfer(address, uint) external returns (bool); }
+contract Vault {
+    IAsset public asset;
+    mapping(address => uint) public balance;
+    uint public totalSupply;
+    constructor(IAsset _asset) { asset = _asset; }
+    function mint(uint amount) external { balance[msg.sender] += amount; }
+}
+"""
+
+
+def test_constructor_args_and_helpers_are_inferred_from_the_surface():
+    candidate = render_source_poc({"Vault.sol": ASSET_VAULT}, "Vault", "Vault.sol",
+                                  STEPS, "conservation:balance-totalSupply")
+    assert candidate.rendered, candidate.reason
+    assert "Token token = new Token();" in candidate.solidity
+    assert "new Vault(token, 1);" in candidate.solidity
+    assert "inferred from the surface" in candidate.reason
+    assert [name for name, _ in candidate.helpers] == ["Token"]
+
+
+def test_an_uninferable_constructor_is_incomplete_not_invented():
+    candidate = render_source_poc({"Vault.sol": UNINFERABLE_VAULT}, "Vault",
+                                  "Vault.sol", STEPS,
+                                  "conservation:balance-totalSupply")
+    assert candidate.status == "INCOMPLETE"
+    assert not candidate.rendered
+    assert "cannot" in candidate.reason and "infer" in candidate.reason
+
+
+def test_an_explicit_argument_still_wins_over_inference():
+    candidate = render_source_poc({"Vault.sol": ASSET_VAULT}, "Vault", "Vault.sol",
+                                  STEPS, "conservation:balance-totalSupply",
+                                  constructor_args=["0x" + "11" * 20, 7])
+    assert candidate.rendered
+    assert "new Vault(address(uint160(" in candidate.solidity
+    assert ", 7);" in candidate.solidity
+
+
+VULNERABLE_VAULT = """
+contract Vault {
+    mapping(address => uint) public balance;
+    uint public totalSupply;
+    function mint(uint amount) external { balance[msg.sender] += amount; }
+}
+"""
+
+GUARDED_VAULT = """
+contract Vault {
+    mapping(address => uint) public balance;
+    uint public totalSupply;
+    function mint(uint amount) external { balance[msg.sender] += amount; totalSupply += amount; }
+}
+"""
+
+
+def _forge_available() -> bool:
+    from blackheart.engines.solidity.base import resolve_tool
+
+    return resolve_tool("forge") is not None
+
+
+@pytest.mark.live
+def test_a_source_witness_runs_as_a_foundry_poc_and_fails_on_the_guarded_twin():
+    """The acceptance bar: PASS on the vulnerable source, FAIL on the control."""
+    if not _forge_available():
+        pytest.skip("forge is not installed; the PoC run is a named gap")
+    invariant = "conservation:balance-totalSupply"
+    vulnerable = render_source_poc({"Vault.sol": VULNERABLE_VAULT}, "Vault",
+                                   "Vault.sol", STEPS, invariant)
+    guarded = render_source_poc({"Vault.sol": GUARDED_VAULT}, "Vault",
+                                "Vault.sol", STEPS, invariant)
+    assert vulnerable.rendered and guarded.rendered
+    reproduced = execute_source_poc(
+        vulnerable, compatibility=self_test_record(),
+        target_component="ingest:Vault", repository="blackheart", timeout=600)
+    controlled = execute_source_poc(
+        guarded, compatibility=self_test_record(),
+        target_component="ingest:Vault", repository="blackheart", timeout=600)
+    assert reproduced.status == "PASS", reproduced.detail
+    assert controlled.status == "FAIL", controlled.detail

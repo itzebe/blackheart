@@ -4,8 +4,11 @@ The existing PoC path starts from runtime bytecode. This module starts from the
 *verified source* and the certifier's witness, so the generated test calls the
 real contract through its own ABI. It renders only what it can justify:
 
-* the contract is deployed with no constructor arguments (an unmodelled
-  constructor is a compile error, reported as ``INCOMPLETE`` -- never guessed);
+* the contract is deployed with constructor arguments inferred from the
+  surface where the declared types make that unambiguous (a concrete contract
+  in the tree becomes a deployed helper; ``uint``/``bool``/``address`` get a
+  deterministic literal). Anything the renderer cannot justify is
+  ``INCOMPLETE`` with the parameter named -- never guessed;
 * each witness step becomes ``vm.prank(actor); target.fn(args);``;
 * the invariant is asserted through public getters named by the invariant id
   (``conservation:balance-totalSupply`` -> ``balance(actor)`` and
@@ -70,7 +73,16 @@ class PocCandidate:
         }
 
 
+@dataclass(frozen=True)
+class RawSolidity:
+    """A value that is already a Solidity expression, rendered verbatim."""
+
+    text: str
+
+
 def _literal(value: Any) -> str:
+    if isinstance(value, RawSolidity):
+        return value.text
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
@@ -85,6 +97,77 @@ def _literal(value: Any) -> str:
     if text == "0x":
         return "address(0)"
     return str(int(text)) if text.isdigit() else "0"
+
+
+_PRIMITIVE_PARAM_DEFAULT: dict[str, Any] = {
+    "bool": False,
+}
+
+
+def infer_deployment(
+    files: dict[str, str],
+    contract: str,
+    *,
+    _seen: tuple[str, ...] = (),
+) -> tuple[list[Any], tuple[tuple[str, list[Any]], ...], str]:
+    """Infer constructor arguments and helper deployments from declared types.
+
+    Returns ``(args, helpers, reason)``. An empty ``reason`` means the plan is
+    complete; a non-empty one names why it cannot be, so the caller reports
+    ``INCOMPLETE`` instead of inventing a value that would compile but lie.
+
+    The rules are deliberately narrow:
+
+    * a parameter whose declared type is a concrete contract in the same tree is
+      deployed as a helper (recursively, with a cycle guard);
+    * ``uint``/``int`` -> ``1``, ``bool`` -> ``false``, ``string``/``bytes`` ->
+      empty, ``bytesN`` -> zero, ``address`` -> a distinct plain address;
+    * anything else (an interface with no implementation, an array, a struct)
+      is refused.
+    """
+    from .ingest.deploy import constructor_params
+    from .ingest.solidity import scan_source
+
+    source = "\n".join(files.values())
+    surfaces = {surface.name: surface for surface in scan_source(source, "source.sol")}
+    if contract not in surfaces:
+        return [], (), f"contract {contract!r} was not found in the source"
+    params = constructor_params(source, contract)
+    args: list[Any] = []
+    helpers: list[tuple[str, list[Any]]] = []
+    for index, decl in enumerate(params):
+        parts = decl.split()
+        if len(parts) < 2:
+            return [], (), f"constructor parameter {decl!r} could not be parsed"
+        type_name = parts[0]
+        if type_name.endswith("]"):
+            return [], (), f"constructor parameter {decl!r} is an array; not inferable"
+        surface = surfaces.get(type_name)
+        if surface is not None and getattr(surface, "kind", "") == "contract":
+            if type_name in _seen or type_name == contract:
+                return [], (), f"constructor dependency cycle at {type_name}"
+            sub_args, sub_helpers, reason = infer_deployment(
+                files, type_name, _seen=(*_seen, contract))
+            if reason:
+                return [], (), reason
+            helpers.extend(sub_helpers)
+            helpers.append((type_name, sub_args))
+            args.append(RawSolidity(type_name.lower()))
+        elif type_name == "address":
+            args.append(RawSolidity(f"address(uint160({0x1000 + index}))"))
+        elif type_name in _PRIMITIVE_PARAM_DEFAULT:
+            args.append(_PRIMITIVE_PARAM_DEFAULT[type_name])
+        elif type_name in ("string", "bytes"):
+            args.append(RawSolidity('""'))
+        elif type_name.startswith("bytes"):
+            args.append(RawSolidity("bytes32(0)"))
+        elif type_name.startswith(("uint", "int")):
+            args.append(1)
+        else:
+            return [], (), (
+                f"constructor parameter {decl!r} has a type the renderer cannot "
+                f"infer; supply constructor_args explicitly")
+    return args, tuple(helpers), ""
 
 
 def _actor(name: str) -> Optional[str]:
@@ -179,6 +262,15 @@ def render_source_poc(
     if not steps:
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason="the certificate has no witness steps")
+    inferred_note = ""
+    if constructor_args is None and not deployed_address:
+        inferred_args, inferred_helpers, reason = infer_deployment(files, contract)
+        if reason:
+            return PocCandidate("INCOMPLETE", invariant_id=invariant_id, reason=reason)
+        constructor_args = inferred_args
+        if not helper_deployments and inferred_helpers:
+            helper_deployments = inferred_helpers
+            inferred_note = "; constructor arguments and helpers inferred from the surface"
     for helper, _args in helper_deployments:
         if not _IDENT.match(helper):
             return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
@@ -380,7 +472,7 @@ contract BlackheartCertificateTest {{
                         deployed_address=deployed_address, proxy=proxy,
                         helpers=tuple(helper_deployments),
                         sources=_poc_sources(files, keep=(contract_path,)),
-                        reason="rendered from the source model")
+                        reason="rendered from the source model" + inferred_note)
 
 
 def _protocol_var(name: str) -> str:
