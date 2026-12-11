@@ -30,7 +30,7 @@ from .solidity import ContractSurface
 #: read; without that the graph invented a receiver called ``sender``.
 _RECEIVER_CALL = re.compile(
     r"(?<!\bmsg\.)(?<!\btx\.)(?<!\bblock\.)"
-    r"\b([A-Za-z_]\w*)\s*(?:\([^;{}]*\))?\s*\.\s*([A-Za-z_]\w*)"
+    r"\b([A-Za-z_]\w*)\s*(\([^;{}]*\))?\s*\.\s*([A-Za-z_]\w*)"
     r"\s*(?:\{[^}]*\})?\s*\(")
 _NEW = re.compile(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
 #: A bare call ``helper(...)`` -- an internal call the protocol link inference
@@ -70,6 +70,37 @@ class CallGraph:
                 "deployments": list(self.deployments),
                 "unresolved": list(self.unresolved),
                 "notes": list(self.notes)}
+
+
+#: Cast arguments that name the calling contract: dispatch is virtual.
+_SELF_CAST_ARGS = frozenset({"address(this)", "this"})
+
+
+_CAST_RECEIVER = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$")
+
+
+def _split_cast(receiver: str) -> tuple[str, str]:
+    """``IERC20(token)`` -> ``("IERC20", "token")``; a plain receiver -> ``(receiver, "")``."""
+    match = _CAST_RECEIVER.match(receiver or "")
+    if not match:
+        return receiver, ""
+    return match.group(1), match.group(2).strip()
+
+
+def _self_dispatch(caller: str, receiver: str,
+                   contracts: dict[str, ContractSurface]) -> bool:
+    """Whether ``receiver`` is the caller object cast to a base type.
+
+    ``Base(address(this)).pay()`` runs the most-derived implementation, which is
+    the caller's own. It is virtual dispatch inside one contract, not a protocol
+    edge, so it must not become a link to ``Base``. A cast to an unrelated type
+    is not a self-dispatch and stays unresolved.
+    """
+    typ, arg = _split_cast(receiver)
+    if arg not in _SELF_CAST_ARGS:
+        return False
+    surface = contracts.get(caller)
+    return surface is not None and (caller == typ or typ in surface.bases)
 
 
 def _concrete(surface: ContractSurface) -> bool:
@@ -125,8 +156,14 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
         """Return ``(callee, reason)``; an empty callee is an explicit gap."""
         if receiver in contracts and _concrete(contracts[receiver]):
             return receiver, ""
-        typ = dict(contracts[caller].state_types).get(receiver, "")
-        declared = typ or (receiver if receiver in contracts else "")
+        cast_type, cast_arg = _split_cast(receiver)
+        if cast_arg:
+            # A cast names the type whose code runs; the argument does not
+            # change the callee (except the self-dispatch handled above).
+            declared = cast_type
+        else:
+            typ = dict(contracts[caller].state_types).get(receiver, "")
+            declared = typ or (receiver if receiver in contracts else "")
         if declared:
             candidates = sorted(
                 name for name, surface in contracts.items()
@@ -147,6 +184,7 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
     deployments: list[dict] = []
     unresolved: list[dict] = []
     seen: set[tuple[str, str, str, str]] = set()
+    self_dispatches = 0
     for caller, surface in sorted(contracts.items()):
         bodies = {f.name: f.body for f in surface.functions
                   if f.body and not f.declaration_only
@@ -156,10 +194,19 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                 continue
             for text in _transitive_bodies(func.body, bodies):
                 for match in _RECEIVER_CALL.finditer(text):
-                    receiver, op = match.group(1), match.group(2)
-                    if receiver in _IGNORED_RECEIVERS:
+                    receiver = match.group(1) + (match.group(2) or "")
+                    op = match.group(3)
+                    # A cast to an environment type (``payable(msg.sender)``,
+                    # ``address(this)``) is not a contract receiver.
+                    if (receiver in _IGNORED_RECEIVERS
+                            or _split_cast(receiver)[0] in _IGNORED_RECEIVERS):
                         continue
                     evidence = f"{caller}.{func.name}: {receiver}.{op}()"
+                    if _self_dispatch(caller, receiver, contracts):
+                        # The caller's own code runs; the composition resolves
+                        # the receiver at run time, so no link is needed.
+                        self_dispatches += 1
+                        continue
                     callee, reason = resolve(caller, receiver, op)
                     if not callee or callee == caller:
                         if callee == caller:
@@ -178,6 +225,9 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                                         "contract": match.group(1),
                                         "evidence": f"{caller}.{func.name}: new {match.group(1)}()"})
     notes: list[str] = []
+    if self_dispatches:
+        notes.append(f"{self_dispatches} virtual self-dispatch call(s) resolve to "
+                     "the caller's own implementation at run time")
     if unresolved:
         notes.append(f"{len(unresolved)} call receiver(s) could not be resolved uniquely")
     if deployments:

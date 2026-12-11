@@ -679,6 +679,22 @@ def _is_actor_callback(edge: Any) -> bool:
             and str(getattr(edge, "callee_op", "")) in _ACTOR_CALL_OPS)
 
 
+def _self_dispatch(caller: str, receiver: str, op: str, target: Any) -> bool:
+    """Whether a cast receiver names the caller and its own operation is modelled."""
+    match = re.match(r"^([A-Za-z_]\w*)\s*\((.*)\)$", receiver or "")
+    if not match or match.group(2).strip() not in ("address(this)", "this"):
+        return False
+    typ = match.group(1)
+    contract = getattr(target, "contract", None)
+    if contract is None:
+        return False
+    bases = tuple(getattr(contract, "bases", ()) or ())
+    if caller != typ and typ not in bases:
+        return False
+    model = target.op_model(op)
+    return bool(model is not None and model.modelled)
+
+
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
                       graph: Optional[Any] = None) -> ModelCoverage:
@@ -779,6 +795,23 @@ def protocol_coverage(targets: dict[str, Any],
             ))
             continue
         if edge.status == EXTERNAL:
+            # ``Base(address(this)).pay()`` dispatches virtually on the caller
+            # object, so the caller's own implementation runs. The composition
+            # resolves that receiver at run time and applies the state change,
+            # so the edge is covered. A lone contract's ledger keeps the gap:
+            # without the callee surface nothing moves the state.
+            caller_target = targets.get(edge.caller)
+            if caller_target is not None and _self_dispatch(
+                    edge.caller, edge.callee, edge.callee_op, caller_target):
+                resolved.append(CallEdgeCoverage(
+                    caller=edge.caller, caller_op=edge.caller_op,
+                    callee=edge.caller, callee_op=edge.callee_op,
+                    status=MODELLED, reachable=edge.reachable,
+                    reason=("virtual self-dispatch: the caller's own "
+                            "implementation runs"),
+                    evidence=edge.evidence, kind="virtual-self-dispatch",
+                ))
+                continue
             link = link_by_key.get((edge.caller, edge.caller_op, edge.callee_op))
             if link is not None:
                 callee = targets.get(link.callee)

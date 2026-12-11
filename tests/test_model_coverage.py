@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.hunt.orchestrator import HuntConfig, hunt
-from blackheart.ingest.model_coverage import EXTERNAL, coverage_for_contract
+from blackheart.ingest.model_coverage import (
+    EXTERNAL, coverage_for_contract, protocol_coverage)
 from blackheart.ingest.protocol import Link, build_protocol
 from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.synthesize import synthesize
@@ -420,17 +421,13 @@ contract Vault is Base {
 
 
 def test_a_call_through_a_base_type_is_named_as_a_gap_not_modelled_away():
-    """Single-contract virtual dispatch is not modelled, and says so.
+    """A lone contract cannot model virtual dispatch, and says so.
 
     ``Base(address(this)).pay(to, 1)`` dispatches on *this* object, so it runs
-    ``Vault.pay`` -- a state change the single-contract model does not apply. The
-    receiver resolves to two candidates (``Base`` and ``Vault``), so the call is
-    left unresolved. Pin the fail-closed behaviour: the ledger must report
-    ``INCOMPLETE MODEL COVERAGE`` with the call named, never a clean search.
-
-    When virtual dispatch is modelled (resolve a base-typed call on ``address(this)``
-    to the unique most-derived implementation), this test flips to asserting the
-    overlap: ``balanceOf`` moves and the ledger is complete.
+    ``Vault.pay`` -- a state change the single-contract model does not apply
+    (the callee surface is not part of the model). Pin the fail-closed
+    behaviour: the ledger must report ``INCOMPLETE MODEL COVERAGE`` with the
+    call named, never a clean search.
     """
     target, report, cov = _coverage(VIRTUAL_DISPATCH, "Vault")
     assert cov.complete is False
@@ -439,3 +436,31 @@ def test_a_call_through_a_base_type_is_named_as_a_gap_not_modelled_away():
     assert gaps[0]["status"] == EXTERNAL
     assert gaps[0]["callee"] == "Base(address(this))"
     assert "protocol composition" in gaps[0]["reason"]
+
+
+def test_the_composition_runs_virtual_self_dispatch_on_the_caller():
+    """``Base(address(this)).pay`` is the caller's own override, and it moves state.
+
+    A composition holds both surfaces, so the receiver resolves to the caller at
+    run time. The ledger marks the edge ``virtual-self-dispatch`` and the
+    operation's effect is applied -- asserted, not assumed, so a regression that
+    resolves the call to the empty base body (or drops it as a link) fails here.
+    """
+    surfaces = {surface.name: surface for surface in scan_source(VIRTUAL_DISPATCH, "Vault.sol")}
+    target, report = build_protocol(surfaces, infer_links=True, roots=("Vault",))
+    assert not [link for link in target.links if link.callee_op == "pay"], (
+        "a self-dispatch is not a protocol link")
+    assert any("virtual self-dispatch" in note for note in report.notes)
+
+    cov = protocol_coverage(target.targets, target.links)
+    assert cov.complete, cov.gaps
+    edge = next(edge for edge in cov.call_edges if edge.callee_op == "pay")
+    assert edge.status == "MODELLED"
+    assert edge.kind == "virtual-self-dispatch"
+
+    state = target.reset()
+    target.step(state, "Vault.run", "attacker", {"to": "attacker"})
+    assert target.last_outcome == "COMPLETED", target.unmodelled_calls
+    flat = target.value_snapshot(state)
+    assert flat["Vault.balanceOf"] == {"attacker": 1}
+    assert flat["Vault.totalSupply"] == 1

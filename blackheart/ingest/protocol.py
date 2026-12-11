@@ -56,8 +56,11 @@ _MAX_COMPOSED = 12
 #: per-actor accounting. The name contains ``flag``, so the value model ignores it.
 _OUTFLOW_FLAG = "__outflow_flag__"
 
-#: ``IERC20(token)`` -- a cast names the code that runs; the argument is irrelevant.
-_CAST_RECEIVER_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(")
+#: ``IERC20(token)`` -- a cast names the code that runs; the argument only matters
+#: when it is the caller itself, where the cast buys nothing and dispatch is virtual.
+_CAST_RECEIVER_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$")
+#: Cast arguments that name the calling contract.
+_SELF_CAST_ARGS = frozenset({"address(this)", "this"})
 
 #: Per-actor state mappings that can represent a claim on a token the contract
 #: holds. ``share`` is deliberately excluded: a share balance is denominated in
@@ -547,6 +550,16 @@ class ProtocolTarget(Target, PureState):
         if cast and cast.group(1) not in ("payable", "address", "bytes", "string"):
             # ``IERC20(token)`` runs ``IERC20``'s code whatever the argument is.
             typ = cast.group(1)
+            if (cast.group(2) or "").strip() in _SELF_CAST_ARGS:
+                # ``Base(address(this))`` is the caller object, so Solidity
+                # dispatches virtually and the most-derived implementation runs --
+                # the caller itself, when the caller is assignable to the cast
+                # type. Resolving by type name instead would match every
+                # implementation and leave the call unmodelled.
+                caller_model = self.targets.get(caller)
+                if caller_model is not None and (caller == typ or typ in
+                                                 caller_model.contract.bases):
+                    return (caller,)
             matches = tuple(
                 name for name, candidate in self.targets.items()
                 if self._concrete(candidate)
