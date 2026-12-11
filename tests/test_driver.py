@@ -56,6 +56,45 @@ def test_the_decision_uses_a_reproduced_mission_over_a_not_found_hunt():
     assert _decide(result) == "REPRODUCED"
 
 
+def test_the_driver_reads_the_policy_document_instead_of_retyping_it(tmp_path):
+    """A driver run is priced against the same policy a mission is.
+
+    ``--policy-url`` names the official policy; the record is built from the
+    document's own text and hash, and its headings become the Gate-B citation.
+    Without a policy it must stay empty, so no run is priced against a guess.
+    """
+    from blackheart.driver import _resolve_program
+
+    policy = tmp_path / "policy.txt"
+    policy.write_text("""Acme Labs
+Rewards
+Critical 50000
+High 10000
+Medium 2000
+Low 500
+In scope
+- Vault
+Out of scope
+- Legacy vault
+Proof of concept required
+Every submission must include a working proof of concept.
+""", encoding="utf-8")
+
+    config = DriverConfig(source="src", policy_source=str(policy),
+                          authorization=_authorization(),
+                          severity="high")
+    program = _resolve_program(config)
+    assert program["policy_url"] == str(policy)
+    assert program["policy_revision"].startswith("sha256:")
+    assert program["retrieved_at"]
+    assert "- Vault" in program["policy_text"]
+    assert program["severity"] == "high"
+
+    explicit = {"program": "Other", "policy_text": "Rewards High 1"}
+    assert _resolve_program(DriverConfig(source="src", program=explicit,
+                                         policy_source=str(policy))) is explicit
+
+
 @pytest.mark.slow
 def test_an_authorized_driver_composes_and_writes_one_decision(tmp_path):
     output = tmp_path / "driver.json"

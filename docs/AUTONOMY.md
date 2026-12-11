@@ -53,7 +53,11 @@ verification, exactly as the doctrine requires.
 
 ## The payable path
 
-When the spec carries a `program` policy, the mission is **payable-aware**. The
+When the spec carries a `program` policy, the mission is **payable-aware**. A spec
+may name the policy **document** instead of a record: `"policy_url": "https://.../scope"`
+(or a file path) builds the record from the document's own text, retrieval time and
+SHA-256, so the policy cannot be retyped and the citation cannot drift. An explicit
+`"program"` object always wins over `"policy_url"`. The
 program's own known-issue corpus is mandatory for a payable determination: add
 `"known_issues": "corpus.json"` (or an inline corpus object) to the spec. Without it
 the gate records `UNVERIFIED` and stops at `UNRESOLVED`; a documented issue stops at

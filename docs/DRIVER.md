@@ -40,6 +40,13 @@ blackheart driver --source path/to/tree --policy program.json \
   --profile opportunist --out driver.json
 ```
 
+`--policy` takes a policy record you already normalized. `--policy-url` takes the
+**document** -- a URL or a file -- and builds the record from it: its text, the
+retrieval time and the text's SHA-256 become the record's provenance, so the
+decision is priced against the same policy a mission is and the citation cannot
+drift from the document. The authorization stays separate: `--authorized-by` and
+`--scope` are yours, and a policy document never authorizes a path you did not.
+
 Without a policy the driver still hunts and certifies, but it cannot reach a
 payable determination: the program's policy is what authorizes the bounty gate.
 The default output is `research/private/drivers/<name>.json` (git-ignored).

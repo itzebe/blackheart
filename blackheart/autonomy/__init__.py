@@ -83,12 +83,22 @@ class MissionSpec:
             from ..program_intel.known import KnownIssueCorpus
 
             known = KnownIssueCorpus.load(known)
+        name = str(data.get("name") or "mission")
+        program = dict(data.get("program") or {})
+        policy_url = str(data.get("policy_url") or "")
+        if policy_url and not program:
+            from ..mission import program_from_policy_source
+
+            program = program_from_policy_source(
+                policy_url,
+                program=(str(data.get("program_name") or "") or name),
+                severity=str(data.get("severity") or ""))
         return cls(
-            name=str(data.get("name") or "mission"),
+            name=name,
             authorization=dict(data.get("authorization") or {}),
             targets=[TargetSpec.from_dict(t) for t in (data.get("targets") or [])],
             budget=int(data.get("budget") or 20),
-            program=dict(data.get("program") or {}),
+            program=program,
             known_issues=known,
             evidence_root=str(data.get("evidence_root") or "research/private/evidence"),
         )

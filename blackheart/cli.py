@@ -9686,10 +9686,23 @@ def cmd_driver(args: argparse.Namespace) -> int:
         "authorized_by": args.authorized_by or "",
         "scope": list(args.scope or []),
     }
+    policy_source = getattr(args, "policy_url", "") or ""
+    if policy_source and not policy:
+        from .mission import program_from_policy_source
+
+        policy = program_from_policy_source(
+            policy_source,
+            program=authorization["program"],
+            severity=args.severity or "")
+        if policy.get("retrieval_error"):
+            print(f"driver: cannot read policy {policy_source}: "
+                  f"{policy['retrieval_error']}", file=sys.stderr)
+            return 2
     result = run_driver(DriverConfig(
         source=args.source,
         contract=args.contract or "",
         program=policy,
+        policy_source=policy_source,
         authorization=authorization,
         profile=args.profile or "",
         depth=args.depth,
@@ -13621,6 +13634,9 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--policy", default="",
                     help="official program policy (JSON); its scope authorizes the "
                          "target and its table decides the payout")
+    dr.add_argument("--policy-url", default="",
+                    help="the official policy document (URL or file); its text, "
+                         "retrieval time and hash become the program record")
     dr.add_argument("--program", default="", help="program name when no policy file")
     dr.add_argument("--authorized-by", default="", help="who authorized this mission")
     dr.add_argument("--scope", action="append", default=[],

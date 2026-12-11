@@ -34,6 +34,10 @@ class DriverConfig:
     contract: str = ""
     #: The program's published policy. Its scope also authorizes the target.
     program: dict = field(default_factory=dict)
+    #: A policy URL or file, read into ``program`` when no record is supplied.
+    #: The document's own text, retrieval time and hash become the record, so a
+    #: driver run is priced against the same policy a mission is.
+    policy_source: str = ""
     #: An explicit authorization when no policy is supplied.
     authorization: dict = field(default_factory=dict)
     profile: str = ""
@@ -52,6 +56,7 @@ class DriverConfig:
             "source": self.source,
             "contract": self.contract,
             "program": self.program,
+            "policy_source": self.policy_source,
             "authorization": self.authorization,
             "profile": self.profile,
             "depth": self.depth,
@@ -100,8 +105,22 @@ class DriverResult:
         return f"DRIVER: {self.decision}"
 
 
+def _resolve_program(config: DriverConfig) -> dict:
+    """The explicit record, else the document the operator named."""
+    if config.program:
+        return config.program
+    if config.policy_source:
+        from .mission import program_from_policy_source
+
+        return program_from_policy_source(
+            config.policy_source,
+            program=str((config.authorization or {}).get("program") or ""),
+            severity=config.severity)
+    return {}
+
+
 def _authorization(config: DriverConfig) -> dict:
-    program = config.program or {}
+    program = _resolve_program(config)
     explicit = config.authorization or {}
     if not program:
         return dict(explicit)
@@ -233,7 +252,7 @@ def run_driver(config: DriverConfig, *, hunt_fn: Any = None,
                     in_scope=True,
                     authorization_gate_passed=True,
                 ),
-                program=config.program or None,
+                program=_resolve_program(config) or None,
                 corpus=config.known_issues,
                 dedupe=config.dedupe,
                 severity=config.severity,

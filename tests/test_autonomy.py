@@ -11,6 +11,36 @@ from blackheart.toolchain.enforce import self_test_record
 CORPUS = "harnesses/historical-corpus"
 
 
+def test_a_mission_spec_reads_its_policy_document(tmp_path):
+    """An autonomy spec may name the policy document instead of a record."""
+    policy = tmp_path / "policy.txt"
+    policy.write_text("""Acme Labs
+Rewards
+Critical 50000
+High 10000
+Medium 2000
+Low 500
+In scope
+- Vault
+Proof of concept required
+Every submission must include a working proof of concept.
+""", encoding="utf-8")
+    spec = MissionSpec.from_dict({"name": "acme", "budget": 3,
+                                  "policy_url": str(policy),
+                                  "program_name": "Acme",
+                                  "severity": "high",
+                                  "targets": [{"path": "src"}]})
+    assert spec.program["policy_url"] == str(policy)
+    assert spec.program["policy_revision"].startswith("sha256:")
+    assert "- Vault" in spec.program["policy_text"]
+    assert spec.program["program"] == "Acme"
+    assert spec.program["severity"] == "high"
+
+    explicit = MissionSpec.from_dict({"name": "x", "policy_url": str(policy),
+                                      "program": {"program": "Kept"}})
+    assert explicit.program == {"program": "Kept"}
+
+
 def _spec(**kwargs) -> MissionSpec:
     authorization = kwargs.pop("authorization", {
         "program": "corpus", "authorized_by": "operator", "scope": [CORPUS]})
