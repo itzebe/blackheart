@@ -219,6 +219,18 @@ nothing. `--severity` is the operator's impact assessment and is recorded on the
 finding with that provenance stated; whether the program pays it is the program
 table's decision.
 
+### Scope is whatever the policy actually names
+
+Most public programs scope by **repository URL** or by deployed **address**, not by
+contract name. The mission resolves the target's identities -- its contract names,
+the repository slug from the deployment binding (`github.com/Acme/Vault` and
+`acme/vault` are the same asset), and the deployed address -- against the policy's
+own in-scope lines. A match puts the asset `in_scope`; a policy line that does not
+resolve to this target does not, and a policy with no asset list at all leaves the
+scope **unverified** (`F_NOT_ASSESSED`), never "probably in scope". A program that
+defines scope only by impact class ("any loss of funds") therefore cannot be gated
+to payable automatically, and the answer says so.
+
 The evidence a passing PoC contributes is the test itself: the rendered `.t.sol`
 and the source files it imports are stored as `poc-source` and `poc-bundle`, so a
 reviewer re-runs the exact witness instead of trusting an outcome string.

@@ -494,6 +494,62 @@ def test_a_supplied_bound_record_reaches_payable(tmp_path):
     assert out.deployment is not None and out.deployment["status"] == "BOUND"
 
 
+REPO_POLICY = """Acme Labs
+Rewards
+Critical 50000
+High 10000
+Medium 2000
+Low 500
+In scope
+The following repositories are in scope:
+- https://github.com/Acme/Vault
+- https://github.com/Acme/Router
+Out of scope
+- https://github.com/Acme/Frontend
+Proof of concept required
+Every submission must include a working proof of concept.
+"""
+
+
+def test_a_policy_scope_that_names_a_repository_covers_its_contracts(tmp_path):
+    """A published scope is usually a repo URL, not a contract name.
+
+    The gate must resolve ``github.com/Acme/Vault`` against the target's
+    repository identity, or every real program is "scope not verified" and no
+    real run can ever reach a payable determination.
+    """
+    from blackheart.mission import assess_payability
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=False,
+                            evidence_root=str(tmp_path / "evidence"))
+    out = assess_payability(
+        _confirmed(), config, program=dict(PROGRAM, policy_text=REPO_POLICY),
+        corpus=_novel_corpus(), deployment=BINDING,
+        evidence_root=str(tmp_path / "evidence"))
+    assert out.record.asset_scope == "in_scope", out.blockers
+    assert out.disposition == "A_SUBMISSION_READY", out.blockers
+
+
+def test_a_repository_that_is_not_the_scoped_one_stays_out_of_scope(tmp_path):
+    from blackheart.mission import assess_payability
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=False,
+                            evidence_root=str(tmp_path / "evidence"))
+    out = assess_payability(
+        _confirmed(), config, program=dict(PROGRAM, policy_text=REPO_POLICY),
+        corpus=_novel_corpus(),
+        deployment=dict(BINDING, repository="acme/elsewhere", component="Vault",
+                        source_files=["Vault.sol"]),
+        evidence_root=str(tmp_path / "evidence"))
+    assert out.record.asset_scope in {"", "out_of_scope"}, out.blockers
+    assert out.disposition != "A_SUBMISSION_READY"
+    assert out.determination != "PAYABLE"
+
+
 def test_a_binding_for_another_component_is_refused(tmp_path):
     (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
     out = _assess(tmp_path, dict(BINDING, component="Other"))

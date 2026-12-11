@@ -161,6 +161,64 @@ def _target_names(result: PipelineResult, config: PipelineConfig) -> set[str]:
     return {n for n in names if n}
 
 
+_REPO_HOST = re.compile(r"^(?:https?://)?(?:www\.)?(?:github\.com|gitlab\.com|"
+                        r"bitbucket\.org)/", re.I)
+
+
+def _repository_slug(value: str) -> str:
+    """``https://github.com/Acme/Vault.git`` -> ``acme/vault``; anything else -> ""."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    text = _REPO_HOST.sub("", text)
+    text = text.split("?", 1)[0].split("#", 1)[0].strip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    parts = [p for p in text.split("/") if p]
+    if len(parts) != 2 or not all(re.fullmatch(r"[\w.-]+", p) for p in parts):
+        return ""
+    return "/".join(parts).lower()
+
+
+def _scope_identities(result: PipelineResult, config: PipelineConfig,
+                      deployment: Optional[dict]) -> set[str]:
+    """What this target *is*, as a policy can name it: names, repo slug, address."""
+    identities = {n.lower() for n in _target_names(result, config)}
+    records = [deployment or {}, result.deployment or {}]
+    for record in records:
+        for key in ("repository", "repo", "source_repository"):
+            slug = _repository_slug(str(record.get(key) or ""))
+            if slug:
+                identities.add(slug)
+        for key in ("address", "deployed_address"):
+            address = str(record.get(key) or "").strip().lower()
+            if address.startswith("0x") and len(address) == 42:
+                identities.add(address)
+    address = str(config.address or "").strip().lower()
+    if address.startswith("0x") and len(address) == 42:
+        identities.add(address)
+    return {i for i in identities if i}
+
+
+def _policy_names_target(policy, identities: set[str]) -> str:
+    """The policy line that puts this target in scope, or "" when none does.
+
+    A published scope is often a repository URL rather than a contract name, so
+    the comparison is on the repo slug -- ``github.com/Acme/Vault`` is the same
+    asset as a target whose repository is ``acme/vault`` -- and on the deployed
+    address verbatim. A line that does not resolve is not a match; the gate must
+    not read "the policy mentioned a URL" as "this contract is in scope".
+    """
+    for asset in policy.in_scope_assets():
+        slug = _repository_slug(asset)
+        if slug and (slug in identities or any(i.endswith("/" + slug) for i in identities)):
+            return asset
+        lowered = asset.strip().lower()
+        if lowered in identities:
+            return asset
+    return ""
+
+
 def _reproduction_status(result: PipelineResult) -> str:
     """Map the pipeline's own outcome onto the gate's reproduction vocabulary.
 
@@ -486,9 +544,11 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
 
     in_scope = list(policy.in_scope_assets())
     names = _target_names(result, config)
+    identities = _scope_identities(result, config, deployment)
+    matched = _policy_names_target(policy, identities) if in_scope else ""
     if not in_scope:
         asset_scope = ""
-    elif names & set(in_scope):
+    elif names & set(in_scope) or matched:
         asset_scope = "in_scope"
     else:
         asset_scope = "out_of_scope"
