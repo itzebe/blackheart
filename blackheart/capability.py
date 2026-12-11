@@ -193,11 +193,17 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "solidity-execution",
         "partial",
-        "`ingest/runner.py` runs `forge test --json` behind the compatibility gate and "
-        "maps the result to PASS / BLOCKED / INCOMPLETE / NO_FINDINGS.",
-        "`blackheart.ingest.runner`; tests/test_runner.py",
-        "Execution needs the tool installed on the host; the generated harness is a "
-        "skeleton a human completes. Nothing in-engine compiles Solidity itself.",
+        "`ingest/solc.py` compiles a source tree itself with a solc standard-JSON "
+        "request (AST, deployed bytecode and storage layout) and needs no Foundry "
+        "project; `pocgen` renders a complete Foundry test for the supported invariant "
+        "forms, and `ingest/runner.py` runs `forge test --json` behind the compatibility "
+        "gate, mapping the result to PASS / BLOCKED / INCOMPLETE / NO_FINDINGS.",
+        "`blackheart.ingest.solc`, `blackheart.ingest.runner`; "
+        "tests/test_inengine_compile.py, tests/test_runner.py, tests/test_pocgen.py",
+        "A compiler and forge must be installed (both are pinned registry tools; a "
+        "missing one is NO_COMPILER/BLOCKED, never a silent pass). A surface outside the "
+        "generated harness templates is INCOMPLETE, never invented, and a PASS is a "
+        "reproduction, not a priced finding.",
     ),
     Capability(
         "model-synthesis-from-source",
@@ -225,9 +231,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         "composition resolves "
         "external reads, an interface/base-typed receiver with exactly one "
         "concrete implementation, and an ERC20-like callee by shape. It is still a "
-        "subset: arrays of structs, mapping-to-struct writes, single-contract "
-        "virtual dispatch, inline assembly, unbounded loops and arbitrary callback "
-        "reentrancy are unmodelled; an unmodelled operation does not move state.",
+        "subset: a receiver with two concrete implementations, inline assembly, "
+        "unbounded loops and arbitrary callback reentrancy are unmodelled; "
+        "mapping-to-struct writes, arrays of structs, a base-typed receiver with one "
+        "concrete implementation and a bounded callback ordering are modelled. An "
+        "unmodelled operation does not move state.",
     ),
     Capability(
         "generated-invariant-tests",
@@ -443,7 +451,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
         "tests/test_pocgen.py, tests/test_foundry_backend.py",
         "Only five invariant forms have a generated assertion; constructor arguments and "
-        "helpers must be supplied, never inferred; the re-entrant harness covers a no-argument "
+        "helpers are inferred only when the surface declares them, and a case that cannot "
+        "be completed is INCOMPLETE, never invented; the re-entrant harness covers a no-argument "
         "callback and one re-entry; the proxy has no admin/upgrade semantics; the solvency "
         "assertion still names two accounts rather than every holder; and a PASS is a "
         "reproduction, not a priced finding. A compile failure is INCOMPLETE, never a proof.",
@@ -463,7 +472,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart pipeline --source --protocol`; tests/test_protocol.py, "
         "tests/test_protocol_semantics.py, tests/test_protocol_pipeline.py",
         "Inference is source-regex unless `--compiler-callgraph` is supplied: an "
-        "interface with no supplied implementation, single-contract virtual dispatch and "
+        "interface with no concrete implementation in the tree, a receiver with two implementations and "
         "inline assembly are unresolved, and ambiguous receivers are reported rather than "
         "guessed. A call with no known "
         "outcome is `UNMODELLED` and aborts the path. Reentrancy is modelled only as a "
@@ -1199,12 +1208,12 @@ def as_dict() -> dict:
             "links (optionally from Slither's compiler graph) and leases work across "
             "workers, traces whole-program taint, routes bytecode to anvil with a "
             "labelled local fallback, and discharges symbolic paths with optional Z3. "
-            "It still cannot compile or execute arbitrary Solidity itself, "
+            "It compiles a Solidity tree with solc itself and runs a generated Foundry PoC, "
             "cannot model arbitrary statements, conditional external-call returns "
-            "across mixed tuple declarations, single-contract virtual dispatch, symbolic EXP "
+            "across mixed tuple declarations, a receiver with two concrete implementations, symbolic EXP "
             "or a symbolic array length, and "
             "cannot read the semantics of a closed body. A payable bug therefore still "
-            "needs a human hypothesis and a real reproduction."
+            "needs a human hypothesis, a verified deployment and an independent reproduction."
         ),
         "capabilities": [
             {
@@ -1239,7 +1248,7 @@ def render_markdown() -> str:
         "workers, traces whole-program taint, routes bytecode to anvil with a labelled "
         "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
         "statements, external-call "
-        "return values, single-contract virtual dispatch or symbolic EXP, prove deployed semantic "
+        "return values, a call with more than one concrete implementation, or symbolic EXP, prove deployed semantic "
         "equivalence, or read the semantics of a closed body, so a human still owns the "
         "final judgement."
     )

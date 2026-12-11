@@ -214,3 +214,24 @@ def test_distinct_engine_verification_is_claimed_with_its_opt_in_limit():
     assert cap.status == "partial"
     assert "opt-in" in cap.limitation
     assert "REPRODUCED" in cap.limitation
+
+
+def test_in_engine_compile_and_completed_harness_are_claimed():
+    """B1/B2: the statement may not keep claiming a human compiles and completes."""
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    execution = by_name["solidity-execution"]
+    assert "standard-JSON" in execution.what_it_does
+    assert "skeleton a human completes" not in execution.limitation
+    assert "NO_COMPILER" in execution.limitation
+    poc = by_name["source-level-foundry-poc"].limitation
+    assert "never inferred" not in poc
+    assert "INCOMPLETE" in poc
+
+
+def test_the_widened_statement_forms_are_claimed_as_modelled():
+    """B3: the three forms are modelled; the two-implementation ambiguity stays named."""
+    limitation = next(c for c in capability.CAPABILITIES
+                      if c.name == "model-synthesis-from-source").limitation
+    for form in ("mapping-to-struct", "arrays of structs", "base-typed receiver"):
+        assert form in limitation
+    assert "two concrete implementations" in limitation
