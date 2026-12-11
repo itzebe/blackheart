@@ -396,3 +396,46 @@ contract Vault {
     target, report = synthesize(contract, registry=tree)
     cov = coverage_for_contract(contract, report, target, tree=tree)
     assert [e.status for e in cov.call_edges if e.reachable] == [EXTERNAL]
+
+
+VIRTUAL_DISPATCH = """
+contract Base {
+    function pay(address to, uint256 amount) public virtual {}
+}
+
+contract Vault is Base {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    function pay(address to, uint256 amount) public override {
+        balanceOf[to] += amount;
+        totalSupply += amount;
+    }
+
+    function run(address to) public {
+        Base(address(this)).pay(to, 1);
+    }
+}
+"""
+
+
+def test_a_call_through_a_base_type_is_named_as_a_gap_not_modelled_away():
+    """Single-contract virtual dispatch is not modelled, and says so.
+
+    ``Base(address(this)).pay(to, 1)`` dispatches on *this* object, so it runs
+    ``Vault.pay`` -- a state change the single-contract model does not apply. The
+    receiver resolves to two candidates (``Base`` and ``Vault``), so the call is
+    left unresolved. Pin the fail-closed behaviour: the ledger must report
+    ``INCOMPLETE MODEL COVERAGE`` with the call named, never a clean search.
+
+    When virtual dispatch is modelled (resolve a base-typed call on ``address(this)``
+    to the unique most-derived implementation), this test flips to asserting the
+    overlap: ``balanceOf`` moves and the ledger is complete.
+    """
+    target, report, cov = _coverage(VIRTUAL_DISPATCH, "Vault")
+    assert cov.complete is False
+    gaps = [gap for gap in cov.gaps if gap["callee_op"] == "pay"]
+    assert gaps, cov.gaps
+    assert gaps[0]["status"] == EXTERNAL
+    assert gaps[0]["callee"] == "Base(address(this))"
+    assert "protocol composition" in gaps[0]["reason"]
