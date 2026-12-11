@@ -4000,6 +4000,64 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     return 2 if report.verdict == "INCOMPLETE" else 0
 
 
+def cmd_artifact(args: argparse.Namespace) -> int:
+    """Sign and verify a produced artifact with ML-DSA-65. Never a weaker scheme."""
+    from .pqc import artifact_sig
+
+    action = getattr(args, "artifact_command", "status")
+    if action == "status":
+        state = artifact_sig.status()
+        print(json.dumps(state, indent=2) if getattr(args, "json", False)
+              else f"artifact signing: {state['algorithm'] or 'BLOCKED'}"
+              + (f" -- {state['reason']}" if state["reason"] else ""))
+        return 0 if state["available"] == "True" else 2
+
+    if action == "keygen":
+        try:
+            key = artifact_sig.generate_keypair()
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        out = Path(args.out)
+        out.write_text(json.dumps({
+            "algorithm": key.algorithm,
+            "public_key": key.public_key.hex(),
+            "secret_key": key.secret_key.hex(),
+            "public_key_sha256": key.to_dict()["public_key_sha256"],
+        }, indent=2) + "\n")
+        out.chmod(0o600)
+        print(f"artifact: wrote {key.algorithm} key to {out} (mode 600)")
+        return 0
+
+    if action == "sign":
+        try:
+            raw = json.loads(Path(args.key).read_text())
+            key = artifact_sig.KeyPair(bytes.fromhex(raw["public_key"]),
+                                       bytes.fromhex(raw["secret_key"]),
+                                       raw.get("algorithm", artifact_sig.ALGORITHM))
+            _, payload = artifact_sig.sign_file(args.file, key)
+        except FileNotFoundError as exc:
+            print(f"artifact: {exc}", file=sys.stderr)
+            return 2
+        except (KeyError, ValueError) as exc:
+            print(f"artifact: unusable key: {exc}", file=sys.stderr)
+            return 2
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        sidecar = Path(args.out or (args.file + ".sig.json"))
+        sidecar.write_text(payload)
+        print(f"artifact: signed {args.file} -> {sidecar} (ML-DSA-65)")
+        return 0
+
+    if action == "verify":
+        ok, reason = artifact_sig.verify_sidecar(args.file, args.signature)
+        print(("artifact: " if ok else "artifact: FAIL ") + reason)
+        return 0 if ok else 1
+    print(f"artifact: unknown action {action!r}", file=sys.stderr)
+    return 2
+
+
 def cmd_semantics(args: argparse.Namespace) -> int:
     """Name the semantics family of an engine, and decide distinctness."""
     from .semantics import describe, distinct_semantics, render
@@ -11357,6 +11415,22 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    art = sub.add_parser(
+        "artifact", help="sign/verify an artifact with ML-DSA-65 (never ECDSA)")
+    art_sub = art.add_subparsers(dest="artifact_command")
+    art_status = art_sub.add_parser("status", help="is a post-quantum library usable?")
+    art_status.add_argument("--json", action="store_true")
+    art_key = art_sub.add_parser("keygen", help="generate a signing key")
+    art_key.add_argument("--out", default="blackheart-signing.key.json")
+    art_sign = art_sub.add_parser("sign", help="sign a file")
+    art_sign.add_argument("--file", required=True)
+    art_sign.add_argument("--key", required=True)
+    art_sign.add_argument("--out", default="")
+    art_verify = art_sub.add_parser("verify", help="verify a file against its sidecar")
+    art_verify.add_argument("--file", required=True)
+    art_verify.add_argument("--signature", required=True)
+    art.set_defaults(func=cmd_artifact, artifact_command="status")
 
     sem = sub.add_parser(
         "semantics",
