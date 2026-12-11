@@ -4000,6 +4000,61 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     return 2 if report.verdict == "INCOMPLETE" else 0
 
 
+def cmd_lift(args: argparse.Namespace) -> int:
+    """Lift runtime bytecode to the shared IR and prove the lift before use."""
+    from .ir.differential import verify_lift
+    from .ir.lift import lift
+
+    code_hex = getattr(args, "code", None)
+    if getattr(args, "address", None):
+        from .deployed import verify_contract
+        from .rpc import resolve_rpc
+
+        rpc = resolve_rpc(getattr(args, "rpc", None))
+        if not rpc:
+            print("lift: no reachable RPC, so the address cannot be read", file=sys.stderr)
+            return 2
+        deployed = verify_contract(args.address, rpc)
+        if not deployed.code or deployed.code in ("0x", ""):
+            print(f"lift: no runtime code at {args.address}", file=sys.stderr)
+            return 2
+        code_hex = deployed.code
+    if not code_hex:
+        print("lift: give --code or --address", file=sys.stderr)
+        return 2
+    raw = code_hex[2:] if code_hex.startswith("0x") else code_hex
+    try:
+        code = bytes.fromhex(raw)
+    except ValueError:
+        print("lift: --code is not hex", file=sys.stderr)
+        return 2
+
+    program = lift(code)
+    report = verify_lift(code, samples=int(getattr(args, "samples", 12)),
+                         seed=int(getattr(args, "seed", 7)), program=program)
+    payload = report.as_dict()
+    payload["program"] = program.as_dict()
+    out = getattr(args, "out", None)
+    if out:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"lift: {len(report.functions)} function(s), "
+              f"{report.verified} verified, {report.unverified} unverified")
+        for f in report.functions:
+            state = "VERIFIED" if f.verified else "UNVERIFIED"
+            reason = f.unsupported or f.error or f.lift_incomplete
+            if not reason and not f.reached_body:
+                reason = "shallow: no sample completed a call"
+            print(f"  {f.selector:>10} {state:10} samples={f.samples} "
+                  f"agreements={f.agreements} {reason}")
+        for note in report.notes:
+            print(f"  note: {note}")
+    return 0
+
+
 def cmd_scorecard(args: argparse.Namespace) -> int:
     """The rating: weighted arithmetic over measured evidence, never a guess."""
     from .scorecard import collect, record, render_markdown
@@ -11231,6 +11286,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--profile", required=True)
     c.add_argument("--out")
     c.set_defaults(func=cmd_chains)
+
+    lf = sub.add_parser(
+        "lift",
+        help="lift runtime bytecode to the IR, and verify the lift against the machine",
+    )
+    lf.add_argument("--code", help="runtime bytecode, hex")
+    lf.add_argument("--address", help="read the runtime code of a deployed address")
+    lf.add_argument("--rpc", help="RPC for --address")
+    lf.add_argument("--samples", type=int, default=12)
+    lf.add_argument("--seed", type=int, default=7)
+    lf.add_argument("--out", help="write the lift report JSON here")
+    lf.add_argument("--json", action="store_true")
+    lf.set_defaults(func=cmd_lift)
 
     sc = sub.add_parser(
         "scorecard",
