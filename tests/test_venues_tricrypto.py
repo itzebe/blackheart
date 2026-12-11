@@ -74,3 +74,15 @@ def test_a_swap_loses_value_and_preserves_D():
     after[0] += dx
     after[1] = newton_y(ANN, GAMMA, after, d, 1)
     assert abs(newton_D(ANN, GAMMA, after) - d) <= d // 10**6
+
+
+def test_swap_fee_is_mid_at_balance_and_rises_when_imbalanced():
+    from blackheart.venues.tricrypto import reduction_coefficient, swap_fee
+    mid, out, gamma = 3_000_000, 30_000_000, 10**15   # 0.03%, 0.3%, fee_gamma
+    balanced = [10**24, 10**24, 10**24]
+    assert reduction_coefficient(balanced, gamma) == WAD
+    assert swap_fee(balanced, mid, out, gamma) == mid
+    imbalanced = [10**24, 2 * 10**24, 5 * 10**24]
+    f_imb = reduction_coefficient(imbalanced, gamma)
+    assert f_imb < WAD
+    assert mid < swap_fee(imbalanced, mid, out, gamma) < out

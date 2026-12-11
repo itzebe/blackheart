@@ -162,3 +162,21 @@ def get_dy(ANN: int, gamma: int, D: int, xp_raw: tuple[int, ...] | list[int],
         dy = dy * WAD // price_scale[j - 1]
     dy //= precisions[j]
     return dy - fee * dy // 10**10
+
+
+def reduction_coefficient(x: tuple[int, ...] | list[int], fee_gamma: int) -> int:
+    """``_reduction_coefficient``: how balanced the pool is, in [0, 1e18]."""
+    s = x[0] + x[1] + x[2]
+    k = WAD * N_COINS * x[0] // s
+    k = k * N_COINS * x[1] // s
+    k = k * N_COINS * x[2] // s
+    if fee_gamma > 0:
+        k = fee_gamma * WAD // (fee_gamma + WAD - k)
+    return k
+
+
+def swap_fee(xp: tuple[int, ...] | list[int], mid_fee: int, out_fee: int,
+             fee_gamma: int) -> int:
+    """``_fee``: ``mid_fee`` at balance, rising toward ``out_fee`` as the pool skews."""
+    f = reduction_coefficient(xp, fee_gamma)
+    return (mid_fee * f + out_fee * (WAD - f)) // WAD
