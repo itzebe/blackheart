@@ -141,3 +141,14 @@ def test_standard_json_parser_attaches_ast_and_layout():
     assert artifacts["A"].ast["nodeType"] == "SourceUnit"
     assert artifacts["A"].runtime_bytecode == "0x6002"
     assert artifacts["A"].storage_layout["storage"][0]["label"] == "x"
+
+
+def test_a_bare_solc_binary_reports_its_version(tmp_path):
+    # A package install (``/usr/local/bin/solc``) has no version in its name;
+    # reading (0,0,0) drops ``storageLayout`` from the standard-JSON request.
+    from blackheart.ingest.solc import _solc_version
+
+    fake = tmp_path / "solc"
+    fake.write_text("#!/bin/sh\necho 'Version: 0.8.26+commit.8a97fa7a.Linux.g++'\n")
+    fake.chmod(0o755)
+    assert _solc_version(fake) == (0, 8, 26)

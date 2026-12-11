@@ -152,9 +152,20 @@ def _solc_dirs() -> list[Path]:
 
 def _solc_version(path: Path) -> tuple[int, int, int]:
     match = re.search(r"solc-v?(\d+)\.(\d+)\.(\d+)", path.name)
-    if not match:
+    if match:
+        return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    # A bare ``solc`` (a package install) carries no version in its name, so ask
+    # the binary; without it the version reads (0,0,0) and the standard-JSON
+    # request drops ``storageLayout``, a 0.6.0+ output the model needs.
+    try:
+        result = subprocess.run(
+            [str(path), "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
         return (0, 0, 0)
-    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", result.stdout or result.stderr)
+    if match:
+        return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    return (0, 0, 0)
 
 
 def _iter_solc_binaries() -> Iterable[tuple[tuple[int, int, int], Path]]:
