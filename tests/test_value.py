@@ -250,3 +250,70 @@ def test_impact_line_names_the_earner_when_it_is_not_the_named_attacker():
     assert "attacker -2" in line
     assert "unbacked 2" in line
     assert "earner victim +2" in line
+
+
+def test_a_token_backed_solvency_breach_is_measured_from_the_token_ledger():
+    """A DeFi bank is backed by an ERC20, not by ether.
+
+    The invariant names both sides -- ``VulnerableBank:solvency:balanceOf-Token``
+    -- but the shortfall was read from the contract's ether ledger, so an ERC20
+    bank's unpayable claim measured 0 and the extraction was reported as "value
+    created". The backing is the paired token's balance at the contract.
+    """
+    from blackheart.value import solvency_shortfall, unbacked_shares
+
+    invariant = "VulnerableBank:solvency:balanceOf-SolvencyToken"
+    after = {"SolvencyToken.balanceOf": {"VulnerableBank": 0, "attacker": 1},
+             "VulnerableBank.balanceOf": {"attacker": 1}}
+    assert solvency_shortfall(invariant, after) == 1
+    assert unbacked_shares(invariant, after) == {"attacker": 1}
+
+    # A bank that still holds the token is covered: no invented shortfall.
+    covered = {"SolvencyToken.balanceOf": {"VulnerableBank": 5, "attacker": 1},
+               "VulnerableBank.balanceOf": {"attacker": 1}}
+    assert solvency_shortfall(invariant, covered) == 0
+
+    # Backing that cannot be read is unknown, never zero-because-nothing-owed.
+    assert solvency_shortfall(invariant,
+                              {"VulnerableBank.balanceOf": {"attacker": 1}}) == 0
+
+
+def test_a_token_backed_breach_prices_the_extraction_and_writes_off_the_claim():
+    """The real token-backed fixture, priced on its known witness.
+
+    Before the backing fix this account read ``unbacked_liability 0`` and
+    ``value_created 2``: the attacker's 1-token extraction *and* a 1-token claim
+    the bank could not pay were both booked as value created from nothing. The
+    true account is a 1-token extraction against a 1-token unpayable claim.
+    """
+    from pathlib import Path
+
+    from blackheart.ingest.protocol import build_protocol
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.models import AttackStep
+    from blackheart.toolchain.enforce import self_test_authority
+    from blackheart.value import analyse
+
+    fixture = Path(__file__).resolve().parent / "fixtures" / "solvency"
+    files = {p.name: p.read_text(encoding="utf-8") for p in fixture.glob("*.sol")}
+    surfaces = {c.name: c for text in files.values() for c in scan_source(text, "f.sol")}
+    with self_test_authority("value-test"):
+        target, _ = build_protocol(surfaces, infer_links=True, roots=("VulnerableBank",))
+
+    def step(index, action, params):
+        return AttackStep(index=index, actor="attacker", action=action,
+                          params=params, target_contract="protocol",
+                          expected_effect="")
+
+    steps = [step(0, "SolvencyToken.mint", {"to": "attacker", "amount": 1}),
+             step(1, "SolvencyToken.approve",
+                  {"spender": "VulnerableBank", "amount": 1}),
+             step(2, "VulnerableBank.deposit", {"amount": 1}),
+             step(3, "VulnerableBank.withdraw", {"amount": 1})]
+    account = analyse(target, steps,
+                      "VulnerableBank:solvency:balanceOf-SolvencyToken")
+    assert account.tracked
+    assert account.unbacked_liability == 1, account.to_dict()
+    assert account.attacker_profit == 1, account.to_dict()
+    assert account.value_created == 0, account.to_dict()
+    assert any("solvency broken" in n for n in account.notes)

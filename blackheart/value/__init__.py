@@ -316,20 +316,47 @@ def _solvency_view(invariant_id: str,
     """``(claims, held)`` for a solvency invariant, or ``None`` when unreadable.
 
     ``[Contract:]ether:solvency:<mapping>`` names the claims mapping and the
-    contract's ether ledger. A composed snapshot spells both with the contract
-    prefix; a single-contract snapshot does not, so the prefix is resolved from
-    what the snapshot actually exposes rather than assumed.
+    contract's ether ledger. ``<Contract>:solvency:<mapping>-<Token>`` names an
+    ERC20-backed bank: its claims are that mapping and its backing is the paired
+    token's balance at the contract. Reading the ether ledger for a token-backed
+    bank reported every DeFi solvency breach as fully backed -- a shortfall of 0
+    beside a "value created" figure that was really an unpayable claim.
+
+    A composed snapshot spells both with the contract prefix; a single-contract
+    snapshot does not, so the prefix is resolved from what the snapshot actually
+    exposes rather than assumed.
     """
     if ":solvency:" not in invariant_id:
         return None
     head, _, mapping = invariant_id.rpartition(":solvency:")
-    owner = head[:-len(":ether")] if head.endswith(":ether") else ""
-    prefix = f"{owner}." if owner and f"{owner}.{mapping}" in snapshot else ""
-    claims = snapshot.get(f"{prefix}{mapping}")
-    held = snapshot.get(f"{prefix}{_ETHER_FIELD}", 0)
-    if not isinstance(claims, dict) or not _is_int(held):
+    if head.endswith(":ether"):
+        owner = head[:-len(":ether")]
+    elif head == "ether":
+        owner = ""
+    else:
+        owner = head
+    base, _, asset = mapping.partition("-")
+    claims: Optional[dict] = None
+    for key in (f"{owner}.{mapping}" if owner else mapping,
+                f"{owner}.{base}" if owner else base):
+        value = snapshot.get(key)
+        if isinstance(value, dict):
+            claims = value
+            break
+    if claims is None:
         return None
-    return {str(a): v for a, v in claims.items() if _is_int(v)}, held
+    held: Any = None
+    if asset:
+        ledger = snapshot.get(f"{asset}.balanceOf")
+        if isinstance(ledger, dict) and owner:
+            held = ledger.get(owner)
+    elif owner:
+        held = snapshot.get(f"{owner}.{_ETHER_FIELD}", 0)
+    else:
+        held = snapshot.get(_ETHER_FIELD, 0)
+    if not _is_int(held):
+        return None
+    return {str(a): v for a, v in claims.items() if _is_int(v)}, int(held)
 
 
 def solvency_shortfall(invariant_id: str, snapshot: dict) -> int:
@@ -566,10 +593,14 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
     # state, so it is the amount that is actually unpayable -- not a guess.
     acct.unbacked_liability = solvency_shortfall(invariant_id, end_snap)
     if acct.unbacked_liability:
-        owed, held = _solvency_view(invariant_id, end_snap) or (0, 0)
+        owed, held = _solvency_view(invariant_id, end_snap) or ({}, 0)
         acct.notes.append(
-            f"solvency broken: the contract owes {owed} and holds {held}, "
-            f"leaving {acct.unbacked_liability} unbacked")
+            f"solvency broken: the contract owes {sum(owed.values())} "
+            f"and holds {held}, leaving {acct.unbacked_liability} unbacked")
+    elif ":solvency:" in invariant_id and _solvency_view(invariant_id, end_snap) is None:
+        acct.notes.append(
+            "solvency backing not readable from the snapshot; the shortfall is "
+            "unknown, not zero")
 
     # Conservation residual: the change in the sum of every actor's net capital.
     # A pure transfer conserves it; value created from nothing raises it. This is
