@@ -16,6 +16,7 @@ never "the CDP is safe".
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isqrt
 
 WAD = 10**18
 SWAD = 10**18
@@ -39,6 +40,76 @@ def get_f_remove(frac: int, health_limit: int) -> int:
 def health(x_down: int, debt: int, discount: int) -> int:
     """``_health`` (the non-``_full`` part): > 0 good, < 0 liquidatable."""
     return x_down * (WAD - discount) // debt - WAD
+
+
+def p_oracle_up(n: int, base_price: int, A: int) -> int:
+    """``p_oracle_up(n) = base_price * ((A-1)/A)**n`` -- exact rational, no ``exp``.
+
+    The Vyper computes this as ``base_price * exp(-n * ln(A/(A-1)))``; the exact
+    rational power is the same quantity without the ``wad_exp`` approximation.
+    """
+    if n >= 0:
+        return base_price * (A - 1) ** n // A ** n
+    return base_price * A ** (-n) // (A - 1) ** (-n)
+
+
+def get_y0(x: int, y: int, p_o: int, p_o_up: int, A: int) -> int:
+    """``_get_y0``: the band's collateral when it has no borrowed at ``p_o == p_o_up``."""
+    am1 = A - 1
+    b = 0
+    if x:
+        b = p_o_up * am1 * x // p_o
+    if y:
+        b += (A * p_o ** 2 // p_o_up * y) // WAD
+    if x > 0 and y > 0:
+        d = b ** 2 + (4 * A * p_o * y // WAD) * x
+        return (b + isqrt(d)) * WAD // (2 * A * p_o)
+    return b * WAD // (A * p_o)
+
+
+def _get_xy_up(x: int, y: int, p_o: int, p_o_up: int, A: int, use_y: bool) -> int:
+    """One band's ``get_xy_up``: value after an adiabatic trade to ``p_o`` (in-band) or an edge."""
+    am1 = A - 1
+    p_o_down = p_o_up * am1 // A
+    if x == 0 and y == 0:
+        return 0
+    if p_o > p_o_up:  # all to y at constant p_o, then to the target currency
+        p_current_mid = p_o ** 2 // p_o_down * p_o // p_o_up
+        y_equiv = y if y else x * WAD // p_current_mid
+        if use_y:
+            return y_equiv
+        return y_equiv * p_o_up // isqrt(A * WAD * WAD // am1)
+    if p_o < p_o_down:  # all to x at constant p_o, then to the target currency
+        p_current_mid = p_o ** 2 // p_o_down * p_o // p_o_up
+        x_equiv = x if x else y * p_current_mid // WAD
+        if use_y:
+            return x_equiv * isqrt(A * WAD * WAD // am1) // p_o_up
+        return x_equiv
+    y0 = get_y0(x, y, p_o, p_o_up, A)
+    f = (A * y0 * p_o // p_o_up) * p_o // WAD
+    g = am1 * y0 * p_o_up // p_o
+    inv = (f + x) * (g + y)
+    y_o = A * y0 * (p_o - p_o_down) // p_o
+    x_o = inv // (g + y_o) - f
+    if use_y:
+        return y_o + x_o * WAD // isqrt(p_o_up * p_o)
+    return x_o + y_o * isqrt(p_o_down * p_o) // WAD
+
+
+def get_x_down(x: int, y: int, p_o: int, p_o_up: int, A: int) -> int:
+    """Single-band ``get_x_down``: borrowed value traded adiabatically down."""
+    return _get_xy_up(x, y, p_o, p_o_up, A, False)
+
+
+def get_y_up(x: int, y: int, p_o: int, p_o_up: int, A: int) -> int:
+    """Single-band ``get_y_up``: collateral value traded adiabatically up."""
+    return _get_xy_up(x, y, p_o, p_o_up, A, True)
+
+
+def health_from_band(x: int, y: int, p_o: int, p_o_up: int, A: int, debt: int,
+                     discount: int) -> int:
+    """``_health`` driven by the single-band collateral valuation."""
+    return health(get_x_down(x, y, p_o, p_o_up, A), debt, discount)
 
 
 def liquidation_split(debt: int, frac: int) -> tuple[int, int]:

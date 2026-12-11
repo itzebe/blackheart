@@ -12,9 +12,13 @@ from __future__ import annotations
 from blackheart.venues.cdp import (
     WAD,
     get_f_remove,
+    get_x_down,
+    get_y_up,
     health,
+    health_from_band,
     liquidate_accounting,
     liquidation_split,
+    p_oracle_up,
 )
 
 
@@ -81,3 +85,41 @@ def test_a_partial_liquidation_conserves_debt():
     )
     assert out.repaid + out.final_debt == 100 * WAD
     assert out.f_remove <= WAD // 2
+
+
+def test_p_oracle_up_zero_is_base_price_and_steps_by_the_band_ratio():
+    A = 100
+    base = 3000 * WAD
+    assert p_oracle_up(0, base, A) == base
+    for n in (-2, -1, 0, 1, 2):
+        assert abs(p_oracle_up(n + 1, base, A) - p_oracle_up(n, base, A) * (A - 1) // A) <= 1
+
+
+def test_get_x_down_covers_the_debt_and_grows_with_collateral():
+    A = 100
+    p_o = 3000 * WAD
+    p_o_up = p_oracle_up(0, p_o, A)
+    previous = -1
+    for y in (WAD // 2, WAD, 2 * WAD, 5 * WAD):
+        x_down = get_x_down(1000 * WAD, y, p_o, p_o_up, A)
+        assert x_down >= 1000 * WAD          # never less than the debt it must repay
+        assert x_down >= previous
+        previous = x_down
+
+
+def test_get_y_up_covers_the_collateral():
+    A = 100
+    p_o = 3000 * WAD
+    p_o_up = p_oracle_up(0, p_o, A)
+    assert get_y_up(1000 * WAD, WAD, p_o, p_o_up, A) >= WAD
+
+
+def test_health_from_band_is_zero_at_the_discounted_collateral_value():
+    A = 100
+    p_o = 3000 * WAD
+    p_o_up = p_oracle_up(0, p_o, A)
+    x_down = get_x_down(1000 * WAD, 2 * WAD, p_o, p_o_up, A)
+    discount = WAD // 10
+    # debt equal to the discounted collateral value sits exactly on the line
+    assert health_from_band(1000 * WAD, 2 * WAD, p_o, p_o_up, A,
+                            x_down * (WAD - discount) // WAD, discount) == 0
