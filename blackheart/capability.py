@@ -1212,8 +1212,15 @@ def as_dict() -> dict:
             "cannot model arbitrary statements, conditional external-call returns "
             "across mixed tuple declarations, a receiver with two concrete implementations, symbolic EXP "
             "or a symbolic array length, and "
-            "cannot read the semantics of a closed body. A payable bug therefore still "
-            "needs a human hypothesis, a verified deployment and an independent reproduction."
+            "cannot read the semantics of a closed body. It now runs the whole chain to a "
+            "PAYABLE determination in one command (`blackheart mission`): source, policy, "
+            "known-issue corpus, a bound deployment (an explorer-verified bundle or the "
+            "operator's own tree proven against the runtime by recompilation, equivalence "
+            "and the recorded truth), a guarded control that rejects the same sequence, and "
+            "a distinct verified reviewer model that answers VERDICT: CONFIRM. It cannot "
+            "manufacture the control (a patched twin must exist or be supplied) or the "
+            "reviewer credential, so a payable bug still needs those two external inputs, "
+            "and the human hypothesis that chooses the target."
         ),
         "capabilities": [
             {
@@ -1249,8 +1256,12 @@ def render_markdown() -> str:
         "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
         "statements, external-call "
         "return values, a call with more than one concrete implementation, or symbolic EXP, prove deployed semantic "
-        "equivalence, or read the semantics of a closed body, so a human still owns the "
-        "final judgement."
+        "equivalence, or read the semantics of a closed body. It does run the whole chain "
+        "to a PAYABLE determination in one command when given a policy, a known-issue "
+        "corpus, a bound deployment (explorer-verified or the operator's tree proven "
+        "against the runtime), a guarded control and a distinct verified reviewer; it "
+        "cannot supply the control or the reviewer credential itself, so a human still "
+        "owns those inputs and the final judgement."
     )
     lines.append("")
     lines.append("## Capabilities")

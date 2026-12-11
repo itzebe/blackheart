@@ -20,6 +20,7 @@ from typing import Any, Iterable, Optional
 
 from ..deployed import DeployedContract, verify_contract
 from ..verified_source import Attestation, attest
+from ..watch.source import SourceBundle
 from .verified import bind_verified_source
 
 STATUSES = ("UNAVAILABLE", "UNVERIFIED", "BYTECODE_ONLY", "SOURCE_VERIFIED",
@@ -61,6 +62,9 @@ class DeploymentTruth:
     runtime_binding: dict = field(default_factory=dict)
     implementation_runtime_binding: dict = field(default_factory=dict)
     limitations: list[str] = field(default_factory=list)
+    #: Where the source came from: "sourcify" (an explorer-verified bundle) or
+    #: "local-source" (the operator's tree, proven against the runtime).
+    source_origin: str = ""
 
     @property
     def has_verified_source(self) -> bool:
@@ -83,6 +87,7 @@ class DeploymentTruth:
             "runtime_binding": dict(self.runtime_binding),
             "implementation_runtime_binding": dict(self.implementation_runtime_binding),
             "has_verified_source": self.has_verified_source,
+            "source_origin": self.source_origin,
             "limitations": list(self.limitations),
             "note": "verified source is not a semantic equivalence proof",
         }
@@ -104,6 +109,7 @@ def truth_for_deployment(
     implementation_attestation: Optional[Attestation] = None,
     runtime_binding: Any = None,
     implementation_runtime_binding: Any = None,
+    source_origin: str = "",
 ) -> DeploymentTruth:
     """Join deployment facts with an already-fetched attestation (no network).
 
@@ -140,13 +146,36 @@ def truth_for_deployment(
         limitations.append("no verified source was found for this deployment")
     if deployed.proxy and impl_status != "verified":
         limitations.append("the proxy implementation has no verified source")
+    if source_origin == "local-source":
+        limitations.append(
+            "the source is the operator's local tree, not an explorer-verified "
+            "bundle; the runtime comparison is the evidence, and it proves "
+            "identity, not safety")
     return DeploymentTruth(
         status, deployed.address, deployed.chain_id, deployed.block_number,
         deployed.code_sha256, deployed.code_size, deployed.proxy,
         deployed.proxy_kind, deployed.implementation, deployed.admin,
         source_status, compiler, fingerprint, files, impl_status, source_bound,
-        impl_source_bound, binding, impl_binding, limitations,
+        impl_source_bound, binding, impl_binding, limitations, source_origin,
     )
+
+
+def local_attestation(chain_id: int, address: str, files: dict[str, str],
+                      compiler: str = "") -> Attestation:
+    """Treat an operator-supplied source tree as the verified source.
+
+    The attestation says ``verified`` because the caller vouches for the tree;
+    it is not a claim that an explorer published it. The binding step then has
+    to prove the tree reproduces the deployed runtime before a truth record is
+    valid, which is the evidence that matters.
+    """
+    bundle = SourceBundle(
+        chain_id=chain_id, address=address.lower(), ok=True, status="verified",
+        files=dict(files), match="local-source", compiler=compiler,
+        compiler_version=compiler)
+    return Attestation(chain_id, address.lower(), "verified", bundle=bundle,
+                       files=sorted(files), compiler=compiler,
+                       reason="the source is the operator's local tree")
 
 
 def deployment_truth(
@@ -160,6 +189,9 @@ def deployment_truth(
     recompile: Any = None,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    local_source: Optional[dict[str, str]] = None,
+    compiler: str = "",
+    source_origin: str = "",
 ) -> DeploymentTruth:
     """Read chain facts and verified source, without sending a transaction.
 
@@ -171,7 +203,11 @@ def deployment_truth(
     deployed = verify_contract(address, rpc_url, at_block=at_block, client=client)
     if not deployed.verified or deployed.chain_id is None:
         return truth_for_deployment(deployed)
-    att = attest(deployed.chain_id, address, client=source_client)
+    if local_source:
+        att = local_attestation(deployed.chain_id, address, local_source, compiler)
+        source_origin = source_origin or "local-source"
+    else:
+        att = attest(deployed.chain_id, address, client=source_client)
     impl_att = None
     if deployed.proxy and deployed.implementation:
         impl_att = attest(deployed.chain_id, deployed.implementation,
@@ -195,6 +231,7 @@ def deployment_truth(
         deployed, attestation=att, implementation_attestation=impl_att,
         runtime_binding=runtime_binding,
         implementation_runtime_binding=impl_binding,
+        source_origin=source_origin,
     )
 
 

@@ -186,3 +186,52 @@ def test_a_real_solc_recompile_records_equivalence():
     assert report.equivalent, report.detail
     assert report.status == "EQUIVALENT"
     assert report.binding["status"] in ("EXACT", "METADATA_ONLY")
+
+
+class _NoExplorer:
+    """An explorer client that must never be called for a local-source bind."""
+
+    def fetch(self, chain_id: int, address: str):  # pragma: no cover - asserted
+        raise AssertionError("a local-source binding must not consult an explorer")
+
+
+def test_a_local_source_tree_binds_without_an_explorer():
+    binding = bind_deployment(
+        "0x0000000000000000000000000000000000000001", 1,
+        repository="local/tree", commit="b" * 40, rpc_url="http://fake",
+        client=_Chain(), source_client=_NoExplorer(),
+        local_source={"src/Vault.sol": SOURCE},
+        recompile=lambda files, compiler: bytes.fromhex("6000"),
+        smoke_test="passed", equivalence=False,
+    )
+    assert binding.bound, binding.reason
+    assert binding.source_origin == "local-source"
+    assert binding.truth["source_origin"] == "local-source"
+    assert binding.truth["source_bound"] is True
+    assert any("operator's local tree" in note for note in binding.truth["limitations"])
+    assert binding.to_dict()["source_origin"] == "local-source"
+
+
+def test_a_local_source_that_does_not_reproduce_the_runtime_blocks():
+    binding = bind_deployment(
+        "0x0000000000000000000000000000000000000001", 1,
+        repository="local/tree", commit="b" * 40, rpc_url="http://fake",
+        client=_Chain(), source_client=_NoExplorer(),
+        local_source={"src/Vault.sol": SOURCE},
+        recompile=lambda files, compiler: bytes.fromhex("6001"),
+        smoke_test="passed", equivalence=False,
+    )
+    assert not binding.bound
+    assert binding.truth.get("source_bound") is not True
+
+
+def test_read_source_tree_skips_harness_trees(tmp_path):
+    from blackheart.ingest.deployment import read_source_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Vault.sol").write_text(SOURCE, encoding="utf-8")
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "Vault.t.sol").write_text(SOURCE, encoding="utf-8")
+    files = read_source_tree(tmp_path)
+    assert "src/Vault.sol" in files
+    assert "test/Vault.t.sol" not in files

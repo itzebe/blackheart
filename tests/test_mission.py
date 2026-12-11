@@ -358,3 +358,143 @@ def test_cli_mission_uses_the_binding_it_is_given(tmp_path, capsys):
     # The deployment question is settled; only reproduction remains open.
     assert "deployment not verified" not in out
     assert "deployment BOUND" in out
+
+
+# --------------------------------------------------------------------------- #
+# The last mile: a bound deployment confirms a source record, a reviewer prices it
+# --------------------------------------------------------------------------- #
+
+def _record(tmp_path, *, status: str = "STRONGLY_SUPPORTED",
+            reviewer: str = "deterministic-verifier", live: bool = False):
+    from blackheart.findings import FindingRecord, FindingRepository
+
+    repo = FindingRepository(tmp_path / "findings")
+    record = FindingRecord(
+        finding_id="FB-LAST-MILE", title="authorization:owner violated in Vault",
+        target="Vault", component="ingest:Vault", status=status,
+        evidence_ids=["ev-0000000000000001"],
+        verification_result='{"checks": {}}', reviewer=reviewer,
+        deployment_status="LIVE" if live else "SOURCE_ONLY",
+        deployment_truth=dict(TRUTH) if live else {},
+    )
+    repo.save(record)
+    return repo, record
+
+
+def _result(*, finding_status: str = "STRONGLY_SUPPORTED"):
+    from blackheart.pipeline import PipelineResult
+
+    return PipelineResult(
+        address="", chain_id=0, status="VERIFIED", target="Vault",
+        invariant_id="authorization:owner", finding_id="FB-LAST-MILE",
+        finding_status=finding_status, verification={"checks": {}},
+        certificate={"witness": []}, deployment={})
+
+
+def _config(tmp_path):
+    return PipelineConfig(
+        source_path=str(tmp_path / "Vault.sol"), contract_name="Vault",
+        max_depth=3, findings_root=str(tmp_path / "findings"),
+        evidence_root=str(tmp_path / "evidence"))
+
+
+def test_a_validated_deployment_confirms_a_source_record(tmp_path):
+    from blackheart.mission import _bind_record_to_deployment
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    repo, _ = _record(tmp_path)
+    result = _result()
+    binding = {"bound": True, "component": "Vault", "source_files": ["Vault.sol"],
+               "truth": dict(TRUTH)}
+    notes = _bind_record_to_deployment(result, _config(tmp_path), binding, PROGRAM)
+    assert notes == []
+    saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
+    assert saved.status == "CONFIRMED"
+    assert saved.deployment_status == "LIVE"
+    assert result.finding_status == "CONFIRMED"
+
+
+def test_an_unbound_deployment_never_confirms_the_record(tmp_path):
+    from blackheart.mission import _bind_record_to_deployment
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    repo, _ = _record(tmp_path)
+    result = _result()
+    binding = {"bound": False, "status": "BLOCKED", "reason": "no verified source",
+               "truth": {}}
+    _bind_record_to_deployment(result, _config(tmp_path), binding, PROGRAM)
+    saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
+    assert saved.status == "STRONGLY_SUPPORTED"
+    assert result.finding_status == "STRONGLY_SUPPORTED"
+
+
+def test_a_truth_that_is_not_runtime_bound_never_confirms(tmp_path):
+    from blackheart.mission import _bind_record_to_deployment
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    repo, _ = _record(tmp_path)
+    result = _result()
+    unbound = dict(TRUTH, source_bound=False)
+    binding = {"bound": True, "component": "Vault", "source_files": ["Vault.sol"],
+               "truth": unbound}
+    notes = _bind_record_to_deployment(result, _config(tmp_path), binding, PROGRAM)
+    assert notes
+    saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
+    assert saved.status == "STRONGLY_SUPPORTED"
+
+
+def _outcome(status: str, text: str = "", independence: str = "INDEPENDENT_MODEL",
+             reason: str = ""):
+    from blackheart.models import ReviewIndependence
+    from blackheart.reviewer import ReviewOutcome
+
+    return ReviewOutcome(status, ReviewIndependence(independence), "gemini",
+                         "gemini-3.6-flash", text, reason)
+
+
+def test_a_confirming_independent_review_is_recorded_and_prices_the_finding(tmp_path):
+    from blackheart.mission import _apply_review
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    repo, _ = _record(tmp_path, status="CONFIRMED", live=True)
+    result = _result(finding_status="CONFIRMED")
+    notes = _apply_review(result, _config(tmp_path),
+                          lambda record, res: _outcome(
+                              "INDEPENDENT", "**VERDICT: CONFIRM**\nreasoning"))
+    assert notes == []
+    saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
+    assert saved.review_independence == "INDEPENDENT_MODEL"
+    assert saved.reviewer == "gemini:gemini-3.6-flash"
+    assert saved.evidence_ids[-1].startswith("ev-")
+    assert result.verification["review_independence"] == "INDEPENDENT_MODEL"
+
+
+def test_a_rejecting_review_never_upgrades_the_record(tmp_path):
+    from blackheart.mission import _apply_review
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    repo, _ = _record(tmp_path, status="CONFIRMED")
+    result = _result(finding_status="CONFIRMED")
+    notes = _apply_review(result, _config(tmp_path),
+                          lambda record, res: _outcome(
+                              "INDEPENDENT", "VERDICT: REJECT\nno control"))
+    assert notes and "REJECT" in notes[0]
+    saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
+    assert saved.review_independence == "UNRECORDED"
+    assert saved.reviewer == "deterministic-verifier"
+    assert "review_independence" not in result.verification
+
+
+def test_an_unavailable_reviewer_is_named_not_substituted(tmp_path):
+    from blackheart.mission import _apply_review
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    repo, _ = _record(tmp_path, status="CONFIRMED")
+    result = _result(finding_status="CONFIRMED")
+    notes = _apply_review(result, _config(tmp_path),
+                          lambda record, res: _outcome(
+                              "UNAVAILABLE", "", "SAME_MODEL",
+                              "only the primary provider is configured"))
+    assert notes and "UNAVAILABLE" in notes[0]
+    saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
+    assert saved.review_independence == "UNRECORDED"

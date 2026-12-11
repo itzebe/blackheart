@@ -23,7 +23,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .pipeline import PipelineConfig, PipelineResult, run_source_pipeline
 
@@ -255,6 +255,139 @@ def _resolve_deployment(result: PipelineResult, config: PipelineConfig,
     return True, truth, [], dict(supplied)
 
 
+REVIEW_INSTRUCTIONS = """You are an independent adversarial reviewer. Your job is to \
+falsify the finding below, not to agree with it. Decide only from the material.
+
+Answer with a first line of exactly `VERDICT: CONFIRM` when the material shows an
+unprivileged attacker gaining value, bypassing a restriction, or shifting a loss,
+and the guarded control rejects the same sequence. Answer `VERDICT: REJECT`
+otherwise, naming the missing evidence. Then give at most 12 lines of reasoning.
+"""
+
+
+def review_prompt(record: Any, result: PipelineResult) -> str:
+    """The material an independent reviewer needs to confirm or reject a finding."""
+    verification = result.verification or {}
+    checks = verification.get("checks") or {}
+    lines = [
+        f"FINDING: {record.title}",
+        f"INVARIANT VIOLATED: {record.invariants_to_restore}",
+        f"ATTACK SEQUENCE: {record.attack_sequence}",
+        f"OBSERVED: {record.observed_behavior}",
+        f"EXPECTED: {record.expected_behavior}",
+        f"CONSEQUENCES: {record.consequences}",
+        f"EXECUTION: {record.execution_result}",
+        f"DEPLOYMENT STATUS: {record.effective_deployment_status()}",
+        "",
+        "VERIFIER CHECKS:",
+    ]
+    for name, check in checks.items():
+        lines.append(f"- {name}: passed={check.get('passed')} {check.get('detail', '')}")
+    poc = result.poc or {}
+    if poc:
+        lines += ["", f"FOUNDRY POC: {poc.get('status')} ({poc.get('detail', '')})"]
+    return "\n".join(lines)
+
+
+def _review_verdict(text: str) -> str:
+    """The reviewer's own verdict line, with markdown decoration removed.
+
+    A model that answers ``**VERDICT: CONFIRM**`` confirmed; a missing or
+    unrecognised verdict is not a confirmation.
+    """
+    for line in text.splitlines():
+        cleaned = line.strip().lstrip("*#>-\u2013 ").strip().upper()
+        if cleaned.startswith("VERDICT:"):
+            return cleaned.split(":", 1)[1].strip().strip("*# ").strip()
+    return ""
+
+
+def _apply_review(result: PipelineResult, config: PipelineConfig,
+                  review: Optional[Callable[[Any, PipelineResult], Any]]) -> list[str]:
+    """Record an independent review, and only when it actively confirms.
+
+    A reviewer that is unavailable, errors, or answers REJECT never upgrades the
+    record: the finding keeps its ``UNRECORDED`` review and the bounty gate keeps
+    refusing PAYABLE. The review text is stored as evidence and its id is added
+    to the record, so the claim is backed by an artifact.
+    """
+    if review is None or not result.finding_id:
+        return []
+    from .evidence import EvidenceStore
+    from .findings import FindingRepository
+    from .models import ReviewIndependence
+
+    repo = FindingRepository(config.findings_root)
+    record = next((r for r in repo.all() if r.finding_id == result.finding_id), None)
+    if record is None:
+        return [f"finding {result.finding_id} is not in the findings repository"]
+    outcome = review(record, result)
+    status = str(getattr(outcome, "status", ""))
+    text = str(getattr(outcome, "text", "") or "")
+    if status != "INDEPENDENT":
+        return [f"independent review {status or 'unavailable'}: "
+                + str(getattr(outcome, "reason", "") or "no reason recorded")]
+    verdict = _review_verdict(text)
+    evidence = EvidenceStore(config.evidence_root).put_text(
+        text, kind="independent-review",
+        description=f"independent review of {record.finding_id}",
+        command="blackheart mission --review",
+        metadata={"provider": getattr(outcome, "provider", ""),
+                  "model": getattr(outcome, "model", ""), "verdict": verdict})
+    record.evidence_ids = list(record.evidence_ids) + [evidence.evidence_id]
+    if verdict != "CONFIRM":
+        repo.save(record)
+        return [f"independent review answered {verdict or 'no verdict'}; the finding "
+                "keeps its unrecorded review and PAYABLE stays blocked"]
+    record.reviewer = f"{getattr(outcome, 'provider', '')}:{getattr(outcome, 'model', '')}"
+    record.review_independence = ReviewIndependence.INDEPENDENT_MODEL.value
+    confirmed = record.confirm()
+    repo.save(record)
+    if not confirmed:
+        return ["the independent review confirmed, but the record still fails its "
+                "evidence gate: " + ", ".join(record.missing_confirmation_fields())]
+    result.verification["review_independence"] = ReviewIndependence.INDEPENDENT_MODEL.value
+    result.verification["reviewer"] = record.reviewer
+    result.verification["review"] = outcome.to_dict() if hasattr(outcome, "to_dict") else {
+        "status": status, "text": text}
+    return []
+
+
+def _bind_record_to_deployment(result: PipelineResult, config: PipelineConfig,
+                               deployment: Optional[dict],
+                               program: dict) -> list[str]:
+    """Attach a validated deployment truth to the finding and re-apply the gate.
+
+    A source run records ``SOURCE_ONLY``: its model is real but it names no
+    deployment, so ``FindingRecord.confirm()`` refuses it. When the mission was
+    given a binding that proves this tree is the deployed runtime (same
+    component, same source files, runtime comparison passed), the record may
+    carry that truth and ``confirm()`` is re-run -- the evidence gate still
+    decides, so a missing evidence id, reviewer or verification result keeps the
+    finding unconfirmed. Nothing is set by hand.
+    """
+    from .findings import FindingRepository
+
+    if not result.finding_id:
+        return []
+    verified, truth, notes, _ = _resolve_deployment(result, config, deployment, program)
+    if verified is not True or not truth:
+        return notes
+    repo = FindingRepository(config.findings_root)
+    record = next((r for r in repo.all() if r.finding_id == result.finding_id), None)
+    if record is None:
+        return [f"finding {result.finding_id} is not in the findings repository"]
+    record.deployment_truth = truth
+    record.deployment_status = "LIVE"
+    confirmed = record.confirm()
+    repo.save(record)
+    if not confirmed:
+        return ["deployment bound, but the evidence gate still refuses CONFIRMED: "
+                + ", ".join(record.missing_confirmation_fields())]
+    result.finding_status = record.status
+    return []
+
+
 def assess_payability(result: PipelineResult, config: PipelineConfig, *,
                       program: dict, corpus: Any = None,
                       dedupe: bool = False, searcher: Any = None,
@@ -384,9 +517,13 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
                 allow_fallback: bool = False,
                 assume_known: bool = False,
                 deployment: Optional[dict] = None,
-                severity: str = "") -> MissionArtifacts:
+                severity: str = "",
+                review: Optional[Callable[[Any, PipelineResult], Any]] = None
+                ) -> MissionArtifacts:
     """Run the source pipeline, gate the witness when a policy is supplied."""
     result = run_source_pipeline(config)
+    deployment_notes = _bind_record_to_deployment(result, config, deployment, program or {})
+    deployment_notes += _apply_review(result, config, review)
     payable = None
     if program is not None:
         payable = assess_payability(
@@ -401,6 +538,8 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
     json_path = root / "mission.json"
     markdown_path = root / "MISSION.md"
     payload = result.to_dict()
+    if deployment_notes:
+        payload["deployment_notes"] = list(deployment_notes)
     if payable is not None:
         payload["payable"] = payable.to_dict()
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

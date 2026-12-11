@@ -214,6 +214,27 @@ program's own table then decides whether it pays
 does not pay a severity outranks an asserted reward). Acceptance bar:
 `tests/test_mission.py`, `tests/test_bounty_pricing.py`.
 
+**The last mile to PAYABLE is wired, and it is evidence-gated at every step.**
+A source run records `SOURCE_ONLY`, so `FindingRecord.confirm()` refuses it. When
+the mission is given a binding that proves *this tree is the deployed runtime*
+(component, source files, recompilation, equivalence and the truth record), the
+record carries that truth and `confirm()` is re-run — the evidence gate still
+decides, so a missing evidence id or reviewer keeps it unconfirmed
+(`mission._bind_record_to_deployment`). `deployment bind --source PATH` and
+`mission --deployment-source PATH` bind the operator's own tree instead of an
+explorer-verified bundle; the runtime comparison is unchanged and the record says
+`source_origin=local-source` rather than claiming an explorer published it. The
+gate's own rule — PAYABLE requires `review_independence == INDEPENDENT_MODEL` —
+is satisfied by `mission --review`, which calls `reviewer.independent_review` and
+records the reviewer only when it is a *distinct verified* model **and** answers
+`VERDICT: CONFIRM`; `UNAVAILABLE`, an error, or `REJECT` leaves the record at
+`UNRECORDED` and PAYABLE blocked (`mission._apply_review`, the review text stored
+as evidence). The control is never fabricated: a `--control-source` (the patched
+twin) must reject the same sequence, so `control_integrity` fails without one.
+Acceptance bars: `tests/test_mission.py` (bound deployment confirms; unbound,
+not-runtime-bound, REJECT and UNAVAILABLE never do), `tests/test_deployment_binding.py`
+(local-source binding and its honest provenance).
+
 **One driver composes the whole mission.** `blackheart driver --source PATH
 [--policy program.json] --authorized-by WHO --scope PATH [--profile NAME]` runs
 `hunt` -> `adversary search` -> the source `pipeline` -> the bounty gate under

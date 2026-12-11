@@ -32,6 +32,13 @@ module and carries that module's verdict.
 blackheart deployment bind 0x... --chain 1 --repository owner/repo --commit <sha> \
   --rpc https://... --out deployment.json
 
+# The same, with the operator's own tree instead of an explorer-verified bundle:
+# the recompilation still has to reproduce the deployed runtime, and the record
+# says source_origin=local-source rather than claiming an explorer published it
+blackheart deployment bind 0x... --chain 31337 --rpc http://127.0.0.1:8545 \
+  --repository local/tree --commit <sha> --source ./src --component Vault \
+  --out deployment.json
+
 # Is a witness worth chasing on the live deployment? Pinned block, read-only.
 blackheart feasibility --chain-id 1 --address 0x... --at-block 21000000 \
   --asset USDC:0xA0b8... --selector 'withdraw(uint256)' --rpc https://... --json
@@ -46,6 +53,14 @@ blackheart pipeline --source ./src --contract Vault --max-depth 4 \
 # The operator-facing wrapper: same pipeline, plus mission.json and MISSION.md
 blackheart mission --source ./src --contract Vault --depth 4 --poc --dataflow \
   --control-source ./fixed --control-contract VaultGuarded --no-finding
+
+# The whole chain to a bounty determination: a bound deployment (explorer or
+# --deployment-source), the program's policy and known-issue corpus, and an
+# independent reviewer that must answer VERDICT: CONFIRM for PAYABLE
+blackheart mission --source ./src --contract Vault --poc --control-source ./fixed \
+  --policy program.json --known-issues corpus.json --severity high \
+  --deployment-address 0x... --deployment-chain 1 --repository owner/repo \
+  --commit <sha> --review --authorized --in-scope --scope-reference <url>
 
 # Read the model-coverage contract before trusting any clean result
 blackheart closure coverage --source ./src --contract Vault

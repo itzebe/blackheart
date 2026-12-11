@@ -2071,8 +2071,9 @@ def cmd_engines(args: argparse.Namespace) -> int:
 
 def cmd_deployment(args: argparse.Namespace) -> int:
     """Bind a live deployment to a component and a compatibility record."""
-    from .ingest.deployment import bind_deployment, write_binding
+    from .ingest.deployment import bind_deployment, read_source_tree, write_binding
 
+    local_source = read_source_tree(args.source) if getattr(args, "source", "") else None
     binding = bind_deployment(
         args.address, args.chain,
         repository=args.repository, commit=args.commit,
@@ -2080,6 +2081,7 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         smoke_test=args.smoke_test, timeout=args.timeout,
         include_paths=args.include_path, remappings=args.remapping,
         equivalence=getattr(args, "equivalence", True),
+        local_source=local_source,
     )
     if args.out:
         write_binding(binding, args.out)
@@ -9542,14 +9544,19 @@ def cmd_mission(args: argparse.Namespace) -> int:
             # runtime, records equivalence and emits the record. A blocked bind
             # is carried as-is so the mission reports the blocker instead of
             # treating the deployment as unknown.
-            from .ingest.deployment import bind_deployment
+            from .ingest.deployment import bind_deployment, read_source_tree
 
+            deployment_source = (getattr(args, "deployment_source", "")
+                                 or getattr(args, "source", ""))
+            local_source = (read_source_tree(deployment_source)
+                            if deployment_source else None)
             deployment = bind_deployment(
                 args.deployment_address, args.deployment_chain,
                 repository=getattr(args, "repository", ""),
                 commit=getattr(args, "commit", ""),
                 rpc_url=getattr(args, "deployment_rpc", ""),
-                component=args.contract or "").to_dict()
+                component=args.contract or "",
+                local_source=local_source).to_dict()
         cache = None
         if getattr(args, "dedupe", False) and not getattr(args, "no_cache", False):
             from .intelligence import QueryCache, default_cache_dir
@@ -9561,12 +9568,28 @@ def cmd_mission(args: argparse.Namespace) -> int:
             from .intelligence import SearchRouter
 
             searcher = SearchRouter()
+        review = None
+        if getattr(args, "review", False):
+            from .mission import REVIEW_INSTRUCTIONS, review_prompt
+            from .providers.router import build_router
+            from .reviewer import independent_review
+
+            router = build_router()
+
+            def review(record, result, _router=router):
+                return independent_review(
+                    _router, review_prompt(record, result),
+                    primary=getattr(args, "reviewer_model", ""),
+                    system=REVIEW_INSTRUCTIONS,
+                    probe=getattr(args, "review_probe", True))
+
         artifacts = run_mission(
             config, directory=args.out or None, program=program, corpus=corpus,
             dedupe=getattr(args, "dedupe", False), searcher=searcher, cache=cache,
             allow_fallback=getattr(args, "allow_fallback", False),
             assume_known=getattr(args, "assume_known", False),
-            deployment=deployment, severity=getattr(args, "severity", "") or "")
+            deployment=deployment, severity=getattr(args, "severity", "") or "",
+            review=review)
     except (OSError, ValueError, TypeError) as exc:
         print(f"mission failed: {exc}", file=sys.stderr)
         return 2
@@ -10655,6 +10678,10 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--commit", required=True)
     db.add_argument("--rpc", default="")
     db.add_argument("--component", default="")
+    db.add_argument("--source", default="",
+                    help="bind this local Solidity file/tree instead of an "
+                         "explorer-verified bundle; the runtime comparison is "
+                         "still required and recorded as source_origin=local-source")
     db.add_argument("--smoke-test", choices=["auto", "passed", "failed", "not-run"],
                     default="auto")
     db.add_argument("--timeout", type=int, default=300)
@@ -13436,6 +13463,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "this address (needs --repository and --commit)")
     ms.add_argument("--deployment-chain", type=int, default=1)
     ms.add_argument("--deployment-rpc", default="")
+    ms.add_argument("--deployment-source", default="",
+                    help="with --deployment-address, bind this local Solidity "
+                         "file/tree instead of an explorer-verified bundle "
+                         "(defaults to --source when that is a tree)")
     ms.add_argument("--repository", default="",
                     help="with --deployment-address, the source repository")
     ms.add_argument("--commit", default="",
@@ -13445,6 +13476,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --policy, the severity you assess for the impact "
                          "(low|medium|high|critical); the program's own table "
                          "then decides whether it pays")
+    ms.add_argument("--review", action="store_true",
+                    help="run the independent adversarial review on the finding; "
+                         "only a reviewer that answers VERDICT: CONFIRM, and only "
+                         "when it is a distinct verified model, is recorded, and "
+                         "only then can the gate reach PAYABLE")
+    ms.add_argument("--reviewer-model", default="", dest="reviewer_model",
+                    help="the primary model the reviewer must differ from")
+    ms.add_argument("--no-review-probe", dest="review_probe", action="store_false",
+                    default=True,
+                    help="skip the reviewer liveness probe (a configured key is "
+                         "then not verified, so the review stays SAME_MODEL)")
     ms.add_argument("--dedupe", action="store_true",
                     help="with --policy, run the live duplicate check first")
     ms.add_argument("--known-issues", default="",

@@ -27,7 +27,7 @@ from ..rpc import resolve_rpc
 from ..toolchain import CompatibilityRecord, admit
 from ..verified_source import attest
 from .equivalence import check_equivalence
-from .truth import deployment_truth, validate_deployment_truth
+from .truth import deployment_truth, local_attestation, validate_deployment_truth
 from .solc import compile_sources
 from .solidity import scan_source
 from .verified import best_contract, source_files
@@ -53,6 +53,9 @@ class DeploymentBinding:
     #: A recompiled-source/deployment equivalence record (selectors, layout,
     #: binding). ``None`` means the check did not run, never "equivalent".
     equivalence: dict = field(default_factory=dict)
+    #: "sourcify" (an explorer-verified bundle) or "local-source" (the
+    #: operator's tree, proven against the runtime).
+    source_origin: str = "sourcify"
 
     @property
     def bound(self) -> bool:
@@ -75,7 +78,23 @@ class DeploymentBinding:
             "source_files": list(self.source_files),
             "smoke_test": self.smoke_test,
             "equivalence": dict(self.equivalence),
+            "source_origin": self.source_origin,
         }
+
+
+def read_source_tree(path: str | Path) -> dict[str, str]:
+    """Read a local Solidity file or tree for a deployment binding.
+
+    The same hygiene every reader uses applies (build output, vendored trees and
+    harness trees are skipped), so a Foundry test file is never mistaken for the
+    deployed contract's source.
+    """
+    from ..control import load_source_tree
+
+    target = Path(path)
+    if target.is_file():
+        return {target.name: target.read_text(encoding="utf-8", errors="replace")}
+    return load_source_tree(target)
 
 
 def _blocked(**kwargs: Any) -> DeploymentBinding:
@@ -98,6 +117,9 @@ def bind_deployment(
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
     equivalence: bool = True,
+    local_source: Optional[dict[str, str]] = None,
+    compiler: str = "",
+    source_origin: str = "",
 ) -> DeploymentBinding:
     """Bind a deployment to a component and emit a compatibility record.
 
@@ -133,7 +155,9 @@ def bind_deployment(
 
     truth = deployment_truth(address, rpc_url, client=client,
                              source_client=source_client, recompile=recompile,
-                             include_paths=include_paths, remappings=remappings)
+                             include_paths=include_paths, remappings=remappings,
+                             local_source=local_source, compiler=compiler,
+                             source_origin=source_origin)
     truth_dict = truth.to_dict()
     ok, why = validate_deployment_truth(truth_dict)
     if not ok:
@@ -145,8 +169,14 @@ def bind_deployment(
     target = address
     if truth.status == "IMPLEMENTATION_VERIFIED":
         target = truth.implementation
-    att = attest(chain_id, target, client=source_client)
-    files = source_files(att)
+    if local_source:
+        att = local_attestation(chain_id, target, local_source, compiler)
+        files = dict(local_source)
+        origin = source_origin or "local-source"
+    else:
+        att = attest(chain_id, target, client=source_client)
+        files = source_files(att)
+        origin = source_origin or "sourcify"
     if not files:
         return _blocked(address=address, chain_id=chain_id,
                         repository=repository, commit=commit, truth=truth_dict,
@@ -163,9 +193,9 @@ def bind_deployment(
         if chosen is None:
             return _blocked(address=address, chain_id=chain_id,
                             repository=repository, commit=commit, truth=truth_dict,
-                            reason=f"component {component!r} is not in the verified source",
+                            reason=f"component {component!r} is not in the source tree",
                             missing=["component"],
-                            source_files=sorted(files))
+                            source_files=sorted(files), source_origin=origin)
     else:
         chosen = best_contract(surfaces)
         if chosen is None:
@@ -256,7 +286,7 @@ def bind_deployment(
         record=record.to_dict(), decision=decision.to_dict(),
         missing=list(record.missing_fields()),
         source_files=sorted(files), smoke_test=smoke,
-        equivalence=equivalence_payload,
+        equivalence=equivalence_payload, source_origin=origin,
     )
     if smoke_detail:
         result.reason += f"; smoke: {smoke_detail}"
