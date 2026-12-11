@@ -79,6 +79,29 @@ def dangerous(x: uint256):
     assert ("vyper-missing-nonreentrant", "quiet") not in rules
 
 
+def test_interface_stubs_and_comment_apostrophes_do_not_swallow_functions():
+    # An indented ``def`` inside ``interface`` is a stub, not a function; and a
+    # lone apostrophe in a comment must not start a "string" that blanks the
+    # functions below it (both once lost the whole Curve pool surface).
+    src = '''# Curve's pool - don't lose the functions below this comment
+interface Factory:
+    def admin() -> address: view
+    def views_implementation() -> address: view
+
+owner: public(address)
+
+@external
+def set_owner(new_owner: address):
+    self.owner = new_owner
+
+@external
+def get_owner() -> address:
+    return self.owner
+'''
+    report = scan_vyper(src, "pool.vy")
+    assert [f.name for f in report.functions] == ["set_owner", "get_owner"]
+
+
 def test_every_vyper_category_exists_in_the_objective_catalog():
     from blackheart.objectives import _OBJECTIVE_CATALOG
 

@@ -18,7 +18,9 @@ from ..objectives import _OBJECTIVE_CATALOG
 SEVERITIES = ("info", "low", "medium")
 
 _COMMENT_RE = re.compile(r"#[^\n]*")
-_STRING_RE = re.compile(r'"""(?:.|\n)*?"""|\'\'\'(?:.|\n)*?\'\'\'|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+_STRING_RE = re.compile(
+    r'"""(?:.|\n)*?"""|\'\'\'(?:.|\n)*?\'\'\''
+    r'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
 _FUNCTION_RE = re.compile(r"^def\s+([A-Za-z_]\w*)\s*\((.*?)\)", re.S)
 _STATE_RE = re.compile(r"^([A-Za-z_]\w*)\s*:\s*(.+)$")
 _NON_DECL = ("def ", "@", "from ", "import ", "struct ", "event ", "interface ",
@@ -106,7 +108,10 @@ def strip_vyper_noise(source: str) -> str:
     def blank(match: re.Match) -> str:
         return "".join("\n" if c == "\n" else " " for c in match.group(0))
 
-    return _COMMENT_RE.sub(blank, _STRING_RE.sub(blank, source))
+    # Blank comments before strings: an apostrophe in a ``# ...`` comment must
+    # not start a "string" that swallows the following code. Quotes never cross
+    # a newline (see _STRING_RE), so a stray quote cannot blank a function.
+    return _STRING_RE.sub(blank, _COMMENT_RE.sub(blank, source))
 
 
 def scan_vyper(source: str, path: str = "<memory>") -> VyperSurfaceReport:
@@ -131,6 +136,12 @@ def scan_vyper(source: str, path: str = "<memory>") -> VyperSurfaceReport:
         stripped = line.strip()
         if stripped.startswith("@"):
             decorators.append(stripped)
+            i += 1
+            continue
+        if line and line[0].isspace():
+            # An indented ``def`` is an interface stub (``interface X:``) or a
+            # struct/flag body, not a function of this module. Treating it as a
+            # function mis-scoped the real ones and lost the pool surface.
             i += 1
             continue
         match = _FUNCTION_RE.match(stripped)

@@ -59,19 +59,124 @@ def _strip_assert(line: str) -> Optional[str]:
     return f"require({condition})"
 
 
-def _to_solidity_body(body: str) -> str:
-    statements: list[str] = []
-    for raw in body.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or line in ("pass", "..."):
+_FOR_RANGE_RE = re.compile(r"for\s+([A-Za-z_]\w*)\s+in\s+range\((.+)\)\s*:\s*$")
+_IF_RE = re.compile(r"if\s+(.+?)\s*:\s*$")
+_ELIF_RE = re.compile(r"elif\s+(.+?)\s*:\s*$")
+_ELSE_RE = re.compile(r"else\s*:\s*$")
+_VYPER_LOCAL_RE = re.compile(
+    r"^([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w\[\], ]*?)\s*(?:=\s*(.+))?$")
+
+
+def _for_header(match: re.Match) -> Optional[str]:
+    """Lower ``for i in range(a, b)`` to the Solidity ``for`` the model unrolls."""
+    var = match.group(1)
+    args = _split_top(match.group(2))
+    if len(args) == 1:
+        lo, hi = "0", args[0]
+    elif len(args) == 2:
+        lo, hi = args[0], args[1]
+    else:
+        return None
+    return f"for (uint256 {var} = {lo}; {var} < {hi}; {var}++) {{"
+
+
+def _emit_block(lines: list[tuple[int, str]], i: int, indent: int) -> tuple[list[str], int]:
+    """Emit one indented Vyper block as Solidity-shaped ``{ }`` statements."""
+    out: list[str] = []
+    while i < len(lines):
+        ind, text = lines[i]
+        if ind < indent:
+            break
+        if ind > indent:
+            i += 1
             continue
-        line = re.sub(r"\bself\.", "", line)
-        line = re.sub(r"\bself\b", "", line)
-        assert_form = _strip_assert(line)
+        m_for = _FOR_RANGE_RE.match(text)
+        m_if = _IF_RE.match(text)
+        m_elif = _ELIF_RE.match(text)
+        m_else = _ELSE_RE.match(text)
+        if m_for:
+            header = _for_header(m_for)
+            if header is None:
+                out.append(text)
+                i += 1
+                continue
+            out.append(header)
+            i += 1
+            child = lines[i][0] if i < len(lines) else None
+            if child is not None and child > ind:
+                body, i = _emit_block(lines, i, child)
+                out.extend(body)
+            out.append("}")
+        elif m_if:
+            out.append(f"if ({m_if.group(1)}) {{")
+            i += 1
+            child = lines[i][0] if i < len(lines) else None
+            if child is not None and child > ind:
+                body, i = _emit_block(lines, i, child)
+                out.extend(body)
+            out.append("}")
+            # Chain elif/else at the same indent by merging the closing brace,
+            # so ``if``/``elif``/``else`` becomes ``if (c) { } else if ... { }``.
+            while i < len(lines) and lines[i][0] == ind:
+                t = lines[i][1]
+                me = _ELIF_RE.match(t)
+                mel = _ELSE_RE.match(t)
+                if me:
+                    out[-1] = f"}} else if ({me.group(1)}) {{"
+                    i += 1
+                    child = lines[i][0] if i < len(lines) else None
+                    if child is not None and child > ind:
+                        body, i = _emit_block(lines, i, child)
+                        out.extend(body)
+                    out.append("}")
+                elif mel:
+                    out[-1] = "} else {"
+                    i += 1
+                    child = lines[i][0] if i < len(lines) else None
+                    if child is not None and child > ind:
+                        body, i = _emit_block(lines, i, child)
+                        out.extend(body)
+                    out.append("}")
+                else:
+                    break
+        elif m_elif or m_else:
+            out.append(text)
+            i += 1
+        else:
+            out.append(text)
+            i += 1
+    return out, i
+
+
+def _to_solidity_body(body: str) -> str:
+    lines: list[tuple[int, str]] = []
+    for raw in body.splitlines():
+        if not raw.strip() or raw.strip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        text = raw.strip()
+        if text in ("pass", "..."):
+            continue
+        if re.match(r"log\s+[A-Za-z_]\w*\s*\(", text):
+            continue  # a Vyper event has no state effect; the interpreter cannot read it
+        text = re.sub(r"\bself\.", "", text)
+        text = re.sub(r"\bself\b", "", text)
+        assert_form = _strip_assert(text)
         if assert_form is not None:
-            line = assert_form
-        statements.append(line)
-    return "; ".join(statements)
+            text = assert_form
+        # Vyper declares a local as ``name: type = value``; the interpreter
+        # reads the Solidity spelling ``type name = value``.
+        if not text.endswith(":"):
+            local = _VYPER_LOCAL_RE.match(text)
+            if local is not None:
+                name, typ, value = local.group(1), local.group(2).strip(), local.group(3)
+                text = f"{typ} {name}" + (f" = {value.strip()}" if value else "")
+        lines.append((indent, text))
+    if not lines:
+        return ""
+    base = min(indent for indent, _ in lines)
+    out, _ = _emit_block(lines, 0, base)
+    return "; ".join(out)
 
 
 def _function(fn: VyperFunction, contract: str) -> FunctionSurface:

@@ -70,3 +70,56 @@ def loop():
 """
     _, report = synthesize_vyper(source)
     assert "loop" in report.unmodelled_ops
+
+
+def test_control_flow_locals_and_events_are_modelled():
+    # if/elif/else, a bounded ``for i in range(N)``, Vyper ``name: type = v``
+    # locals, and a ``log`` event (no state effect) all reach the model.
+    src = '''
+balances: public(uint256[2])
+total: public(uint256)
+
+@external
+def add(i: uint256, x: uint256):
+    if i < 2:
+        self.balances[i] += x
+        self.total += x
+
+@external
+def sum_all() -> uint256:
+    s: uint256 = 0
+    for k in range(2):
+        s += self.balances[k]
+    return s
+
+@external
+def branchy(i: uint256, x: uint256):
+    if i == 0:
+        self.total += x
+    elif i == 1:
+        self.total -= x
+    else:
+        self.total = 0
+
+@external
+def emit_only(x: uint256):
+    self.total += x
+    log Ping(x)
+'''
+    _, report = synthesize_vyper(src, name="Flow")
+    for name in ("add", "sum_all", "branchy", "emit_only"):
+        assert name in report.modelled_ops
+
+
+def test_a_param_bounded_loop_is_modelled_with_a_guard():
+    # A loop bound on a parameter is capped to the model's bound and guarded, so
+    # it is explored rather than silently unrolled short. (A literal beyond the
+    # bound stays unmodelled -- see the range(10) test above.)
+    src = '''
+@external
+def loop(n: uint256):
+    for i in range(n):
+        self.x = i
+'''
+    _, report = synthesize_vyper(src)
+    assert "loop" in report.modelled_ops
