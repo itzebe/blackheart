@@ -228,6 +228,7 @@ Use official tool documentation and verify compatibility against the actual targ
 | JavaScript/TypeScript | native test frameworks, property-based testing, compatible static analysis |
 | Java | JUnit 5, Maven, Gradle, SpotBugs, Semgrep, OWASP Dependency-Check |
 | PHP | PHPUnit, Composer, Psalm, PHPStan, Semgrep, Composer Audit |
+| C# | xUnit, NUnit, MSTest, .NET CLI, Roslyn analyzers, Semgrep, dotnet list package |
 
 Research additional languages and specialised frameworks whenever encountered; this table is a starting point, not a ceiling.
 
@@ -488,4 +489,3 @@ Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <ca
 - secrets are never written to logs or documentation
 - security gates are never weakened to improve apparent autonomy
 - human approval boundaries are explicit
-

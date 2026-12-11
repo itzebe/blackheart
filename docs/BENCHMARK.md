@@ -78,6 +78,7 @@ Measured on the current tree (every case bounded; the full run is a few minutes)
 |---|---|---|---|
 | `dao-2016-reentrancy` | historical | UNMODELLED | source now contains `splitDAO`; the model gap is named (first: `newProposal`; `splitDAO`'s chained `.value(...)(...) == false` condition and `withdrawRewardFor`'s ternary) |
 | `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
+| `rubixi-2016-constructor` | historical | **HIT** | `authorization:creator`, 1 step (`DynamicPyramid`); control `NO_VIOLATION` |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED / 264 model gaps on a large multi-contract tree |
 | `compound-2021-distribution` | historical | UNMODELLED | belief UNTESTED / 88 model gaps |
 | `dvdf-unstoppable` | training | **HIT** | `UnstoppableVault:erc4626:nonzero-shares` (the donation desync); the lexer now models the monitor's `try/catch` |
@@ -94,14 +95,24 @@ Before this slice the historical row read `INVALID_SOURCE` for the DAO and
 every case, and a determination that is not a hit names its gap. `HIT` on a
 `expect_safe` case is the pass condition (the patched twin stayed clean).
 
-**After (2026-12-10, this slice): 9 of 12 reproduced.** The **training row is now
-8 of 8**: `dvdf-unstoppable` moved from `UNMODELLED` to a `HIT` once the lexer
-learned to model a `try/catch` as a bounded two-branch call (the monitor's
-`checkFlashLoan` wraps `vault.flashLoan` in one), and its case budget now covers
-the composition. The **historical row is unchanged at 1 of 4** (`euler` only) —
-the three non-Euler cases are `UNMODELLED` because the `synthesize` model cannot
-read their large functions, not because a case is missing. Closing that is the
-next capability task, below.
+**After (2026-12-11, this slice): 10 of 13 reproduced.** The **training row is
+8 of 8** (`dvdf-unstoppable` still HITs, at ~208 s). The **historical row moved
+from 1 of 4 to 2 of 5**: `rubixi-2016-constructor` is a new pinned case
+(`crytic/not-so-smart-contracts`, commit `020dbdbd`) whose unguarded "constructor"
+`DynamicPyramid()` sets `creator`; the witness is `authorization:creator` in one
+step and the `control_patch` (rename to a real `function Rubixi()`) is
+`NO_VIOLATION`. The other three historical cases remain `UNMODELLED` because the
+`synthesize` model cannot read their large functions, not because a case is
+missing.
+
+The Rubixi case exposed a real modelling bug: a modifier written as
+`if (msg.sender == creator) _;` was parsed as a *branch on the placeholder* `_`,
+so the guard was silently dropped and every `if (...) _;` modifier was bypassable
+(`changeOwner` became reachable by the attacker in the patched control). The fix
+(`synthesize._parse_block`) registers the placeholder `if` as a precondition, and
+`_owner_var` now recognises `creator` as an owner role. Acceptance:
+`tests/test_synthesize.py::test_a_positive_if_placeholder_modifier_is_a_guard`.
+Closing the three remaining historical gaps is the next capability task, below.
 
 ## What the baseline says to do next
 

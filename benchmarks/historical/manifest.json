@@ -295,6 +295,36 @@
       ],
       "expect_safe": true,
       "impact": "negative control: the guarded bank must not pay twice under the same alphabet"
+    },
+    {
+      "id": "rubixi-2016-constructor",
+      "title": "Rubixi (2016): a renamed constructor leaves an unguarded creator setter",
+      "class": "access-control",
+      "kind": "historical",
+      "repo": "https://github.com/crytic/not-so-smart-contracts",
+      "commit": "020dbdbde3e0c2e8de5f3944e7455e438b0995d5",
+      "paths": [
+        "wrong_constructor_name/Rubixi_source_code/Rubixi.sol"
+      ],
+      "contract": "Rubixi",
+      "protocol": false,
+      "max_depth": 3,
+      "budget": 200000,
+      "expect_contracts": [
+        "Rubixi"
+      ],
+      "expect_function": "DynamicPyramid",
+      "impact": "any caller calls DynamicPyramid() to become creator, then collectAllFees() drains the contract's collected fees",
+      "reference": "https://github.com/crytic/not-so-smart-contracts/tree/master/wrong_constructor_name",
+      "notes": "Rubixi's constructor was renamed from DynamicPyramid but not to match the contract, so it stayed a public function; anyone calls it to become creator and drain fees. The control renames it to a real pre-0.5 constructor.",
+      "control_patch": [
+        {
+          "file": "wrong_constructor_name/Rubixi_source_code/Rubixi.sol",
+          "find": "function DynamicPyramid() {",
+          "replace": "function Rubixi() {"
+        }
+      ],
+      "time_budget": 120
     }
   ]
 }

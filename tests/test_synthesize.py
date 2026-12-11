@@ -1336,6 +1336,25 @@ contract C {
     assert reverts and "balances" in repr(reverts[0].condition)
 
 
+def test_a_positive_if_placeholder_modifier_is_a_guard():
+    # ``modifier onlyowner { if (msg.sender == creator) _; }`` runs the function
+    # body only when the condition holds. Parsing ``_`` as a dead branch dropped
+    # the guard, so an unguarded caller could reach a function the author
+    # protected (Rubixi's onlyowner). The positive form must be a precondition.
+    src = """
+pragma solidity ^0.4.15;
+contract C {
+    address private creator;
+    function DynamicPyramid() { creator = msg.sender; }
+    modifier onlyowner { if (msg.sender == creator) _; }
+    function changeOwner(address who) onlyowner { creator = who; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    op = next(o for o in target.op_models() if o.name == "changeOwner")
+    assert any("creator" in text for text in op.guard_text), op.guard_text
+
+
 def test_a_value_option_call_on_a_named_function_is_modelled():
     # ``createTokenProxy.value(v)(a)`` is the legacy spelling of
     # ``createTokenProxy{value: v}(a)``; it is not only ``.call`` that takes a

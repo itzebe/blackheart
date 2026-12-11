@@ -1464,7 +1464,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # rule only names a simple identifier.
         op = "+=" if stmt.endswith("++") else "-="
         stmt = f"{stmt[:-2].rstrip()} {op} 1"
-    if not stmt or stmt.startswith(_IGNORED):
+    if not stmt or stmt.startswith(_IGNORED) or stmt == "_":
         return False
     if stmt == "return" or stmt.startswith("return "):
         # A view function's return is folded into its value expression. In a
@@ -1995,6 +1995,14 @@ def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple
     return node
 
 
+_PLACEHOLDER_ONLY_RE = re.compile(r"^\{?\s*_\s*;?\s*\}?$")
+
+
+def _is_placeholder_block(text: str) -> bool:
+    """True when a branch is only the modifier's ``_`` function placeholder."""
+    return bool(_PLACEHOLDER_ONLY_RE.match(text.strip()))
+
+
 def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
@@ -2057,6 +2065,22 @@ def _parse_block(text: str, condition: Optional[tuple],
         if aliases:
             for alias, target in aliases.items():
                 cond_text = re.sub(rf"\b{re.escape(alias)}\b", target, cond_text)
+        if allow_guards and not otherwise and _is_placeholder_block(then):
+            # A modifier written as ``if (cond) _;`` guards the function: the
+            # placeholder is the function body, so it runs only when ``cond``
+            # holds. Register it as a precondition; parsing ``_`` as a dead
+            # branch would silently drop the guard and make every ``if (...) _;``
+            # modifier bypassable.
+            try:
+                cond = parse_expression(cond_text)
+            except ValueError:
+                unmodelled.append(f"if ({cond_text}) _")
+                continue
+            cond = _opaque_condition(cond, opaques)
+            combined = cond if condition is None else ("bin", "&&", condition, cond)
+            guards.append(combined)
+            guard_text.append(f"if ({cond_text.strip()}) _")
+            continue
         reverted_call = _revert_on_failed_call(cond_text, then, otherwise,
                                                condition)
         if reverted_call is not None:
@@ -3750,7 +3774,11 @@ class SynthesizedTarget(Target, PureState):
 
 
 def _owner_var(contract: ContractSurface) -> str:
-    for candidate in ("owner", "admin", "governance", "authority"):
+    # ``creator`` is the pre-0.8 spelling of an owner role (Rubixi, and many
+    # 2016-era contracts); treating it as a trust root is what lets an unguarded
+    # "constructor" that never became a constructor be caught as an authorization
+    # violation rather than missed.
+    for candidate in ("owner", "admin", "governance", "authority", "creator"):
         if candidate in contract.state_vars:
             return candidate
     return "owner"

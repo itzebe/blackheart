@@ -201,10 +201,33 @@ class CaseResult:
         }
 
 
-def _violated_contract(result: Any) -> str:
-    """The contract the violated invariant is about."""
+#: Invariant-id prefixes that name a family, not a contract. A single-contract
+#: run derives ``authorization:creator`` (no contract prefix); the run was scoped
+#: to one contract, so the family id belongs to the case's own contract.
+_INVARIANT_FAMILIES = frozenset({
+    "authorization", "conservation", "solvency", "bounded", "overflow",
+    "supply-authorization", "outflow", "invariant",
+})
+
+
+def _violated_contract(result: Any, case: Optional[Case] = None) -> str:
+    """The contract the violated invariant is about.
+
+    A protocol run prefixes the id with the contract (``EToken:euler-solvency``);
+    a single-contract run does not (``authorization:creator``). For the latter,
+    the family prefix is not a contract name, so the case's own contract is the
+    honest answer -- the search was scoped to it.
+    """
     inv = str(getattr(result, "invariant_id", "") or "")
-    return inv.split(":", 1)[0] if inv else ""
+    if not inv:
+        return ""
+    first = inv.split(":", 1)[0]
+    if case is not None and first in _INVARIANT_FAMILIES:
+        if case.contract:
+            return case.contract
+        if len(case.expect_contracts) == 1:
+            return case.expect_contracts[0]
+    return first
 
 
 def classify(result: Any, case: Case) -> tuple[Outcome, str]:
@@ -222,7 +245,7 @@ def classify(result: Any, case: Case) -> tuple[Outcome, str]:
     model_complete = bool(coverage.get("complete", True))
 
     if status in ("REPRODUCED", "VERIFIED"):
-        violated = _violated_contract(result)
+        violated = _violated_contract(result, case)
         expected = case.expect_contracts
         if case.expect_safe:
             return Outcome.HIT_ELSEWHERE, (
