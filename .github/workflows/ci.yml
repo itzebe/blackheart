@@ -219,5 +219,6 @@ jobs:
           cat gate.out
           if [ "$rc" -ne 2 ]; then echo "engine boundary admitted an unauthorised run (exit $rc)"; exit 1; fi
           grep -qi "compatibility" gate.out
-          python -m blackheart scan harnesses/historical-corpus/src --sarif >/dev/null
+          python -m blackheart scan harnesses/historical-corpus/src --sarif scan.sarif
+          python -c "import json; d=json.load(open('scan.sarif')); assert d['version']=='2.1.0'"
           echo "engine boundary refused an unauthorised run; scan produced SARIF"
