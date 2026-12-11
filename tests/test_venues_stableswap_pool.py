@@ -16,6 +16,7 @@ from blackheart.venues.stableswap_pool import (
     donate,
     exchange,
     remove_liquidity,
+    remove_liquidity_one_coin,
     round_trip,
     sandwich,
     search,
@@ -77,3 +78,13 @@ def test_the_only_profitable_scenario_is_the_inherent_sandwich_mev():
     # A sandwich is positive because it captures the victim's slippage -- inherent
     # to every AMM and bounded on-chain by the victim's `_min_dy`, not a bug.
     assert sandwich(_pool(), 0, 1, 1000 * E18, 1000 * E18).profit > 0
+
+
+def test_remove_one_coin_pays_an_imbalance_fee_and_stays_solvent():
+    # A balanced 2000-token position withdrawn as a single coin is an imbalanced
+    # withdrawal: it pays the fee (dy < 2000) and the pool stays solvent.
+    pool = _pool()
+    mint, after_add = add_liquidity(pool, (1000 * E18, 1000 * E18))
+    dy, after = remove_liquidity_one_coin(after_add, mint, 0)
+    assert 1990 * E18 < dy < 2000 * E18
+    assert after.solvent()

@@ -53,6 +53,33 @@ def get_y(i: int, j: int, x: int, xp: Sequence[int], amp: int, D: int) -> int:
     raise RuntimeError("get_y did not converge")
 
 
+def get_y_D(A: int, i: int, xp: Sequence[int], D: int) -> int:
+    """``x[i]`` after reducing the invariant from ``xp``'s ``D`` to ``D`` (``get_y_D``)."""
+    n = len(xp)
+    s = 0
+    c = D
+    ann = A * n
+    for k in range(n):
+        if k != i:
+            x_k = xp[k]
+        else:
+            continue
+        s += x_k
+        c = c * D // (x_k * n)
+    c = c * D * A_PRECISION // (ann * n)
+    b = s + D * A_PRECISION // ann
+    y = D
+    for _ in range(255):
+        y_prev = y
+        y = (y * y + c) // (2 * y + b - D)
+        if y > y_prev:
+            if y - y_prev <= 1:
+                return y
+        elif y_prev - y <= 1:
+            return y
+    raise RuntimeError("get_y_D did not converge")
+
+
 def dynamic_fee(xpi: int, xpj: int, fee: int, offpeg: int) -> int:
     """``_dynamic_fee``: the off-peg multiplier, or the flat fee when off-peg is off."""
     if offpeg <= FEE_DENOMINATOR:
@@ -155,6 +182,41 @@ def remove_liquidity(pool: StablePool, burn: int) -> tuple[list[int], StablePool
     actual = [pool.actual[k] - amounts[k] for k in range(pool.n)]
     return amounts, pool._with(balances=tuple(balances), actual=tuple(actual),
                                total_supply=pool.total_supply - burn)
+
+
+def remove_liquidity_one_coin(pool: StablePool, burn: int, i: int) -> tuple[int, StablePool]:
+    """Burn ``burn`` LP for a single coin ``i`` (``_calc_withdraw_one_coin``)."""
+    n = pool.n
+    xp = pool.xp()
+    d0 = get_D(xp, pool.amp)
+    d1 = d0 - burn * d0 // pool.total_supply
+    new_y = get_y_D(pool.amp, i, xp, d1)
+    base_fee = pool.fee * n // (4 * (n - 1))
+    xp_reduced = list(xp)
+    ys = (d0 + d1) // (2 * n)
+    for j in range(n):
+        xp_j = xp[j]
+        if j == i:
+            dx_expected = xp_j * d1 // d0 - new_y
+            xavg = (xp_j + new_y) // 2
+        else:
+            dx_expected = xp_j - xp_j * d1 // d0
+            xavg = xp_j
+        df = dynamic_fee(xavg, ys, base_fee, pool.offpeg)
+        xp_reduced[j] = xp_j - df * dx_expected // FEE_DENOMINATOR
+    dy_scaled = xp_reduced[i] - get_y_D(pool.amp, i, xp_reduced, d1)
+    dy_0 = (xp[i] - new_y) * PRECISION // pool.rates[i]          # without fees
+    dy = (dy_scaled - 1) * PRECISION // pool.rates[i]            # with fees
+    fee = dy_0 - dy
+    admin_share = fee * pool.admin_fee // FEE_DENOMINATOR
+    balances = list(pool.balances)
+    actual = list(pool.actual)
+    admin = list(pool.admin)
+    balances[i] -= dy + admin_share
+    actual[i] -= dy
+    admin[i] += admin_share
+    return dy, pool._with(balances=tuple(balances), actual=tuple(actual),
+                          admin=tuple(admin), total_supply=pool.total_supply - burn)
 
 
 def donate(pool: StablePool, coin: int, amount: int) -> StablePool:
