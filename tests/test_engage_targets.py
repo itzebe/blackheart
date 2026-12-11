@@ -176,6 +176,44 @@ def test_a_search_that_matched_nothing_is_not_a_failure():
     assert DiscoveryOutcome("acme", searched=1, specs=({"name": "a"},)).status == "MATCH"
 
 
+def test_a_policy_published_as_a_url_is_read_not_reported_missing(tmp_path):
+    """A target's policy is a URL as often as a file.
+
+    Treating a URL as a missing path reported ``policy file not found`` for every
+    real program, which reads as "no policy" when the policy was simply never
+    fetched. The reader fetches it; a source that genuinely cannot be read stays
+    UNMODELLED with the reason.
+    """
+    _, spec, _ = _target(tmp_path, "Vault", {"Vault.sol": VAULT})
+    from dataclasses import replace
+
+    server, base = _serve(tmp_path)
+    (tmp_path / "www" / "scope.html").write_text(
+        "<html><body><h2>In scope</h2><ul>"
+        "<li>https://github.com/Acme/Vault</li></ul></body></html>",
+        encoding="utf-8")
+    try:
+        run = model_target(replace(spec, policy=base + "scope.html", program="Acme"),
+                           workdir=tmp_path / "work")
+        step = run.step("policy")
+        assert step.status == MODELLED, step.detail
+        assert any("acme/vault" in str(a).lower() for a in step.evidence["in_scope"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_an_unreadable_policy_is_unmodelled_with_its_reason(tmp_path):
+    _, spec, _ = _target(tmp_path, "Vault", {"Vault.sol": VAULT})
+    from dataclasses import replace
+
+    run = model_target(replace(spec, policy=str(tmp_path / "absent.md")),
+                       workdir=tmp_path / "work")
+    step = run.step("policy")
+    assert step.status == UNMODELLED
+    assert "could not be read" in step.detail
+
+
 def test_a_policy_is_normalised_and_its_uncertainties_are_kept(tmp_path):
     _, spec, _ = _target(tmp_path, "Vault", {"Vault.sol": VAULT})
     policy = tmp_path / "policy.md"

@@ -388,16 +388,27 @@ def _policy_step(spec: TargetSpec, policy_text: str) -> ModelStep:
         return ModelStep("policy", "program_intel", NOT_APPLICABLE,
                          "no program policy given; eligibility cannot be assessed")
     text = policy_text
+    source_url = spec.policy
     if not text and spec.policy:
         path = Path(spec.policy).expanduser()
-        if not path.exists():
-            return ModelStep("policy", "program_intel", UNMODELLED,
-                             f"policy file not found: {path}")
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.exists():
+            text = path.read_text(encoding="utf-8", errors="replace")
+        else:
+            # A policy is published as a URL as often as a file; reading it here
+            # keeps the reference honest instead of failing on a missing path.
+            from ..mission import program_from_policy_source
+
+            record = program_from_policy_source(spec.policy, program=spec.program)
+            if record.get("retrieval_error") or not record.get("policy_text"):
+                return ModelStep("policy", "program_intel", UNMODELLED,
+                                 f"policy could not be read: "
+                                 f"{record.get('retrieval_error') or spec.policy}")
+            text = str(record["policy_text"])
+            source_url = str(record.get("policy_url") or spec.policy)
     try:
         from ..program_intel import PolicyNormalizer
         policy = PolicyNormalizer().normalize(
-            text, program=spec.program, source_url=spec.policy if spec.policy else "")
+            text, program=spec.program, source_url=source_url or "")
     except Exception as exc:  # noqa: BLE001
         return ModelStep("policy", "program_intel", UNMODELLED,
                          f"policy could not be normalised: {type(exc).__name__}: {exc}")
@@ -629,7 +640,7 @@ def _next_action(spec: TargetSpec, steps: list[ModelStep], verdict: str) -> str:
                 "then bind it and run mission --deployment-address")
     if surface is not None and surface.status == MODELLED:
         return (f"blackheart mission --source {spec.locator} --contract <NAME> --poc "
-                "--control-source <patched tree> --policy <program.json> "
+                "--control-source <patched tree> --policy-url <policy document> "
                 "--known-issues <corpus.json> --review")
     if surface is not None and surface.status == PARTIAL:
         return (f"blackheart scan {spec.locator} --sarif out.sarif; the rule pack is the "

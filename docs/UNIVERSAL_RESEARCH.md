@@ -136,6 +136,13 @@ Anything the parser cannot classify becomes an **uncertainty** — `"unparsed
 in-scope line: …"` — never a guess. An empty policy records an uncertainty, not a
 silent empty. `is_verified()` is false when provenance is missing.
 
+The document is read, not retyped, at every entry point that prices a finding:
+`mission --policy-url`, `driver --policy-url`, a mission spec's `"policy_url"`, and
+the intake layer's `engage target add --policy <url>`. Each fetches the text once
+and records `retrieved_at` and the text's SHA-256, so the reference cannot drift;
+a document that cannot be read is `UNMODELLED`/`BLOCKED` with the reason, never a
+silent empty policy.
+
 `PolicyVersionLog` makes the policy version-aware: adding a new version yields the
 changes (`asset-added`, `asset-removed`, `minimum-severity`, …) and reports which
 research needs reassessment. A program that lowers its severity floor changes what
