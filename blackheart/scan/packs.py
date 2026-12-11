@@ -1010,6 +1010,12 @@ RULES: dict[str, tuple[ScanRule, ...]] = {
 }
 
 #: Languages with an in-engine rule pack (the Generic pack is not a language).
+#: The infrastructure packs share this registry, this taxonomy and this triage:
+#: a tree's deployment surface is opened by the same scan that opens its code.
+from .infra import INFRA_RULES  # noqa: E402  (import after ScanRule is defined)
+
+RULES.update(INFRA_RULES)
+
 SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(
     sorted(name for name in RULES if name != GENERIC)
 )

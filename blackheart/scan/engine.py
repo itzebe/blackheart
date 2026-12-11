@@ -30,6 +30,7 @@ from .model import (
     ScanReport,
     SuppressedLead,
 )
+from .infra import INFRA_LANGUAGES, infra_language
 from .packs import RULES, SUPPORTED_LANGUAGES
 from .triage import triage_flag
 
@@ -136,8 +137,10 @@ def detect_languages(root: str | os.PathLike[str]) -> dict[str, int]:
         return counts
     for dirpath, filenames in _walk(root):
         for name in filenames:
+            path = dirpath / name
             suffix = Path(name).suffix.lower()
-            language = EXTENSIONS.get(suffix) or DETECT_ONLY_EXTENSIONS.get(suffix)
+            language = (EXTENSIONS.get(suffix) or DETECT_ONLY_EXTENSIONS.get(suffix)
+                        or infra_language(path))
             if language:
                 counts[language] = counts.get(language, 0) + 1
     return dict(sorted(counts.items()))
@@ -147,8 +150,11 @@ def iter_files(root: str | os.PathLike[str], language: str) -> Iterator[Path]:
     root = Path(root).expanduser()
     for dirpath, filenames in _walk(root):
         for name in filenames:
+            path = dirpath / name
             if EXTENSIONS.get(Path(name).suffix.lower()) == language:
-                yield dirpath / name
+                yield path
+            elif language in INFRA_LANGUAGES and infra_language(path) == language:
+                yield path
 
 
 def is_text_file(path: Path) -> bool:
@@ -227,6 +233,15 @@ _COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
     "Lua": ("--",),
     "Zig": ("//",),
     "Objective-C": ("//", "/*"),
+    # Infrastructure: the comment marker of each kind, so a documented
+    # ``# privileged: true`` example is not a lead.
+    "Dockerfile": ("#",),
+    "Docker Compose": ("#",),
+    "Kubernetes": ("#",),
+    "Terraform": ("#", "//"),
+    "Nginx": ("#",),
+    "GitHub Actions": ("#",),
+    "Systemd": ("#", ";"),
 }
 
 
