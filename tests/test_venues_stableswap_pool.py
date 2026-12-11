@@ -9,6 +9,8 @@ contract bug. A clean search is "no free value in this model", never "safe".
 
 from __future__ import annotations
 
+import pytest
+
 from blackheart.venues.stableswap import get_D
 from blackheart.venues.stableswap_pool import (
     StablePool,
@@ -16,6 +18,7 @@ from blackheart.venues.stableswap_pool import (
     donate,
     exchange,
     remove_liquidity,
+    remove_liquidity_imbalance,
     remove_liquidity_one_coin,
     round_trip,
     sandwich,
@@ -88,3 +91,27 @@ def test_remove_one_coin_pays_an_imbalance_fee_and_stays_solvent():
     dy, after = remove_liquidity_one_coin(after_add, mint, 0)
     assert 1990 * E18 < dy < 2000 * E18
     assert after.solvent()
+
+
+def test_imbalanced_withdrawal_is_solvent_and_burns_lp():
+    pool = _pool()
+    burn, after = remove_liquidity_imbalance(
+        pool, (100_000 * E18, 0), max_burn=200_000 * E18)
+    assert after.solvent()
+    assert burn > 0
+    assert get_D(after.xp(), after.amp) < get_D(pool.xp(), pool.amp)
+
+
+def test_imbalanced_withdrawal_costs_more_lp_than_a_balanced_one():
+    pool = _pool()
+    burn_bal, _ = remove_liquidity_imbalance(
+        pool, (50_000 * E18, 50_000 * E18), max_burn=200_000 * E18)
+    burn_imb, _ = remove_liquidity_imbalance(
+        pool, (100_000 * E18, 0), max_burn=200_000 * E18)
+    assert burn_imb > burn_bal            # same value out, more LP burned: the imbalance fee
+
+
+def test_imbalanced_withdrawal_beyond_the_balance_is_refused():
+    pool = _pool()
+    with pytest.raises(ValueError):
+        remove_liquidity_imbalance(pool, (2_000_000 * E18, 0), max_burn=10**30)

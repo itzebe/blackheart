@@ -219,6 +219,36 @@ def remove_liquidity_one_coin(pool: StablePool, burn: int, i: int) -> tuple[int,
                           admin=tuple(admin), total_supply=pool.total_supply - burn)
 
 
+def remove_liquidity_imbalance(pool: StablePool, amounts: Sequence[int],
+                               max_burn: int) -> tuple[int, StablePool]:
+    """Withdraw ``amounts`` of each coin; return ``(burn, pool_after)`` with the imbalance fee."""
+    n = pool.n
+    d0 = get_D(pool.xp(), pool.amp)
+    new_balances = [pool.balances[k] - amounts[k] for k in range(n)]
+    if any(b < 0 for b in new_balances):
+        raise ValueError("withdraw exceeds balance")
+    actual = [pool.actual[k] - amounts[k] for k in range(n)]
+    d1 = get_D([pool.rates[k] * new_balances[k] // PRECISION for k in range(n)], pool.amp)
+    base_fee = pool.fee * n // (4 * (n - 1))
+    ys = (d0 + d1) // n
+    admin = list(pool.admin)
+    for k in range(n):
+        ideal = d1 * pool.balances[k] // d0
+        difference = abs(ideal - new_balances[k])
+        xs = pool.rates[k] * (pool.balances[k] + new_balances[k]) // PRECISION
+        fees_k = dynamic_fee(xs, ys, base_fee, pool.offpeg) * difference // FEE_DENOMINATOR
+        admin[k] += fees_k * pool.admin_fee // FEE_DENOMINATOR
+        new_balances[k] -= fees_k
+    d1 = get_D([pool.rates[k] * new_balances[k] // PRECISION for k in range(n)], pool.amp)
+    burn = (d0 - d1) * pool.total_supply // d0 + 1
+    if burn <= 1:
+        raise ValueError("zero tokens burned")
+    if burn > max_burn:
+        raise ValueError("Slippage screwed you")
+    return burn, pool._with(balances=tuple(new_balances), actual=tuple(actual),
+                            admin=tuple(admin), total_supply=pool.total_supply - burn)
+
+
 def donate(pool: StablePool, coin: int, amount: int) -> StablePool:
     """Send ``amount`` of ``coin`` to the pool without minting LP (a bare transfer)."""
     actual = list(pool.actual)

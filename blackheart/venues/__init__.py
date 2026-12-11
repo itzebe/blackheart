@@ -40,6 +40,7 @@ from .stableswap_pool import (
     get_y,
     get_y_D,
     remove_liquidity,
+    remove_liquidity_imbalance,
     remove_liquidity_one_coin,
     round_trip,
     search,
@@ -55,5 +56,5 @@ __all__ = [
     "get_D", "get_D_mem",
     "AttackResult", "StablePool", "add_liquidity", "best", "donate",
     "dynamic_fee", "exchange", "get_y", "get_y_D", "remove_liquidity",
-    "remove_liquidity_one_coin", "round_trip", "search",
+    "remove_liquidity_imbalance", "remove_liquidity_one_coin", "round_trip", "search",
 ]
