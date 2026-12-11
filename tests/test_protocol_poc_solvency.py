@@ -44,7 +44,7 @@ def test_cross_contract_solvency_renders_the_real_assertion():
     candidate = _render_solvency_fixture()
     assert candidate.status == "RENDERED", candidate.reason
     solidity = candidate.solidity
-    assert ("require(solvencyToken.balanceOf(address(vulnerableBank)) >= "
+    assert ("require(solvencyToken.balanceOf(address(vulnerableBank)) < "
             "vulnerableBank.balanceOf(attacker)") in solidity
     # the old, non-compiling form must be gone
     assert "vulnerableBank.balanceOf()" not in solidity
