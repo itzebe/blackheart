@@ -22,7 +22,8 @@ from .cdp import (
     liquidation_split,
     p_oracle_up,
 )
-from .tricrypto import get_dy, newton_D, newton_y, reduction_coefficient, swap_fee
+from .tricrypto import (alpha, get_dy, newton_D, newton_y, price_oracle,
+                        reduction_coefficient, swap_fee, wad_exp)
 from .stableswap import (
     DonationOutcome,
     add_liquidity_mint,
@@ -62,4 +63,5 @@ __all__ = [
     "get_y", "get_y_D", "remove_liquidity",
     "remove_liquidity_imbalance", "remove_liquidity_one_coin", "round_trip", "search",
     "newton_D", "newton_y", "get_dy", "reduction_coefficient", "swap_fee",
+    "wad_exp", "alpha", "price_oracle",
 ]

@@ -86,3 +86,23 @@ def test_swap_fee_is_mid_at_balance_and_rises_when_imbalanced():
     f_imb = reduction_coefficient(imbalanced, gamma)
     assert f_imb < WAD
     assert mid < swap_fee(imbalanced, mid, out, gamma) < out
+
+
+def test_the_oracle_caps_a_single_block_price_spike():
+    from blackheart.venues.tricrypto import price_oracle
+    ps = 2000 * WAD
+    po = 2000 * WAD
+    spiked = price_oracle(10 * ps, ps, po, tdiff=600, ma_time=600)
+    assert po < spiked <= 2 * ps + 1          # moved up, but never past 2x price_scale
+    # an un-capped oracle would jump toward 10x; the cap holds it at 2x
+    uncapped = (10 * ps * (WAD - 367879441171442321) + po * 367879441171442321) // WAD
+    assert spiked < uncapped
+
+
+def test_the_oracle_converges_to_the_capped_price():
+    from blackheart.venues.tricrypto import price_oracle
+    ps = 2000 * WAD
+    p = 2000 * WAD
+    for _ in range(200):
+        p = price_oracle(10 * ps, ps, p, tdiff=600, ma_time=600)
+    assert abs(p - 2 * ps) <= 2 * ps // 10**6   # converges to the 2x cap

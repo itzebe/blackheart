@@ -1,12 +1,14 @@
-"""Curve Tricrypto-NG: the invariant solver ``newton_D`` (and helpers).
+"""Curve Tricrypto-NG: invariant, solver, swap, dynamic fee and EMA oracle.
 
-Transcribed from ``CurveCryptoMath3Reference.vy``. The Newton iteration is exact;
-``_icbrt`` is the integer cube root the Vyper ``_cbrt`` computes (a fixed-point
-Newton with the same floor result). A converged ``D`` means "the invariant is
-consistent for these balances", never "the pool is safe".
+Transcribed from ``CurveCryptoMath3Reference.vy`` / ``CurveCryptoMath3.vy`` /
+``CurveCryptoViews3.vy`` / ``CurveTricryptoOptimized.vy``. The Vyper ``_cbrt`` is
+fixed-point (``floor(cuberoot(x*10**36))``). A converged ``D``, a fee-lossy swap
+and a capped EMA mean "the modelled math is consistent", never "the pool is safe".
 """
 
 from __future__ import annotations
+
+import math
 
 A_MULTIPLIER = 10000
 N_COINS = 3
@@ -180,3 +182,20 @@ def swap_fee(xp: tuple[int, ...] | list[int], mid_fee: int, out_fee: int,
     """``_fee``: ``mid_fee`` at balance, rising toward ``out_fee`` as the pool skews."""
     f = reduction_coefficient(xp, fee_gamma)
     return (mid_fee * f + out_fee * (WAD - f)) // WAD
+
+
+def wad_exp(x: int) -> int:
+    """``e^x`` in 1e18 fixed-point (a float exp; exact to ~1e-15)."""
+    return int(math.exp(x / WAD) * WAD)
+
+
+def alpha(tdiff: int, ma_time: int) -> int:
+    """``_alpha``: the EMA decay ``e^(-tdiff/ma_time)`` in 1e18 fixed-point."""
+    return wad_exp(-(tdiff * WAD) // ma_time)
+
+
+def price_oracle(last_prices: int, price_scale: int, price_oracle: int,
+                 tdiff: int, ma_time: int) -> int:
+    """``price_oracle``: the EMA of the last price, capped at 2x price_scale."""
+    a = alpha(tdiff, ma_time)
+    return (min(last_prices, 2 * price_scale) * (WAD - a) + price_oracle * a) // WAD
