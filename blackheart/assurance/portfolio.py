@@ -102,6 +102,9 @@ class PortfolioConfig:
     certify_max_sequences: int = 100_000
     #: Which stages to run (default: all).
     strategies: tuple[str, ...] = STRATEGIES
+    #: The order to run them in. A learned ordering may move a productive
+    #: strategy first; it can never remove one, and an unknown name is ignored.
+    strategy_order: tuple[str, ...] = ()
     #: Adaptive / guided depth and budget.
     adaptive_depth: int = 4
     adaptive_sequences: int = 2000
@@ -132,6 +135,7 @@ class PortfolioConfig:
             "certify_depth": self.certify_depth,
             "certify_max_sequences": self.certify_max_sequences,
             "strategies": list(self.strategies),
+            "strategy_order": list(self.strategy_order),
             "adaptive_depth": self.adaptive_depth,
             "adaptive_sequences": self.adaptive_sequences,
             "guided_depth": self.guided_depth,
@@ -418,6 +422,21 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
     return stage, violations, extras
 
 
+def _execution_order(config: PortfolioConfig) -> list[str]:
+    """Every configured strategy, in the requested order.
+
+    A name in ``strategy_order`` that is not configured is ignored, and a
+    configured strategy missing from the order still runs (appended). Ordering
+    is a prior over where to spend work; it never changes which work happens.
+    """
+    configured = list(config.strategies)
+    if not config.strategy_order:
+        return configured
+    ordered = [name for name in config.strategy_order if name in configured]
+    ordered.extend(name for name in configured if name not in ordered)
+    return ordered
+
+
 def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> PortfolioResult:
     """Run every strategy on ``target``, union the results, report the ledger.
 
@@ -478,7 +497,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
         from ..parallel import map_parallel
 
         outcomes = map_parallel(
-            list(cfg.strategies),
+            _execution_order(cfg),
             lambda s: _execute_strategy(search_target, cfg, s),
             workers=cfg.workers,
         )
@@ -489,7 +508,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                 result.stages.append(StageResult(strategy="unknown",
                                                  error=outcome.error))
     else:
-        for strategy in cfg.strategies:
+        for strategy in _execution_order(cfg):
             merge(_execute_strategy(search_target, cfg, strategy))
 
     # A stable, useful order: shortest first, then by invariant id.

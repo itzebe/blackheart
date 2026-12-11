@@ -10497,6 +10497,12 @@ def cmd_closure(args: argparse.Namespace) -> int:
     return 2
 
 
+def _portfolio_strategies() -> tuple[str, ...]:
+    from .assurance.portfolio import PortfolioConfig
+
+    return PortfolioConfig().strategies
+
+
 def cmd_improve(args: argparse.Namespace) -> int:
     """Dispatch the ranked capability upgrades; every branch is a real call."""
     from . import improve
@@ -10511,6 +10517,53 @@ def cmd_improve(args: argparse.Namespace) -> int:
 
     if sub == "status":
         return emit(improve.status())
+
+    if sub == "learn":
+        from .learning.strategy import (
+            DEFAULT_MODEL_PATH,
+            Outcome,
+            learn,
+            load_model,
+            ranking_report,
+            save_model,
+        )
+
+        model = load_model(args.model)
+        outcomes: list[Outcome] = []
+        for record in args.record or []:
+            data = json.loads(Path(record).read_text(encoding="utf-8"))
+            items = data.get("outcomes") if isinstance(data, dict) else data
+            if isinstance(data, dict) and items is None:
+                items = [dict(stage, found=bool(stage.get("invariants_found")))
+                         for stage in data.get("stages") or []]
+            for item in items or []:
+                if isinstance(item, dict) and item.get("strategy"):
+                    outcomes.append(Outcome.from_dict(item))
+        model = learn(outcomes, prior=model)
+        payload = ranking_report(model, _portfolio_strategies())
+        payload["model"] = model.to_dict()
+        payload["observations_added"] = len(outcomes)
+        if args.out:
+            save_model(args.out, model)
+            payload["saved_to"] = args.out
+        elif args.persist:
+            save_model(DEFAULT_MODEL_PATH, model)
+            payload["saved_to"] = DEFAULT_MODEL_PATH
+        return emit(payload)
+
+    if sub == "cycle":
+        from .learning.cycle import cycle_report, run_cycle
+
+        result = run_cycle(
+            args.target, model_path=args.model, depth=args.depth,
+            max_sequences=args.max_sequences, rounds=args.rounds,
+            seed=args.seed, persist=not args.no_persist,
+        )
+        payload = cycle_report(result)
+        if args.out:
+            Path(args.out).write_text(json.dumps(payload, indent=2, sort_keys=True),
+                                      encoding="utf-8")
+        return emit(payload)
 
     if sub == "execution":
         from .improve.execution import compile_and_model
@@ -14133,6 +14186,30 @@ def build_parser() -> argparse.ArgumentParser:
     ist = imps.add_parser("status", help="show every ranked upgrade and its evidence")
     ist.add_argument("--json", action="store_true")
     ist.set_defaults(func=cmd_improve)
+
+    iln = imps.add_parser(
+        "learn", help="fold recorded outcomes into the strategy model and rank")
+    iln.add_argument("--model", default="research/learning/strategy-model.json")
+    iln.add_argument("--record", action="append", default=[],
+                     help="a JSON record of outcomes or portfolio stages (repeatable)")
+    iln.add_argument("--out", default="")
+    iln.add_argument("--persist", action="store_true",
+                     help="write the default model path when --out is absent")
+    iln.add_argument("--json", action="store_true")
+    iln.set_defaults(func=cmd_improve)
+
+    icy = imps.add_parser(
+        "cycle", help="measure, learn, re-order and re-measure one target")
+    icy.add_argument("--target", required=True)
+    icy.add_argument("--model", default="research/learning/strategy-model.json")
+    icy.add_argument("--depth", type=int, default=2)
+    icy.add_argument("--max-sequences", type=int, default=5000)
+    icy.add_argument("--rounds", type=int, default=1)
+    icy.add_argument("--seed", type=int, default=0)
+    icy.add_argument("--no-persist", action="store_true")
+    icy.add_argument("--out", default="")
+    icy.add_argument("--json", action="store_true")
+    icy.set_defaults(func=cmd_improve)
 
     iex = imps.add_parser("execution", help="compile a project and return its ABI-backed model")
     iex.add_argument("--root", required=True)
