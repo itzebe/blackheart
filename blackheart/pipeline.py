@@ -1914,6 +1914,15 @@ def _run_protocol_source_pipeline(
             auto = result.auto_control or {}
             control_name = (str(auto.get("contract") or "")
                             if auto.get("status") == "FOUND" else "")
+            if not control_name and control_contract_name in surfaces:
+                # An explicitly supplied twin is the control the operator asked
+                # for. Rendering it is what makes the run prove the witness is
+                # specific, instead of dropping the check when automatic
+                # discovery finds no twin of its own.
+                control_name = control_contract_name
+                result.reasons.append(
+                    f"control twin {control_name!r} supplied explicitly and "
+                    "rendered into the PoC; the guarded twin must reject it")
             candidate = render_protocol_poc(
                 files, surfaces, steps, invariant_id, control_name=control_name)
             if not candidate.rendered:

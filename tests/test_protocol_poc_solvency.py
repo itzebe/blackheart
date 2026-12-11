@@ -96,3 +96,52 @@ def test_supplied_constructor_args_render_and_contract_type_wraps():
                                   constructor_args={"Y": [owner], "X": [owner]})
     assert wrapped.rendered, wrapped.reason
     assert f"X x = new X(Y({rendered_owner}));" in wrapped.solidity
+
+
+def _fake_runner(cmd, cwd, timeout):
+    """A witness test passes; a control test fails, as the guarded twin must."""
+    import json
+    import subprocess
+
+    text = " ".join(cmd)
+    name = "test_control_rejects" if "test_control_rejects" in text else "test_protocol_witness"
+    passed = [] if name == "test_control_rejects" else [f"{name}()"]
+    failed = [f"{name}()"] if not passed else []
+    payload = {"test/Poc.t.sol:BlackheartProtocolTest": {
+        "passed": passed,
+        "failed": failed,
+        "test_results": {f"{name}()": {
+            "status": "Failure" if failed else "Success",
+            "reason": "its assertion did not hold" if failed else ""}},
+    }}
+    return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+
+def test_an_explicitly_supplied_control_is_rendered_and_must_reject(tmp_path) -> None:
+    """``--control-contract`` must reach the PoC, not be silently dropped.
+
+    Automatic twin discovery found nothing once an operator named the control
+    explicitly, so the rendered PoC lost ``test_control_rejects`` and the run
+    reported a witness with no specificity check. The explicit twin is now the
+    control, and the stage reports the rejection.
+    """
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+    from blackheart.toolchain.enforce import self_test_authority
+
+    config = PipelineConfig(
+        source_path="tests/fixtures/solvency",
+        contract_name="VulnerableBank",
+        run_poc=True,
+        control_source="tests/fixtures/solvency",
+        control_contract="SafeBank",
+        compiler_ast=True,
+        max_depth=4,
+    )
+    config.poc_runner = _fake_runner
+    with self_test_authority("explicit-control-poc"):
+        result = run_source_pipeline(config)
+
+    assert result.poc.get("status") == "PASS", result.poc
+    assert result.poc_control.get("status") == "FAIL", result.poc_control
+    control_stage = [s for s in result.stages if s.stage == "poc-control"]
+    assert control_stage and "specific" in control_stage[0].summary
