@@ -88,12 +88,48 @@ class ProviderSpec:
     #: perfectly valid credential probe as unavailable. Without an override the
     #: operator has no way to point at a live model short of editing source.
     model_env_key: str = ""
+    #: Extra environment variables holding another key for the same provider.
+    #: An operator may hold several keys (``GEMINI_API_KEY_A``/``_B``); the
+    #: adapter rotates to the next one when a key is rejected or rate-limited,
+    #: so one dead key never makes a live credential look absent.
+    env_keys: tuple[str, ...] = ()
+    #: Additional model ids to try when the pinned one is retired. Providers
+    #: retire ids routinely (``gemini-2.0-flash`` returned "no longer
+    #: available"); a retired id must not make a working credential look dead.
+    fallback_models: tuple[str, ...] = ()
     requires_key: bool = True
     openai_compatible: bool = True
     free_tier_note: str = ""
     data_terms_url: str = ""
     verified_on: str = ""
     notes: str = ""
+
+
+def api_keys(spec: "ProviderSpec") -> list[str]:
+    """Every key this provider can use, in priority order, without duplicates."""
+    names = [spec.env_key, *spec.env_keys]
+    keys: list[str] = []
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value and value not in keys:
+            keys.append(value)
+    return keys
+
+
+def key_names(spec: "ProviderSpec") -> list[str]:
+    """The env-var names holding a key (for a report, never the key itself)."""
+    return [name for name in [spec.env_key, *spec.env_keys]
+            if os.environ.get(name, "").strip()]
+
+
+def candidate_models(spec: "ProviderSpec") -> list[str]:
+    """The configured model first, then the recorded fallbacks, deduplicated."""
+    models: list[str] = []
+    for model in (resolved_model(spec), *spec.fallback_models):
+        model = (model or "").strip()
+        if model and model not in models:
+            models.append(model)
+    return models
 
 
 def resolved_model(spec: "ProviderSpec") -> str:
@@ -132,13 +168,17 @@ PROVIDERS: list[ProviderSpec] = [
         name="groq",
         base_url="https://api.groq.com/openai/v1",
         env_key="GROQ_API_KEY",
-        default_model="llama-3.3-70b-versatile",
+        default_model="openai/gpt-oss-120b",
+        fallback_models=("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "allam-2-7b"),
         free_tier_note=(
             "Free tier with per-model rate limits (requests/min and tokens/min); "
             "limits differ per model and change without notice."
         ),
         data_terms_url="https://groq.com/privacy-policy/",
-        verified_on="2026-11-11",
+        verified_on="2026-12-11",
+        notes="The llama-3.3-70b-versatile and llama-3.1-8b-instant ids this "
+              "entry pinned were retired on this account (HTTP 404 model_not_found); "
+              "the ids above answered a live completion on 2026-12-11.",
     ),
     ProviderSpec(
         name="gemini",
@@ -146,6 +186,8 @@ PROVIDERS: list[ProviderSpec] = [
         env_key="GEMINI_API_KEY",
         default_model="gemini-3.6-flash",
         model_env_key="BLACKHEART_GEMINI_MODEL",
+        env_keys=("Gemini_API_KEY", "GEMINI_API_KEY_A", "GEMINI_API_KEY_B"),
+        fallback_models=("gemini-3.6-flash", "gemini-3.8-flash"),
         free_tier_note=(
             "Google AI Studio offers a free tier for several Gemini models with "
             "daily request limits; the OpenAI-compatibility endpoint is beta."

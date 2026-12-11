@@ -67,14 +67,19 @@ def test_the_primary_provider_defaults_to_the_one_the_agent_runs_on():
 
 
 def test_a_second_provider_serving_the_same_model_is_not_independent():
-    """Different provider, same weights: identical blind spots, not independent."""
+    """Different provider, same weights: identical blind spots, not independent.
+
+    ``cerebras`` publishes ``llama-3.3-70b`` and ``sambanova`` publishes
+    ``Meta-Llama-3.3-70B-Instruct``: the same weights under different labels.
+    (``groq`` moved to ``openai/gpt-oss-120b``, so it is no longer part of this
+    pair; a distinct model is a legitimately independent reviewer.)
+    """
     from blackheart.providers.registry import get_spec
 
-    router = ModelRouter(providers={"groq": MockProvider("groq"),
-                                    "cerebras": MockProvider("cerebras")})
-    # Both serve llama-3.3-70b under different labels.
-    assert get_spec("groq").default_model != get_spec("cerebras").default_model
-    resolution = resolve_reviewer_model(router, primary="groq", probe=True)
+    router = ModelRouter(providers={"cerebras": MockProvider("cerebras"),
+                                    "sambanova": MockProvider("sambanova")})
+    assert get_spec("cerebras").default_model != get_spec("sambanova").default_model
+    resolution = resolve_reviewer_model(router, primary="cerebras", probe=True)
     assert resolution.available is False
     assert resolution.independence is ReviewIndependence.SAME_MODEL
     assert "same model family" in resolution.reason
@@ -448,10 +453,11 @@ def test_cli_models_list(capsys, monkeypatch):
     # Zero-provider mode is a real mode: no provider key configured. Clear any
     # provider keys present in the ambient environment so the test asserts that
     # mode rather than the host's incidental configuration.
-    from blackheart.providers.registry import all_providers
+    from blackheart.providers.registry import all_providers, key_names
 
     for spec in all_providers():
-        monkeypatch.delenv(spec.env_key, raising=False)
+        for name in key_names(spec):
+            monkeypatch.delenv(name, raising=False)
     rc = cli.main(["models", "list"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
@@ -496,10 +502,11 @@ def test_cli_models_benchmark(capsys, monkeypatch):
     # measures whatever credential the host happens to hold: it passed on a host
     # whose pinned model id was retired (every call failed), and failed on a host
     # with a live model override (a real call answered one case correctly).
-    from blackheart.providers.registry import all_providers
+    from blackheart.providers.registry import all_providers, key_names
 
     for spec in all_providers():
-        monkeypatch.delenv(spec.env_key, raising=False)
+        for name in key_names(spec):
+            monkeypatch.delenv(name, raising=False)
         if spec.model_env_key:
             monkeypatch.delenv(spec.model_env_key, raising=False)
     rc = cli.main(["models", "benchmark"])
@@ -541,16 +548,17 @@ def test_a_second_provider_serving_the_same_weights_is_not_independent():
 def test_every_registry_pair_serving_the_same_weights_is_detected():
     """Cross-check the whole registry, so a new provider cannot silently regress.
 
-    The registry currently ships seven providers serving llama-3.3-70b under seven
-    different labels. All must be detected as the same model; a pair wrongly read
-    as distinct would let one serve as the "independent" reviewer of the other.
+    The registry ships six providers serving llama-3.3-70b under six different
+    labels (``groq`` moved its default to ``openai/gpt-oss-120b``, a different
+    model). All must be detected as the same model; a pair wrongly read as
+    distinct would let one serve as the "independent" reviewer of the other.
     """
     from blackheart.providers.registry import _BY_NAME
     from blackheart.providers.router import _same_model_family
 
     specs = {n: get_spec(n).default_model for n in sorted(_BY_NAME)}
     llama = [n for n, m in specs.items() if "llama-3.3-70b" in m.lower()]
-    assert len(llama) >= 7, llama
+    assert len(llama) >= 6, llama
     for i, name_a in enumerate(llama):
         for name_b in llama[i + 1:]:
             assert _same_model_family(specs[name_a], specs[name_b]), (
@@ -592,20 +600,20 @@ def test_an_unidentifiable_model_is_never_independent():
     assert not _same_model_family("llama-3.3-70b", "")
 
 
-def test_sambanova_cannot_review_groq_though_both_serve_llama_3_3_70b():
+def test_sambanova_cannot_review_cerebras_though_both_serve_llama_3_3_70b():
     """The concrete regression: a vendor prefix must not hide identical weights.
 
-    ``sambanova`` publishes ``Meta-Llama-3.3-70B-Instruct``; ``groq`` publishes
-    ``llama-3.3-70b-versatile``. Before the fix these normalised to different
-    families, so the guard would have granted ``INDEPENDENT_MODEL`` for the same
-    weights -- a fabricated independence claim.
+    ``sambanova`` publishes ``Meta-Llama-3.3-70B-Instruct``; ``cerebras``
+    publishes the bare ``llama-3.3-70b``. Before the fix these normalised to
+    different families, so the guard would have granted ``INDEPENDENT_MODEL`` for
+    the same weights -- a fabricated independence claim.
     """
     from blackheart.providers.registry import get_spec
 
     assert "Meta-Llama" in get_spec("sambanova").default_model
-    router = ModelRouter(providers={"groq": MockProvider("groq"),
+    router = ModelRouter(providers={"cerebras": MockProvider("cerebras"),
                                     "sambanova": MockProvider("sambanova")})
-    resolution = resolve_reviewer_model(router, primary="groq", probe=True)
+    resolution = resolve_reviewer_model(router, primary="cerebras", probe=True)
     assert resolution.available is False
     assert resolution.independence is ReviewIndependence.SAME_MODEL
     assert "same model family" in resolution.reason
@@ -614,15 +622,15 @@ def test_sambanova_cannot_review_groq_though_both_serve_llama_3_3_70b():
 def test_a_same_family_preferred_candidate_is_skipped_not_fatal():
     """A same-weights candidate must not deny a genuinely independent one.
 
-    ``preferred=["cerebras", "gemini"]`` with a groq primary: cerebras serves the
-    same llama-3.3-70b weights, gemini does not. Refusing the whole resolution on
+    ``preferred=["sambanova", "gemini"]`` with a cerebras primary: sambanova
+    serves the same llama-3.3-70b weights, gemini does not. Refusing the whole resolution on
     the first candidate would deny a review the architecture legitimately grants.
     """
-    router = ModelRouter(providers={"groq": MockProvider("groq"),
-                                    "cerebras": MockProvider("cerebras"),
+    router = ModelRouter(providers={"cerebras": MockProvider("cerebras"),
+                                    "sambanova": MockProvider("sambanova"),
                                     "gemini": MockProvider("gemini")})
     resolution = resolve_reviewer_model(
-        router, primary="groq", preferred=["cerebras", "gemini"], probe=True
+        router, primary="cerebras", preferred=["sambanova", "gemini"], probe=True
     )
     assert resolution.available is True
     assert resolution.provider == "gemini"
@@ -630,9 +638,9 @@ def test_a_same_family_preferred_candidate_is_skipped_not_fatal():
 
 
 def test_when_every_candidate_is_the_same_weights_it_fails_closed():
-    router = ModelRouter(providers={"groq": MockProvider("groq"),
-                                    "cerebras": MockProvider("cerebras")})
-    resolution = resolve_reviewer_model(router, primary="groq", probe=True)
+    router = ModelRouter(providers={"cerebras": MockProvider("cerebras"),
+                                    "sambanova": MockProvider("sambanova")})
+    resolution = resolve_reviewer_model(router, primary="cerebras", probe=True)
     assert resolution.available is False
     assert resolution.independence is ReviewIndependence.SAME_MODEL
     assert "same model family" in resolution.reason

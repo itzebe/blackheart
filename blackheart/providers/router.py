@@ -40,6 +40,7 @@ from .registry import (
     REMOTE_DEFAULT_CEILING,
     DataClass,
     all_providers,
+    api_keys,
     get_spec,
     may_transmit,
     resolved_model,
@@ -191,7 +192,7 @@ class ModelRouter:
             if restricted and spec.name not in opted_in:
                 continue
             if spec.requires_key:
-                if not _os.environ.get(spec.env_key, "").strip():
+                if not api_keys(spec):
                     continue
             elif spec.name not in opted_in:
                 # Keyless providers stay off unless explicitly opted in.
@@ -429,6 +430,13 @@ class ReviewerModel:
     configured: bool = False
     #: A liveness probe succeeded, so the credential demonstrably works.
     verified: bool = False
+    #: Every configured provider with its probe result, so an operator sees which
+    #: credential actually works and why the others did not. Never contains a key.
+    probes: tuple[dict, ...] = ()
+    #: A verified model that serves the *same* family as the primary. It cannot be
+    #: an independent reviewer, but it is a real model and may perform the
+    #: same-model adversarial review in a fresh context.
+    same_family_model: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -437,8 +445,10 @@ class ReviewerModel:
             "verified": self.verified,
             "provider": self.provider,
             "model": self.model,
+            "same_family_model": self.same_family_model,
             "reason": self.reason,
             "independence": self.independence.value,
+            "probes": [dict(p) for p in self.probes],
         }
 
 
@@ -584,78 +594,154 @@ def resolve_reviewer_model(
             independence=ReviewIndependence.SAME_MODEL,
         )
 
-    chosen = ""
-    model = ""
-    first_rejection = None  # the most informative reason if nothing qualifies
+    # Classify every candidate before probing: a provider serving the primary's
+    # family can never be an independent reviewer, but it is a real working model
+    # and may still perform the same-model adversarial review.
+    independent: list[tuple[str, str]] = []
+    same_family: list[tuple[str, str]] = []
+    rejected: list[dict] = []
     for candidate in candidates:
         try:
             candidate_model = resolved_model(get_spec(candidate))
         except KeyError:  # an injected test provider has no registry entry
             candidate_model = ""
         if not candidate_model:
-            first_rejection = first_rejection or (
-                candidate, "",
-                f"reviewer provider {candidate!r} has no identifiable model, so "
-                "independence from the primary model cannot be established",
-            )
+            rejected.append({"provider": candidate, "model": "", "healthy": False,
+                             "detail": "no identifiable model id"})
             continue
-        # ``local`` is the rule-based engine, not a model, so a remote model is
-        # genuinely independent of it.
         if primary_model and _same_model_family(primary_model, candidate_model):
-            first_rejection = first_rejection or (
-                candidate, candidate_model,
-                f"reviewer provider {candidate!r} serves the same model family "
-                f"({candidate_model!r}) as the primary ({primary_model!r}); a "
-                "different provider is not a different model, so this is not an "
-                "independent reviewer",
-            )
-            continue
-        chosen, model = candidate, candidate_model
-        break
+            same_family.append((candidate, candidate_model))
+        else:
+            independent.append((candidate, candidate_model))
 
-    if not chosen:
-        if first_rejection is None:
-            first_rejection = (candidates[0], "", "no candidate reviewer model")
-        provider, rejected_model, reason = first_rejection
+    if not independent and not same_family and rejected:
+        first = rejected[0]
         return ReviewerModel(
-            False, provider=provider, model=rejected_model, configured=True,
-            verified=False, reason=reason,
+            False, provider=str(first.get("provider") or ""), model="",
+            configured=True, verified=False,
+            reason=(f"the reviewer model {first.get('detail', '')} for provider "
+                    f"{first.get('provider')!r}; independence cannot be established, "
+                    "so the review is recorded as the same model"),
             independence=ReviewIndependence.SAME_MODEL,
         )
 
     if not probe:
+        if independent:
+            candidate, candidate_model = independent[0]
+            return ReviewerModel(
+                False, provider=candidate, model=candidate_model, configured=True,
+                verified=False,
+                reason=f"reviewer provider {candidate!r} is configured but unverified; "
+                       "run with a liveness probe to confirm the credential works",
+                independence=ReviewIndependence.SAME_MODEL,
+            )
+        provider, rejected_model = (same_family[0] if same_family else (candidates[0], ""))
         return ReviewerModel(
-            False, provider=chosen, model=model, configured=True, verified=False,
-            reason=f"reviewer provider {chosen!r} is configured but unverified; "
-                   "run with a liveness probe to confirm the credential works",
+            False, provider=provider, model=rejected_model, configured=True,
+            verified=False,
+            same_family_model=rejected_model,
+            reason=f"reviewer provider {provider!r} serves the same model family "
+                   f"({rejected_model!r}) as the primary ({primary_model!r}); a "
+                   "different provider is not a different model, so this is not an "
+                   "independent reviewer",
             independence=ReviewIndependence.SAME_MODEL,
         )
 
-    provider = router._providers.get(chosen)
-    if provider is None:
+    # Probe *every* candidate: the first one may hold a dead key, a retired model
+    # id, a rate limit or a provider-edge block, and stopping there would report a
+    # working credential elsewhere as unavailable. Different-family candidates are
+    # probed first so a genuinely independent reviewer wins when one works.
+    probes: list[dict] = []
+    same_family_probe: tuple[str, str, str] | None = None
+    for candidate, candidate_model in independent + same_family:
+        provider = router._providers.get(candidate)
+        if provider is None:
+            probes.append({"provider": candidate, "model": candidate_model,
+                           "healthy": False, "detail": "provider not constructible"})
+            continue
+        try:
+            health = provider.health(timeout=timeout)
+        except Exception as exc:  # a broken probe is a failure, never a pass
+            probes.append({"provider": candidate, "model": candidate_model,
+                           "healthy": False,
+                           "detail": f"probe raised {type(exc).__name__}: {exc}"})
+            continue
+        healthy_model = getattr(health, "model", "") or candidate_model
+        probes.append({"provider": candidate, "model": healthy_model,
+                       "healthy": health.healthy, "detail": health.detail})
+        if not health.healthy:
+            continue
+        if (candidate, candidate_model) in independent:
+            return ReviewerModel(
+                True, provider=candidate, model=healthy_model,
+                configured=True, verified=True,
+                reason=f"reviewer model {healthy_model!r} served by {candidate!r}, "
+                       "distinct from the primary and verified by a liveness probe",
+                independence=ReviewIndependence.INDEPENDENT_MODEL,
+                probes=tuple(probes),
+            )
+        if same_family_probe is None:
+            same_family_probe = (candidate, healthy_model, health.detail)
+
+    if same_family_probe is not None:
+        candidate, healthy_model, detail = same_family_probe
         return ReviewerModel(
-            False, provider=chosen, model=model, configured=True, verified=False,
-            reason=f"reviewer provider {chosen!r} is not constructible",
+            False, provider=candidate, model=healthy_model, configured=True,
+            verified=True, same_family_model=healthy_model,
+            reason=f"the only working reviewer model ({healthy_model!r} on "
+                   f"{candidate!r}) serves the same model family as the primary "
+                   f"({primary_model!r}), so it is a same-model review, not an "
+                   "independent one",
             independence=ReviewIndependence.SAME_MODEL,
+            probes=tuple(probes),
         )
-    try:
-        health = provider.health(timeout=timeout)
-    except Exception as exc:  # a broken probe is a failure, never a pass
-        return ReviewerModel(
-            False, provider=chosen, model=model, configured=True, verified=False,
-            reason=f"reviewer credential check raised {type(exc).__name__}: {exc}",
-            independence=ReviewIndependence.SAME_MODEL,
-        )
-    if not health.healthy:
-        return ReviewerModel(
-            False, provider=chosen, model=model, configured=True, verified=False,
-            reason=f"reviewer provider {chosen!r} failed its liveness probe "
-                   f"({health.detail}); treating it as unavailable",
-            independence=ReviewIndependence.SAME_MODEL,
-        )
+
+    tried = ", ".join(f"{p['provider']}: {p['detail']}" for p in probes) or "no candidate"
     return ReviewerModel(
-        True, provider=chosen, model=model, configured=True, verified=True,
-        reason=f"reviewer model served by {chosen!r}, distinct from the primary "
-               "and verified by a liveness probe",
-        independence=ReviewIndependence.INDEPENDENT_MODEL,
+        False, configured=True, verified=False,
+        reason=f"every configured reviewer provider failed its liveness probe ({tried})",
+        independence=ReviewIndependence.SAME_MODEL,
+        probes=tuple(probes),
     )
+
+
+def probe_reviewer_models(
+    router: "ModelRouter", *, primary: str = "", timeout: int = 15,
+) -> list[dict]:
+    """Probe every configured provider and say whether one can review independently.
+
+    Returns one row per available provider with its real health, the model that
+    answered and whether it serves a different family from ``primary``. No key is
+    ever included. This is the table behind ``blackheart models reviewer``.
+    """
+    if not primary:
+        primary = router.primary()
+    primary_model = ""
+    try:
+        primary_model = resolved_model(get_spec(primary))
+    except KeyError:
+        primary_model = ""
+    rows: list[dict] = []
+    for name in router.available():
+        provider = router._providers.get(name)
+        if provider is None:
+            continue
+        try:
+            model = resolved_model(get_spec(name))
+        except KeyError:
+            model = ""
+        try:
+            health = provider.health(timeout=timeout)
+        except Exception as exc:
+            rows.append({"provider": name, "model": model, "healthy": False,
+                         "detail": f"probe raised {type(exc).__name__}: {exc}",
+                         "independent_of_primary": False})
+            continue
+        answered = health.model or model
+        independent = bool(
+            health.healthy and answered and primary_model
+            and not _same_model_family(primary_model, answered))
+        rows.append({"provider": name, "model": answered, "healthy": health.healthy,
+                     "detail": health.detail,
+                     "independent_of_primary": independent})
+    return rows

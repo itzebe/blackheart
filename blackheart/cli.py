@@ -8553,12 +8553,15 @@ def cmd_models(args: argparse.Namespace) -> int:
         # authenticated* one is available -- proven by a liveness probe, not by a
         # key merely existing -- and never fail when it is not: the workflow falls
         # back to a same-model adversarial review, labelled as such.
-        from .providers.router import resolve_reviewer_model
+        from .providers.router import probe_reviewer_models, resolve_reviewer_model
 
-        resolution = resolve_reviewer_model(
-            router, probe=not getattr(args, "no_probe", False)
-        )
+        probed = not getattr(args, "no_probe", False)
+        resolution = resolve_reviewer_model(router, probe=probed)
         payload = resolution.to_dict()
+        # The full table: which credential answered, with which model id, and
+        # whether it is a different model from the primary. An operator holding
+        # several keys sees exactly which one works instead of "unavailable".
+        payload["providers"] = probe_reviewer_models(router) if probed else []
         payload["note"] = (
             "The reviewer model is optional. 'available' requires a verified "
             "credential (a liveness probe succeeded); a key that is present but "

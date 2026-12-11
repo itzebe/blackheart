@@ -28,7 +28,27 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
-from .registry import resolved_model
+from .registry import api_keys, candidate_models, key_names, resolved_model
+
+
+def user_agent() -> str:
+    """The client that identifies itself to a provider.
+
+    ``urllib``'s default ``Python-urllib/x.y`` is refused by some provider edges
+    (Groq answered HTTP 403 ``error code: 1010`` for it and accepted every
+    normal identification below), so the product names itself, truthfully and
+    overridably. No browser fingerprint is spoofed.
+    """
+    import os as _os
+
+    override = _os.environ.get("BLACKHEART_HTTP_USER_AGENT", "").strip()
+    if override:
+        return override
+    try:
+        from .. import __version__ as version
+    except Exception:  # pragma: no cover - version import is optional
+        version = "dev"
+    return f"Blackheart/{version} (+https://github.com/itzebe/blackheart)"
 
 
 class ProviderError(RuntimeError):
@@ -73,12 +93,15 @@ class HealthResult:
     models: list[str] = field(default_factory=list)
     requires_key: bool = True
     key_present: bool = False
+    #: The model id that actually answered the probe, when the provider is healthy.
+    model: str = ""
 
     def to_dict(self) -> dict:
         return {
             "provider": self.provider, "healthy": self.healthy, "detail": self.detail,
             "latency_ms": round(self.latency_ms, 1), "models": self.models,
             "requires_key": self.requires_key, "key_present": self.key_present,
+            "model": self.model,
         }
 
 
@@ -112,10 +135,23 @@ class OpenAICompatibleProvider:
         self.spec = spec
         self.name = spec.name
 
-    def _api_key(self) -> str:
-        import os
+    def _keys(self) -> list[tuple[str, str]]:
+        """Every usable ``(env var name, key)`` pair, in priority order.
 
-        return os.environ.get(self.spec.env_key, "").strip()
+        An operator may hold several keys for one provider (``GEMINI_API_KEY_A``
+        and ``_B``). A dead or rate-limited key must not make a live credential
+        look absent, so the call rotates through them instead of failing on the
+        first.
+        """
+        names = key_names(self.spec)
+        keys = api_keys(self.spec)
+        if not keys:
+            return [("", "")]
+        return list(zip(names, keys))
+
+    def _api_key(self) -> str:
+        pairs = self._keys()
+        return pairs[0][1] if pairs else ""
 
     def complete(
         self, prompt: str, *, model: str = "", system: str = "",
@@ -129,11 +165,15 @@ class OpenAICompatibleProvider:
         # to a retired pinned id -- the credential would test healthy and then fail
         # in production.
         model = model or resolved_model(self.spec)
-        if self.spec.requires_key and not key:
+        key_pairs = self._keys()
+        if self.spec.requires_key and not any(k for _, k in key_pairs):
             return ModelResponse(
                 self.name, model, ok=False,
                 error=f"no API key in ${self.spec.env_key}",
             )
+        if not model:
+            return ModelResponse(self.name, "", ok=False,
+                                 error="no model id configured for this provider")
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -152,68 +192,98 @@ class OpenAICompatibleProvider:
 
         url = self.spec.base_url.rstrip("/") + "/chat/completions"
         data = json.dumps(body).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-
-        attempt = 0
-        last_error = ""
+        pairs = self._keys()
+        models = [model] + [m for m in candidate_models(self.spec) if m != model]
         start = time.monotonic()
-        while attempt <= max_retries:
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                text, usage = self._extract(payload)
-                structured = None
-                if json_schema is not None:
+        last_error = ""
+        # Keys first, then the next model id: a rejected key is a credential
+        # problem for every model, while a retired model id is a model problem
+        # for every key.
+        agent = user_agent()
+        for key_name, key in pairs:
+            headers = {"Content-Type": "application/json", "User-Agent": agent}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            key_rejected = False
+            for candidate in models:
+                attempt = 0
+                while attempt <= max_retries:
+                    req = urllib.request.Request(url, data=data, headers=headers,
+                                                 method="POST")
+                    if candidate != model:
+                        # The body carries the model id; rebuild it for a fallback.
+                        body["model"] = candidate
+                        if json_schema is not None:
+                            body["messages"] = messages + [{
+                                "role": "system",
+                                "content": "Reply with a single JSON object matching "
+                                           "this schema: " + json.dumps(json_schema),
+                            }]
+                        data = json.dumps(body).encode("utf-8")
+                        req = urllib.request.Request(url, data=data, headers=headers,
+                                                     method="POST")
                     try:
-                        structured = json.loads(text)
-                    except json.JSONDecodeError as exc:
+                        with urllib.request.urlopen(req, timeout=timeout) as resp:
+                            payload = json.loads(resp.read().decode("utf-8"))
+                        text, usage = self._extract(payload)
+                        structured = None
+                        if json_schema is not None:
+                            try:
+                                structured = json.loads(text)
+                            except json.JSONDecodeError as exc:
+                                return ModelResponse(
+                                    self.name, candidate, text=text, ok=False,
+                                    error="provider returned non-JSON for a JSON "
+                                          f"request: {exc}",
+                                    latency_ms=(time.monotonic() - start) * 1000,
+                                    retries=attempt, raw_status=200,
+                                )
+                        self.last_key_name = key_name
                         return ModelResponse(
-                            self.name, model, text=text, ok=False,
-                            error=f"provider returned non-JSON for a JSON request: {exc}",
-                            latency_ms=(time.monotonic() - start) * 1000,
+                            self.name, candidate, text=text, structured=structured,
+                            ok=True, latency_ms=(time.monotonic() - start) * 1000,
+                            prompt_tokens=usage.get("prompt_tokens", 0),
+                            completion_tokens=usage.get("completion_tokens", 0),
                             retries=attempt, raw_status=200,
                         )
-                return ModelResponse(
-                    self.name, model, text=text, structured=structured, ok=True,
-                    latency_ms=(time.monotonic() - start) * 1000,
-                    prompt_tokens=usage.get("prompt_tokens", 0),
-                    completion_tokens=usage.get("completion_tokens", 0),
-                    retries=attempt, raw_status=200,
-                )
-            except urllib.error.HTTPError as exc:
-                status = exc.code
-                detail = ""
-                try:
-                    detail = exc.read().decode("utf-8")[:400]
-                except Exception:  # pragma: no cover - body may be unreadable
-                    pass
-                last_error = f"HTTP {status}: {detail}"
-                if status == 429 or 500 <= status < 600:
-                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                    attempt += 1
-                    if attempt <= max_retries:
-                        time.sleep(self._backoff(attempt, retry_after))
-                        continue
-                return ModelResponse(
-                    self.name, model, ok=False, error=last_error,
-                    latency_ms=(time.monotonic() - start) * 1000,
-                    retries=attempt, raw_status=status,
-                )
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
-                attempt += 1
-                if attempt <= max_retries:
-                    time.sleep(self._backoff(attempt, None))
-                    continue
-                return ModelResponse(
-                    self.name, model, ok=False, error=last_error,
-                    latency_ms=(time.monotonic() - start) * 1000,
-                    retries=attempt,
-                )
-        return ModelResponse(self.name, model, ok=False, error=last_error or "unknown")
+                    except urllib.error.HTTPError as exc:
+                        status = exc.code
+                        detail = ""
+                        try:
+                            detail = exc.read().decode("utf-8")[:400]
+                        except Exception:  # pragma: no cover - body unreadable
+                            pass
+                        last_error = f"HTTP {status}: {detail}"
+                        if status in (401, 403):
+                            # A rejected key fails for every model id, so leave the
+                            # whole model loop and try the next key.
+                            key_rejected = True
+                            break
+                        if status == 404 and "model" in detail.lower():
+                            break  # this model id is retired; try the next model
+                        if status == 429 or 500 <= status < 600:
+                            retry_after = (exc.headers.get("Retry-After")
+                                           if exc.headers else None)
+                            attempt += 1
+                            if attempt <= max_retries:
+                                time.sleep(self._backoff(attempt, retry_after))
+                                continue
+                        return ModelResponse(
+                            self.name, candidate, ok=False, error=last_error,
+                            latency_ms=(time.monotonic() - start) * 1000,
+                            retries=attempt, raw_status=status,
+                        )
+                    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                        last_error = f"{type(exc).__name__}: {exc}"
+                        attempt += 1
+                        if attempt <= max_retries:
+                            time.sleep(self._backoff(attempt, None))
+                            continue
+                        break
+                if key_rejected:
+                    break
+        return ModelResponse(self.name, model, ok=False,
+                             error=last_error or "unknown")
 
     @staticmethod
     def _backoff(attempt: int, retry_after: Optional[str]) -> float:
@@ -245,10 +315,14 @@ class OpenAICompatibleProvider:
         resp = self.complete("ping", model=resolved_model(self.spec), timeout=timeout,
                              max_retries=0)
         latency = (time.monotonic() - start) * 1000
-        return HealthResult(self.name, resp.ok,
-                            "reachable" if resp.ok else resp.error,
+        detail = "reachable" if resp.ok else resp.error
+        if resp.ok:
+            detail = f"reachable as {resp.model}"
+            if getattr(self, "last_key_name", ""):
+                detail += f" (key ${self.last_key_name})"
+        return HealthResult(self.name, resp.ok, detail,
                             latency_ms=latency, requires_key=self.spec.requires_key,
-                            key_present=bool(key))
+                            key_present=bool(key), model=resp.model if resp.ok else "")
 
 
 # --------------------------------------------------------------------------- #

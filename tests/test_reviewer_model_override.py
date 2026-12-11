@@ -2,7 +2,7 @@
 
 Two defects made that impossible, and both were silent:
 
-1. The registry pinned ``gemini-2.0-flash``. Google retired that id, so the liveness
+1. The registry pinned ``gemini-3.6-flash``. Google retired that id, so the liveness
    probe returned HTTP 404 and a *perfectly valid* key was reported as unavailable.
    There was no way to point at a live model short of editing source.
 
@@ -234,7 +234,10 @@ def test_zero_provider_mode_is_still_unavailable_and_not_an_error(monkeypatch):
 
 def test_the_override_does_not_make_a_reviewer_available_without_a_key(monkeypatch):
     """The override is a model selector, never a credential."""
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    from blackheart.providers.registry import get_spec, key_names
+
+    for name in key_names(get_spec("gemini")):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BLACKHEART_GEMINI_MODEL", "gemini-3.5-flash")
     router = ModelRouter.from_env()
     assert "gemini" not in router.available()
@@ -274,12 +277,17 @@ def test_resolution_uses_the_resolved_reviewer_model_in_its_family_check(monkeyp
     "configured but unverified". Asserting on the reason is what makes this test
     able to fail.
     """
-    monkeypatch.setenv("BLACKHEART_GEMINI_MODEL", "llama-3.3-70b-versatile")
+    # The primary is ``cerebras`` (``llama-3.3-70b``); the reviewer override names
+    # the same weights under sambanova's label. If the family check read gemini's
+    # pinned default (``gemini-3.6-flash``) instead of the override, the candidate
+    # would look distinct and survive to "configured but unverified".
+    monkeypatch.setenv("BLACKHEART_GEMINI_MODEL", "Meta-Llama-3.3-70B-Instruct")
+    monkeypatch.setenv("BLACKHEART_PROVIDERS", "cerebras,gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setenv("GROQ_API_KEY", "test-key")
-    router = ModelRouter.from_env(prefer=["groq", "gemini"])
+    monkeypatch.setenv("CEREBRAS_API_KEY", "test-key")
+    router = ModelRouter.from_env(prefer=["cerebras", "gemini"])
 
-    result = resolve_reviewer_model(router, primary="groq", probe=False)
+    result = resolve_reviewer_model(router, primary="cerebras", probe=False)
     assert "same model family" in result.reason, (
         "the independence check did not see the override: " + result.reason)
-    assert result.model == "llama-3.3-70b-versatile"
+    assert result.model == "Meta-Llama-3.3-70B-Instruct"
