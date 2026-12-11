@@ -41,6 +41,13 @@ def _src(src: Any) -> tuple[int, int, int]:
     return start, length, index
 
 
+def _path_for(paths: list[str], index: int, fallback: str) -> str:
+    """The file's name for evidence. A surface must never carry its own text."""
+    if 0 <= index < len(paths):
+        return paths[index]
+    return fallback
+
+
 def _source_for(sources: list[str], index: int) -> str:
     if 0 <= index < len(sources):
         return sources[index]
@@ -121,7 +128,11 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     kind = str(node.get("kind") or "function")
     if kind == "constructor" or node.get("isConstructor"):
         return None
-    name = str(node.get("name") or kind)
+    # The lexer names the pre-0.6 unnamed fallback ``fallback``; the compiler AST
+    # calls it kind ``function`` with no name. Both front ends must agree, or the
+    # coverage ledger cannot match the surface to the model.
+    name = str(node.get("name") or
+               ("fallback" if kind == "function" else kind))
     params_node = node.get("parameters") or {}
     params = tuple(_param(p) for p in (params_node.get("parameters") or [])
                    if isinstance(p, dict))
@@ -158,7 +169,8 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
 
 
 def _contract(node: dict, sources: list[str],
-              pragma: str = "") -> Optional[ContractSurface]:
+              pragma: str = "",
+              paths: Optional[list[str]] = None) -> Optional[ContractSurface]:
     if node.get("nodeType") != "ContractDefinition":
         return None
     text = _source_for(sources, _src(node.get("src"))[2])
@@ -167,6 +179,7 @@ def _contract(node: dict, sources: list[str],
     state_types: list[tuple[str, str]] = []
     structs: list[tuple[str, tuple[tuple[str, str], ...]]] = []
     modifiers: list[str] = []
+    events: list[str] = []
     functions: list[FunctionSurface] = []
     bases: list[str] = []
     for base in node.get("baseContracts") or []:
@@ -194,16 +207,21 @@ def _contract(node: dict, sources: list[str],
             mod = str(child.get("name") or "")
             if mod:
                 modifiers.append(mod)
+        elif kind == "EventDefinition":
+            event = str(child.get("name") or "")
+            if event:
+                events.append(event)
         elif kind == "FunctionDefinition":
             func = _function(child, name, text)
             if func is not None:
                 functions.append(func)
     if not name:
         return None
+    file_index = _src(node.get("src"))[2]
     return ContractSurface(
         name=name,
         kind=str(node.get("contractKind") or "contract"),
-        path=_source_for(sources, _src(node.get("src"))[2]),
+        path=_path_for(paths or [], file_index, "<source>"),
         line=_line(text, node.get("src")),
         functions=tuple(functions),
         state_vars=tuple(state_vars),
@@ -211,6 +229,7 @@ def _contract(node: dict, sources: list[str],
         bases=tuple(bases),
         state_types=tuple(state_types),
         structs=tuple(structs),
+        events=tuple(events),
         pragma=pragma,
     )
 
@@ -218,6 +237,7 @@ def _contract(node: dict, sources: list[str],
 def surfaces_from_ast(
     ast: Any,
     sources: dict[str, str] | Iterable[str] | None = None,
+    paths: Iterable[str] | None = None,
 ) -> tuple[ContractSurface, ...]:
     """Map one solc source-unit AST into contract surfaces.
 
@@ -233,6 +253,8 @@ def surfaces_from_ast(
     if not isinstance(nodes, list):
         return ()
     texts = _source_list(sources)
+    names = [str(p) for p in paths] if paths is not None else (
+        [str(k) for k in sorted(sources)] if isinstance(sources, dict) else [])
     pragma = ""
     for node in nodes:
         if (isinstance(node, dict)
@@ -242,7 +264,7 @@ def surfaces_from_ast(
             break
     out: list[ContractSurface] = []
     for node in nodes:
-        contract = _contract(node, texts, pragma)
+        contract = _contract(node, texts, pragma, names)
         if contract is not None:
             out.append(contract)
     return tuple(out)

@@ -546,3 +546,142 @@ def test_a_multibyte_comment_does_not_shift_the_byte_offset_slice():
     assert report.modelled_ops == ("add",)
     model = target.op_model("add")
     assert model is not None and model.modelled and not model.unmodelled
+
+
+LICENCE_HEADER = """/*
+ * Copyright (C) 2015, 2016, 2017 Dapphub
+ * Released under the GNU General Public License v3
+ * <https://www.gnu.org/licenses/gpl-3.0.html>.
+ */
+
+"""
+
+
+def _legacy_ast(source: str) -> dict:
+    """A pre-0.4.21 contract: event emission is a bare call, fallback unnamed."""
+    body_deposit = "balanceOf[msg.sender] += msg.value;"
+    body_emit = "Paid(msg.sender, msg.value);"
+    body_call = "deposit();"
+    dep_fn = ("function deposit() public payable { " + body_deposit + " "
+              + body_emit + " }")
+    fb_fn = "function () public payable { " + body_call + " }"
+
+    def stmt(text: str, callee: str = "") -> dict:
+        node: dict = {"nodeType": "ExpressionStatement", "src": _span(source, text),
+                      "expression": {}}
+        if callee:
+            node["expression"] = {
+                "nodeType": "FunctionCall",
+                "expression": {"nodeType": "Identifier", "name": callee},
+            }
+        return node
+
+    def fn(name: str, whole: str, statements: list[dict]) -> dict:
+        return {
+            "nodeType": "FunctionDefinition",
+            "kind": "function",
+            "name": name,
+            "visibility": "public",
+            "stateMutability": "payable",
+            "src": _span(source, whole),
+            "parameters": {"nodeType": "ParameterList", "parameters": []},
+            "returnParameters": {"nodeType": "ParameterList", "parameters": []},
+            "body": {"nodeType": "Block", "statements": statements},
+        }
+
+    return {
+        "nodeType": "SourceUnit",
+        "src": f"0:{len(source)}:0",
+        "nodes": [{
+            "nodeType": "ContractDefinition",
+            "name": "Wallet",
+            "contractKind": "contract",
+            "src": _span(source, source[source.index("contract Wallet"):]),
+            "nodes": [
+                {"nodeType": "EventDefinition", "name": "Paid",
+                 "src": _span(source, "event Paid(address who, uint amount);")},
+                {"nodeType": "VariableDeclaration", "name": "balanceOf",
+                 "stateVariable": True,
+                 "typeDescriptions": {"typeString": "mapping(address => uint256)"},
+                 "src": _span(source, "mapping(address => uint) public balanceOf;")},
+                fn("deposit", dep_fn, [stmt(body_deposit), stmt(body_emit, "Paid")]),
+                fn("", fb_fn, [stmt(body_call, "deposit")]),
+            ],
+        }],
+    }
+
+
+LEGACY_SOURCE = LICENCE_HEADER + """contract Wallet {
+    event Paid(address who, uint amount);
+    mapping(address => uint) public balanceOf;
+
+    function deposit() public payable { balanceOf[msg.sender] += msg.value; Paid(msg.sender, msg.value); }
+
+    function () public payable { deposit(); }
+}
+"""
+
+
+def test_the_surface_path_is_a_file_name_never_its_source_text():
+    ast = _legacy_ast(LEGACY_SOURCE)
+    surface = surfaces_from_ast(ast, [LEGACY_SOURCE], paths=["Wallet.sol"])[0]
+    assert surface.path == "Wallet.sol"
+    # Without a name the fallback must be a placeholder, never the licence text.
+    unnamed = surfaces_from_ast(ast, [LEGACY_SOURCE])[0]
+    assert "GNU General Public License" not in unnamed.path
+
+
+def test_a_pre_0_4_21_event_emission_is_a_log_not_an_unmodelled_statement():
+    ast = _legacy_ast(LEGACY_SOURCE)
+    surface = surfaces_from_ast(ast, [LEGACY_SOURCE], paths=["Wallet.sol"])[0]
+    assert surface.events == ("Paid",)
+    target, report = synthesize_ast_units(
+        [("Wallet.sol", ast)], {"Wallet.sol": LEGACY_SOURCE}, contract_name="Wallet")
+    assert "deposit" in report.modelled_ops, report.unmodelled_ops
+    assert not any("Paid(" in s for s in report.unmodelled_statements)
+
+
+def test_an_unnamed_legacy_fallback_keeps_its_lexer_name_and_delegation():
+    ast = _legacy_ast(LEGACY_SOURCE)
+    surface = surfaces_from_ast(ast, [LEGACY_SOURCE], paths=["Wallet.sol"])[0]
+    assert [f.name for f in surface.functions] == ["deposit", "fallback"]
+    target, report = synthesize_ast_units(
+        [("Wallet.sol", ast)], {"Wallet.sol": LEGACY_SOURCE}, contract_name="Wallet")
+    assert "fallback" in report.modelled_ops, report.unmodelled_ops
+    assert not report.unmodelled_statements
+
+
+def test_the_ast_walk_still_fails_closed_on_a_while_loop():
+    source = """contract Loop {
+    uint256 public total;
+
+    function spin(uint256 n) external {
+        while (n > 0) {
+            total += 1;
+        }
+    }
+}
+"""
+    loop_text = "while (n > 0) {\n            total += 1;\n        }"
+    ast = {"nodeType": "SourceUnit", "src": f"0:{len(source)}:0", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "Loop", "contractKind": "contract",
+        "src": _span(source, source[source.index("contract Loop"):]),
+        "nodes": [
+            {"nodeType": "VariableDeclaration", "name": "total", "stateVariable": True,
+             "typeDescriptions": {"typeString": "uint256"},
+             "src": _span(source, "uint256 public total;")},
+            {"nodeType": "FunctionDefinition", "kind": "function", "name": "spin",
+             "visibility": "external",
+             "src": _span(source, source[source.index("function spin"):]),
+             "parameters": {"nodeType": "ParameterList", "parameters": [
+                 _param("n", "uint256")]},
+             "returnParameters": {"nodeType": "ParameterList", "parameters": []},
+             "body": {"nodeType": "Block", "statements": [{
+                 "nodeType": "WhileStatement", "src": _span(source, loop_text),
+                 "condition": {}}]}},
+        ],
+    }]}
+    target, report = synthesize_ast_units(
+        [("Loop.sol", ast)], {"Loop.sol": source}, contract_name="Loop")
+    assert "spin" in report.unmodelled_ops
+    assert any("while" in s for s in report.unmodelled_statements)

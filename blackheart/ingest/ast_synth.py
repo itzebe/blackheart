@@ -95,7 +95,11 @@ def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict
             if kind == "constructor" or child.get("isConstructor"):
                 continue
             params = (child.get("parameters") or {}).get("parameters") or []
-            sig = _signature(str(child.get("name") or kind), params)
+            # An unnamed pre-0.6 fallback is kind ``function`` with no name; the
+            # surface names it ``fallback``, so the index must too.
+            node_name = str(child.get("name") or
+                            ("fallback" if kind == "function" else kind))
+            sig = _signature(node_name, params)
             index[(name, sig)] = (
                 child, _source_for(texts, _src(child.get("src"))[2]))
     return index
@@ -106,7 +110,9 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
           effects: list, calls: list, ordered: list, unmodelled: list[str],
           opaques: dict[str, tuple], text: str,
           wrapping: Optional[bool] = None,
-          local_types: Optional[dict[str, str]] = None) -> bool:
+          local_types: Optional[dict[str, str]] = None,
+          events: frozenset[str] = frozenset(),
+          extra: Optional[dict] = None) -> bool:
     """Lower one AST statement; return whether it can move state."""
     if not isinstance(node, dict):
         return False
@@ -118,9 +124,16 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
             if _walk(stmt, condition, allow_guard and not wrote, allow_locals,
                      guards, guard_text, effects, calls, ordered, unmodelled,
                      opaques, text, wrapping=block_wrapping,
-                     local_types=local_types):
+                     local_types=local_types, events=events, extra=extra):
                 wrote = True
         return wrote
+    if kind == "ExpressionStatement":
+        callee = (node.get("expression") or {}).get("expression") or {}
+        # solc before 0.4.21 emits an event as a bare call, with no
+        # EmitStatement node. A declared event is a log, never a state change.
+        if (callee.get("nodeType") == "Identifier"
+                and str(callee.get("name")) in events):
+            return False
     if kind in ("ExpressionStatement", "VariableDeclarationStatement"):
         stmt = _stmt_text(text, node)
         if not stmt:
@@ -128,7 +141,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
                              allow_locals=allow_locals, wrapping=wrapping,
-                             local_types=local_types)
+                             local_types=local_types, **(extra or {}))
     if kind == "IfStatement":
         cond_node = node.get("condition") or {}
         cond_text = _code(text, cond_node.get("src")).strip()
@@ -143,7 +156,7 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
                     f"if ({cond_text}) {body_text}", condition, guards, guard_text,
                     effects, calls, ordered, unmodelled,
                     allow_guard=allow_guard, allow_locals=allow_locals,
-                    wrapping=wrapping, local_types=local_types)
+                    wrapping=wrapping, local_types=local_types, **(extra or {}))
         try:
             cond = parse_expression(cond_text)
         except ValueError:
@@ -153,17 +166,18 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         wrote = _walk(true_body, combined, False, allow_locals, guards, guard_text,
                       effects, calls, ordered, unmodelled, opaques, text,
-                      wrapping=wrapping, local_types=local_types)
+                      wrapping=wrapping, local_types=local_types, events=events, extra=extra)
         if false_body is not None:
             wrote = _walk(false_body, ("not", combined), False, allow_locals,
                           guards, guard_text, effects, calls, ordered, unmodelled,
                           opaques, text, wrapping=wrapping,
-                          local_types=local_types) or wrote
+                          local_types=local_types, events=events, extra=extra) or wrote
         return wrote
     if kind == "ForStatement":
         return _walk_for(node, condition, allow_guard, allow_locals, guards,
                          guard_text, effects, calls, ordered, unmodelled, opaques,
-                         text, wrapping=wrapping, local_types=local_types)
+                         text, wrapping=wrapping, local_types=local_types,
+                         events=events)
     if kind == "WhileStatement":
         unmodelled.append("while loop (unbounded)")
         return False
@@ -174,14 +188,14 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         return _parse_simple(stmt, condition, guards, guard_text, effects, calls,
                              ordered, unmodelled, allow_guard=allow_guard,
                              allow_locals=allow_locals, wrapping=wrapping,
-                             local_types=local_types)
+                             local_types=local_types, **(extra or {}))
     if kind in ("ThrowStatement", "RevertStatement"):
         # ``revert("x")`` and a custom ``revert Error()`` are both a guard
         # failure, exactly as ``throw`` was; the error payload never moves state.
         return _parse_simple("revert()", condition, guards, guard_text, effects,
                              calls, ordered, unmodelled, allow_guard=allow_guard,
                              allow_locals=allow_locals, wrapping=wrapping,
-                             local_types=local_types)
+                             local_types=local_types, **(extra or {}))
     if kind == "EmitStatement":
         return False
     if kind == "InlineAssembly":
@@ -190,7 +204,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
     if kind == "TryStatement":
         return _walk_try(node, condition, allow_guard, allow_locals, guards,
                          guard_text, effects, calls, ordered, unmodelled, opaques,
-                         text, wrapping=wrapping, local_types=local_types)
+                         text, wrapping=wrapping, local_types=local_types,
+                         events=events)
     if kind in ("PlaceholderStatement", "Break", "Continue"):
         return False
     unmodelled.append(str(kind or "unknown statement"))
@@ -202,7 +217,9 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
               effects: list, calls: list, ordered: list, unmodelled: list[str],
               opaques: dict[str, tuple], text: str,
               wrapping: Optional[bool] = None,
-              local_types: Optional[dict[str, str]] = None) -> bool:
+              local_types: Optional[dict[str, str]] = None,
+              events: frozenset[str] = frozenset(),
+              extra: Optional[dict] = None) -> bool:
     """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
     cond_node = node.get("condition")
     if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
@@ -258,7 +275,7 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
             if _walk(stmt, condition, allow_guard and iteration == 0 and not wrote,
                      allow_locals, guards, guard_text, effects, calls, ordered,
                      unmodelled, opaques, text, wrapping=wrapping,
-                     local_types=local_types):
+                     local_types=local_types, events=events, extra=extra):
                 wrote = True
     return wrote
 
@@ -268,7 +285,9 @@ def _walk_try(node: dict, condition: tuple | None, allow_guard: bool,
               effects: list, calls: list, ordered: list, unmodelled: list[str],
               opaques: dict[str, tuple], text: str,
               wrapping: Optional[bool] = None,
-              local_types: Optional[dict[str, str]] = None) -> bool:
+              local_types: Optional[dict[str, str]] = None,
+              events: frozenset[str] = frozenset(),
+              extra: Optional[dict] = None) -> bool:
     """Lower ``try call { ok } catch { fail }`` as a branch on the call outcome.
 
     The call's success is a bounded input: the try body runs under ``outcome == 1``
@@ -290,7 +309,7 @@ def _walk_try(node: dict, condition: tuple | None, allow_guard: bool,
     wrote = _parse_simple(call_text, condition, guards, guard_text, effects, calls,
                           ordered, unmodelled, allow_guard=False,
                           allow_locals=allow_locals, wrapping=wrapping,
-                          local_types=local_types)
+                          local_types=local_types, **(extra or {}))
     key = "__opaque_try_"
     while key in opaques:
         key += "_"
@@ -302,7 +321,8 @@ def _walk_try(node: dict, condition: tuple | None, allow_guard: bool,
         branch = combined if index == 0 else ("not", combined)
         wrote = _walk(block, branch, False, allow_locals, guards, guard_text,
                       effects, calls, ordered, unmodelled, opaques, text,
-                      wrapping=wrapping, local_types=local_types) or wrote
+                      wrapping=wrapping, local_types=local_types,
+                      events=events) or wrote
     return wrote
 
 
@@ -310,7 +330,9 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
                   owner_var: str, *,
                   state_names: Optional[frozenset] = None,
                   internal_names: frozenset = frozenset(),
-                  bare_call_names: Optional[frozenset] = None) -> OpModel:
+                  bare_call_names: Optional[frozenset] = None,
+                  events: frozenset[str] = frozenset(),
+                  structs: Optional[dict] = None) -> OpModel:
     """Interpret one function from its AST node into the shared ``OpModel``."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -330,7 +352,11 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     if isinstance(body, dict):
         _walk(body, None, True, not func.state_changing, guards, guard_text,
               effects, calls, ordered, unmodelled, opaques, text,
-              local_types=local_types)
+              local_types=local_types, events=events,
+              extra={"state_names": state_names,
+                     "internal_names": internal_names,
+                     "bare_call_names": bare_call_names,
+                     "structs": structs})
     else:
         # No statement nodes: the AST cannot lower the body, and the caller must
         # know. Falling back to the lexer here would hide that fact.
@@ -411,10 +437,11 @@ def synthesize_ast_units(
     texts = [_text_for(path, files) for path, _ in named] if named else list(files.values())
     surfaces: list[ContractSurface] = []
     index: dict[tuple[str, str], tuple[dict, str]] = {}
+    paths = [path for path, _ in named] if named else list(files)
     for path, ast in units:
         source_arg = texts if (named and path) else (
             list(files.values()) if not named else files)
-        surfaces.extend(surfaces_from_ast(ast, source_arg))
+        surfaces.extend(surfaces_from_ast(ast, source_arg, paths=paths))
         index.update(_index_nodes(
             ast, source_arg if isinstance(source_arg, list) else list(files.values())))
     if not surfaces:
@@ -446,18 +473,24 @@ def synthesize_ast_units(
                  or index.get((resolved.name, func.signature)))
         if entry is None:
             fallback.append(func.name)
-            models.append(interpret(func, owner_var))
+            models.append(interpret(func, owner_var,
+                                    bare_call_names=bare_names,
+                                    events=frozenset(resolved.events)))
             continue
         fn_node, text = entry
         if not isinstance(fn_node.get("body"), dict):
             # The AST carried no statement nodes for this function; the lexer
             # body parser is the only honest option, and the note says so.
             fallback.append(func.name)
-            models.append(interpret(func, owner_var))
+            models.append(interpret(func, owner_var,
+                                    bare_call_names=bare_names,
+                                    events=frozenset(resolved.events)))
             continue
         models.append(interpret_ast(func, fn_node, text, owner_var,
                                     state_names=state_names,
                                     internal_names=internal_names,
+                                    events=frozenset(resolved.events),
+                                    structs=dict(resolved.structs),
                                     bare_call_names=bare_names))
 
     wrap = (_version_wraps(solc_version) if solc_version
