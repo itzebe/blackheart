@@ -163,6 +163,8 @@ def _target_names(result: PipelineResult, config: PipelineConfig) -> set[str]:
 
 _REPO_HOST = re.compile(r"^(?:https?://)?(?:www\.)?(?:github\.com|gitlab\.com|"
                         r"bitbucket\.org)/", re.I)
+_SCOPE_TOKEN = re.compile(r"[a-z0-9_.$/-]+")
+_SCOPE_HEAD = re.compile(r"\s+(?:[\u2014\u2013-]|at|in|on|\(|:|,)\s*")
 
 
 def _repository_slug(value: str) -> str:
@@ -171,7 +173,11 @@ def _repository_slug(value: str) -> str:
     if not text:
         return ""
     text = _REPO_HOST.sub("", text)
-    text = text.split("?", 1)[0].split("#", 1)[0].strip("/")
+    text = text.split("?", 1)[0].split("#", 1)[0]
+    # A published scope line annotates the link ("... — the Vault contracts",
+    # "... (contracts in src/)"). The repository is the leading token; taking
+    # the whole line made every annotated entry unparseable.
+    text = text.split()[0].strip("/") if text.split() else ""
     if text.endswith(".git"):
         text = text[:-4]
     parts = [p for p in text.split("/") if p]
@@ -215,6 +221,13 @@ def _policy_names_target(policy, identities: set[str]) -> str:
             return asset
         lowered = asset.strip().lower()
         if lowered in identities:
+            return asset
+        # Scope lines name the asset and then annotate it -- "Vault at 0x...",
+        # "… — the Vault contracts", "Vault (Solidity)". Only the asset head is
+        # the scope: prose in the annotation mentions other names, and reading
+        # them as scope would grant scope the policy never gave.
+        head = _SCOPE_HEAD.split(lowered, maxsplit=1)[0]
+        if identities & set(_SCOPE_TOKEN.findall(head)):
             return asset
     return ""
 
@@ -379,8 +392,11 @@ falsify the finding below, not to agree with it. Decide only from the material.
 
 Answer with a first line of exactly `VERDICT: CONFIRM` when the material shows an
 unprivileged attacker gaining value, bypassing a restriction, or shifting a loss,
-and the guarded control rejects the same sequence. Answer `VERDICT: REJECT`
-otherwise, naming the missing evidence. Then give at most 12 lines of reasoning.
+and it also shows the guarded control rejecting the same sequence -- the control's
+own run, on the guarded twin, with its invariant holding. A statement that the
+control check passed is not that evidence; name the line that shows the control's
+run and its outcome. Answer `VERDICT: REJECT` otherwise, naming the missing
+evidence. Then give at most 12 lines of reasoning.
 """
 
 
@@ -402,9 +418,38 @@ def review_prompt(record: Any, result: PipelineResult) -> str:
     ]
     for name, check in checks.items():
         lines.append(f"- {name}: passed={check.get('passed')} {check.get('detail', '')}")
+    economic = result.economic or {}
+    if economic:
+        lines += [
+            "",
+            "VALUE LEDGER (universal engine):",
+            f"- attacker profit {economic.get('attacker_profit')} "
+            f"(initial capital {economic.get('attacker_initial_capital')}, "
+            f"final {economic.get('attacker_final_capital')})",
+            f"- victim loss {economic.get('victim_loss')}, "
+            f"protocol loss {economic.get('protocol_loss')}, "
+            f"unbacked liability {economic.get('unbacked_liability')}, "
+            f"value created {economic.get('value_created')}",
+            f"- repeatable {economic.get('repeatable')}, "
+            f"max extraction {economic.get('max_extraction')}",
+        ]
+        for note in economic.get("notes") or []:
+            lines.append(f"- note: {note}")
     poc = result.poc or {}
     if poc:
-        lines += ["", f"FOUNDRY POC: {poc.get('status')} ({poc.get('detail', '')})"]
+        lines += ["", f"FOUNDRY POC (target): {poc.get('status')} ({poc.get('detail', '')})",
+                  f"  test: {poc.get('test_name', '')}"]
+    control = result.poc_control or {}
+    if control:
+        lines += ["", f"GUARDED CONTROL RUN: {control.get('status')} "
+                  f"({control.get('detail', '')})",
+                  f"  test: {control.get('test_name', '')}",
+                  "  The control executes the same attack test against the guarded "
+                  "twin with the same invariant assertion. Its status is FAIL when "
+                  "the assertion did not hold, i.e. the control rejects the witness."]
+    else:
+        lines += ["", "GUARDED CONTROL RUN: none — no guarded twin was executed, so "
+                  "the sequence is not shown to be specific to the target."]
     return "\n".join(lines)
 
 

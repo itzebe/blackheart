@@ -746,3 +746,103 @@ def test_an_unavailable_reviewer_is_named_not_substituted(tmp_path):
     assert notes and "UNAVAILABLE" in notes[0]
     saved = next(r for r in repo.all() if r.finding_id == "FB-LAST-MILE")
     assert saved.review_independence == "UNRECORDED"
+
+
+ANNOTATED_POLICY = """Acme Labs
+Rewards
+Critical 50000
+High 10000
+In scope
+- https://github.com/Acme/Vault — the Vault contracts
+- Vault at 0x0000000000000000000000000000000000000001 (chain 1)
+Out of scope
+- https://github.com/Acme/Frontend (the dashboard)
+Proof of concept required
+Every submission must include a working proof of concept.
+"""
+
+
+def test_a_scope_line_that_annotates_the_asset_still_names_it(tmp_path):
+    """Published scope lines carry prose after the link: "— the contracts",
+    "(chain 1)". Taking the whole line as the asset made a named, in-scope
+    contract read as out of scope -- a false NOT PAYABLE, which is as damaging
+    as a false payable.
+    """
+    from blackheart.mission import assess_payability
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=False,
+                            evidence_root=str(tmp_path / "evidence"))
+    out = assess_payability(
+        _confirmed(), config,
+        program=dict(PROGRAM, policy_text=ANNOTATED_POLICY),
+        corpus=_novel_corpus(), deployment=BINDING,
+        evidence_root=str(tmp_path / "evidence"))
+    assert out.record.asset_scope == "in_scope", out.blockers
+
+
+def test_an_annotated_scope_line_for_another_asset_is_not_a_match(tmp_path):
+    from blackheart.mission import assess_payability
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=False,
+                            evidence_root=str(tmp_path / "evidence"))
+    out = assess_payability(
+        _confirmed(), config,
+        program=dict(PROGRAM, policy_text=ANNOTATED_POLICY.replace(
+            "Acme/Vault", "Acme/Other").replace("Vault at", "Other at")),
+        corpus=_novel_corpus(),
+        deployment=dict(BINDING, repository="acme/elsewhere", component="Vault",
+                        source_files=["Vault.sol"]),
+        evidence_root=str(tmp_path / "evidence"))
+    assert out.record.asset_scope in {"", "out_of_scope"}, out.blockers
+    assert out.determination != "PAYABLE"
+
+
+def test_the_review_material_carries_the_control_run_and_the_value_ledger():
+    """The reviewer asked to be shown the control's own run, not a passed flag.
+
+    A prompt that only says `control_integrity: passed=True` gives an honest
+    reviewer nothing to check, and the real independent model answered REJECT on
+    exactly that gap. The material must carry the guarded control's status and
+    test, the value ledger, and say plainly when no control was executed.
+    """
+    from blackheart.mission import review_prompt
+
+    class _Record:
+        title = "VulnerableBank:solvency"
+        invariants_to_restore = "solvency"
+        attack_sequence = ["deposit 1", "withdraw 1"]
+        observed_behavior = "claim not decremented"
+        expected_behavior = "claim decremented"
+        consequences = "attacker +1"
+        execution_result = "MODELLED"
+        finding_id = "FB-1"
+
+        def effective_deployment_status(self):
+            return "LIVE"
+
+    class _Result:
+        verification = {"checks": {"control_integrity": {"passed": True,
+                                                        "detail": "secure control holds"}}}
+        economic = {"attacker_profit": 2, "attacker_initial_capital": 0,
+                    "attacker_final_capital": 2, "victim_loss": 0,
+                    "protocol_loss": 0, "unbacked_liability": 1,
+                    "value_created": 2, "repeatable": True, "max_extraction": 2,
+                    "notes": ["attacker gain not matched"]}
+        poc = {"status": "PASS", "detail": "assertion held", "test_name": "t_target"}
+        poc_control = {"status": "FAIL", "detail": "assertion did not hold",
+                       "test_name": "t_control"}
+
+    text = review_prompt(_Record(), _Result())
+    assert "GUARDED CONTROL RUN: FAIL" in text
+    assert "t_control" in text
+    assert "VALUE LEDGER" in text and "attacker profit 2" in text
+    assert "FOUNDRY POC (target): PASS" in text
+
+    class _NoControl(_Result):
+        poc_control = {}
+
+    assert "GUARDED CONTROL RUN: none" in review_prompt(_Record(), _NoControl())
