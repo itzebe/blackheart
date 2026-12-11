@@ -95,6 +95,12 @@ Before this slice the historical row read `INVALID_SOURCE` for the DAO and
 every case, and a determination that is not a hit names its gap. `HIT` on a
 `expect_safe` case is the pass condition (the patched twin stayed clean).
 
+Re-run on the final tree with
+`python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`:
+**10 of 13** again — historical 2 of 5, training 8 of 8, `BUDGET_EXHAUSTED` 0,
+and every declared control `NO_VIOLATION`. The three misses are `UNMODELLED`
+with their gaps named, never clean.
+
 **After (2026-12-11, this slice): 10 of 13 reproduced.** The **training row is
 8 of 8** (`dvdf-unstoppable` still HITs, at ~208 s). The **historical row moved
 from 1 of 4 to 2 of 5**: `rubixi-2016-constructor` is a new pinned case
