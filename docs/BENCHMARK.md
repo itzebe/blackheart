@@ -173,7 +173,7 @@ Split by kind, because a training hit is not evidence of generalisation:
 | training | 5 | 5 | 0 |
 | controls | 3 | 3 clean | 0 |
 
-The three historical misses are `UNMODELLED`, not clean: the DAO's 45 reachable
+The three historical misses are `UNMODELLED`, not clean: the DAO's 37 reachable
 items are outside the model, and Cream and Compound fail the belief gate with 42
 and 25 claims that were never actually tested. That is the honest shape of the
 gap on code the tool did not write: the engine reproduces the modelled classes
@@ -194,7 +194,7 @@ the 10 vulnerable cases plus 3 guarded controls, **`BUDGET_EXHAUSTED` 0**, and
 
 | case | kind | outcome | why |
 |---|---|---|---|
-| `dao-2016-reentrancy` | historical | UNMODELLED | model coverage incomplete: 45 reachable item(s) are outside the model; first at : (external: call). A clean se |
+| `dao-2016-reentrancy` | historical | UNMODELLED | model coverage incomplete: 37 reachable item(s) are outside the model; first at : (external: call). A clean se |
 | `euler-2023-donation` | historical | HIT | EToken:euler-solvency |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief is UNTESTED: 42 claim(s) were never actually tested; an untested claim is not believed; model coverage  |
 | `compound-2021-distribution` | historical | UNMODELLED | belief is UNTESTED: 25 claim(s) were never actually tested; an untested claim is not believed; model coverage  |
@@ -208,9 +208,13 @@ the 10 vulnerable cases plus 3 guarded controls, **`BUDGET_EXHAUSTED` 0**, and
 | `training-solvency-safe` | training | CONTROL_CLEAN | the patched twin stayed clean |
 | `rubixi-2016-constructor` | historical | HIT | authorization:creator |
 
+The same scorecard was re-run at HEAD on 2026-12-11 and is byte-identical in
+outcome and reason for all 13 cases; the DAO row above was stale at 45 reachable
+items and is corrected to the scorecard's 37.
+
 Unchanged from the earlier baseline in count, which is the honest result: B1–B4
 changed the compile/binding/gate path, not the search, so the search row must not
 move. The three misses are `UNMODELLED` with the gap named (`model coverage
-incomplete: 45 reachable ...`; `belief is UNTESTED`), never `NO_VIOLATION`.
+incomplete: 37 reachable ...`; `belief is UNTESTED`), never `NO_VIOLATION`.
 `dao-2016-reentrancy` now reports the model-coverage gap directly instead of
 `INVALID_SOURCE`, and no case is reported clean without having been searched.
