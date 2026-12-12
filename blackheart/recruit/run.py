@@ -1,0 +1,301 @@
+"""Recruit, then work: plan one program, materialize its scope, run the mission.
+
+The run is deliberately thin. It composes four tested pieces and adds no engine:
+
+1. :func:`blackheart.recruit.assess.verify_policy` reads the program's own
+   documents and decides whether it may be worked on;
+2. :func:`blackheart.program_intel.preflight.preflight` builds the known-issue
+   corpus from those same documents -- a mission does not start before the
+   program's own issues are excluded;
+3. :func:`blackheart.recruit.materialize.clone_read_only` puts the in-scope
+   repository on disk, pinned and digested;
+4. :func:`blackheart.mission.run_mission` runs the source pipeline and the bounty
+   gate.
+
+A source-only run has no bound deployment, so its ceiling is ``POTENTIALLY
+PAYABLE``; the artifacts say so rather than implying more.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from ..models import utcnow
+from .assess import RecruitDecision, assess, verify_policy
+from .materialize import MaterializedSource, clone_read_only
+
+__all__ = ["RecruitResult", "recruit_plan", "recruit_run", "render_recruit"]
+
+
+@dataclass
+class RecruitResult:
+    decision: RecruitDecision
+    status: str = ""
+    source: Optional[MaterializedSource] = None
+    corpus: dict = field(default_factory=dict)
+    mission: dict = field(default_factory=dict)
+    contract_choice: dict = field(default_factory=dict)
+    artifacts: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    started_at: str = field(default_factory=utcnow)
+
+    @property
+    def worked(self) -> bool:
+        return bool(self.mission)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "slug": self.decision.slug,
+            "status": self.status or self.decision.status,
+            "worked": self.worked,
+            "started_at": self.started_at,
+            "decision": self.decision.to_dict(),
+            "source": self.source.to_dict() if self.source else None,
+            "corpus": dict(self.corpus),
+            "contract_choice": dict(self.contract_choice),
+            "mission": dict(self.mission),
+            "artifacts": dict(self.artifacts),
+            "notes": list(self.notes),
+            "honesty": (
+                "the run reads a public repository; it does not test a live target, "
+                "submit anything or move funds, and a source-only result is never "
+                "PAYABLE"
+            ),
+        }
+
+
+def recruit_plan(candidate: Any, *, read: Optional[Callable[..., Any]] = None,
+                 timeout: float = 25.0) -> RecruitDecision:
+    """Assess one candidate from its own documents."""
+    facts = verify_policy(candidate, read=read, timeout=timeout)
+    return assess(candidate, facts)
+
+
+def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
+    """Rank the pipeline's own top contracts by how much the model can represent.
+
+    Two signals, in this order. **Value movement comes first**: the pipeline's
+    sweep order already ranks a contract by how likely an unprivileged caller can
+    move value in it, and that ranking is what keeps a protocol's bridge or vault
+    ahead of a base class it inherits. **Model fit comes second**: among the
+    contracts the sweep would screen, the one with the highest modelled share is
+    where a witness can actually be certified.
+
+    Ranking by fit alone chose `ERC20BurnableUpgradeable` (a fully modelled
+    OpenZeppelin base) over the bridge that is the actual target. Ranking by
+    size alone chose a contract whose `initialize` is assembly-heavy and left
+    the model at 6 of 20 operations. Both signals are needed, and the artifact
+    records the ranking so ``--contract`` can override it.
+    """
+    from ..control import load_source_tree
+    from ..ingest.solidity import scan_source
+    from ..ingest.synthesize import synthesize
+    from ..pipeline import _SWEEP_CAP, _has_entry_point, _sweep_order
+
+    surfaces: list = []
+    for path, text in load_source_tree(root).items():
+        surfaces.extend(scan_source(text, path))
+    registry: dict = {}
+    for surface in surfaces:
+        registry.setdefault(surface.name, surface)
+    ordered = [s for s in _sweep_order(surfaces)
+               if getattr(s, "kind", "") != "interface" and _has_entry_point(s)]
+    rows: list[dict] = []
+    for priority, surface in enumerate(ordered[:_SWEEP_CAP]):
+        try:
+            _target, report = synthesize(surface, registry=registry)
+        except Exception:  # noqa: BLE001 - an unsynthesizable contract is a skip
+            continue
+        modelled = len(report.modelled_ops)
+        total = modelled + len(report.unmodelled_ops)
+        rows.append({"contract": surface.name, "priority": priority,
+                     "modelled": modelled,
+                     "unmodelled": len(report.unmodelled_ops),
+                     "share": round(modelled / total, 3) if total else 0.0,
+                     "path": getattr(surface, "path", "")})
+    rows.sort(key=lambda r: (-r["share"], r["priority"]))
+    return {"total": len(ordered), "rows": rows[:limit] if limit else rows}
+
+
+def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
+                severity: str = "", allow_unscanned: tuple[str, ...] = (),
+                read: Optional[Callable[..., Any]] = None,
+                timeout: float = 25.0,
+                clone: Optional[Callable[..., MaterializedSource]] = None,
+                preflight_fn: Optional[Callable[..., Any]] = None,
+                mission_fn: Optional[Callable[..., Any]] = None) -> RecruitResult:
+    """Plan, materialize and run one program, writing every artifact it produced."""
+    from ..mission import program_from_policy_source
+    from ..pipeline import PipelineConfig
+
+    out = Path(out_dir)
+    facts = verify_policy(candidate, read=read, timeout=timeout)
+    decision = assess(candidate, facts)
+    result = RecruitResult(decision=decision, status=decision.status)
+    if not decision.ready:
+        result.notes.append(
+            "no work started: the decision is " + decision.status)
+        _write(out, result)
+        return result
+
+    out.mkdir(parents=True, exist_ok=True)
+    policy_file = out / "policy.txt"
+    policy_file.write_text(facts.text, encoding="utf-8")
+
+    # 1. The program's own known issues, before any analysis.
+    if preflight_fn is None:
+        from ..program_intel.preflight import preflight
+
+        report = preflight(candidate.slug, list(candidate.documents),
+                           root=str(out / "corpus"), timeout=timeout)
+    else:
+        report = preflight_fn(candidate.slug, list(candidate.documents),
+                              root=str(out / "corpus"), timeout=timeout)
+    result.corpus = {
+        "state": report.state, "ready": report.ready,
+        "path": report.corpus_path,
+        "documents": [d.to_dict() for d in report.documents],
+        "issues": len(report.issues),
+        "gaps": list(report.gaps),
+    }
+    if not report.ready:
+        result.status = "BLOCKED_CORPUS"
+        result.notes.append(
+            "no mission started: the program's known issues could not be "
+            f"established ({report.state})")
+        _write(out, result)
+        return result
+
+    # 2. The in-scope repository, read-only and pinned.
+    cloner = clone or clone_read_only
+    source = cloner(candidate.repos[0], out / "src" / candidate.slug, timeout=600)
+    result.source = source
+    if not source.ok:
+        result.status = "BLOCKED_SOURCE"
+        result.notes.append(f"the scope repository could not be read: {source.error}")
+        _write(out, result)
+        return result
+
+    # 3. Pick the contract the model can represent, when the tree is too large
+    #    for the pipeline's own sweep (which then picks by size, not by fit).
+    ranking: list[dict] = []
+    if not contract:
+        try:
+            ranking = choose_contract(source.root)["rows"]
+        except Exception:  # noqa: BLE001 - ranking is information, not a gate
+            ranking = []
+        if ranking and ranking[0]["share"] >= 0.6:
+            result.notes.append(
+                f"{ranking[0]['contract']} is the best-modelled candidate "
+                f"(share {ranking[0]['share']}); select it with --contract to "
+                "spend the run there")
+        elif ranking:
+            result.notes.append(
+                "no candidate in the pipeline's sweep reaches a modelled share of "
+                f"0.6 (best {ranking[0]['contract']} at {ranking[0]['share']}); the "
+                "model cannot certify this tree yet, and the run will report the "
+                "coverage gap rather than a clean result")
+    result.contract_choice = {"chosen": contract, "candidates": ranking}
+
+    # 4. The existing mission, under the program's own policy.
+    program = program_from_policy_source(str(policy_file), program=candidate.slug,
+                                         severity=severity)
+    program.update({"component": "", "reward_available": None,
+                    "policy_url": decision.policy.get("url", ""),
+                    "retrieved_at": decision.policy.get("retrieved_at", ""),
+                    "policy_revision": "sha256:"
+                    + str(decision.policy.get("sha256", ""))[:16]})
+    config = PipelineConfig(
+        source_path=source.root, contract_name=contract, severity=severity,
+        allow_unscanned=tuple(allow_unscanned),
+        findings_root=str(out / "findings"), evidence_root=str(out / "evidence"))
+    if mission_fn is None:
+        from ..mission import run_mission
+
+        artifacts = run_mission(config, directory=str(out / "mission"),
+                                program=program, corpus=report.corpus,
+                                severity=severity)
+    else:
+        artifacts = mission_fn(config, directory=str(out / "mission"),
+                               program=program, corpus=report.corpus,
+                               severity=severity)
+    result.mission = {
+        "status": artifacts.result.status,
+        "verdict": artifacts.result.verdict_line(),
+        "finding_id": artifacts.result.finding_id,
+        "finding_status": artifacts.result.finding_status,
+        "confirmed": artifacts.result.confirmed,
+        "invariant_id": artifacts.result.invariant_id,
+        "mission_json": str(artifacts.json_path),
+        "report": str(artifacts.markdown_path),
+    }
+    if artifacts.payable is not None:
+        result.mission["determination"] = artifacts.payable.determination
+        result.mission["disposition"] = artifacts.payable.disposition
+        result.mission["blockers"] = list(artifacts.payable.blockers)
+    result.status = artifacts.result.status
+    result.artifacts = {
+        "policy": str(policy_file),
+        "source": source.root,
+        "mission": str(artifacts.json_path),
+        "report": str(artifacts.markdown_path),
+    }
+    if result.mission.get("determination") in ("PAYABLE",):
+        result.notes.append(
+            "a source-only run cannot be PAYABLE; check the determination's "
+            "deployment evidence")
+    _write(out, result)
+    return result
+
+
+def _write(out: Path, result: RecruitResult) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    payload = result.to_dict()
+    (out / "recruit.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    (out / "RECRUIT.md").write_text(render_recruit(result), encoding="utf-8")
+    result.artifacts.setdefault("recruit_json", str(out / "recruit.json"))
+    result.artifacts.setdefault("recruit_report", str(out / "RECRUIT.md"))
+
+
+def render_recruit(result: RecruitResult) -> str:
+    decision = result.decision
+    lines = [
+        f"# Recruit: {decision.slug}",
+        "",
+        f"- Status: `{result.status or decision.status}`",
+        f"- Permission: `{decision.permission}`",
+        f"- Active testing permitted: `{decision.active_testing_permitted}`",
+    ]
+    policy = decision.policy or {}
+    if policy.get("url"):
+        lines.append(f"- Policy: {policy['url']} (sha256 "
+                     f"`{str(policy.get('sha256', ''))[:16]}`)")
+    lines += ["", "## Decision", ""]
+    lines += [f"- {reason}" for reason in decision.reasons] or ["- (no reasons)"]
+    if result.source is not None:
+        lines += ["", "## Source", "",
+                  f"- Repository: `{result.source.repo}`",
+                  f"- Commit: `{result.source.commit}`",
+                  f"- Digest: `{result.source.digest}` ({result.source.files} files)"]
+    if result.corpus:
+        lines += ["", "## Known-issue corpus", "",
+                  f"- State: `{result.corpus.get('state')}`",
+                  f"- Issues: {result.corpus.get('issues')}"]
+        lines += [f"- gap: {gap}" for gap in result.corpus.get("gaps", [])[:5]]
+    if result.mission:
+        lines += ["", "## Mission", "",
+                  f"- Status: `{result.mission.get('status')}`",
+                  f"- Finding: `{result.mission.get('finding_id')}` "
+                  f"(`{result.mission.get('finding_status')}`)",
+                  f"- Determination: `{result.mission.get('determination', 'none')}` "
+                  f"(`{result.mission.get('disposition', '')}`)"]
+        lines += [f"- blocker: {b}" for b in result.mission.get("blockers", [])]
+    if result.notes:
+        lines += ["", "## Notes", ""]
+        lines += [f"- {note}" for note in result.notes]
+    lines += ["", "> Recruiting a program authorizes reading its published source, "
+                  "nothing else. No live target is tested and nothing is submitted."]
+    return "\n".join(lines) + "\n"

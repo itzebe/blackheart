@@ -261,6 +261,29 @@ same command **without** `--poc` was `POTENTIALLY PAYABLE`, and the reviewer's
 `REJECT` named the reason (no guarded-control run). The machinery is proven; a
 real payout additionally needs a real program and a real target.
 
+**One command finds a program and gets to work.** `blackheart recruit
+{list,plan,run}` (`blackheart/recruit/`) is the intake layer: it reads candidate
+programs from the watchlist registry or an operator file, fetches each one's
+*official* policy, decides from that policy alone, materializes the in-scope
+repository read-only, builds the program's own known-issue corpus with
+`preflight`, and runs the existing `mission`. It adds no engine. Four refusals
+are load-bearing: an unreadable policy is `BLOCKED_POLICY`
+(`BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`), a policy that forbids
+automated analysis *of the source* is `BLOCKED_AUTOMATION` (a ban on scanning
+*live assets* is a testing restriction and does not block source review), a
+scope with no repository is `NO_SOURCE`, and a non-HTTPS repository spec is
+refused because it would read the operator's host. `READ_ONLY_SOURCE_REVIEW` is
+the only permission it grants; `ACTIVE_TESTING` is copied from the program's
+participation facts and never exercised -- no code path here sends a transaction
+or probes a live endpoint. Measured on a live program
+(`whitechain-labs/bridge-contracts`, 143 files, commit `a9b7a82e`): policy read,
+9 known issues excluded, `Bridge` modelled 6 of 20 operations, certify
+`INCOMPLETE` with 34 reachable gaps, payable `UNRESOLVED` -- the honest wall,
+never a clean result. The contract ranking it records is information, not a
+decision: ranking by model fit alone picked a fully modelled OpenZeppelin base
+over the bridge, so `--contract` stays the operator's. Acceptance bar:
+`tests/test_recruit.py`; see `docs/RECRUIT.md`.
+
 **One driver composes the whole mission.** `blackheart driver --source PATH
 [--policy program.json] --authorized-by WHO --scope PATH [--profile NAME]` runs
 `hunt` -> `adversary search` -> the source `pipeline` -> the bounty gate under

@@ -23,6 +23,7 @@ the report says what it saw and what it could not confirm.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -103,10 +104,29 @@ ROLE_BY_SEGMENT: dict[str, str] = {
     "generated": "generated", "gen": "generated", "autogen": "generated",
     "frontend": "frontend", "web": "frontend", "ui": "frontend",
     "client": "frontend",
+    # Deployment and task scripting in the Solidity ecosystems. A Hardhat
+    # `ignition/` module or a Truffle `migrations/` file configures a deployment;
+    # it is not protocol logic, and counting it as production made a repository
+    # permanently BLOCKED on its own tooling (whitechain-labs/bridge-contracts:
+    # 18 JS/TS files, all under `ignition/`, `scripts/` and `test/`).
+    "scripts": "tooling", "script": "tooling", "ignition": "tooling",
+    "deploy": "tooling", "deployment": "tooling", "migrations": "tooling",
+    "tasks": "tooling",
 }
 
+#: Tool configuration, named by the tool that reads it. A protocol's own
+#: `src/config.ts` stays production; `hardhat.config.ts` does not.
+_CONFIG_FILE = re.compile(
+    r"^(?:hardhat|buidler|truffle|tronbox|brownie|waffle|jest|eslint|prettier|vite|webpack|next|rollup|"
+    r"babel|nyc|karma|mocha|cypress|playwright|anchor|typedoc|solhint|solcover|"
+    r"tsconfig|jsconfig|tsup|esbuild|parcel|turbo|nx|remix|astro|svelte|vue)"
+    r"[.-].*|^\.solcover\.js$|^\.eslintrc.*$",
+    re.IGNORECASE,
+)
+
 #: The roles a component can have; production is the default.
-ROLES: tuple[str, ...] = ("production", "test", "documentation", "generated", "frontend")
+ROLES: tuple[str, ...] = (
+    "production", "test", "documentation", "generated", "frontend", "tooling")
 
 
 @dataclass
@@ -212,7 +232,9 @@ class StackReport:
 
 
 def _role_for(path: Path) -> str:
-    """Classify a file by its path segments; production unless a marker says otherwise."""
+    """Classify a file by its name and path segments; production unless marked."""
+    if _CONFIG_FILE.match(path.name):
+        return "tooling"
     for part in path.parts[:-1]:
         role = ROLE_BY_SEGMENT.get(part.casefold())
         if role:

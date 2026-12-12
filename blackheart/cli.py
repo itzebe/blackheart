@@ -2607,6 +2607,112 @@ def cmd_watch_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _recruit_candidate(args: argparse.Namespace):
+    from .recruit import load_candidates
+
+    slug = getattr(args, "slug", "")
+    for candidate in load_candidates(registry=getattr(args, "registry", "") or "",
+                                     file=getattr(args, "file", "") or "",
+                                     group=getattr(args, "group", "") or ""):
+        if candidate.slug == slug:
+            return candidate
+    return None
+
+
+def cmd_recruit_list(args: argparse.Namespace) -> int:
+    """Every program the registry or an operator file knows, and its scope shape."""
+    from .recruit import load_candidates
+
+    candidates = load_candidates(registry=getattr(args, "registry", "") or "",
+                                 file=getattr(args, "file", "") or "",
+                                 group=getattr(args, "group", "") or "")
+    if getattr(args, "limit", 0):
+        candidates = candidates[: args.limit]
+    if args.json:
+        print(json.dumps([c.to_dict() for c in candidates], indent=2))
+        return 0
+    for candidate in candidates:
+        scope = (f"{len(candidate.repos)} repo(s)" if candidate.repos
+                 else f"{len(candidate.contracts)} contract(s)" if candidate.contracts
+                 else "no source scope")
+        print(f"{candidate.slug:24} {candidate.program_status:14} {scope:14} "
+              f"{len(candidate.policy_urls)} policy doc(s)")
+    print(f"\n{len(candidates)} program(s); run `blackheart recruit plan --slug NAME` "
+          "to decide one from its own policy")
+    return 0
+
+
+def cmd_recruit_plan(args: argparse.Namespace) -> int:
+    """Decide whether one program may be worked on, from its own documents."""
+    from .recruit import recruit_plan
+
+    candidate = _recruit_candidate(args)
+    if candidate is None:
+        print(f"no program named {args.slug!r} in the registry or file", file=sys.stderr)
+        return 2
+    decision = recruit_plan(candidate)
+    if args.json:
+        print(json.dumps(decision.to_dict(), indent=2))
+    else:
+        print(f"{decision.slug}: {decision.status} ({decision.permission})")
+        policy = decision.policy or {}
+        if policy.get("url"):
+            print(f"  policy: {policy['url']} sha256:{str(policy.get('sha256', ''))[:16]}")
+        if decision.target:
+            print(f"  target: {decision.target}")
+        for reason in decision.reasons:
+            print(f"  - {reason}")
+    if getattr(args, "out", ""):
+        from pathlib import Path
+
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "decision.json").write_text(json.dumps(decision.to_dict(), indent=2),
+                                           encoding="utf-8")
+    return 0 if decision.ready else 2
+
+
+def cmd_recruit_run(args: argparse.Namespace) -> int:
+    """Plan, materialize the in-scope repository read-only, and run the mission."""
+    from .recruit import recruit_run
+
+    candidate = _recruit_candidate(args)
+    if candidate is None:
+        print(f"no program named {args.slug!r} in the registry or file", file=sys.stderr)
+        return 2
+    out = args.out or f"research/recruit/{candidate.slug}"
+    result = recruit_run(candidate, out_dir=out, contract=args.contract,
+                         severity=args.severity,
+                         allow_unscanned=tuple(args.allow_unscanned or ()))
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"{result.decision.slug}: {result.status} "
+              f"({result.decision.permission})")
+        for reason in result.decision.reasons:
+            print(f"  - {reason}")
+        if result.source is not None and result.source.ok:
+            print(f"  source: {result.source.repo} @ {result.source.commit[:12]} "
+                  f"({result.source.files} files, sha256 {result.source.digest[:16]})")
+        if result.corpus:
+            print(f"  corpus: {result.corpus.get('state')} "
+                  f"({result.corpus.get('issues')} known issue(s))")
+        if result.mission:
+            print(f"  mission: {result.mission.get('status')} "
+                  f"finding {result.mission.get('finding_id')} "
+                  f"({result.mission.get('finding_status')})")
+            if result.mission.get("determination"):
+                print(f"  payable: {result.mission['determination']} "
+                      f"({result.mission['disposition']})")
+                for blocker in result.mission.get("blockers", []):
+                    print(f"  blocker: {blocker}")
+        for note in result.notes:
+            print(f"  note: {note}")
+        print(f"artifacts: {result.artifacts.get('recruit_json', out)}")
+    # A run that stopped at BLOCKED/INCOMPLETE produced no determination.
+    return 0 if result.worked and result.status not in {"BLOCKED", "INCOMPLETE"} else 2
+
+
 def cmd_watch_discover(args: argparse.Namespace) -> int:
     """Find NEW candidate targets before they trend (read-only, no testing)."""
     from .watch.discover import (
@@ -11376,6 +11482,41 @@ def build_parser() -> argparse.ArgumentParser:
     frec.add_argument("--engagement", default="research")
     frec.add_argument("--json", action="store_true")
     frec.set_defaults(func=cmd_falsify)
+
+    r = sub.add_parser(
+        "recruit",
+        help="find a published program, decide from its own policy, work its scope read-only",
+    )
+    rsub = r.add_subparsers(dest="sub", required=True)
+
+    rl = rsub.add_parser("list", help="list programs the registry or an operator file knows")
+    rl.add_argument("--registry", help="path to targets.json (default: package registry)")
+    rl.add_argument("--file", help="operator JSON: {\"programs\": [...]}")
+    rl.add_argument("--group", help="limit to one registry group")
+    rl.add_argument("--limit", type=int, default=0)
+    rl.add_argument("--json", action="store_true")
+    rl.set_defaults(func=cmd_recruit_list)
+
+    rp = rsub.add_parser("plan", help="decide one program from its own official policy")
+    rp.add_argument("--slug", required=True)
+    rp.add_argument("--registry", help="path to targets.json (default: package registry)")
+    rp.add_argument("--file", help="operator JSON: {\"programs\": [...]}")
+    rp.add_argument("--out", help="write decision.json here")
+    rp.add_argument("--json", action="store_true")
+    rp.set_defaults(func=cmd_recruit_plan)
+
+    rr = rsub.add_parser(
+        "run", help="materialize the in-scope repository read-only and run the mission")
+    rr.add_argument("--slug", required=True)
+    rr.add_argument("--registry", help="path to targets.json (default: package registry)")
+    rr.add_argument("--file", help="operator JSON: {\"programs\": [...]}")
+    rr.add_argument("--out", help="artifact directory (default: research/recruit/SLUG)")
+    rr.add_argument("--contract", default="", help="restrict the run to one contract")
+    rr.add_argument("--severity", default="", help="asserted impact, priced by the policy")
+    rr.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG",
+                    help="record an explicit partial exception for one language")
+    rr.add_argument("--json", action="store_true")
+    rr.set_defaults(func=cmd_recruit_run)
 
     w = sub.add_parser(
         "watch",
