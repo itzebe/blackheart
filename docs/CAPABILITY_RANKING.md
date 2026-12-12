@@ -37,9 +37,9 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ### 1. `source-model` — Statement model over real third-party source
 
 - **Now**: level 2 (MODELLED), target 5 (PAYABLE).
-- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` modelled 6 of 20 operations, then 13 of 20 after four constructs landed (named-argument calls, the SafeERC20 alias, modifier-argument binding, OZ-v5 namespaced storage and the value-carrying low-level call) -- the tree is still `certify INCOMPLETE`. The same wall on the pinned benchmark: DAO 45 reachable items outside the model, Cream 42, Compound 25.
-- **What is lacking**: `type(X).interfaceId`, `new bytes(n)` arguments, library calls with named arguments, a payout to an address the model cannot resolve, assembly blocks, `try/catch`, unbounded loops and ternaries are unmodelled, so a real bridge cannot be certified even when its logic is simple.
-- **Next**: close the next construct by frequency -- `type(X).interfaceId` -- one construct per commit, each with a guarded twin and a coverage number that moves.
+- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` modelled 6 of 20 operations, 13 of 20 after five constructs, and 18 of 20 after four more (an enum member folds to its declaration index, `new bytes(n)` is a declared input, an unresolvable library guard is a declared input, and a cast receiver is the variable it wraps) -- composed with its 19-contract closure the tree reports 58/75 reachable functions and stays `certify INCOMPLETE`, honestly. The two that remain are `upgradeTo`/`upgradeToAndCall`, whose body delegatecalls through OZ's assembly-backed `ERC1967Utils`.
+- **What is lacking**: an admin-only upgrade path whose body is inline assembly, unbounded loops, `try/catch` in some shapes, and a whole-struct write from a constructor call are unmodelled, so a tree that uses them cannot be certified clean even when its payable logic is simple.
+- **Next**: close the next construct by frequency, one construct per commit, each with a guarded twin and a coverage number that moves.
 - **Acceptance**: a real tree's modelled share rises and no guarded twin fires; `blackheart closure coverage` reports the new construct MODELLED (`tests/test_synthesize.py`, `tests/test_ast_synthesis.py`, `tests/test_model_coverage.py`, `docs/CLOSURE.md`)
 - **Blocks**: `cross-contract`, `state-machine-search`, `poc-generation`, `control-synthesis`, `autonomy`, `language-breadth`
 
@@ -155,7 +155,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 ## What it takes, in order
 
-1. `source-model` to level 5: close the next construct by frequency -- `type(X).interfaceId` -- one construct per commit, each with a guarded twin and a coverage number that moves.
+1. `source-model` to level 5: close the next construct by frequency, one construct per commit, each with a guarded twin and a coverage number that moves.
 2. `control-synthesis` to level 5: synthesise a minimal patch from the invariant family (zero the claim before the payout, add the missing guard, snapshot before the read) and require REPRODUCED on the target and CLEAN on the patch.
 3. `contract-selection` to level 4: derive the target contract from the protocol's own deployment configuration and its proxy, and record why it was chosen.
 4. `toolchain-portability` to level 5: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.

@@ -100,6 +100,11 @@ def _self_dispatch(caller: str, receiver: str,
     edge, so it must not become a link to ``Base``. A cast to an unrelated type
     is not a self-dispatch and stays unresolved.
     """
+    if (receiver or "").strip() in _SELF_CAST_ARGS:
+        # A receiver the model already normalised to the caller object: every
+        # cast of ``address(this)`` names this contract, whatever the static
+        # type, because a cast does not move the code.
+        return True
     typ, arg = _split_cast(receiver)
     if arg not in _SELF_CAST_ARGS:
         return False

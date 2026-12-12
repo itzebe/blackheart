@@ -434,7 +434,9 @@ def test_a_call_through_a_base_type_is_named_as_a_gap_not_modelled_away():
     gaps = [gap for gap in cov.gaps if gap["callee_op"] == "pay"]
     assert gaps, cov.gaps
     assert gaps[0]["status"] == EXTERNAL
-    assert gaps[0]["callee"] == "Base(address(this))"
+    # The model normalises the receiver to the caller object, so the gap names
+    # ``this``; what it must never do is drop the call and report a clean model.
+    assert gaps[0]["callee"] == "this"
     assert "protocol composition" in gaps[0]["reason"]
 
 

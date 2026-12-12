@@ -528,6 +528,23 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
   `shares`/`amounts` with `totalSupply`/`totalShares`/`supply`/`total`/
   `totalTokens`. Acceptance bar: `tests/test_model_failclosed.py`.
+- **A declaration is readable, a body is not.** Three failures on the live
+  whitechain bridge all came from treating a *declaration* as unmodelled code:
+  an **enum member** (`IMapper.Kind.Lock`) folds to its declaration index, so
+  `require(kind == IMapper.Kind.Lock)` is a real guard rather than a gap (a
+  guessed ordinal would invent one, so an enum with no declaration stays
+  unmodelled); a **library call whose result is discarded** (`Lib.requireOpen()`)
+  keeps its guard position when the callee's body is in the tree; and a
+  **cast receiver** is the variable it wraps (`ERC20BurnableUpgradeable(address(
+  uint160(uint256(info.token)))).burn(...)` is `token.burn`), because the
+  executor resolves the receiver against its declared type. `synthesize` also
+  reads a callee's **signature, struct layout and enum table** from `constants`
+  (the whole tree) while it models only the `registry` (the composition
+  closure), so a closure that omitted a callee no longer leaves a named-argument
+  call or an enum ordinal unresolved: the closure picks which *code* to model,
+  not which declarations are readable. `Bridge` went 13 of 20 operations to 18
+  of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
+  `tests/test_enum_and_library_calls.py`.
 
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
   `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`

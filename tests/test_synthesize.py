@@ -1447,7 +1447,9 @@ contract Monitor {
     assert model is not None and model.modelled, (model.unmodelled if model else None)
     # The call happens, and the catch body runs only on failure under a bounded
     # (opaque) outcome -- both branches are explored, never a single value.
-    assert any(c.receiver == "ITarget(target)" and c.op == "ping"
+    # The cast is identity, so the receiver is the variable it wraps -- the
+    # form the executor resolves against the declared type.
+    assert any(c.receiver == "target" and c.op == "ping"
                for c in model.calls)
     assert any(e.target == "paused" and e.condition is not None
                for e in model.effects)

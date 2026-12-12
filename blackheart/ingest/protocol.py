@@ -579,6 +579,10 @@ class ProtocolTarget(Target, PureState):
         resolution; two or more is ambiguity and stays unresolved. The interface
         itself is not a candidate: a declaration-only surface has no body to run.
         """
+        if (receiver or "").strip() in _SELF_CAST_ARGS:
+            # A cast of ``address(this)`` (or the normalised receiver it leaves
+            # behind) names the caller object, so the caller's own code runs.
+            return (caller,)
         cast = _CAST_RECEIVER_RE.match(receiver)
         if cast and cast.group(1) not in ("payable", "address", "bytes", "string"):
             # ``IERC20(token)`` runs ``IERC20``'s code whatever the argument is.
@@ -1320,7 +1324,8 @@ def build_protocol(
     reports: dict[str, SynthesisReport] = {}
     unmodelled: dict[str, tuple[str, ...]] = {}
     for contract_name, surface in contracts.items():
-        target, report = synthesize(surface, registry=contracts)
+        target, report = synthesize(surface, registry=contracts,
+                                    constants=all_contracts)
         targets[contract_name] = target
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops

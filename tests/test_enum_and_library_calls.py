@@ -193,3 +193,42 @@ contract Config {
     assert model is None or not model.calls
     assert any("Settings(" in statement
                for statement in report.unmodelled_statements)
+
+
+CLOSURE_SOURCE = """
+pragma solidity ^0.8.20;
+
+interface IMapper { enum Kind { None, Lock } }
+interface IBurnable { function burn(uint256 amount) external; }
+
+contract Vault {
+    IBurnable public token;
+    uint256 public total;
+
+    function burnAll(uint256 amount, uint8 kind) external {
+        require(kind == IMapper.Kind.Lock, "locked");
+        IBurnable(address(token)).burn({ amount: amount });
+        total += 1;
+    }
+}
+"""
+
+
+def test_a_constant_and_a_signature_outside_the_closure_still_resolve():
+    """The composition closure picks which *code* to model, not which
+    declarations are readable: an enum ordinal and a callee's parameter order
+    are declarations, and a closure that dropped them made the payable entry
+    point unmodelled again."""
+    registry = _surfaces(CLOSURE_SOURCE)
+    vault = registry["Vault"]
+    closed, closed_report = synthesize(vault, registry={"Vault": vault})
+    assert "burnAll" in closed_report.unmodelled_ops
+    assert closed.op_model("burnAll") is None or not closed.op_model("burnAll").modelled
+
+    target, report = synthesize(vault, registry={"Vault": vault},
+                                constants=registry)
+    assert report.modelled_ops == ("burnAll",)
+    model = target.op_model("burnAll")
+    assert model is not None and model.modelled
+    assert model.guard_text == ("require(kind == 1)",)
+    assert [(call.receiver, call.op) for call in model.calls] == [("token", "burn")]

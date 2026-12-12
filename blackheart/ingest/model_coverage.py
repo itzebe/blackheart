@@ -681,6 +681,11 @@ def _is_actor_callback(edge: Any) -> bool:
 
 def _self_dispatch(caller: str, receiver: str, op: str, target: Any) -> bool:
     """Whether a cast receiver names the caller and its own operation is modelled."""
+    if (receiver or "").strip() in ("address(this)", "this"):
+        # The composition runs the caller's own code for this receiver (a cast
+        # of ``address(this)`` does not move the code), so the edge is covered.
+        model = target.op_model(op)
+        return bool(model is not None and model.modelled)
     match = re.match(r"^([A-Za-z_]\w*)\s*\((.*)\)$", receiver or "")
     if not match or match.group(2).strip() not in ("address(this)", "this"):
         return False

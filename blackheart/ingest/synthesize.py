@@ -100,10 +100,21 @@ _CAST_CALL_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*\((?P<expr>.*)\)$", re.S)
 
 
 def _unwrap_receiver(text: str) -> str:
-    """``payable(x)``/``address(x)`` as a call receiver is just ``x``."""
+    """A cast around a call receiver is identity: ``IERC20(token)`` -> ``token``.
+
+    Only a *type* name is stripped (``payable``/``address``/``uint160`` or a
+    capitalised contract/interface), so a function-typed variable or a library
+    call is left alone. The statement-level call splitter captures the receiver
+    greedily, and stripping only ``payable``/``address`` there left an interface
+    cast in the receiver, which the executor could not resolve.
+    """
     text = text.strip()
-    match = _RECEIVER_CAST_RE.fullmatch(text)
-    return match.group(1).strip() if match else text
+    for _ in range(8):
+        match = _CAST_CALL_RE.fullmatch(text)
+        if match is None or not _is_cast_name(match.group("name")):
+            break
+        text = match.group("expr").strip()
+    return text
 
 
 def _is_cast_name(name: str) -> bool:
@@ -4700,9 +4711,11 @@ _SYNTH_CACHE_MAX = 128
 
 def _synth_cache_key(contract: ContractSurface,
                      registry: Optional[dict[str, ContractSurface]],
-                     solc_version: str, wrap: Optional[bool]) -> str:
+                     solc_version: str, wrap: Optional[bool],
+                     constants: Optional[dict[str, ContractSurface]] = None) -> str:
     payload = repr((contract, tuple(sorted((registry or {}).items())),
-                    solc_version, wrap))
+                    solc_version, wrap,
+                    tuple(sorted((constants or registry or {}).items()))))
     return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()
 
 
@@ -4867,10 +4880,19 @@ def _tail_call_name(body: str) -> Optional[str]:
 
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None,
+               constants: Optional[dict[str, ContractSurface]] = None,
                solc_version: str = "",
                wrap: Optional[bool] = None
                ) -> tuple[SynthesizedTarget, SynthesisReport]:
-    key = _synth_cache_key(contract, registry, solc_version, wrap)
+    """Build a target. ``constants`` resolves values the closure may omit.
+
+    A protocol composition narrows ``registry`` to its link closure, which is a
+    choice about which *code* to model. An enum member is a *constant*: the
+    contract that declares it need not be composed for its ordinal to be known,
+    and a closure that dropped an interface made every operation reading its
+    enum unmodelled again.
+    """
+    key = _synth_cache_key(contract, registry, solc_version, wrap, constants)
     cached = _SYNTH_CACHE.get(key)
     if cached is not None:
         return copy.deepcopy(cached[0]), copy.deepcopy(cached[1])
@@ -4882,8 +4904,12 @@ def synthesize(contract: ContractSurface, *,
     # One spelling for every call: `f({a: x, b: y})` is `f(x, y)` in the
     # callee's declared order. The rewrite runs before interpretation so the
     # guards, the call order and the coverage ledger all see the same text.
-    named_table = _named_call_table({**dict(registry or {}), contract.name: contract})
-    enum_values = enum_value_table(contract, dict(registry or {}))
+    # A signature is a declaration, not code: a callee the composition closure
+    # omitted still has its parameter order in the tree, and a named-argument
+    # call to it must resolve rather than be refused for a missing brace.
+    declared = dict(constants or registry or {})
+    named_table = _named_call_table({**declared, contract.name: contract})
+    enum_values = enum_value_table(contract, dict(constants or registry or {}))
     refused_named: list[str] = []
     contract = replace(contract, functions=tuple(
         replace(f, body=normalise_enum_members(
@@ -4898,7 +4924,7 @@ def synthesize(contract: ContractSurface, *,
             replace(f, is_constructor=(legacy_ctor and f.name == contract.name
                                        and not f.declaration_only))
             for f in contract.functions))
-    structs_index = _struct_index(contract, registry or {})
+    structs_index = _struct_index(contract, declared)
     owner_var = _owner_var(contract)
     mappings, scalars = _state_shape(contract)
     state_names = frozenset(mappings) | frozenset(scalars)

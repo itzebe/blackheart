@@ -81,26 +81,30 @@ def test_a_bool_literal_is_not_read_as_an_identifier():
 # Fail closed: an unresolvable read marks the operation unmodelled
 # --------------------------------------------------------------------------- #
 
-ENUM_WRITE = """
+# An enum member used to be this example. It is now *resolved* -- its value is
+# its declaration index -- so the fail-closed example is a reference the model
+# genuinely cannot read: a file-level constant. The principle under test is the
+# same one; only the example moved.
+UNRESOLVABLE_WRITE = """
 pragma solidity ^0.8.24;
+uint256 constant LIMIT = 5;
 contract E {
-    enum State { Idle, Live }
-    State public state;
+    uint256 public state;
     address public admin;
-    function go() external { state = State.Live; admin = msg.sender; }
+    function go() external { state = LIMIT; admin = msg.sender; }
 }
 """
 
 
 def test_an_unresolvable_reference_marks_the_operation_unmodelled():
-    report, _target = _synthesize(ENUM_WRITE)
+    report, _target = _synthesize(UNRESOLVABLE_WRITE)
     assert "go" in report.unmodelled_ops
     assert "go" not in report.modelled_ops
-    assert any("State" in statement for statement in report.unmodelled_statements)
+    assert any("LIMIT" in statement for statement in report.unmodelled_statements)
 
 
 def test_an_unmodelled_operation_is_a_declared_coverage_gap():
-    report, _target = _synthesize(ENUM_WRITE)
+    report, _target = _synthesize(UNRESOLVABLE_WRITE)
     coverage = report.model_coverage
     assert coverage["available"] is True
     assert coverage["complete"] is False
