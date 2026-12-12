@@ -53,6 +53,10 @@ class PocRunOutcome:
     test_name: str
     output: str = ""
     project_dir: str = ""
+    # The guarded twin's own run, when one was executed. It is kept so the
+    # record can show the rejection as evidence instead of only folding it into
+    # this outcome's status.
+    control: Optional["PocRunOutcome"] = None
 
     def as_dict(self) -> dict:
         return {

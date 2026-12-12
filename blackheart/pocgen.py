@@ -1033,14 +1033,17 @@ def execute_source_poc(
             "the witness also holds on the guarded twin "
             f"({control_name} passed); the control does not reject it, so the "
             "violation is not specific to the target",
-            candidate.test_name, control.output, control.project_dir)
+            candidate.test_name, control.output, control.project_dir,
+            control=control)
     if control.status == "FAIL":
         return PocRunOutcome(
             "PASS", f"{outcome.detail}; the guarded twin rejected it "
                     f"({control_name} failed as required)",
-            candidate.test_name, outcome.output, outcome.project_dir)
+            candidate.test_name, outcome.output, outcome.project_dir,
+            control=control)
     return PocRunOutcome(
         outcome.status,
         f"{outcome.detail}; the control did not run ({control.status}: "
         f"{control.detail})",
-        candidate.test_name, outcome.output, outcome.project_dir)
+        candidate.test_name, outcome.output, outcome.project_dir,
+        control=control)

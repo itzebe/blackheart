@@ -386,6 +386,7 @@ class PipelineResult:
             "dataflow": self.dataflow,
             "manipulation": self.manipulation,
             "poc": self.poc,
+            "poc_control": self.poc_control,
             "mutation": self.mutation,
             "auto_control": self.auto_control,
             "economic": self.economic,
@@ -454,6 +455,26 @@ def _run_fork_repro(config: PipelineConfig, result: PipelineResult) -> None:
         result.fork_repro = {"status": "ERROR",
                              "reason": f"{type(exc).__name__}: {exc}"}
         _stage(result, "fork-repro", "ERROR", result.fork_repro["reason"])
+
+
+def _poc_sources_with_control(files: dict[str, str], surfaces: dict[str, Any],
+                              control_source: str,
+                              control_name: str) -> tuple[dict[str, str], dict[str, Any]]:
+    """Bring a separately-supplied guarded twin into the PoC's source map.
+
+    A twin read from its own file is absent from the target's ``files`` and
+    ``surfaces``, so the rendered control test could never be produced and the
+    record carried no control evidence. The PoC is where the twin's rejection is
+    proven by execution, so the twin has to be part of what is rendered.
+    """
+    if not control_name or control_name in surfaces or not control_source:
+        return files, surfaces
+    twin_files = _read_source_files(control_source)
+    merged_files = {**files, **twin_files}
+    merged = dict(surfaces)
+    for twin in _source_contracts(twin_files):
+        merged.setdefault(twin.name, twin)
+    return merged_files, merged
 
 
 def _control_stage_detail(status: str, detail: str) -> str:
@@ -1967,7 +1988,6 @@ def _run_protocol_source_pipeline(
 
     if config.run_poc:
         from .pocgen import execute_source_poc, render_protocol_poc
-        from .symbolic.poc_runner import run_poc_text
 
         if config.constructor_args:
             result.poc = {
@@ -1980,17 +2000,25 @@ def _run_protocol_source_pipeline(
             auto = result.auto_control or {}
             control_name = (str(auto.get("contract") or "")
                             if auto.get("status") == "FOUND" else "")
-            if not control_name and control_contract_name in surfaces:
+            if not control_name and control_contract_name:
                 # An explicitly supplied twin is the control the operator asked
                 # for. Rendering it is what makes the run prove the witness is
                 # specific, instead of dropping the check when automatic
                 # discovery finds no twin of its own.
                 control_name = control_contract_name
+            poc_files, poc_surfaces = _poc_sources_with_control(
+                files, surfaces, control_source, control_name)
+            if control_name and control_name not in poc_surfaces:
+                result.reasons.append(
+                    f"the guarded twin {control_name!r} could not be read into "
+                    "the PoC; the control test is not rendered")
+            elif control_name:
                 result.reasons.append(
                     f"control twin {control_name!r} supplied explicitly and "
                     "rendered into the PoC; the guarded twin must reject it")
             candidate = render_protocol_poc(
-                files, surfaces, steps, invariant_id, control_name=control_name)
+                poc_files, poc_surfaces, steps, invariant_id,
+                control_name=control_name)
             if not candidate.rendered:
                 result.poc = candidate.to_dict()
                 _stage(result, "poc", candidate.status, candidate.reason,
@@ -2009,24 +2037,16 @@ def _run_protocol_source_pipeline(
                     _record_poc_source(result, candidate, outcome)
                     _stage(result, "poc", outcome.status, outcome.detail,
                            result.poc)
-                    if candidate.control_test_name:
+                    if outcome.control is not None:
                         # The guarded twin must reject the same witness: a control
-                        # that reproduces means the test is not specific.
-                        control_outcome = run_poc_text(
-                            candidate.solidity,
-                            test_name=candidate.control_test_name,
-                            compatibility=poc_compat,
-                            target_component=identity.name,
-                            repository=poc_repo, commit=poc_commit,
-                            timeout=config.poc_timeout,
-                            runner=getattr(config, "poc_runner", None),
-                            sources=candidate.sources,
-                        )
-                        result.poc_control = control_outcome.as_dict()
-                        _stage(result, "poc-control", control_outcome.status,
-                               _control_stage_detail(control_outcome.status,
-                                                     control_outcome.detail),
-                               control_outcome.as_dict())
+                        # that reproduces means the test is not specific. The run
+                        # is kept as evidence; ``execute_source_poc`` already
+                        # executed it and folded its verdict into the status.
+                        result.poc_control = outcome.control.as_dict()
+                        _stage(result, "poc-control", outcome.control.status,
+                               _control_stage_detail(outcome.control.status,
+                                                     outcome.control.detail),
+                               result.poc_control)
                 except CompatibilityError as exc:
                     result.poc = {"status": "BLOCKED", "detail": str(exc)}
                     _stage(result, "poc", "BLOCKED", str(exc))
@@ -2649,8 +2669,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             # the twin cannot be expressed as a second deployment.
             from .pocgen import render_protocol_poc
 
-            surfaces = {c.name: c for c in contracts
-                        if c.name in {contract.name, control_name}}
+            # A twin supplied as a separate file is not in the target's own
+            # ``files`` map, so the control test could never be rendered and the
+            # record carried no control evidence. Bring it in: the PoC is the
+            # place where "the twin rejects it" is proven by execution.
+            poc_files, poc_surfaces = _poc_sources_with_control(
+                files, {c.name: c for c in contracts}, control_source,
+                control_name)
+            surfaces = {name: surface for name, surface in poc_surfaces.items()
+                        if name in {contract.name, control_name}}
             if len(surfaces) == 2:
                 # A step carries the model's contract id (``ingest:Bank``); the
                 # renderer deploys by contract name. Strip the provenance prefix
@@ -2665,7 +2692,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                                          else step.target_contract))
                     for step in steps]
                 candidate = render_protocol_poc(
-                    files, surfaces, render_steps, invariant_id,
+                    poc_files, surfaces, render_steps, invariant_id,
                     control_name=control_name)
                 if not candidate.rendered:
                     result.reasons.append(
@@ -2696,6 +2723,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                 _record_poc_source(result, candidate, outcome)
                 _stage(result, "poc", outcome.status, outcome.detail,
                        result.poc)
+                if outcome.control is not None:
+                    # ``execute_source_poc`` already ran the guarded twin and
+                    # folded its verdict into ``outcome.status``; keep the run
+                    # itself as evidence instead of discarding it.
+                    result.poc_control = outcome.control.as_dict()
+                    _stage(result, "poc-control", outcome.control.status,
+                           _control_stage_detail(outcome.control.status,
+                                                 outcome.control.detail),
+                           result.poc_control)
             except CompatibilityError as exc:
                 result.poc = {"status": "BLOCKED", "detail": str(exc)}
                 _stage(result, "poc", "BLOCKED", str(exc))

@@ -9837,10 +9837,11 @@ def cmd_mission(args: argparse.Namespace) -> int:
             from .reviewer import independent_review
 
             router = build_router()
+            policy_text = str((program or {}).get("policy_text") or "")
 
-            def review(record, result, _router=router):
+            def review(record, result, _router=router, _policy=policy_text):
                 return independent_review(
-                    _router, review_prompt(record, result),
+                    _router, review_prompt(record, result, policy_text=_policy),
                     primary=getattr(args, "reviewer_model", ""),
                     system=REVIEW_INSTRUCTIONS,
                     probe=getattr(args, "review_probe", True))

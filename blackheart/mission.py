@@ -400,8 +400,16 @@ evidence. Then give at most 12 lines of reasoning.
 """
 
 
-def review_prompt(record: Any, result: PipelineResult) -> str:
-    """The material an independent reviewer needs to confirm or reject a finding."""
+def review_prompt(record: Any, result: PipelineResult,
+                  policy_text: str = "") -> str:
+    """The material an independent reviewer needs to confirm or reject a finding.
+
+    ``policy_text`` is the program's own published policy, included verbatim (as
+    data) so the reviewer judges the impact against the program's requirements
+    instead of a bar of its own invention. A reviewer that asks for a kind of
+    impact the program never required rejects a payable finding for the wrong
+    reason.
+    """
     verification = result.verification or {}
     checks = verification.get("checks") or {}
     lines = [
@@ -436,6 +444,11 @@ def review_prompt(record: Any, result: PipelineResult) -> str:
         for note in economic.get("notes") or []:
             lines.append(f"- note: {note}")
     poc = result.poc or {}
+    control = result.poc_control or {}
+    if control:
+        lines.append(
+            f"- Guarded control: `{control.get('status')}` "
+            f"({control.get('detail', '')})")
     if poc:
         lines += ["", f"FOUNDRY POC (target): {poc.get('status')} ({poc.get('detail', '')})",
                   f"  test: {poc.get('test_name', '')}"]
@@ -450,6 +463,10 @@ def review_prompt(record: Any, result: PipelineResult) -> str:
     else:
         lines += ["", "GUARDED CONTROL RUN: none — no guarded twin was executed, so "
                   "the sequence is not shown to be specific to the target."]
+    if policy_text.strip():
+        lines += ["", "PROGRAM POLICY (the program's own words; judge the impact "
+                  "against these requirements, not an invented bar):",
+                  policy_text.strip()[:4000]]
     return "\n".join(lines)
 
 
@@ -488,6 +505,19 @@ def _apply_review(result: PipelineResult, config: PipelineConfig,
     outcome = review(record, result)
     status = str(getattr(outcome, "status", ""))
     text = str(getattr(outcome, "text", "") or "")
+    provider = str(getattr(outcome, "provider", "") or "")
+    model = str(getattr(outcome, "model", "") or "")
+    if provider or model:
+        # Record *who* reviewed and *what they answered* even when the answer is
+        # no. ``review_independence`` stays reserved for a confirmed review --
+        # the bounty gate reads it -- so an attempt is kept under its own key.
+        result.verification["review_attempt"] = {
+            "status": status, "provider": provider, "model": model,
+            "independence": getattr(getattr(outcome, "independence", None),
+                                    "value", ""),
+            "verdict": _review_verdict(text) if text else "",
+            "reason": str(getattr(outcome, "reason", "") or ""),
+        }
     if status != "INDEPENDENT":
         return [f"independent review {status or 'unavailable'}: "
                 + str(getattr(outcome, "reason", "") or "no reason recorded")]
