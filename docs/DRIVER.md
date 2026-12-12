@@ -64,3 +64,29 @@ The budget knobs (`--depth`, `--max-sequences`, `--corpus-sequences`,
 - The driver adds no engine and no new search; it is a composition.
 
 Acceptance bar: `tests/test_driver.py`.
+
+## Verified end to end (2026-12-11)
+
+Two real runs against a fixture tree, both read-only and offline:
+
+```bash
+python3 -m blackheart mission --source /tmp/b7/Vault.sol --contract Vault \
+  --depth 3 --policy /tmp/b7/policy.json --known-issues /tmp/b7/known.json \
+  --severity high --in-scope --authorized --scope-reference "Acme programme, Vault" \
+  --no-finding --evidence /tmp/b7/evidence --out /tmp/b7/mission --json
+# -> payable.determination POTENTIALLY PAYABLE, disposition B_POTENTIALLY_PAYABLE,
+#    pricing "High 10000" from the program's own table, known-issue screen NOVEL,
+#    blocker "reproduction status 'POC_PASS' is not CONFIRMED"
+
+python3 -m blackheart driver --source /tmp/b7/Vault.sol --contract Vault \
+  --policy /tmp/b7/policy.json --known-issues /tmp/b7/known.json \
+  --authorized-by operator --scope /tmp/b7 --severity high --out /tmp/b7/driver.json
+# -> decision POTENTIALLY PAYABLE, stages [hunt, adversary, mission]
+```
+
+The scope check is real: the same driver run with `--scope "Acme programme"`
+(a name, not a path) returned `REFUSED` with an empty stage list before any
+engine ran, which is the documented boundary rather than a warning.
+
+Source-only stays `POTENTIALLY PAYABLE` in both runs: nothing here can reach
+`PAYABLE` without a verified deployment and an independent reproduction.
