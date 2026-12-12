@@ -88,17 +88,19 @@ RANKING: tuple[CapabilityRank, ...] = (
         ("cross-contract", "state-machine-search", "poc-generation",
          "control-synthesis", "autonomy", "language-breadth"),
         "whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): "
-        "`Bridge` 6 of 20 operations modelled, 34 reachable items outside the "
-        "model, `certify INCOMPLETE`, first gap `Bridge.sol:139 initialize`. The "
-        "same wall on the pinned benchmark: DAO 45 reachable items outside the "
-        "model, Cream 42, Compound 25.",
-        "assembly blocks, `try/catch`, `while`/unbounded loops, "
-        "index-dependent bounds, ternaries and multi-call expressions, and the "
-        "proxy `initialize` idiom are unmodelled, so a real bridge cannot be "
-        "certified even when its logic is simple.",
-        "close the highest-frequency unmodelled construct on a real tree -- the "
-        "proxy `initialize`/assembly-free constructor pattern -- one construct "
-        "per commit, each with a guarded twin and a coverage number that moves.",
+        "`Bridge` modelled 6 of 20 operations, then 10 of 20 after three "
+        "constructs landed (named-argument calls, the SafeERC20 alias, "
+        "modifier-argument binding) -- the tree is still `certify INCOMPLETE`. "
+        "The same wall on the pinned benchmark: DAO 45 reachable items outside "
+        "the model, Cream 42, Compound 25.",
+        "OpenZeppelin-v5 namespaced storage (`Type storage $ = _getXStorage()`), "
+        "`type(X).interfaceId`, low-level calls that destructure a tuple, "
+        "`new bytes(n)` arguments, library calls with named arguments, assembly "
+        "blocks, `try/catch`, unbounded loops and ternaries are unmodelled, so a "
+        "real bridge cannot be certified even when its logic is simple.",
+        "close the next construct by frequency -- the OZ-v5 namespaced storage "
+        "alias -- one construct per commit, each with a guarded twin and a "
+        "coverage number that moves.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "docs/CLOSURE.md"),
         "a real tree's modelled share rises and no guarded twin fires; "

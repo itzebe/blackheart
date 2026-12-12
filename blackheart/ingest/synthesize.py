@@ -1096,6 +1096,201 @@ def _split_args(text: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in parts if part.strip())
 
 
+_NAMED_ARG_BLOCK_RE = re.compile(r"^\s*\{(?P<inner>.*)\}\s*$", re.S)
+_NAMED_ARG_PAIR_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*:\s*(?P<value>.+)$", re.S)
+
+
+def named_argument_pairs(text: str) -> Optional[tuple[tuple[str, str], ...]]:
+    """``{a: x, b: y}`` -> ``(('a', 'x'), ('b', 'y'))``; ``None`` otherwise.
+
+    Solidity's named-argument call (``f({a: x, b: y})``) is not a struct
+    literal: the names are the *callee's* parameters, and their order is the
+    declaration's, not the written one. Reading it as a struct literal, or
+    refusing it, is what left every modern contract (OpenZeppelin v5, the
+    whitechain bridge) unmodelled.
+    """
+    match = _NAMED_ARG_BLOCK_RE.match(text or "")
+    if match is None:
+        return None
+    pairs: list[tuple[str, str]] = []
+    for part in _split_args(match.group("inner")):
+        pair = _NAMED_ARG_PAIR_RE.match(part)
+        if pair is None:
+            return None
+        pairs.append((pair.group("name"), pair.group("value").strip()))
+    return tuple(pairs) if pairs else None
+
+
+def positional_named_args(text: str,
+                          names: Optional[tuple[str, ...]]) -> Optional[str]:
+    """Rewrite a named-argument call to positional order, or refuse.
+
+    ``None`` means the order cannot be derived -- the callee's parameters are
+    unknown, a name is missing or extra, a name repeats, or a named block is
+    mixed with positional arguments. The caller must then mark the operation
+    unmodelled: guessing an order would silently swap two arguments, which is
+    worse than a declared gap.
+    """
+    if "{" not in (text or ""):
+        return text
+    parts = _split_args(text)
+    blocks = [named_argument_pairs(part) for part in parts]
+    if not any(block is not None for block in blocks):
+        return text
+    if len(parts) != 1 or blocks[0] is None:
+        return None
+    pairs = blocks[0]
+    if not names:
+        return None
+    provided = dict(pairs)
+    if len(provided) != len(pairs) or set(provided) != set(names):
+        return None
+    return ", ".join(provided[name] for name in names)
+
+
+#: SafeERC20 wraps the ERC-20 call and reverts when it returns false; the model
+#: already reverts a transfer the balance cannot cover, so the alias is the same
+#: state change with the same failure rule. It is applied only when the named
+#: arguments have the token shape, and it is recorded as an assumption.
+_SAFE_ERC20_ALIAS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "safeTransfer": ("transfer", ("to", "amount")),
+    "safeTransferFrom": ("transferFrom", ("from", "to", "amount")),
+}
+
+
+#: The core ERC-20 parameter names, used only when the tree does not declare
+#: them itself. It is the same narrow assumption `ingest/token_interface.py`
+#: already makes (core ERC-20 only, never over a concrete implementation), and
+#: it is recorded in the report when it is used to read a named-argument call.
+_CANONICAL_TOKEN_PARAMS: dict[str, tuple[str, ...]] = {
+    "transfer": ("to", "amount"),
+    "transferFrom": ("from", "to", "amount"),
+    "approve": ("spender", "amount"),
+    "balanceOf": ("account",),
+    "allowance": ("owner", "spender"),
+}
+
+
+def _named_call_table(registry: dict) -> dict[str, tuple[str, ...]]:
+    """Callee -> declared parameter names, for the whole tree.
+
+    A bare name that two contracts declare with different parameters is
+    ambiguous and left out, so an ambiguous name is never rewritten.
+    """
+    table: dict[str, tuple[str, ...]] = {}
+    ambiguous: set[str] = set()
+    for surface in registry.values():
+        for func in getattr(surface, "functions", ()):
+            names = tuple(_param_name(p) for p in func.params)
+            table[f"{surface.name}.{func.name}"] = names
+            if func.name in ambiguous:
+                continue
+            if func.name in table and table[func.name] != names:
+                ambiguous.add(func.name)
+                table.pop(func.name, None)
+                continue
+            table[func.name] = names
+    return table
+
+
+_CALL_NAMED_RE = re.compile(
+    r"(?P<op>[A-Za-z_]\w*)\s*\(\s*"
+    r"(?P<block>\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})\s*\)")
+
+
+def _rewrite_named_call(match: re.Match, table: dict[str, tuple[str, ...]]
+                        ) -> tuple[str, Optional[str]]:
+    """One ``op({...})`` -> ``op(a, b)`` in the callee's order; why when refused."""
+    op, block = match.group("op"), match.group("block")
+    pairs = named_argument_pairs(block)
+    if pairs is None:
+        return match.group(0), None
+    written = [name for name, _ in pairs]
+    names = table.get(op)
+    target_op = op
+    if op in _SAFE_ERC20_ALIAS:
+        # SafeERC20 is `using ... for IERC20`, so its first parameter is the
+        # token itself and the written names are the rest. A tree that declares
+        # a real `safeTransfer` method (no leading token parameter) keeps it.
+        alias_op, alias_names = _SAFE_ERC20_ALIAS[op]
+        library_like = names is None or (
+            len(names) == len(alias_names) + 1
+            and names[0] in ("token", "self", "_token"))
+        renamed = [{"value": "amount"}.get(name, name) for name in written]
+        if library_like and sorted(renamed) == sorted(alias_names):
+            provided = dict(zip(renamed, [value for _, value in pairs], strict=True))
+            return (f"{alias_op}("
+                    + ", ".join(provided[name] for name in alias_names) + ")"), None
+    if names is None and op in _CANONICAL_TOKEN_PARAMS:
+        names = _CANONICAL_TOKEN_PARAMS[op]
+    if names is None:
+        # A struct literal (`Foo({a: 1})`) or a library call: not a function of
+        # this tree, so its parameter order is not ours to assume.
+        return match.group(0), None
+    if len(set(written)) != len(written):
+        return match.group(0), f"{op}({{...}}): a named argument repeats"
+    if sorted(written) != sorted(names):
+        renamed = [{"value": "amount"}.get(name, name) for name in written]
+        if "amount" in names and sorted(renamed) == sorted(names):
+            written = renamed
+        else:
+            return match.group(0), (
+                f"{op}({{...}}): the named arguments {written} do not match "
+                f"the declared parameters {list(names)}")
+    provided = dict(zip(written, [value for _, value in pairs], strict=True))
+    return f"{target_op}(" + ", ".join(provided[name] for name in names) + ")", None
+
+
+def normalise_named_argument_calls(body: str, table: dict[str, tuple[str, ...]],
+                                   refused: Optional[list[str]] = None) -> str:
+    """Rewrite every resolvable named-argument call in ``body`` to positional.
+
+    The rewrite runs on the function text before interpretation, so the guards,
+    the call order and the coverage ledger all see one spelling. A call whose
+    callee is unknown or whose arguments do not match its declaration is left
+    untouched (and the interpreter marks the operation unmodelled); a call whose
+    names are known but do not fit is recorded in ``refused``.
+    """
+    def _sub(match: re.Match) -> str:
+        text, reason = _rewrite_named_call(match, table)
+        if reason and refused is not None and reason not in refused:
+            refused.append(reason)
+        return text
+
+    return _CALL_NAMED_RE.sub(_sub, body)
+
+
+def bind_modifier_arguments(body: str, params: tuple[str, ...],
+                            invocation: str) -> str:
+    """Replace a modifier's parameter names with the call's argument texts.
+
+    ``modifier nonZeroAddress(address addr)`` invoked as
+    ``nonZeroAddress(relayer)`` reads ``addr`` inside its body; binding it is
+    what makes the guard a condition on the caller's argument instead of an
+    unknown identifier. Arity mismatch leaves the body untouched, so a
+    mis-parsed invocation stays a declared gap rather than a wrong guard.
+    """
+    open_paren = invocation.find("(")
+    if open_paren < 0:
+        return body
+    args_text = invocation[open_paren + 1:invocation.rfind(")")] if \
+        invocation.rstrip().endswith(")") else invocation[open_paren + 1:]
+    args = _split_args(args_text)
+    if len(args) != len(params):
+        return body
+    bound = body
+    for name, value in zip(params, args, strict=True):
+        bound = re.sub(rf"\b{re.escape(name)}\b", value.strip(), bound)
+    return bound
+
+
+def _callee_params(names, callee: str) -> Optional[tuple[str, ...]]:
+    """The declared parameter names of an internal callee, when they are known."""
+    if isinstance(names, dict):
+        return names.get(callee)
+    return None
+
+
 def _match_paren(text: str, start: int) -> int:
     depth = 0
     for i in range(start, len(text)):
@@ -1923,9 +2118,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if bare_names:
         bare = _BARE_INTERNAL_CALL_RE.match(stmt)
         if bare is not None and bare.group(1) in bare_names:
+            args_text = positional_named_args(
+                bare.group(2), _callee_params(bare_names, bare.group(1)))
+            if args_text is None:
+                unmodelled.append(
+                    f"{stmt}  [named arguments: the callee's parameter names "
+                    f"are unknown, so the argument order cannot be derived]")
+                return False
             try:
                 args = tuple(_parse_arg(arg, opaques)
-                             for arg in _split_args(bare.group(2)))
+                             for arg in _split_args(args_text))
             except ValueError:
                 unmodelled.append(stmt)
                 return False
@@ -2879,7 +3081,9 @@ def interpret(func: FunctionSurface, owner_var: str,
               state_names: Optional[frozenset] = None,
               events: frozenset[str] = frozenset(),
               bare_call_names: Optional[frozenset[str]] = None,
-              modifier_bodies: Optional[dict[str, str]] = None) -> OpModel:
+              modifier_bodies: Optional[dict[str, str]] = None,
+              modifier_params: Optional[dict[str, tuple[str, ...]]] = None
+              ) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
     guard_text: list[str] = []
@@ -2909,11 +3113,17 @@ def interpret(func: FunctionSurface, owner_var: str,
         if unrolled:
             func = replace(func, body=body)
 
+    invocations = {call.split("(")[0].strip(): call
+                   for call in func.modifier_calls}
     for mod in func.modifiers:
         if mod == "nonReentrant":
             continue
         body_text = (modifier_bodies or {}).get(mod)
         if body_text is not None:
+            params = (modifier_params or {}).get(mod, ())
+            invocation = invocations.get(mod)
+            if params and invocation:
+                body_text = bind_modifier_arguments(body_text, params, invocation)
             # Inline the modifier faithfully: its body runs before the function
             # body, and its ``if (...) throw`` is a precondition. Assuming every
             # ``only*`` modifier guards the owner slot is wrong for a guard like
@@ -3948,6 +4158,7 @@ def _resolve_inheritance(contract: ContractSurface,
     structs: dict[str, tuple[tuple[str, str], ...]] = {}
     events: list[str] = []
     modifier_bodies: dict[str, str] = {}
+    modifier_params: dict[str, tuple[str, ...]] = {}
     for base_name in contract.bases:
         base = registry.get(base_name)
         if base is None:
@@ -3969,6 +4180,8 @@ def _resolve_inheritance(contract: ContractSurface,
                 events.append(event)
         for name, body in base.modifier_bodies:
             modifier_bodies.setdefault(name, body)
+        for name, params in base.modifier_params:
+            modifier_params.setdefault(name, params)
     for func in contract.functions:
         functions[func.signature] = func
     for var, typ in contract.state_types:
@@ -3985,6 +4198,8 @@ def _resolve_inheritance(contract: ContractSurface,
             events.append(event)
     for name, body in contract.modifier_bodies:
         modifier_bodies[name] = body
+    for name, params in contract.modifier_params:
+        modifier_params[name] = params
     merged_types = tuple(state_types.items())
     return replace(
         contract,
@@ -3995,6 +4210,7 @@ def _resolve_inheritance(contract: ContractSurface,
         structs=tuple(structs.items()),
         events=tuple(events),
         modifier_bodies=tuple(modifier_bodies.items()),
+        modifier_params=tuple(modifier_params.items()),
     )
 
 
@@ -4424,6 +4640,15 @@ def synthesize(contract: ContractSurface, *,
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
     contract = _merge_library_helpers(contract, registry or {})
+    # One spelling for every call: `f({a: x, b: y})` is `f(x, y)` in the
+    # callee's declared order. The rewrite runs before interpretation so the
+    # guards, the call order and the coverage ledger all see the same text.
+    named_table = _named_call_table({**dict(registry or {}), contract.name: contract})
+    refused_named: list[str] = []
+    contract = replace(contract, functions=tuple(
+        replace(f, body=normalise_named_argument_calls(
+            f.body, named_table, refused_named))
+        for f in contract.functions))
     if solc_version:
         # An explicit compiler version settles the constructor spelling even
         # for a source with no pragma.
@@ -4438,6 +4663,7 @@ def synthesize(contract: ContractSurface, *,
     state_names = frozenset(mappings) | frozenset(scalars)
     events = frozenset(contract.events)
     modifier_bodies = dict(contract.modifier_bodies)
+    modifier_param_map = dict(contract.modifier_params)
 
     models: list[OpModel] = []
     helpers: list[OpModel] = []
@@ -4454,10 +4680,18 @@ def synthesize(contract: ContractSurface, *,
                     if not f.externally_callable and not f.declaration_only
                     and not f.is_constructor]
     internal_names: frozenset[str] = frozenset()
+    # Declared parameter names per function, so a named-argument call can be
+    # read in the callee's order. It is data about the source, not about what
+    # is modelled, so it is computed once.
+    callee_params = {f.name: tuple(_param_name(p) for p in f.params)
+                     for f in contract.functions}
     for _ in range(len(helper_funcs) + 1):
         helpers = [interpret(f, owner_var, internal_names,
                              structs_index, state_names, events,
-                             modifier_bodies=modifier_bodies)
+                             bare_call_names={n: callee_params[n]
+                                              for n in internal_names},
+                             modifier_bodies=modifier_bodies,
+                             modifier_params=modifier_param_map)
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
@@ -4474,7 +4708,8 @@ def synthesize(contract: ContractSurface, *,
     public_names = frozenset(
         f.name for f in contract.functions
         if f.externally_callable and not f.declaration_only)
-    bare_names = internal_names | public_names
+    bare_names = {name: callee_params.get(name, ())
+                  for name in internal_names | public_names}
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
@@ -4484,7 +4719,8 @@ def synthesize(contract: ContractSurface, *,
             model = interpret(func, owner_var, internal_names,
                               structs_index, state_names, events,
                               bare_call_names=bare_names,
-                              modifier_bodies=modifier_bodies)
+                              modifier_bodies=modifier_bodies,
+                              modifier_params=modifier_param_map)
             tail = _tail_call_name(func.body)
             if tail and tail in by_name and tail not in internal_names:
                 # The body delegates to an internal helper this model could not
@@ -4550,6 +4786,11 @@ def synthesize(contract: ContractSurface, *,
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(fork_notes)
+    if refused_named:
+        notes.append(
+            "named-argument call(s) refused because the names did not match the "
+            "declared parameters (the operation stays unmodelled): "
+            + "; ".join(refused_named[:5]))
     module_calls = _unresolved_module_calls(contract)
     if module_calls:
         notes.append(

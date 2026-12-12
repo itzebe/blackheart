@@ -33,7 +33,8 @@ _FUNCTION_RE = re.compile(r"\bfunction\s+([A-Za-z_]\w*)\s*\(")
 _SPECIAL_FUNCTION_RE = re.compile(r"\b(receive|fallback)\s*(?P<paren>\()")
 #: A pre-0.6 fallback has no name: ``function () public payable { ... }``.
 _UNNAMED_FALLBACK_RE = re.compile(r"\bfunction\s*(?P<paren>\()\s*\)")
-_MODIFIER_RE = re.compile(r"\bmodifier\s+([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*\{")
+_MODIFIER_RE = re.compile(
+    r"\bmodifier\s+(?P<name>[A-Za-z_]\w*)\s*(?:\((?P<params>[^)]*)\))?\s*\{")
 _STATE_RE = re.compile(
     r"((?:mapping\s*\([^;]*\)|[A-Za-z_][\w\.\[\]]*))\s+"
     r"(?:(?:public|private|internal|external|constant|immutable|override|virtual|transient)\s+)*"
@@ -65,6 +66,9 @@ class FunctionSurface:
     declaration_only: bool = False
     #: A pre-0.5 constructor: named after its contract, never an attacker entry.
     is_constructor: bool = False
+    #: The raw modifier tokens, arguments included (``onlyRole(X)``), so an
+    #: inlined modifier body can bind its parameters to the invocation.
+    modifier_calls: tuple[str, ...] = ()
 
     @property
     def state_changing(self) -> bool:
@@ -94,6 +98,8 @@ class ContractSurface:
     #: Modifier bodies, so a guard modifier can be inlined faithfully instead of
     #: assumed to be an ``onlyOwner``-style check on the owner slot.
     modifier_bodies: tuple[tuple[str, str], ...] = ()
+    #: Modifier name -> its declared parameter names (for binding an invocation).
+    modifier_params: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: The ``pragma solidity`` constraint, if the file declares one.
     pragma: str = ""
 
@@ -223,12 +229,14 @@ def _param_type(param: str) -> str:
     return param.split()[0] if param.split() else param
 
 
-def _parse_header(header: str) -> tuple[str, str, tuple[str, ...]]:
+def _parse_header(header: str) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
     header = re.sub(r"\breturns\s*\([^)]*\)", " ", header)
-    tokens = re.findall(r"[A-Za-z_]\w*(?:\s*\([^)]*\))?", header)
+    tokens = re.findall(
+        r"[A-Za-z_]\w*(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?", header)
     visibility = "public"
     mutability = "nonpayable"
     modifiers: list[str] = []
+    calls: list[str] = []
     for tok in tokens:
         bare = tok.split("(")[0].strip()
         if bare in VISIBILITIES:
@@ -239,7 +247,8 @@ def _parse_header(header: str) -> tuple[str, str, tuple[str, ...]]:
             continue
         else:
             modifiers.append(bare)
-    return visibility, mutability, tuple(modifiers)
+            calls.append(" ".join(tok.split()))
+    return visibility, mutability, tuple(modifiers), tuple(calls)
 
 
 def _legacy_constructor_pragma(pragma: str) -> bool:
@@ -323,7 +332,7 @@ def _scan_functions(
         header = stripped[header_start:header_end]
         returns_match = re.search(r"\breturns\s*\(([^)]*)\)", header)
         returns = _split_params(returns_match.group(1)) if returns_match else ()
-        visibility, mutability, modifiers = _parse_header(header)
+        visibility, mutability, modifiers, modifier_calls = _parse_header(header)
         body = "" if declaration_only else stripped[brace + 1:_match_brace(stripped, brace)]
         yield FunctionSurface(
             contract=contract,
@@ -339,6 +348,7 @@ def _scan_functions(
             declaration_only=declaration_only,
             is_constructor=(legacy_constructor and name == contract
                             and not declaration_only),
+            modifier_calls=modifier_calls,
         )
 
 
@@ -405,8 +415,44 @@ def _scan_modifier_bodies(stripped: str, body_start: int,
         close = _match_brace(stripped, open_brace)
         if close <= open_brace:
             continue
-        bodies.append((m.group(1), stripped[open_brace + 1:close]))
+        bodies.append((m.group("name"), stripped[open_brace + 1:close]))
     return tuple(bodies)
+
+
+def _scan_modifier_params(stripped: str, body_start: int,
+                          body_end: int) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Each modifier's declared parameter names, so an invocation binds them.
+
+    ``modifier nonZeroAddress(address addr)`` invoked as
+    ``nonZeroAddress(relayer)`` reads ``addr`` inside its body. Inlining the body
+    without binding ``addr`` to ``relayer`` made the guard an unknown identifier,
+    which marked every function using the modifier unmodelled.
+    """
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for m in _MODIFIER_RE.finditer(stripped[body_start:body_end]):
+        names = tuple(
+            part.split()[-1] for part in _split_params(m.group("params") or "")
+            if part.split())
+        out.append((m.group("name"), names))
+    return tuple(out)
+
+
+def _split_params(text: str) -> tuple[str, ...]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(text):
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return tuple(part for part in parts if part)
 
 
 def _parse_bases(tail: str) -> tuple[str, ...]:
@@ -472,6 +518,8 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 state_types=state_types,
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 events=_scan_events(stripped, open_brace + 1, close),
+                modifier_params=_scan_modifier_params(
+                    stripped, open_brace + 1, close),
                 modifier_bodies=_scan_modifier_bodies(
                     stripped, open_brace + 1, close),
                 pragma=pragma,
