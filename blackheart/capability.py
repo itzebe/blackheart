@@ -1300,9 +1300,14 @@ MEASUREMENT: tuple[str, ...] = (
     "and Compound: 25 claims the belief gate never tested)",
     "model-level benchmark: 17 of 17 modelled historical classes proven at depth "
     "4 with 0 false positives on the paired controls",
-    "one policy-gated mission on a local source tree: POTENTIALLY PAYABLE with a "
-    "passing Foundry PoC (POC_PASS), never PAYABLE without a bound deployment and "
-    "an independent reviewer",
+    "one policy-gated mission on the repository's own fixture tree, bound to a "
+    "local anvil deployment, reached PAYABLE / A_SUBMISSION_READY with a passing "
+    "Foundry PoC, a guarded control that rejects the same sequence, an "
+    "independent-model review CONFIRM, a NOVEL known-issue screen and a live "
+    "duplicate check -- the policy, the corpus and the target were the "
+    "repository's own, so this measures the pipeline end to end, not a payout; "
+    "the same command without --poc is POTENTIALLY PAYABLE, the independent "
+    "reviewer rejecting it for the missing guarded-control run",
 )
 
 
