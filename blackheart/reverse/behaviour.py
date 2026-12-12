@@ -163,9 +163,11 @@ def _summarise_block(block: BasicBlock, behaviour: FunctionBehaviour) -> None:
         elif ins.op == _SSTORE:
             slot = _constant_slot(instrs, index)
             if slot is None:
+                # A computed slot is still a write. Dropping it made a mapping
+                # the whole state of a contract -- WETH's balances -- read as
+                # write-free, so the unguarded-write rule could never fire.
                 behaviour.dynamic_slots += 1
-            else:
-                behaviour.storage_writes = behaviour.storage_writes + (slot,)
+            behaviour.storage_writes = behaviour.storage_writes + (slot,)
         elif ins.op in CALL_OPS:
             fed = any(i.op == _CALLDATALOAD for i in instrs)
             behaviour.calls = behaviour.calls + (ExternalCall(

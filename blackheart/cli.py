@@ -398,7 +398,7 @@ def _reverse_render(report, *, as_json: bool) -> str:
     for fn in report.functions:
         caller = "checked" if fn.caller_checked else ("seen" if fn.caller_seen else "none")
         calls = ", ".join(c.kind for c in fn.calls) or "-"
-        slots = [hex(s) for s in fn.storage_writes if s is not None]
+        slots = ["dynamic" if s is None else hex(s) for s in fn.storage_writes]
         lines.append(f"  0x{fn.selector} {fn.signature or '(unresolved)'}"
                      f"  writes={slots or '-'}  calls={calls}  caller={caller}")
         for reason in fn.incomplete:

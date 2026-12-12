@@ -16,7 +16,7 @@ blackheart reverse --address 0xabc --json --cfg
 | layer | module | what it gives |
 |---|---|---|
 | instructions, blocks, CFG | `reverse/disasm.py` | leaders, fall-through and jump edges, internal calls and returns, jump tables, reachability |
-| per-function behaviour | `reverse/behaviour.py` | storage slots read/written, external calls (CALL/CALLCODE/DELEGATECALL/STATICCALL), value, `SELFDESTRUCT`, `CALLER` checks, logs, creates |
+| per-function behaviour | `reverse/behaviour.py` | storage slots read/written (a computed slot is recorded as `dynamic`, never dropped -- a mapping is state), external calls (CALL/CALLCODE/DELEGATECALL/STATICCALL), value, `SELFDESTRUCT`, `CALLER` checks, logs, creates |
 | proxy shape | `reverse/proxy.py` | EIP-1167, EIP-1967 (implementation/admin/beacon), EIP-1822, ZeppelinOS legacy -- from bytecode constants, not storage |
 | names | `reverse/abi.py` | selector -> signature from a **computed** table of standard interfaces, plus optional `cast 4byte` |
 | leads | `reverse/findings.py` | the rules below, each with its offset, its question and its limit |
@@ -76,6 +76,13 @@ note: a recovered body is UNMODELLED; a lead is never a finding.
 
 `sweep()` shows a caller check and a write; `owner()` and `balances()` are getters
 with neither. That is the surface an operator needs to decide what to read next.
+
+On live mainnet WETH9 (`0xC02a...6Cc2`, read-only `eth_getCode`) the same command
+recovers 11 functions: `name/symbol/decimals/totalSupply/balanceOf/allowance` write
+nothing, `approve` writes slot `0x0`, `transfer/transferFrom/deposit/withdraw` write
+`dynamic` (the `balances` mapping), and `withdraw` makes an external `CALL`. The
+verdict is `NO LEADS` -- WETH is guarded by caller-keyed balances -- and `clean` is
+still `False`.
 
 ## Limits
 

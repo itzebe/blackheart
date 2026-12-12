@@ -369,3 +369,29 @@ def test_a_committed_compiled_fixture_reverses_without_solc():
     owner = next(f for f in report.functions if f.signature == "owner()")
     assert not owner.storage_writes
     assert not report.clean
+
+
+def test_a_write_to_a_computed_slot_is_still_a_write():
+    """A mapping is state. Dropping a dynamic SSTORE made WETH's balances read as
+    write-free, so an unguarded write to a mapping could never be a lead."""
+    code = runtime("a9059cbb", [
+        ("push", 1, 1),
+        ("op", "CALLDATALOAD"),
+        ("op", "SSTORE"),
+        ("op", "STOP"),
+    ])
+    report = reverse_report(code)
+    fn = next(f for f in report.functions if f.selector == "a9059cbb")
+    assert fn.storage_writes == (None,), "a dynamic slot is recorded, not dropped"
+    assert "unguarded-state-write" in [lead.rule for lead in report.findings]
+
+
+def test_a_mapping_write_that_reads_the_caller_is_not_a_lead():
+    code = runtime("a9059cbb", [
+        ("op", "CALLER"),
+        ("op", "CALLDATALOAD"),
+        ("op", "SSTORE"),
+        ("op", "STOP"),
+    ])
+    report = reverse_report(code)
+    assert "unguarded-state-write" not in [lead.rule for lead in report.findings]
