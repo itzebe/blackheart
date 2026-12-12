@@ -163,3 +163,35 @@ Foundry**, and still stops at `STRONGLY_SUPPORTED` because scope and authorizati
 are operator declarations. That is the correct stopping point: the last step from
 `STRONGLY_SUPPORTED` to `CONFIRMED` is a deployment binding and an authorized
 scope, not another engine.
+
+## B1–B8 closure, measured (2026-12-11)
+
+| # | status | commit(s) | acceptance (exact) |
+|---|---|---|---|
+| B1 in-engine compile | done | `d1a879f`, `73a59ea`, `ba6097e`, `ff54bcf`, `e5caa6e` | `pytest tests/test_inengine_compile.py tests/test_toolchain.py tests/test_tool_compatibility.py tests/test_ast_surface.py tests/test_ingest_compile.py tests/test_solc_discovery.py -q` -> 83 passed |
+| B2 automatic PoC | done | `86e90e9`, `ec421e3` | `tests/test_pocgen.py tests/test_foundry_backend.py tests/test_poc_control.py` -> 39 passed |
+| B3 statement model | done | `c5cde4d`, `e75a51c` | `tests/test_statement_forms.py tests/test_synthesize.py tests/test_protocol_semantics.py tests/test_model_failclosed.py` -> 113 passed |
+| B4 deployment binding | done | `d04e98c`, `6956fa4`, `4e465d5` | `tests/test_deployment_binding.py tests/test_verified_source.py` -> 24 passed |
+| B5 real benchmark | done, numbers corrected | `8ebc22c`, `ed0c270` | `tests/test_benchmark_corpus.py` -> 18 passed; run: 7/10 vulnerable, 3/3 controls clean, 0 FP; model: 17/17 |
+| B6 toolchain portability | done | `ba6097e`, `ff54bcf`, `e5caa6e` | `tests/test_toolchain.py tests/test_language_scanners.py` -> 24 passed; `blackheart tools verify` 0 missing |
+| B7 determination | done | `ed4f31e` | `tests/test_mission.py tests/test_driver.py tests/test_autonomy.py` -> 53 passed; end-to-end mission -> POTENTIALLY PAYABLE, POC_PASS |
+| B8 triage gate | done | (existing gate) | `tests/test_acceptance.py tests/test_findings.py` -> 56 passed; `FindingRecord(status=STRONGLY_SUPPORTED).confirm() -> False` |
+
+Full suite: `python3 -m pytest tests/ -q -o addopts="" -m "not slow"` ->
+**4983 passed, 87 skipped, 52 deselected in 991.58s**. `ruff check blackheart` ->
+`All checks passed!`. `mypy blackheart` -> `Success: no issues found in 529 source
+files`.
+
+### The honest answer, with its numbers
+
+**Can BLACKHEART find a payable bug unaided? No — and now the "no" is measured.**
+
+It reproduces the classes it models on code it did not write at 2 of 5 pinned
+historical cases (Euler's donation class, Rubixi's constructor) and 5 of 5
+training cases, with 3 of 3 patched controls clean and 0 false positives; the
+model-level scorecard proves 17 of 17 modelled historical classes at depth 4 with
+0 false positives. It cannot yet model the three large real protocols it missed
+(the DAO's 45 reachable items, Cream's 42 untested claims, Compound's 25), it
+cannot bind a deployment without an explorer-verified source or the operator's
+own tree, and it cannot supply a distinct reviewer credential. Every one of those
+gaps is named, and none of them is reported as clean.
