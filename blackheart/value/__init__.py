@@ -545,21 +545,27 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
             attacker = m.attacker_actor()
             if attacker is not None:
                 break
-    if attacker is None:
-        acct.notes.append("no attacker-identifiable balance in snapshot; capital not tracked")
-        return acct
+    # An unidentified attacker is not an unpriced sequence. A solvency breach, a
+    # counterparty's loss or value created from nothing are all measurable
+    # without knowing which account the attacker is -- and returning early here
+    # priced a real unbacked liability as NO_IMPACT whenever the witness's actor
+    # was the victim rather than the attacker.
+    acct.tracked = attacker is not None
+    acct.attacker = attacker or ""
+    if attacker is not None:
+        acct.attacker_initial_capital = start_model.attacker_total()
 
-    acct.tracked = True
-    acct.attacker = attacker
-    acct.attacker_initial_capital = start_model.attacker_total()
-
-    # Per-step profit from the recorded states. A reverted step appends the
-    # previous model unchanged, so its delta is naturally zero.
-    prev = per_step_models[0].attacker_total()
-    for model in per_step_models[1:]:
-        now = model.attacker_total()
-        acct.per_step_profit.append(now - prev)
-        prev = now
+        # Per-step profit from the recorded states. A reverted step appends the
+        # previous model unchanged, so its delta is naturally zero.
+        prev = per_step_models[0].attacker_total()
+        for model in per_step_models[1:]:
+            now = model.attacker_total()
+            acct.per_step_profit.append(now - prev)
+            prev = now
+    else:
+        acct.notes.append(
+            "no attacker-identifiable balance in the snapshot; the attacker's "
+            "capital is not tracked, but the invariant-level impact is")
 
     # A claim the contract cannot pay is not capital: it is written off before the
     # account is closed, so an insolvent bank's creditors are not reported whole.
@@ -572,10 +578,14 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
                 - start_model.net_capital(actor))
         for actor in sorted(start_model.actors() | end_model.actors())}
 
-    acct.attacker_final_capital = end_model.attacker_total() - attacker_writeoff
-    if attacker_writeoff and acct.per_step_profit:
+    acct.attacker_final_capital = (
+        end_model.attacker_total() - attacker_writeoff
+        if attacker is not None else 0)
+    if attacker is not None and attacker_writeoff and acct.per_step_profit:
         acct.per_step_profit[-1] -= attacker_writeoff
-    acct.attacker_profit = acct.attacker_final_capital - acct.attacker_initial_capital
+    acct.attacker_profit = (
+        acct.attacker_final_capital - acct.attacker_initial_capital
+        if attacker is not None else 0)
     acct.victim_loss = (victim_loss(start_model, end_model, attacker)
                         + writeoff - attacker_writeoff)
 

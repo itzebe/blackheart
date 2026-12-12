@@ -814,9 +814,24 @@ def _protocol_body(
                     "UNSUPPORTED", invariant_id=invariant_id,
                     reason=f"cross-contract solvency needs {target_name}.{asset}(address)")
             token_var = _protocol_var(liability)
+            # The model's predicate is "held covers the sum of every recorded
+            # claim". A rendered test can only sum the accounts it actually
+            # credits, so it sums the actors its own steps use -- the witness
+            # that reproduced the violation names them. Asserting on `attacker`
+            # alone was wrong whenever the witness's actor was `victim`: the
+            # claim it broke belonged to the account that deposited, and the
+            # test failed on a real violation.
+            claimants: list[str] = []
+            for step in steps:
+                rendered = _actor(step.actor)
+                if rendered and rendered not in claimants:
+                    claimants.append(rendered)
+            claims = " + ".join(f"{var}.{asset}({name})" for name in claimants)
+            if not claims:
+                claims = f"{var}.{asset}(attacker)"
             assertion = (
                 f"        require({token_var}.balanceOf(address({var})) < "
-                f"{var}.{asset}(attacker), "
+                f"{claims}, "
                 f"\"assets still cover liabilities: no violation\");")
         else:
             assertion = (f"        require({var}.{asset}() < {var}.{liability}(), "

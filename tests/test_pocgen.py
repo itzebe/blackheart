@@ -537,3 +537,34 @@ def test_only_a_passing_poc_with_a_rejecting_control_is_a_distinct_engine():
     assert _verifier_engine(config, result) == "foundry"
     result.poc_control = {"status": "PASS"}
     assert _verifier_engine(config, result) == "statespace"
+
+
+def test_the_solvency_assertion_covers_the_actors_the_witness_used():
+    """A claim belongs to the account that deposited, not to ``attacker``.
+
+    The model's predicate is "the token balance covers the sum of the claims".
+    The rendered test asserted ``balanceOf(attacker)`` whatever the witness did,
+    so a witness whose actor was ``victim`` failed on a real violation -- the
+    PoC reported FAIL on a bug that was there.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.models import AttackStep
+    from blackheart.pocgen import render_protocol_poc
+
+    files = dict(PROTOCOL_SOURCES)
+    surfaces = {s.name: s for s in scan_source("\n".join(files.values()), "Bank.sol")}
+    steps = [
+        AttackStep(index=0, actor="attacker", action="Token.mint",
+                   params={"to": "victim", "amount": 2}),
+        AttackStep(index=1, actor="victim", action="Token.approve",
+                   params={"spender": "Bank", "amount": 2}),
+        AttackStep(index=2, actor="victim", action="Bank.deposit",
+                   params={"amount": 2}),
+        AttackStep(index=3, actor="victim", action="Bank.withdraw",
+                   params={"amount": 1}),
+    ]
+    candidate = render_protocol_poc(
+        files, surfaces, steps, "Bank:solvency:balanceOf-Token")
+    assert candidate.rendered, candidate.reason
+    assert ("bank.balanceOf(attacker) + bank.balanceOf(victim)"
+            in candidate.solidity), candidate.solidity
