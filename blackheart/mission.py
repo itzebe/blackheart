@@ -147,9 +147,25 @@ def render_markdown(result: PipelineResult,
     if result.economic:
         lines += ["", "## Economic result", "", "```json",
                   json.dumps(result.economic, indent=2), "```"]
+    attempt = (result.verification or {}).get("review_attempt") or {}
+    if attempt:
+        lines += ["", "## Independent review", "",
+                  f"- Verdict: **{attempt.get('verdict') or 'none'}** "
+                  f"({attempt.get('status', '')}, "
+                  f"{attempt.get('provider', '')}:{attempt.get('model', '')})",
+                  f"- Evidence: `{attempt.get('evidence_id', '') or 'none'}`"]
+        if attempt.get("excerpt"):
+            lines += ["", "```", str(attempt["excerpt"]), "```"]
+        if attempt.get("verdict") == "REJECT":
+            lines += ["",
+                      "> The independent reviewer rejected this claim. The record "
+                      "keeps the verification the pipeline established and PAYABLE "
+                      "stays blocked; the rejection is a reason to weaken the "
+                      "claim, not to submit it."]
     if result.verification:
         lines += ["", "## Independent verification", "", "```json",
-                  json.dumps(result.verification, indent=2), "```"]
+                  json.dumps({k: v for k, v in result.verification.items()
+                              if k != "review_attempt"}, indent=2), "```"]
     lines += ["", "> A local source model is not a deployment claim. A lead is not a finding."]
     return "\n".join(lines) + "\n"
 
@@ -520,18 +536,10 @@ def _apply_review(result: PipelineResult, config: PipelineConfig,
     text = str(getattr(outcome, "text", "") or "")
     provider = str(getattr(outcome, "provider", "") or "")
     model = str(getattr(outcome, "model", "") or "")
-    if provider or model:
-        # Record *who* reviewed and *what they answered* even when the answer is
-        # no. ``review_independence`` stays reserved for a confirmed review --
-        # the bounty gate reads it -- so an attempt is kept under its own key.
+    if status != "INDEPENDENT":
         result.verification["review_attempt"] = {
             "status": status, "provider": provider, "model": model,
-            "independence": getattr(getattr(outcome, "independence", None),
-                                    "value", ""),
-            "verdict": _review_verdict(text) if text else "",
-            "reason": str(getattr(outcome, "reason", "") or ""),
-        }
-    if status != "INDEPENDENT":
+            "verdict": "", "reason": str(getattr(outcome, "reason", "") or "")}
         return [f"independent review {status or 'unavailable'}: "
                 + str(getattr(outcome, "reason", "") or "no reason recorded")]
     verdict = _review_verdict(text)
@@ -542,6 +550,19 @@ def _apply_review(result: PipelineResult, config: PipelineConfig,
         metadata={"provider": getattr(outcome, "provider", ""),
                   "model": getattr(outcome, "model", ""), "verdict": verdict})
     record.evidence_ids = list(record.evidence_ids) + [evidence.evidence_id]
+    # Record *who* reviewed and *what they answered* even when the answer is no.
+    # ``review_independence`` stays reserved for a confirmed review -- the bounty
+    # gate reads it -- so an attempt is kept under its own key, and its text is
+    # kept as evidence so a rejection can be read rather than inferred.
+    result.verification["review_attempt"] = {
+        "status": status, "provider": provider, "model": model,
+        "independence": getattr(getattr(outcome, "independence", None),
+                                "value", ""),
+        "verdict": verdict,
+        "reason": str(getattr(outcome, "reason", "") or ""),
+        "evidence_id": evidence.evidence_id,
+        "excerpt": "\n".join(text.strip().splitlines()[:14])[:1600],
+    }
     if verdict != "CONFIRM":
         repo.save(record)
         return [f"independent review answered {verdict or 'no verdict'}; the finding "
@@ -558,6 +579,21 @@ def _apply_review(result: PipelineResult, config: PipelineConfig,
     result.verification["review"] = outcome.to_dict() if hasattr(outcome, "to_dict") else {
         "status": status, "text": text}
     return []
+
+
+def _refresh_finding_stage(result: PipelineResult, status: str) -> None:
+    """Rewrite the ``finding`` stage so the artifact reports the final status.
+
+    The pipeline records the stage before a deployment binding or a review can
+    re-confirm the record. Leaving the pre-binding text made MISSION.md state
+    ``STRONGLY_SUPPORTED`` beside a ``CONFIRMED`` header -- an artifact that
+    contradicts itself about the one thing it exists to report.
+    """
+    for stage in result.stages:
+        if stage.stage == "finding":
+            stage.status = status
+            stage.summary = f"{result.finding_id} recorded as {status}"
+            return
 
 
 def _bind_record_to_deployment(result: PipelineResult, config: PipelineConfig,
@@ -592,6 +628,7 @@ def _bind_record_to_deployment(result: PipelineResult, config: PipelineConfig,
         return ["deployment bound, but the evidence gate still refuses CONFIRMED: "
                 + ", ".join(record.missing_confirmation_fields())]
     result.finding_status = record.status
+    _refresh_finding_stage(result, record.status)
     return []
 
 

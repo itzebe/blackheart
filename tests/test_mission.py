@@ -630,13 +630,15 @@ def _record(tmp_path, *, status: str = "STRONGLY_SUPPORTED",
 
 
 def _result(*, finding_status: str = "STRONGLY_SUPPORTED"):
-    from blackheart.pipeline import PipelineResult
+    from blackheart.pipeline import PipelineResult, PipelineStage
 
     return PipelineResult(
         address="", chain_id=0, status="VERIFIED", target="Vault",
         invariant_id="authorization:owner", finding_id="FB-LAST-MILE",
         finding_status=finding_status, verification={"checks": {}},
-        certificate={"witness": []}, deployment={})
+        certificate={"witness": []}, deployment={},
+        stages=[PipelineStage(stage="finding", status="STRONGLY_SUPPORTED",
+                              summary="FB-LAST-MILE recorded as STRONGLY_SUPPORTED")])
 
 
 def _config(tmp_path):
@@ -660,6 +662,11 @@ def test_a_validated_deployment_confirms_a_source_record(tmp_path):
     assert saved.status == "CONFIRMED"
     assert saved.deployment_status == "LIVE"
     assert result.finding_status == "CONFIRMED"
+    # The artifact reports one status, not two: the pipeline stage recorded
+    # before the binding must not keep saying STRONGLY_SUPPORTED.
+    stage = next(s for s in result.stages if s.stage == "finding")
+    assert stage.status == "CONFIRMED"
+    assert "STRONGLY_SUPPORTED" not in stage.summary
 
 
 def test_an_unbound_deployment_never_confirms_the_record(tmp_path):
@@ -731,6 +738,35 @@ def test_a_rejecting_review_never_upgrades_the_record(tmp_path):
     assert saved.review_independence == "UNRECORDED"
     assert saved.reviewer == "deterministic-verifier"
     assert "review_independence" not in result.verification
+
+
+def test_a_rejecting_review_is_rendered_beside_the_record_it_refuses(tmp_path):
+    """A rejection is evidence, not a footnote: its text is stored and shown.
+
+    The record keeps the verification the pipeline established, so the reviewer's
+    reasons are the only thing that stops the claim from being read as stronger
+    than it is. Losing them made a rejected finding render exactly like an
+    unreviewed one.
+    """
+    from blackheart.mission import _apply_review, render_markdown
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    _record(tmp_path, status="CONFIRMED", live=True)
+    result = _result(finding_status="CONFIRMED")
+    notes = _apply_review(result, _config(tmp_path),
+                          lambda record, res: _outcome(
+                              "INDEPENDENT",
+                              "VERDICT: REJECT - the sequence mints its own collateral"))
+    assert notes and "REJECT" in notes[0]
+    attempt = result.verification["review_attempt"]
+    assert attempt["verdict"] == "REJECT"
+    assert attempt["evidence_id"].startswith("ev-")
+    assert "mints its own collateral" in attempt["excerpt"]
+    markdown = render_markdown(result)
+    assert "## Independent review" in markdown
+    assert "**REJECT**" in markdown
+    assert attempt["evidence_id"] in markdown
+    assert "PAYABLE stays blocked" in markdown
 
 
 def test_an_unavailable_reviewer_is_named_not_substituted(tmp_path):

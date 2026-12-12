@@ -238,11 +238,28 @@ is satisfied by `mission --review`, which calls `reviewer.independent_review` an
 records the reviewer only when it is a *distinct verified* model **and** answers
 `VERDICT: CONFIRM`; `UNAVAILABLE`, an error, or `REJECT` leaves the record at
 `UNRECORDED` and PAYABLE blocked (`mission._apply_review`, the review text stored
-as evidence). The control is never fabricated: a `--control-source` (the patched
-twin) must reject the same sequence, so `control_integrity` fails without one.
+as evidence). The reviewer's answer is part of the artifact, not a footnote: the
+review (provider, model, verdict, evidence id, excerpt) is rendered in
+`MISSION.md`, and a `REJECT` is shown beside the record it refuses. The pipeline's
+`finding` stage is rewritten when a binding re-confirms the record, so the
+artifact never reports `STRONGLY_SUPPORTED` under a `CONFIRMED` header. The
+control is never fabricated: a `--control-source` (the patched twin) must reject
+the same sequence, so `control_integrity` fails without one.
 Acceptance bars: `tests/test_mission.py` (bound deployment confirms; unbound,
-not-runtime-bound, REJECT and UNAVAILABLE never do), `tests/test_deployment_binding.py`
+not-runtime-bound, REJECT and UNAVAILABLE never do; the stage reports the final
+status; a rejection renders with its evidence), `tests/test_deployment_binding.py`
 (local-source binding and its honest provenance).
+
+Measured end to end, one command, no hand-editing: a fixture tree whose guarded
+twin implements the same API was bound to a local `anvil` deployment
+(`source_bound=true`, `EXACT` runtime), its witness rendered and run as a Foundry
+PoC (`test_protocol_witness` PASS, `test_control_rejects` FAIL), reviewed
+`CONFIRM` by a distinct verified model, screened `NOVEL` against the corpus and
+priced `high` from the policy's own table; with the live duplicate check the gate
+returns `PAYABLE` / `A_SUBMISSION_READY` with no blockers. The first run of the
+same command **without** `--poc` was `POTENTIALLY PAYABLE`, and the reviewer's
+`REJECT` named the reason (no guarded-control run). The machinery is proven; a
+real payout additionally needs a real program and a real target.
 
 **One driver composes the whole mission.** `blackheart driver --source PATH
 [--policy program.json] --authorized-by WHO --scope PATH [--profile NAME]` runs
