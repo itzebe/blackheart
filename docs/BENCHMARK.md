@@ -179,3 +179,38 @@ and 25 claims that were never actually tested. That is the honest shape of the
 gap on code the tool did not write: the engine reproduces the modelled classes
 (ERC-4626 inflation, reentrancy, access control, solvency, the Euler donation
 class) and refuses to report the real large protocols it cannot model.
+
+## Re-measured (2026-12-11, after B1–B4)
+
+`python3 -m blackheart benchmark fetch` then
+`python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`,
+on the pinned sources this time (the five historical repos cloned at their
+commits, the training pairs from `harnesses/`).
+
+**10 of 13** valid cases reach their expected determination, `recall` 0.70 over
+the 10 vulnerable cases plus 3 guarded controls, **`BUDGET_EXHAUSTED` 0**, and
+**every control clean** (`controls_clean` 3, `false_positives` 0). Historical
+**2 of 5**, training **8 of 8**.
+
+| case | kind | outcome | why |
+|---|---|---|---|
+| `dao-2016-reentrancy` | historical | UNMODELLED | model coverage incomplete: 45 reachable item(s) are outside the model; first at : (external: call). A clean se |
+| `euler-2023-donation` | historical | HIT | EToken:euler-solvency |
+| `cream-2021-reentrancy` | historical | UNMODELLED | belief is UNTESTED: 42 claim(s) were never actually tested; an untested claim is not believed; model coverage  |
+| `compound-2021-distribution` | historical | UNMODELLED | belief is UNTESTED: 25 claim(s) were never actually tested; an untested claim is not believed; model coverage  |
+| `dvdf-unstoppable` | training | HIT | UnstoppableVault:erc4626:nonzero-shares |
+| `dvdf-erc4626-vulnerable` | training | HIT | VulnerableVault:erc4626:nonzero-shares |
+| `dvdf-erc4626-safe` | training | CONTROL_CLEAN | the patched twin stayed clean |
+| `corpus-reentrancy-bank` | training | HIT | VulnerableBank:ether:solvency:balanceOf |
+| `corpus-reentrancy-safe` | training | CONTROL_CLEAN | the patched twin stayed clean |
+| `corpus-access-control` | training | HIT | VulnerableRegistry:authorization:owner |
+| `training-solvency-double-pay` | training | HIT | VulnerableBank:solvency:balanceOf-SolvencyToken |
+| `training-solvency-safe` | training | CONTROL_CLEAN | the patched twin stayed clean |
+| `rubixi-2016-constructor` | historical | HIT | authorization:creator |
+
+Unchanged from the earlier baseline in count, which is the honest result: B1–B4
+changed the compile/binding/gate path, not the search, so the search row must not
+move. The three misses are `UNMODELLED` with the gap named (`model coverage
+incomplete: 45 reachable ...`; `belief is UNTESTED`), never `NO_VIOLATION`.
+`dao-2016-reentrancy` now reports the model-coverage gap directly instead of
+`INVALID_SOURCE`, and no case is reported clean without having been searched.
