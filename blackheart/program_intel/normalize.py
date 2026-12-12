@@ -69,6 +69,10 @@ def _lines(text: str) -> list[str]:
     return [ln.rstrip() for ln in text.splitlines()]
 
 
+_SCOPE_HEADING_CUES = ("in scope", "in-scope", "assets in scope", "out of scope",
+                       "out-of-scope", "scope")
+
+
 def _current_section(line: str, current: str) -> tuple[str, str]:
     """Split a heading-like line into ``(new_section, inline_content)``.
 
@@ -78,7 +82,19 @@ def _current_section(line: str, current: str) -> tuple[str, str]:
     exactly the kind of quiet data loss this parser must not do. The value after
     the heading is returned so the caller can absorb it under the new section.
     """
-    stripped = line.strip().strip("#").strip()
+    # A scope bullet carries the heading too: "- In scope: Vault" names the
+    # section and its value. Reading the bullet marker as part of the phrase
+    # missed the heading, and the line then looked like a class-eligibility
+    # statement -- silently dropping the published scope. Only a *scope* heading
+    # is read this way: "- Rate limit: 5 rps" is a restriction, not a section.
+    bullet = _BULLET.match(line)
+    base = (bullet.group(1) if bullet else line).strip().strip("#").strip()
+    stripped = base
+    if bullet and not any(
+            base.lower().strip(": ") == cue
+            or base.lower().strip(": ").startswith(cue)
+            for cue in _SCOPE_HEADING_CUES):
+        stripped = line.strip().strip("#").strip()
     low = stripped.lower().strip(": ")
     if not low or len(low) > 160:
         return current, ""
@@ -147,6 +163,32 @@ def _staged_components(text: str) -> tuple[str, ...]:
         if name and len(name) <= 100 and not name.lower().startswith("each one"):
             out.append(name)
     return tuple(out)
+
+
+_ARTICLE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
+
+
+def _scope_name(line: str) -> str:
+    """The asset head of a scope line, without an article or backticks.
+
+    ``the `Vault` contract at 0x...`` names the same asset as ``Vault``.
+    """
+    name = _asset_name(line).strip("` ")
+    return _ARTICLE.sub("", name).strip("` ")
+
+
+def _is_named_component(name: str) -> bool:
+    """A capitalised, short identity -- a contract, program or hostname.
+
+    A prose sentence ("we pay for theft of funds", "consensus and block
+    production") is not one: it is an uncertainty, never a scope grant.
+    """
+    if not name or len(name) > 120:
+        return False
+    if len(name.split()) > 8:
+        return False
+    first = name[:1]
+    return first.isupper() or first.isdigit() or name.lower().startswith("0x")
 
 
 def _asset_name(line: str) -> str:
@@ -229,12 +271,20 @@ class PolicyNormalizer:
                 self._absorb_class_statement(policy, line, raw)
                 return
             looks_asset = _looks_like_asset(line)
-            # A prose bullet is an asset only when it reads like a named component
-            # (capitalised, or a URL/contract). A lowercase meta-sentence such as
+            # A prose bullet or an inline "In scope: X" is an asset only when it
+            # reads like a named component (capitalised, or a URL/contract). The
+            # inline form is the most common published shape ("In scope: the
+            # `Vault` contract"), and treating it as prose because it has no URL
+            # silently dropped the whole scope. A lowercase meta-sentence such as
             # "this line is not obviously an asset" stays an uncertainty.
-            prose_asset = (bullet or _looks_like_scope_phrase(line)) and (
-                looks_asset or (line[:1].isupper() and not inline)
-            )
+            named = looks_asset or _is_named_component(_scope_name(line))
+            if not inline:
+                # A prose bullet ("Consensus and block production, including
+                # staking") is a scope entry in its own right -- a chain's scope
+                # is prose. Only an inline value has to name a component, because
+                # "In scope: <a sentence>" is usually a class statement.
+                named = named or line[:1].isupper()
+            prose_asset = (bullet or _looks_like_scope_phrase(line)) and named
             if looks_asset or prose_asset:
                 policy.scope.append(ScopeEntry(
                     asset=_asset_name(line), original_text=raw.strip(),

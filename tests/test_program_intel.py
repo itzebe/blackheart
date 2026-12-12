@@ -316,3 +316,26 @@ def test_a_removed_class_rule_is_reported_as_a_change():
     changes = log.add(n.normalize("Severity: High and above",
                                   program="P", source_url="https://e.com/2", version="2"))
     assert any(c.kind == "class-removed" for c in changes)
+
+
+# --------------------------------------------------------------------------- #
+# A published scope bullet names its asset (the shape every program uses)
+# --------------------------------------------------------------------------- #
+
+def test_a_scope_bullet_with_an_inline_heading_names_the_asset():
+    """`- In scope: Vault (Solidity)` is a scope entry, not a class statement."""
+    p = _norm("## Scope\n- In scope: Vault (Solidity)\n")
+    assert p.in_scope_assets() == ["Vault"]
+
+
+def test_a_named_contract_scope_bullet_keeps_its_identity():
+    p = _norm("## Scope\n- In scope: the `Vault` contract at 0xabc123 in this repository\n")
+    assets = p.in_scope_assets()
+    assert len(assets) == 1 and "Vault" in assets[0]
+
+
+def test_an_inline_scope_sentence_is_an_uncertainty_not_a_grant():
+    """Prose after `In scope:` is not an asset: a scope grant is never invented."""
+    p = _norm("## Scope\nIn scope: we pay for theft of funds\n")
+    assert p.in_scope_assets() == []
+    assert any("unparsed in-scope" in u.lower() for u in p.uncertainties)
