@@ -193,6 +193,7 @@ def _contract(node: dict, sources: list[str],
     name = str(node.get("name") or "")
     state_vars: list[str] = []
     state_types: list[tuple[str, str]] = []
+    state_inits: list[tuple[str, str]] = []
     structs: list[tuple[str, tuple[tuple[str, str], ...]]] = []
     modifiers: list[str] = []
     events: list[str] = []
@@ -213,6 +214,12 @@ def _contract(node: dict, sources: list[str],
             if var:
                 state_vars.append(var)
                 state_types.append((var, _type_string(child)))
+                value = child.get("value")
+                if isinstance(value, dict) and value.get("src"):
+                    start, length, _ = _src(value.get("src"))
+                    init = text[start:start + length].strip()
+                    if init:
+                        state_inits.append((var, init))
         elif kind == "StructDefinition":
             members = tuple(
                 (str(m.get("name") or ""), _type_string(m))
@@ -244,6 +251,7 @@ def _contract(node: dict, sources: list[str],
         modifiers_defined=tuple(modifiers),
         bases=tuple(bases),
         state_types=tuple(state_types),
+        state_inits=tuple(state_inits),
         structs=tuple(structs),
         events=tuple(events),
         pragma=pragma,

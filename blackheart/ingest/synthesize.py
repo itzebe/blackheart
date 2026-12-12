@@ -3542,7 +3542,8 @@ class SynthesizedTarget(Target, PureState):
                  mappings: tuple[str, ...], scalars: tuple[str, ...],
                  helpers: tuple[OpModel, ...] = (),
                  no_effect: frozenset[str] = frozenset(),
-                 wrap: bool = False) -> None:
+                 wrap: bool = False,
+                 stale_rate: Optional[tuple[str, tuple, str]] = None) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -3558,6 +3559,11 @@ class SynthesizedTarget(Target, PureState):
         self._scalars = scalars
         #: Pre-0.8 arithmetic wraps; 0.8+ reverts unless the effect is unchecked.
         self._wrap = wrap
+        #: ``(stored variable, live expression, live source)`` when the contract
+        #: settles a claim at a rate it cached earlier. The check is evaluated at
+        #: the end of an operation that *reads* the cached rate, so a settlement
+        #: that refreshes it first (``stored = live(); use(stored)``) is clean.
+        self._stale_rate = stale_rate
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
@@ -3592,6 +3598,8 @@ class SynthesizedTarget(Target, PureState):
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
             state[_ETHER_FLOW] = {}
+        if self._stale_rate:
+            state["__stale_rate__"] = 0
         if self.seed:
             apply_seed(state, self.seed)
         return state
@@ -3610,12 +3618,49 @@ class SynthesizedTarget(Target, PureState):
             (*self._op_models.values(), *self._helpers.values())
         ) or self._exogenous_ether
 
+    def _rate_scales(self) -> list[int]:
+        """Values large enough to move the rate a stale-rate invariant measures.
+
+        A settlement at a cached rate is only reachable if some operation can
+        move the live rate by more than integer division truncates. Against a
+        pool of 1000e18 and a 1e18-scaled price, a parameter domain of
+        ``{0, 1, 2, 100}`` cannot move anything, so the defect is unreachable for
+        a reason that has nothing to do with the code. The scales are derived
+        from the contract's own seeded magnitudes, and only when such an
+        invariant exists.
+        """
+        if not self._stale_rate:
+            return []
+        stored, live_expr, _ = self._stale_rate
+        names: list[str] = [stored]
+
+        def walk(node: Any) -> None:
+            if isinstance(node, tuple):
+                if node[:1] == ("id",) and len(node) > 1 and node[1] in self.seed:
+                    names.append(node[1])
+                for part in node[1:]:
+                    walk(part)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+
+        walk(live_expr)
+        pool = [self.seed[n] for n in names
+                if isinstance(self.seed.get(n), int) and self.seed[n] > 2]
+        if not pool:
+            return []
+        base = min(pool)
+        return [v for v in (base // 1000, base // 100, base // 10) if v > 2]
+
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
+        scales = self._rate_scales()
         for model in self._op_models.values():
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
                 domain[name] = _param_domain(decl, wrap=self._wrap)
+                if scales and "int" in decl:
+                    domain[name] = sorted({*domain[name], *scales})
                 if name in model.bounded_params:
                     # A loop bound / array length: keep it within the unroll and
                     # array bound so the model never under-counts iterations.
@@ -3645,7 +3690,8 @@ class SynthesizedTarget(Target, PureState):
         fresh = type(self)(self.contract, self.op_models(), tuple(self.invariants()),
                            self._owner_var, self._mappings, self._scalars,
                            helpers=tuple(self._helpers.values()),
-                           no_effect=self._no_effect, wrap=self._wrap)
+                           no_effect=self._no_effect, wrap=self._wrap,
+                           stale_rate=self._stale_rate)
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
         fresh.branch_hits = None
@@ -3951,19 +3997,28 @@ class SynthesizedTarget(Target, PureState):
             for target, value in zip(call.assign_targets, values):
                 if target and target in locals_:
                     locals_[target] = value
+                elif target and target in state:
+                    # ``x = helper()`` with ``x`` a state variable: the return is
+                    # a state write. Binding it to a local left the old value in
+                    # place, so a rate refresh became a no-op -- and a settlement
+                    # at a stale rate read as clean.
+                    state[target] = value
             return True
         if call.assign_to:
             try:
-                ctx.setdefault("locals", {})[call.assign_to] = _eval_function(
+                value = _eval_function(
                     model, state, actor, bound, {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if call.assign_fallback is None:
                     return False
                 try:
-                    ctx.setdefault("locals", {})[call.assign_to] = _eval(
-                        call.assign_fallback, state, actor, params, ctx)
+                    value = _eval(call.assign_fallback, state, actor, params, ctx)
                 except (ValueError, TypeError, KeyError, ZeroDivisionError):
                     return False
+            if call.assign_to in state:
+                state[call.assign_to] = value
+            else:
+                ctx.setdefault("locals", {})[call.assign_to] = value
         elif call.assign_lvalue is not None:
             try:
                 value = _eval_function(
@@ -4024,7 +4079,28 @@ class SynthesizedTarget(Target, PureState):
     def step(self, state: dict, op_name: str, actor: str,
              params: dict[str, Any]) -> bool:
         """Apply one operation; return whether it completed without reverting."""
-        return self.apply_ordered(state, self._op_models.get(op_name), actor, params)
+        completed = self.apply_ordered(
+            state, self._op_models.get(op_name), actor, params)
+        if completed and self._stale_rate:
+            self._note_stale_rate(state, op_name, actor, params)
+        return completed
+
+    def _note_stale_rate(self, state: dict, op_name: str, actor: str,
+                         params: dict) -> None:
+        """Count a settlement whose cached rate the live source contradicts."""
+        stored, live_expr, _ = self._stale_rate
+        model = self._op_models.get(op_name)
+        if model is None or not _model_reads(model, stored):
+            return
+        try:
+            live = _eval(live_expr, state, actor, params, {"legacy": self._wrap})
+            current = int(state.get(stored, 0))
+            live = int(live)
+        except (ValueError, TypeError, KeyError, ZeroDivisionError, OverflowError):
+            state["__stale_rate__"] = -1
+            return
+        if current != live:
+            state["__stale_rate__"] = int(state.get("__stale_rate__", 0) or 0) + 1
 
     def _apply(self, state: dict, effect: _Effect, actor: str, params: dict,
                ctx: Optional[dict] = None) -> None:
@@ -4506,6 +4582,137 @@ def _reads_own_balance(model: "OpModel") -> bool:
     nodes.extend(call.value for call in model.calls if call.value is not None)
     nodes.extend(arg for call in model.calls for arg in call.args)
     return any(_mentions_ether(node) for node in nodes)
+
+
+#: A rate cached earlier and settled against later. The hyUSD / Hylo shape: the
+#: pool's live rate moves (a donation, a flash loan) while the protocol credits a
+#: claim at the rate it last stored.
+_STALE_RATE_NAME = re.compile(
+    r"(?:stored|last|cached|saved|checkpoint)[A-Za-z_]*(?:price|rate)"
+    r"|(?:price|rate)[A-Za-z_]*(?:stored|last|cached|saved)",
+    re.I,
+)
+#: The live source the cached rate is supposed to track (a view function).
+_LIVE_RATE_NAME = re.compile(
+    r"^(?:live|current|spot|latest|fresh)[A-Za-z_]*(?:price|rate)"
+    r"|^(?:get|read)[A-Za-z_]*(?:price|rate)$",
+    re.I,
+)
+
+
+def _node_reads(node: Any, name: str) -> bool:
+    """Whether an expression tree reads the state variable ``name``."""
+    if not isinstance(node, tuple):
+        return False
+    if node[:2] == ("id", name):
+        return True
+    return any(_node_reads(part, name) for part in node[1:]) or any(
+        _node_reads(item, name)
+        for part in node[1:] if isinstance(part, (tuple, list))
+        for item in (part if isinstance(part, list) else ())
+    )
+
+
+def _model_reads(model: "OpModel", name: str) -> bool:
+    """Whether an operation reads ``name`` in an effect, guard, call or return."""
+    nodes: list[Any] = [e.value for e in model.effects]
+    nodes.extend(model.guards)
+    nodes.extend(c.args for c in model.calls)
+    nodes.extend(c.value for c in model.calls)
+    nodes.extend(c.condition for c in model.calls)
+    nodes.append(model.return_expr)
+    return any(_node_reads(node, name) for node in nodes)
+
+
+def _stale_rate_check(models: tuple["OpModel", ...],
+                      helpers: tuple["OpModel", ...],
+                      scalars: tuple[str, ...]
+                      ) -> Optional[tuple[str, tuple, str]]:
+    """The (stored variable, live expression, live source) a contract settles on.
+
+    Derived only when all three hold: a scalar named like a cached rate, a live
+    source that computes it (a view function with a return expression), and at
+    least one other operation that *reads* the cached rate. A cached rate nobody
+    settles against is not a defect, and inventing an invariant for it would be a
+    false positive.
+    """
+    stored = next((s for s in scalars if _STALE_RATE_NAME.search(s)), "")
+    if not stored:
+        return None
+    live_name, live_expr = "", None
+    for model in (*helpers, *models):
+        if model.return_expr is not None and _LIVE_RATE_NAME.search(model.name):
+            live_name, live_expr = model.name, model.return_expr
+            break
+    if live_expr is None:
+        return None
+    readers = [m.name for m in models if m.name != live_name
+               and _model_reads(m, stored)]
+    if not readers:
+        return None
+    return stored, live_expr, live_name
+
+
+def _stale_rate_spec(models: tuple["OpModel", ...],
+                     helpers: tuple["OpModel", ...],
+                     scalars: tuple[str, ...]
+                     ) -> tuple[Optional[InvariantSpec], Optional[tuple[str, tuple, str]], str]:
+    """``(invariant, check, note)`` for the stale-rate shape, or ``(None, None, "")``.
+
+    One definition, used by both the lexer path and the AST path: a second copy
+    of a derivation is how the two paths drift, and the AST path silently derived
+    no invariant at all.
+    """
+    check = _stale_rate_check(models, helpers, scalars)
+    if check is None:
+        return None, None, ""
+    stored_var, _live_expr, live_src = check
+    spec = InvariantSpec(
+        "stale-rate-settlement",
+        f"no operation settles a claim at {stored_var} while {live_src}() "
+        "contradicts it",
+        _stale_rate_invariant,
+        severity_if_broken="high",
+    )
+    note = (f"stale-rate settlement modelled: {stored_var} is read at settlement "
+            f"while {live_src}() computes the live rate; the invariant counts a "
+            "settlement whose cached rate the live source contradicts")
+    return spec, check, note
+
+
+def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
+                         ) -> tuple[dict[str, int], list[str]]:
+    """``(seed, unseeded)`` from the declarations' own initialisers."""
+    seeded: dict[str, int] = {}
+    unseeded: list[str] = []
+    for name, text in contract.state_inits:
+        if name not in scalars:
+            continue
+        try:
+            value = _eval(parse_expression(text), {}, "", {}, {})
+        except (ValueError, TypeError, KeyError, ZeroDivisionError,
+                OverflowError, AttributeError, IndexError):
+            unseeded.append(f"{name} = {text}")
+            continue
+        if isinstance(value, bool) or isinstance(value, int):
+            seeded[name] = int(value)
+        else:
+            unseeded.append(f"{name} = {text}")
+    return seeded, unseeded
+
+
+def _stale_rate_invariant(state: Any) -> Optional[bool]:
+    """``__stale_rate__`` counts settlements at a rate the live source contradicts.
+
+    ``-1`` marks a settlement the model could not price; it is *unevaluable*, not
+    satisfied, so the certificate can never claim completeness over it.
+    """
+    if not isinstance(state, dict):
+        return None
+    flag = state.get("__stale_rate__", 0)
+    if flag < 0:
+        return None
+    return flag == 0
 
 
 #: Mapping names that record what a caller is owed *in ether*. A contract that
@@ -5011,13 +5218,25 @@ def synthesize(contract: ContractSurface, *,
             _no_wrap_invariant,
             severity_if_broken="high",
         ))
+    stale_spec, stale, stale_note = _stale_rate_spec(
+        tuple(models), tuple(helpers), scalars)
+    if stale_spec is not None:
+        invariants.append(stale_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
                                helpers=tuple(helpers), no_effect=no_effect,
-                               wrap=wrap)
+                               wrap=wrap, stale_rate=stale)
+
+    # A declaration's initialiser is part of the deployed state. Seeding it is
+    # what keeps a settlement that divides by an initialised rate from reverting
+    # to a false clean; an initialiser the model cannot evaluate is skipped and
+    # named, never guessed at.
+    seeded, unseeded = _seed_declared_state(contract, scalars)
+    if seeded:
+        target.seed.update(seeded)
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
@@ -5029,6 +5248,16 @@ def synthesize(contract: ContractSurface, *,
             "the contract's ether balance has no modelled source (no payable "
             f"operation funds it); it starts at a nominal {EXOGENOUS_ETHER} wei "
             "and no solvency is asserted from it")
+    if seeded:
+        notes.append(
+            f"{len(seeded)} state initialiser(s) seeded from the declaration: "
+            + ", ".join(sorted(seeded)))
+    if unseeded:
+        notes.append(
+            "initialiser(s) the model cannot evaluate stay at zero and are a "
+            "named gap: " + ", ".join(unseeded[:6]))
+    if stale_note:
+        notes.append(stale_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

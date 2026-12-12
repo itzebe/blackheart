@@ -36,6 +36,8 @@ from .synthesize import (
     _no_wrap_invariant,
     _resolve_inheritance,
     _return_expressions,
+    _seed_declared_state,
+    _stale_rate_spec,
     _state_shape,
     _version_wraps,
     _wrap_from_pragma,
@@ -497,6 +499,11 @@ def synthesize_ast_units(
             else _wrap_from_pragma(resolved.pragma))
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
+    stale_spec, stale, stale_note = _stale_rate_spec(
+        tuple(models), (), scalars)
+    if stale_spec is not None:
+        invariants.append(stale_spec)
+    seeded, unseeded = _seed_declared_state(resolved, scalars)
     has_unchecked = any(e.wrapping for m in models for e in m.effects)
     if ((wrap or has_unchecked)
             and any(i.inv_id.startswith("conservation:") for i in invariants)):
@@ -504,12 +511,25 @@ def synthesize_ast_units(
             "overflow:no-wrap", "value arithmetic never wraps",
             _no_wrap_invariant, severity_if_broken="high"))
     target = SynthesizedTarget(resolved, tuple(models), tuple(invariants),
-                               owner_var, mappings, scalars, wrap=wrap)
+                               owner_var, mappings, scalars, wrap=wrap,
+                               stale_rate=stale)
+    if seeded:
+        target.seed.update(seeded)
 
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
     statements = tuple(s for m in models for s in m.unmodelled)
     notes: list[str] = []
+    if seeded:
+        notes.append(
+            f"{len(seeded)} state initialiser(s) seeded from the declaration: "
+            + ", ".join(sorted(seeded)))
+    if unseeded:
+        notes.append(
+            "initialiser(s) the model cannot evaluate stay at zero and are a "
+            "named gap: " + ", ".join(unseeded[:6]))
+    if stale_note:
+        notes.append(stale_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

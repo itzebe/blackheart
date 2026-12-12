@@ -40,6 +40,15 @@ _STATE_RE = re.compile(
     r"(?:(?:public|private|internal|external|constant|immutable|override|virtual|transient)\s+)*"
     r"([A-Za-z_]\w*)\s*(?:=[^;]*)?;"
 )
+#: A state declaration that carries an initialiser, which is part of the
+#: contract's deployed state: ``uint256 public rate = 1e18;``. Ignoring it left
+#: every such scalar at zero, so a settlement divided by a zero rate and reverted
+#: -- a false clean.
+_STATE_INIT_RE = re.compile(
+    r"(?:(?:mapping\s*\([^;]*\)|[A-Za-z_][\w\.\[\]]*))\s+"
+    r"(?:(?:public|private|internal|external|constant|immutable|override|virtual|transient)\s+)*"
+    r"([A-Za-z_]\w*)\s*=\s*([^;]+);"
+)
 _STRUCT_RE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\s*\{")
 _EVENT_RE = re.compile(r"\bevent\s+([A-Za-z_]\w*)\s*\(")
 _STATE_SKIP = frozenset(
@@ -106,6 +115,9 @@ class ContractSurface:
     modifier_params: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: The ``pragma solidity`` constraint, if the file declares one.
     pragma: str = ""
+    #: State variable -> its declared initialiser text, when the declaration
+    #: carries one. A mapping or a struct has no literal initial state.
+    state_inits: tuple[tuple[str, str], ...] = ()
 
     @property
     def has_access_control(self) -> bool:
@@ -356,6 +368,35 @@ def _scan_functions(
         )
 
 
+def _scan_state_inits(
+    stripped: str, body_start: int, body_end: int
+) -> tuple[tuple[str, str], ...]:
+    """State variable -> declared initialiser text (mappings excluded)."""
+    out: list[tuple[str, str]] = []
+    depth = 0
+    stmt_start = body_start
+    for i in range(body_start, body_end):
+        c = stripped[i]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                stmt_start = i + 1
+        elif c == ";" and depth == 0:
+            stmt = stripped[stmt_start:i + 1]
+            stmt_start = i + 1
+            head = stmt.strip().split()[0] if stmt.strip() else ""
+            if head in _STATE_SKIP or "function" in stmt or "modifier" in stmt:
+                continue
+            m = _STATE_INIT_RE.search(stmt)
+            if m and not m.group(0).lstrip().startswith("mapping"):
+                out.append((m.group(1), m.group(2).strip()))
+        elif c == ";" and depth < 0:
+            depth = 0
+    return tuple(out)
+
+
 def _scan_state_vars(stripped: str, body_start: int, body_end: int) -> tuple[str, ...]:
     return tuple(name for name, _typ in _scan_state_types(stripped, body_start, body_end))
 
@@ -538,6 +579,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 modifiers_defined=mods,
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
+                state_inits=_scan_state_inits(stripped, open_brace + 1, close),
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 enums=_scan_enums(stripped, open_brace + 1, close),
                 events=_scan_events(stripped, open_brace + 1, close),
