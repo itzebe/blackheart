@@ -1263,7 +1263,25 @@ def as_dict() -> dict:
             {"gap": d.gap, "impact": d.impact, "status": d.status, "fix": d.fix}
             for d in DIAGNOSIS
         ],
+        "measurement": list(MEASUREMENT),
     }
+
+
+#: The measured answer behind the one-line diagnosis. Each number is the output
+#: of a command recorded in ``docs/BENCHMARK.md`` and ``docs/ROAD_TO_9.md``; it is
+#: kept here so the honest answer cannot drift from what the tool actually did.
+MEASUREMENT: tuple[str, ...] = (
+    "source benchmark, pinned historical corpus (Foundry 1.10.1, solc 0.8.26): "
+    "7 of 10 vulnerable cases reproduced -- historical 2 of 5, training 5 of 5 -- "
+    "3 of 3 patched controls clean, 0 false positives; the three misses are "
+    "UNMODELLED, not clean (DAO: 45 reachable items outside the model; Cream: 42 "
+    "and Compound: 25 claims the belief gate never tested)",
+    "model-level benchmark: 17 of 17 modelled historical classes proven at depth "
+    "4 with 0 false positives on the paired controls",
+    "one policy-gated mission on a local source tree: POTENTIALLY PAYABLE with a "
+    "passing Foundry PoC (POC_PASS), never PAYABLE without a bound deployment and "
+    "an independent reviewer",
+)
 
 
 def render_markdown() -> str:
@@ -1291,6 +1309,11 @@ def render_markdown() -> str:
         "cannot supply the control or the reviewer credential itself, so a human still "
         "owns those inputs and the final judgement."
     )
+    lines.append("")
+    lines.append("### Measured, not asserted")
+    lines.append("")
+    for line in MEASUREMENT:
+        lines.append(f"- {line}")
     lines.append("")
     lines.append("## Capabilities")
     lines.append("")
