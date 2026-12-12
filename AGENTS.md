@@ -988,12 +988,28 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `aderyn` was **removed**: upstream retired it and withdrew every download, so
   the pinned URL 404s. A registry entry nobody can install is a lie about the
   toolchain, and `tests/test_toolchain.py` fails if one returns.
-- **Universal RPC resolution** lives in `blackheart/rpc.py`. No fork test or
-  `deployed` check hardcodes an endpoint any more: `resolve_rpc` honours the
-  operator's `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then the keyless
-  `chainid.network` registry, then **You.com** discovery
-  (`blackheart.intelligence.discover`), then a probed fallback list — and returns
-  only an endpoint that *answered* `eth_chainId`. Acceptance bar: `tests/test_rpc.py`.
+- **Universal RPC resolution** lives in `blackheart/rpc.py` and is driven by
+  `blackheart rpc [--chain C] [--all] [--probe URL]`. No fork test or `deployed`
+  check hardcodes an endpoint: `resolve_rpc` honours the operator's
+  `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then a *cached* proven endpoint, then the
+  curated **free public** endpoints (`PUBLIC_ENDPOINTS`, keyless HTTPS for
+  mainnet/Optimism/BSC/Polygon/Base/Arbitrum/Avalanche/Sepolia, probed in
+  parallel), then the keyless `chainid.network` registry, then **You.com**
+  discovery — and returns only an endpoint that served a **deep** read-only health
+  check (`eth_chainId` *plus* a latest block and a balance read). Chain id alone is
+  not health: a registry node answered it and refused every state read, which made
+  every deployment read `UNAVAILABLE`. A hit is cached for an hour
+  (`$BLACKHEART_RPC_CACHE`, `$BLACKHEART_RPC_CACHE_TTL`); `rpc --all` prints every
+  candidate's verdict and exits 2 when none works. Acceptance bar:
+  `tests/test_rpc.py`; see `docs/RPC.md`.
+- **A pinned compiler is fetched, not demanded**: `blackheart/toolchain/solc_install.py`
+  downloads an exact solc release from the official `binaries.soliditylang.org`
+  registry, verifies its **SHA-256 against the registry manifest**, installs it
+  under `~/.blackheart/bin/solc-<version>` and re-checks `--version`. The pragma
+  resolver calls it when the required version is missing, so a verified
+  deployment can be bound without a human; `$BLACKHEART_SOLC_INSTALL=off` keeps a
+  missing compiler a hard `NO_COMPILER`, and the suite sets it. A hash mismatch or
+  unknown version installs nothing. Acceptance bar: `tests/test_solc_install.py`.
 - **The certifier's alphabet decides what is reachable**, so it carries two
   coverage rules: every declared parameter value appears (a covering set, never a
   lexicographic prefix that drops the `attacker` address), and each actor gets one

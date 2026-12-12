@@ -385,7 +385,13 @@ def _constraint_text(files: dict[str, str], subset: Iterable[str]) -> str:
 def _resolve_pragma_compiler(
     files: dict[str, str], subset: Iterable[str]
 ) -> tuple[Optional[tuple[str, str]], str]:
-    """Resolve a compiler from the closure's pragmas, or name the gap."""
+    """Resolve a compiler from the closure's pragmas, or name the gap.
+
+    When the required version is not installed the official pinned release is
+    fetched (:mod:`blackheart.toolchain.solc_install`) unless the operator turned
+    that off. The installed binary is re-checked through the same resolver, so a
+    download that does not satisfy the pragma is still ``NO_COMPILER``.
+    """
     exact = _exact_pragma(files, subset)
     if exact:
         versioned = _versioned_solc(exact)
@@ -394,10 +400,15 @@ def _resolve_pragma_compiler(
         compiler = _fallback_compiler(exact)
         if compiler:
             return compiler, ""
-        return None, (
+        reason = (
             f"the source requires solc {exact}, which is not installed; "
             f"install the matching compiler (for example "
             f"`solc-select install {exact}`) or pass --compiler")
+        installed, why = _install_missing(exact)
+        if installed:
+            return ("solc", installed), ""
+        return None, reason + (
+            f"; the automatic install also failed: {why}" if why else "")
     alternatives = _pragma_alternatives(files, subset)
     if alternatives:
         selected = _select_installed(alternatives)
@@ -407,12 +418,36 @@ def _resolve_pragma_compiler(
         compiler = _fallback_compiler(constraint)
         if compiler:
             return compiler, ""
-        return None, (
+        suggest = _suggest_version(constraint)
+        reason = (
             f"the source requires {constraint}, which no installed solc "
             f"satisfies; install the matching compiler (for example "
-            f"`solc-select install {_suggest_version(constraint)}`) or pass "
-            f"--compiler")
+            f"`solc-select install {suggest}`) or pass --compiler")
+        installed, why = _install_missing(suggest)
+        if installed:
+            return ("solc", installed), ""
+        return None, reason + (
+            f"; the automatic install also failed: {why}" if why else "")
     return find_compiler(), ""
+
+
+def _install_missing(version: str) -> tuple[str, str]:
+    """Fetch a pinned compiler the pragma needs. Returns ``(path, why_not)``.
+
+    The download is the official release, SHA-256 verified against the registry
+    manifest, and installed under a versioned name the resolver already scans.
+    With ``BLACKHEART_SOLC_INSTALL=off`` nothing is fetched and the caller keeps
+    its ``NO_COMPILER`` reason.
+    """
+    from ..toolchain.solc_install import ensure_solc, install_policy
+
+    if not install_policy():
+        return "", ""
+    path, why = ensure_solc(version)
+    if not path:
+        return "", why
+    resolved = _versioned_solc(version)
+    return resolved or path, ""
 
 
 def _fallback_compiler(requested: str) -> Optional[tuple[str, str]]:
@@ -453,6 +488,13 @@ def _resolve_compiler(requested: str, entry_files: Iterable[str]) -> Optional[tu
             versioned = _versioned_solc(requested)
             if versioned:
                 return "solc", versioned
+            installed, _why = _install_missing(requested)
+            if installed:
+                return "solc", installed
+            # Last resort: another installed compiler. Its own pragma check
+            # rejects an incompatible source loudly, and a byte comparison still
+            # decides whether the build reproduces the deployment -- a different
+            # compiler can never silently turn a mismatch into a binding.
             return find_compiler()
         if any(ch in requested for ch in "^~<>=|"):
             alternatives = _parse_clauses(requested)
