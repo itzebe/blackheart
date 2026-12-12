@@ -28,6 +28,13 @@ class Outcome(str, Enum):
     HIT = "HIT"
     HIT_ELSEWHERE = "HIT_ELSEWHERE"
     NO_VIOLATION = "NO_VIOLATION"
+    #: A patched twin that stayed clean. This is the *correct* behaviour of a
+    #: control, so it is never a hit: counting it as one inflated the recall
+    #: ("10 of 13 cases reproduced" included three clean controls).
+    CONTROL_CLEAN = "CONTROL_CLEAN"
+    #: A patched twin that reported a violation: the engine cannot tell the bug
+    #: from its fix, so the case is not credited.
+    FALSE_POSITIVE = "FALSE_POSITIVE"
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     UNMODELLED = "UNMODELLED"
     ERROR = "ERROR"
@@ -248,7 +255,7 @@ def classify(result: Any, case: Case) -> tuple[Outcome, str]:
         violated = _violated_contract(result, case)
         expected = case.expect_contracts
         if case.expect_safe:
-            return Outcome.HIT_ELSEWHERE, (
+            return Outcome.FALSE_POSITIVE, (
                 f"a patched twin reported {getattr(result, 'invariant_id', '')}; "
                 "the fix should have made this a no-violation")
         if not expected or violated in expected:
@@ -268,7 +275,7 @@ def classify(result: Any, case: Case) -> tuple[Outcome, str]:
             return Outcome.BUDGET_EXHAUSTED, (
                 f"complete only to depth {complete_to} of {case.max_depth}")
         if case.expect_safe:
-            return Outcome.HIT, ""
+            return Outcome.CONTROL_CLEAN, "the patched twin stayed clean"
         return Outcome.NO_VIOLATION, ""
 
     if status == "INCOMPLETE":
@@ -307,6 +314,28 @@ class Scorecard:
         """Cases whose pinned source actually contains the incident."""
         return self.total() - self.invalid
 
+    @property
+    def vulnerable_total(self) -> int:
+        """Valid cases that are supposed to be reproduced."""
+        return self.valid_total - self.control_total
+
+    @property
+    def control_total(self) -> int:
+        return sum(1 for r in self.results
+                   if r.case.expect_safe and r.outcome is not Outcome.INVALID_SOURCE)
+
+    @property
+    def controls_clean(self) -> int:
+        return self.count(Outcome.CONTROL_CLEAN)
+
+    @property
+    def false_positives(self) -> int:
+        return self.count(Outcome.FALSE_POSITIVE)
+
+    @property
+    def recall(self) -> float:
+        return self.hits / self.vulnerable_total if self.vulnerable_total else 0.0
+
     def by_class(self) -> dict[str, dict[str, int]]:
         out: dict[str, dict[str, int]] = {}
         for r in self.results:
@@ -321,6 +350,11 @@ class Scorecard:
             "valid_cases": self.valid_total,
             "invalid_cases": self.invalid,
             "hits": self.hits,
+            "vulnerable_cases": self.vulnerable_total,
+            "control_cases": self.control_total,
+            "controls_clean": self.controls_clean,
+            "false_positives": self.false_positives,
+            "recall": round(self.recall, 4),
             "by_outcome": {o.value: self.count(o) for o in Outcome},
             "by_class": self.by_class(),
             "results": [r.to_dict() for r in self.results],

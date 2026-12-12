@@ -9719,7 +9719,10 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print(f"\n{scorecard.hits} of {scorecard.total()} cases reproduced")
+        print(f"\n{scorecard.hits} of {scorecard.vulnerable_total} vulnerable "
+              f"cases reproduced ({scorecard.recall:.0%}); "
+              f"{scorecard.controls_clean} of {scorecard.control_total} controls "
+              f"clean; {scorecard.false_positives} false positive(s)")
     if regressions and getattr(args, "fail_on_regression", False):
         return 1
     return 0 if scorecard.total() else 2

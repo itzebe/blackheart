@@ -243,8 +243,10 @@ def render_markdown(scorecard: Scorecard, *, title: str = "Historical recall") -
     return "\n".join([
         f"# {title} — {date.today().isoformat()}",
         "",
-        f"**{scorecard.hits} of {scorecard.valid_total} valid cases reproduced** "
-        f"({by_outcome or 'no cases'}).{invalid}",
+        f"**{scorecard.hits} of {scorecard.vulnerable_total} vulnerable cases "
+        f"reproduced ({scorecard.recall:.0%}); {scorecard.controls_clean} of "
+        f"{scorecard.control_total} controls clean; {scorecard.false_positives} "
+        f"false positive(s)** ({by_outcome or 'no cases'}).{invalid}",
         "",
         f"By class: {by_class or '-'}.",
         "",
@@ -254,7 +256,9 @@ def render_markdown(scorecard: Scorecard, *, title: str = "Historical recall") -
         "",
         "A case counts as reproduced only when the violated invariant names the "
         "contract the incident was about. A search that stopped at its budget is "
-        "`BUDGET_EXHAUSTED`, never `NO_VIOLATION`.",
+        "`BUDGET_EXHAUSTED`, never `NO_VIOLATION`. A patched twin that stayed "
+        "clean is `CONTROL_CLEAN` -- the control working is not a reproduction -- "
+        "and a patched twin that reported a violation is `FALSE_POSITIVE`.",
         "",
     ])
 

@@ -100,15 +100,19 @@ def test_an_incomplete_model_is_reported_as_unmodelled_not_clean():
     assert "balanceOf" in reason
 
 
-def test_a_clean_run_is_a_hit_for_a_patched_twin():
-    outcome, _ = classify(_result("NO_VIOLATION"), _case(expect_safe=True))
-    assert outcome is Outcome.HIT
+def test_a_clean_run_on_a_patched_twin_is_the_control_working_not_a_hit():
+    # This test used to assert ``Outcome.HIT``: a clean control was counted as a
+    # reproduced vulnerability, which inflated the source benchmark's recall
+    # ("10 of 13 cases reproduced" included three clean controls).
+    outcome, reason = classify(_result("NO_VIOLATION"), _case(expect_safe=True))
+    assert outcome is Outcome.CONTROL_CLEAN
+    assert "stayed clean" in reason
 
 
 def test_a_violation_in_a_patched_twin_is_not_a_pass():
     outcome, reason = classify(_result("REPRODUCED", "Bank:outflow:IERC20"),
                                _case(expect_safe=True))
-    assert outcome is Outcome.HIT_ELSEWHERE
+    assert outcome is Outcome.FALSE_POSITIVE
     assert "patched twin" in reason
 
 
@@ -229,3 +233,22 @@ def test_a_time_budgeted_run_does_not_start_the_unbounded_fallback():
     config = PipelineConfig(max_depth=4, time_budget=1.0)
     assert _certificate_truncation(_Cert(), config)
     assert _portfolio_fallback(None, config, None, _Cert()) is None
+
+
+def test_the_scorecard_counts_hits_over_vulnerable_cases_and_controls_separately():
+    from blackheart.benchmark.corpus import CaseResult, Scorecard
+
+    def row(outcome, expect_safe):
+        return CaseResult(case=_case(expect_safe=expect_safe), outcome=outcome)
+
+    card = Scorecard(results=[
+        row(Outcome.HIT, False), row(Outcome.UNMODELLED, False),
+        row(Outcome.CONTROL_CLEAN, True), row(Outcome.FALSE_POSITIVE, True),
+    ])
+    assert card.vulnerable_total == 2
+    assert card.control_total == 2
+    assert card.hits == 1
+    assert card.controls_clean == 1
+    assert card.false_positives == 1
+    assert card.recall == 0.5
+    assert card.to_dict()["controls_clean"] == 1
