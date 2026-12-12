@@ -88,19 +88,20 @@ RANKING: tuple[CapabilityRank, ...] = (
         ("cross-contract", "state-machine-search", "poc-generation",
          "control-synthesis", "autonomy", "language-breadth"),
         "whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): "
-        "`Bridge` modelled 6 of 20 operations, then 10 of 20 after three "
+        "`Bridge` modelled 6 of 20 operations, then 13 of 20 after four "
         "constructs landed (named-argument calls, the SafeERC20 alias, "
-        "modifier-argument binding) -- the tree is still `certify INCOMPLETE`. "
+        "modifier-argument binding, OZ-v5 namespaced storage and the "
+        "value-carrying low-level call) -- the tree is still `certify INCOMPLETE`. "
         "The same wall on the pinned benchmark: DAO 45 reachable items outside "
         "the model, Cream 42, Compound 25.",
-        "OpenZeppelin-v5 namespaced storage (`Type storage $ = _getXStorage()`), "
-        "`type(X).interfaceId`, low-level calls that destructure a tuple, "
-        "`new bytes(n)` arguments, library calls with named arguments, assembly "
-        "blocks, `try/catch`, unbounded loops and ternaries are unmodelled, so a "
-        "real bridge cannot be certified even when its logic is simple.",
-        "close the next construct by frequency -- the OZ-v5 namespaced storage "
-        "alias -- one construct per commit, each with a guarded twin and a "
-        "coverage number that moves.",
+        "`type(X).interfaceId`, `new bytes(n)` arguments, library calls with "
+        "named arguments, a payout to an address the model cannot resolve, "
+        "assembly blocks, `try/catch`, unbounded loops and ternaries are "
+        "unmodelled, so a real bridge cannot be certified even when its logic "
+        "is simple.",
+        "close the next construct by frequency -- `type(X).interfaceId` -- one "
+        "construct per commit, each with a guarded twin and a coverage number "
+        "that moves.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "docs/CLOSURE.md"),
         "a real tree's modelled share rises and no guarded twin fires; "

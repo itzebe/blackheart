@@ -905,6 +905,14 @@ _CALL_ASSIGN_LVALUE_RE = re.compile(
 _TUPLE_CALL_ASSIGN_RE = re.compile(
     r"^\(([^()]*)\)\s*=\s*(?:(" + _RECEIVER_PAT + r")(?:\([^()]*\))?\.)?"
     r"([A-Za-z_]\w*)\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
+#: ``(bool ok, ) = payable(address(uint160(x))).call{value: v}("")``. The
+#: receiver is matched lazily rather than by a nesting-limited pattern, because a
+#: real cast nests four calls deep and refusing the statement hid every native
+#: payout and every actor callback behind it.
+_TUPLE_LOWLEVEL_CALL_RE = re.compile(
+    r"^\((?P<targets>[^()]*)\)\s*=\s*(?P<receiver>.+?)\."
+    r"(?P<op>call|delegatecall|staticcall|send|transfer)\s*"
+    r"(?P<opts>\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
@@ -1282,6 +1290,21 @@ def bind_modifier_arguments(body: str, params: tuple[str, ...],
     for name, value in zip(params, args, strict=True):
         bound = re.sub(rf"\b{re.escape(name)}\b", value.strip(), bound)
     return bound
+
+
+def _alias_pattern(name: str) -> str:
+    """A whole-identifier match that also works for ``$``.
+
+    OpenZeppelin v5 names its storage pointer ``$``, which has no word
+    boundary, so ``\b$\b`` never matches. The lookarounds use the identifier
+    alphabet instead.
+    """
+    return rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])"
+
+
+#: ``AccessControlStorage storage $ = _getAccessControlStorage();``
+_STORAGE_ALIAS_RE = re.compile(
+    r"^(?P<type>[A-Za-z_]\w*)\s+storage\s+(?P<name>[A-Za-z_$]\w*)\s*=\s*.+$")
 
 
 def _callee_params(names, callee: str) -> Optional[tuple[str, ...]]:
@@ -1872,6 +1895,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             and ("{" in stripped_options or "}" in stripped_options)):
         unmodelled.append(stmt)
         return False
+    m = _STORAGE_ALIAS_RE.match(stmt)
+    if m:
+        declared, name = m.group("type"), m.group("name")
+        if not structs or declared not in structs:
+            unmodelled.append(stmt)
+            return False
+        # OZ v5 keeps a component's storage in one namespaced struct read
+        # through a local storage pointer. The namespace is the type, so the
+        # root is the type name: one namespace per type is assumed, and the
+        # report says so.
+        aliases[name] = f"__ns_{declared}"
+        local_types[name] = declared
+        return True
     m = _REQUIRE_CALL_RE.match(stmt)
     if m and m.group("receiver") not in _IGNORED_CALL_RECEIVERS:
         try:
@@ -1930,6 +1966,34 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effect = _Effect("require", "", None, ("not", cond), condition)
             effects.append(effect)
             ordered.append(effect)
+        return True
+    m = _TUPLE_LOWLEVEL_CALL_RE.match(stmt)
+    if m:
+        # ``(bool ok, )`` declares a type with the name; the model needs the name.
+        targets = tuple(target.split()[-1]
+                        for target in _split_args(m.group("targets"))
+                        if target and target != "_")
+        receiver = _normalise_receiver(m.group("receiver"))
+        if not receiver:
+            unmodelled.append(stmt)
+            return False
+        try:
+            # ``abi.encode*`` calldata is an opaque input the certifier
+            # explores, never interpreted bytes.
+            args = tuple(_parse_arg(arg, opaques)
+                         for arg in _split_args(m.group("args")))
+            value = _call_value(m.group("opts") or "")
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call(receiver, m.group("op"), args, condition,
+                     assign_targets=targets, value=value)
+        if local_types is not None:
+            for target in targets:
+                if state_names is None or target not in state_names:
+                    local_types.setdefault(target, "")
+        calls.append(call)
+        ordered.append(call)
         return True
     m = _TUPLE_CALL_ASSIGN_RE.match(stmt)
     if m:
@@ -2303,7 +2367,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                     # corrupt the declaration itself (``cToken`` -> ``cTokens[0]``).
                     aliases.pop(decl.group("name"), None)
                 for alias, target in aliases.items():
-                    stmt = re.sub(rf"\b{re.escape(alias)}\b", target, stmt)
+                    stmt = re.sub(_alias_pattern(alias), target, stmt)
             if _parse_simple(stmt, condition, guards, guard_text, effects,
                              calls, ordered, unmodelled,
                              allow_guard=allow_guards and not wrote,
@@ -2337,7 +2401,7 @@ def _parse_block(text: str, condition: Optional[tuple],
         _kind, cond_text, then, otherwise = item
         if aliases:
             for alias, target in aliases.items():
-                cond_text = re.sub(rf"\b{re.escape(alias)}\b", target, cond_text)
+                cond_text = re.sub(_alias_pattern(alias), target, cond_text)
         if allow_guards and not otherwise and _is_placeholder_block(then):
             # A modifier written as ``if (cond) _;`` guards the function: the
             # placeholder is the function body, so it runs only when ``cond``
@@ -2654,6 +2718,33 @@ def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
         flow = state[_ETHER_FLOW]
         flow[payee] = flow.get(payee, 0) + value
     return True
+
+
+def _normalise_receiver(text: str) -> str:
+    """Strip a cast from a call receiver: ``payable(_msgSender())`` -> ``sender``.
+
+    A cast is identity, and a receiver the actor names is a callback the model
+    must see as one. An unparsable receiver returns "" so the caller marks the
+    statement unmodelled instead of inventing a target.
+    """
+    inner = text.strip()
+    for _ in range(8):
+        cast = re.fullmatch(
+            r"(?:payable|address|I[A-Za-z0-9_]*|[A-Z][A-Za-z0-9_]*)\s*\((.*)\)",
+            inner, re.S)
+        if cast is None:
+            break
+        inner = cast.group(1).strip()
+    if inner in ("_msgSender()", "msg.sender", "__sender__"):
+        return "msg.sender"
+    if inner == "tx.origin":
+        return inner
+    if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", inner):
+        return inner
+    if re.fullmatch(r"[A-Za-z_]\w*\s*\([^()]*\)", inner):
+        # A zero-argument accessor of the actor (``_msgSender()`` and friends).
+        return "msg.sender" if "sender" in inner.lower() else ""
+    return ""
 
 
 def _call_value(opts: Optional[str]) -> Optional[tuple]:
@@ -3001,6 +3092,9 @@ def _unknown_refs(node: tuple, scope: frozenset[str]) -> set[str]:
     """
     kind = node[0]
     if kind == "id":
+        if node[1].startswith("__ns_"):
+            # A namespaced-storage root the model itself introduced.
+            return set()
         return set() if node[1] in scope or node[1] in _ENV_BASES else {node[1]}
     if kind in ("num", "sender", "opaque", "str"):
         return set()
