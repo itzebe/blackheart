@@ -13869,7 +13869,10 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--in-scope", action="store_true")
     ms.add_argument("--authorized", action="store_true")
     ms.add_argument("--scope-reference", default="")
-    ms.add_argument("--poc", action="store_true")
+    ms.add_argument("--poc", dest="poc", action="store_true", default=True,
+                    help="render and run a Foundry PoC for the witness (default)")
+    ms.add_argument("--no-poc", dest="poc", action="store_false",
+                    help="do not render a PoC; the reproduction stays model-level")
     ms.add_argument("--dataflow", action="store_true")
     ms.add_argument("--no-finding", action="store_true")
     ms.add_argument("--findings", default="research/private/findings")

@@ -1915,8 +1915,17 @@ def _run_protocol_source_pipeline(
 
     control_factory = None
     control_reason = ""
+    # The witness names the vulnerable contract; a composed protocol has no
+    # single configured name, and asking for a twin of "" reported
+    # `NOT_FOUND: no recovered surface named ''`.
+    witness_contract = next(
+        (str(s.target_contract).split(":")[-1] for s in steps
+         if getattr(s, "target_contract", "")), "")
+    composed = sorted(getattr(target, "targets", {}) or {})
     control_source, control_contract_name = _discover_control(
-        config, files, config.contract_name or "", result)
+        config, files,
+        config.contract_name or witness_contract
+        or (composed[0] if len(composed) == 1 else ""), result)
     if control_source:
         control_files = _read_source_files(control_source)
         control_surfaces = _contract_registry(_source_contracts(control_files))
@@ -2161,10 +2170,25 @@ def _discover_control(config: PipelineConfig, files: dict[str, str],
         return config.control_source, config.control_contract
     # Discovery runs once per result: a later stage reuses the record instead of
     # re-deciding, so a control found before the search is the one a witness is
-    # verified against.
-    if result.auto_control:
+    # verified against. A DEFERRED record is not a decision: it means the
+    # vulnerable contract was not named yet, so discovery runs again once the
+    # witness names it.
+    if result.auto_control and result.auto_control.get("status") != "DEFERRED":
         if result.auto_control.get("status") == "FOUND":
             return config.source_path, str(result.auto_control.get("contract") or "")
+        return "", ""
+    if not contract_name:
+        # A composed protocol target has no single contract name until its
+        # witness names one. Asking `find_guarded_twin` now answered
+        # `NOT_FOUND: no recovered surface named ''`, which reads as a defect.
+        result.auto_control = {
+            "status": "DEFERRED", "contract": "", "path": "", "rejected": [],
+            "interface_overlap": 0.0,
+            "reason": "the witness has not named a contract yet; the control is "
+                      "discovered after the search",
+        }
+        _stage(result, "control", "DEFERRED", result.auto_control["reason"],
+               result.auto_control)
         return "", ""
     from .assurance.control import find_guarded_twin
 
@@ -2577,11 +2601,19 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
            if economic.get("financial_impact_established") else
            "state changed but no tracked value movement", economic)
 
-    # A guarded control: supplied, or discovered in the target's own tree.
+    # A guarded control: supplied, or discovered in the target's own tree. In a
+    # composed protocol the witness names the vulnerable contract; the root
+    # contract may have no name of its own.
     control_factory = None
     control_reason = ""
+    witness_contract = next(
+        (str(s.target_contract).split(":")[-1] for s in steps
+         if getattr(s, "target_contract", "")), "")
+    composed = sorted(getattr(target, "targets", {}) or {})
     control_source, control_contract_name = _discover_control(
-        config, files, contract.name, result)
+        config, files,
+        witness_contract or contract.name
+        or (composed[0] if len(composed) == 1 else ""), result)
     if control_source:
         control_files = _read_source_files(control_source)
         control_contracts = _source_contracts(control_files)

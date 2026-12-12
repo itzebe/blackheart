@@ -726,3 +726,36 @@ def test_a_composition_built_from_the_compiler_surface_says_so():
     assert label == "scanner"
     assert chosen is not ast_surfaces
     assert [c.name for c in chosen] == ["A"]
+
+
+def test_the_protocol_path_names_the_witness_contract_before_asking_for_a_twin(
+        tmp_path, monkeypatch):
+    """A composed target has no configured name, so control discovery asked for
+    a twin of ``""`` and reported ``NOT_FOUND: no recovered surface named ''``.
+    The witness names the vulnerable contract; discovery must use it."""
+    import blackheart.pipeline as pipeline
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "Vault.sol").write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract Vault {\n"
+        "  mapping(address=>uint256) public balanceOf;\n"
+        "  uint256 public totalSupply;\n"
+        "  function deposit(uint256 a) external { balanceOf[msg.sender]+=a; totalSupply+=a; }\n"
+        "  function withdraw(uint256 a) external { require(balanceOf[msg.sender]>=a); totalSupply-=a; }\n"
+        "}\n", encoding="utf-8")
+
+    seen: list[str] = []
+    real = pipeline._discover_control
+
+    def spy(config, files, contract_name, result):
+        seen.append(contract_name)
+        return real(config, files, contract_name, result)
+
+    monkeypatch.setattr(pipeline, "_discover_control", spy)
+    pipeline.run_source_pipeline(pipeline.PipelineConfig(
+        source_path=str(tree), protocol=True, run_poc=False))
+    assert seen, "control discovery never ran"
+    assert all(name for name in seen), seen
+    assert "Vault" in seen
