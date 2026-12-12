@@ -54,7 +54,7 @@ contract SafeBank {
 
 def _forge_json(test_name: str, status: str, reason: str = "") -> str:
     return json.dumps({
-        f"test/Poc.t.sol:BlackheartProtocolTest": {
+        "test/Poc.t.sol:BlackheartProtocolTest": {
             "test_results": {
                 f"{test_name}()": {"status": status, "reason": reason or None,
                                    "logs": []},

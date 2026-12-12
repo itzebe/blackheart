@@ -160,8 +160,13 @@ class ProtocolTarget(Target, PureState):
     """A namespaced composition of synthesized contracts with declared links."""
 
     def __init__(self, targets: dict[str, SynthesizedTarget], links: tuple[Link, ...] = (),
-                 name: str = "protocol", assumed: tuple[str, ...] = ()) -> None:
+                 name: str = "protocol", assumed: tuple[str, ...] = (),
+                 roots: tuple[str, ...] = ()) -> None:
         self.targets = dict(targets)
+        #: Contracts the operator named as the target. A rooted run may only
+        #: *call* a sibling through a link; it may not start a transaction on
+        #: one, so a sibling's own bug is never attributed to this target.
+        self.roots = tuple(n for n in roots if n in self.targets)
         #: Interfaces the composition assumed a standard ERC20 for; their actors
         #: hold a seeded balance instead of minting one.
         self.assumed = tuple(assumed)
@@ -185,6 +190,31 @@ class ProtocolTarget(Target, PureState):
         #: targets and links never change after construction.
         self._watchers: Optional[tuple[str, ...]] = None
 
+    def _implementation_ancestors(self) -> set[str]:
+        """Base contracts of a named root: implementation, not deployments.
+
+        A rooted run composes a root's link closure, and a base contract is in it
+        because the root inherits its state. But no one deploys the base: the
+        root's vtable resolves an internal virtual call to the *override*. Making
+        the base a transaction target let the certifier break the base's own
+        invariant and report it against the root -- a false positive on every
+        contract that safely overrides an unsafe virtual base.
+        """
+        if not self.roots:
+            return set()
+        out: set[str] = set()
+        stack = [base for name in self.roots
+                 for base in getattr(self.targets[name].contract, "bases", ())]
+        while stack:
+            name = stack.pop()
+            if name in out:
+                continue
+            out.add(name)
+            target = self.targets.get(name)
+            if target is not None:
+                stack.extend(getattr(target.contract, "bases", ()))
+        return out
+
     def reset(self) -> dict[str, Any]:
         state = {name: target.reset() for name, target in self.targets.items()}
         for name in self.assumed:
@@ -201,7 +231,10 @@ class ProtocolTarget(Target, PureState):
     def ops(self) -> list[OpSpec]:
         out: list[OpSpec] = []
         addresses = list(self.targets)
+        implementation = self._implementation_ancestors()
         for contract, target in self.targets.items():
+            if contract in implementation:
+                continue
             for op in target.ops():
                 domain = {name: list(values) for name, values in op.param_domain.items()}
                 for name, values in domain.items():
@@ -1312,7 +1345,8 @@ def build_protocol(
 
     coverage = protocol_coverage(targets, selected, graph)
     protocol = ProtocolTarget(targets, tuple(selected), name,
-                              assumed=tuple(sorted(assumed)))
+                              assumed=tuple(sorted(assumed)),
+                              roots=tuple(n for n in roots if n in targets))
     protocol.model_coverage = coverage.to_dict()
     report = ProtocolReport(
         reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict(),

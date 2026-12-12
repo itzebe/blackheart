@@ -32,8 +32,10 @@ contract Vault {
 }
 """
 
-SAFE = ("contract Safe { uint256 public x; function set(uint256 v) external {"
-        " require(v < 10); x = v; } }")
+SAFE = ("contract Safe { uint256 public x; address public owner;"
+        " constructor() { owner = msg.sender; }"
+        " modifier onlyOwner() { require(msg.sender == owner); _; }"
+        " function set(uint256 v) external onlyOwner { require(v < 10); x = v; } }")
 
 
 def test_plan_ranks_a_witness_above_a_claim_above_a_flow():

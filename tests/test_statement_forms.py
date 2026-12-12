@@ -233,3 +233,182 @@ def test_a_callback_observes_only_the_writes_before_it(tmp_path):
     # the outer call back: the attacker keeps the original deposit and gains
     # nothing. That is the guarded twin's whole point.
     assert cstate["T"]["balances"] == {"attacker": 1}
+
+
+# --------------------------------------------------------------------------- #
+# The same four forms end to end: a vulnerable contract reproduces with its
+# guarded twin executed as the control, and the twin alone stays clean.
+# --------------------------------------------------------------------------- #
+from blackheart.pipeline import PipelineConfig, run_source_pipeline  # noqa: E402
+
+
+def _pipeline(tmp_path, source: str, contract: str, control: str = "",
+              depth: int = 3, name: str = "Pair.sol"):
+    path = tmp_path / name
+    path.write_text(source, encoding="utf-8")
+    kwargs = dict(
+        source_path=str(path), contract_name=contract, max_depth=depth,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    )
+    if control:
+        kwargs.update(control_source=str(path), control_contract=control)
+    return run_source_pipeline(PipelineConfig(**kwargs))
+
+
+def _control_passed(result) -> bool | None:
+    return (result.verification.get("checks", {})
+            .get("control_integrity", {}).get("passed"))
+
+
+CLAIMS_V = """
+pragma solidity 0.8.20;
+contract ClaimsV {
+    struct Claim { uint256 owed; }
+    mapping(address => Claim) public claims;
+    function fund() external payable { claims[msg.sender].owed += msg.value; }
+    function withdraw() external {
+        uint256 a = claims[msg.sender].owed;
+        payable(msg.sender).transfer(a);
+    }
+}
+"""
+CLAIMS_G = CLAIMS_V.replace("contract ClaimsV", "contract ClaimsG").replace(
+    "        payable(msg.sender).transfer(a);",
+    "        claims[msg.sender].owed = 0;\n        payable(msg.sender).transfer(a);")
+
+
+def test_a_mapping_to_struct_write_reproduces_end_to_end(tmp_path):
+    source = CLAIMS_V + CLAIMS_G
+    vulnerable = _pipeline(tmp_path, source, "ClaimsV", control="ClaimsG", depth=2)
+    assert vulnerable.status == "REPRODUCED", vulnerable.to_dict()
+    assert vulnerable.invariant_id.endswith("ether:solvency:claims")
+    assert _control_passed(vulnerable) is True
+    guarded = _pipeline(tmp_path, source, "ClaimsG", depth=2, name="Twin.sol")
+    assert guarded.status == "NO_VIOLATION", guarded.to_dict()
+
+
+POOLS_V = """
+pragma solidity 0.8.20;
+contract PoolsV {
+    struct Pool { uint256 owed; }
+    Pool[] public pools;
+    function fund(uint256 i) external payable { pools[i].owed += msg.value; }
+    function take(uint256 i) external { payable(msg.sender).transfer(pools[i].owed); }
+}
+"""
+POOLS_G = """
+pragma solidity 0.8.20;
+contract PoolsG {
+    struct Pool { uint256 owed; }
+    Pool[] public pools;
+    function fund(uint256 i) external payable { pools[i].owed += msg.value; }
+    function take(uint256 i) external {
+        uint256 a = pools[i].owed;
+        pools[i].owed = 0;
+        payable(msg.sender).transfer(a);
+    }
+}
+"""
+
+
+def test_an_array_of_structs_write_reproduces_end_to_end(tmp_path):
+    source = POOLS_V + POOLS_G
+    vulnerable = _pipeline(tmp_path, source, "PoolsV", control="PoolsG", depth=2)
+    assert vulnerable.status == "REPRODUCED", vulnerable.to_dict()
+    assert vulnerable.invariant_id.endswith("ether:solvency:pools")
+    assert _control_passed(vulnerable) is True
+    guarded = _pipeline(tmp_path, source, "PoolsG", depth=2, name="Twin.sol")
+    assert guarded.status == "NO_VIOLATION", guarded.to_dict()
+
+
+DISPATCH = """
+pragma solidity 0.8.20;
+contract Base {
+    mapping(address => uint256) public owed;
+    function deposit() external payable { owed[msg.sender] += msg.value; }
+    function withdraw() public virtual {
+        payable(msg.sender).transfer(owed[msg.sender]);
+    }
+    function drain() external { withdraw(); }
+}
+contract ChildSafe is Base {
+    function withdraw() public override {
+        uint256 a = owed[msg.sender];
+        owed[msg.sender] = 0;
+        payable(msg.sender).transfer(a);
+    }
+}
+contract ChildVuln is Base { }
+"""
+
+
+def test_a_virtual_call_runs_the_override_end_to_end(tmp_path):
+    """A root's vtable answers an internal virtual call with its override.
+
+    The base contract is in a rooted run's link closure (the root inherits its
+    state) but is not a deployment of the root. Letting the certifier start a
+    transaction on it broke the base's invariant and reported it against the
+    *guarded* child.
+    """
+    safe = _pipeline(tmp_path, DISPATCH, "ChildSafe", depth=2)
+    assert safe.status == "NO_VIOLATION", safe.to_dict()
+    vulnerable = _pipeline(tmp_path, DISPATCH, "ChildVuln",
+                           control="ChildSafe", depth=2, name="Twin.sol")
+    assert vulnerable.status == "REPRODUCED", vulnerable.to_dict()
+    assert vulnerable.invariant_id.endswith("ether:solvency:owed")
+    assert _control_passed(vulnerable) is True
+
+
+DAO = """
+pragma solidity ^0.4.24;
+contract DaoV {
+    mapping(address => uint256) public owed;
+    function deposit() public payable { owed[msg.sender] += msg.value; }
+    function withdraw() public {
+        uint256 a = owed[msg.sender];
+        if (!msg.sender.call.value(a)()) throw;
+        owed[msg.sender] -= a;
+    }
+}
+contract DaoG {
+    mapping(address => uint256) public owed;
+    function deposit() public payable { owed[msg.sender] += msg.value; }
+    function withdraw() public {
+        uint256 a = owed[msg.sender];
+        owed[msg.sender] -= a;
+        if (!msg.sender.call.value(a)()) throw;
+    }
+}
+"""
+
+
+def test_a_callback_ordering_reproduces_end_to_end(tmp_path):
+    """``x.call.value(v)()`` is one call to ``x``, not a call to ``value``.
+
+    The member chain used to leave a phantom unresolved edge, so the guarded
+    twin came back INCOMPLETE instead of clean.
+    """
+    vulnerable = _pipeline(tmp_path, DAO, "DaoV", control="DaoG")
+    assert vulnerable.status == "REPRODUCED", vulnerable.to_dict()
+    assert vulnerable.invariant_id.endswith("ether:solvency:owed")
+    assert _control_passed(vulnerable) is True
+    guarded = _pipeline(tmp_path, DAO, "DaoG", depth=3, name="Twin.sol")
+    assert guarded.status == "NO_VIOLATION", guarded.to_dict()
+
+
+def test_unreadable_statements_block_a_clean_verdict(tmp_path):
+    for body in ("assembly { let y := x } total += x;",
+                 "while (x > 0) { x -= 1; } total += x;"):
+        source = f"""
+pragma solidity 0.8.20;
+contract Unread {{
+    uint256 public total;
+    mapping(address => uint256) public balanceOf;
+    function deposit(uint256 a) external {{ balanceOf[msg.sender] += a; total += a; }}
+    function weird(uint256 x) external {{ {body} }}
+}}
+"""
+        result = _pipeline(tmp_path, source, "Unread", depth=2, name="Unread.sol")
+        assert result.status == "INCOMPLETE", (body, result.to_dict())
+        reason = result.reasons[0]
+        assert "outside the model" in reason or "untested" in reason.lower(), reason

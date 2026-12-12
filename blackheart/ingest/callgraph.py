@@ -37,6 +37,10 @@ _NEW = re.compile(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
 #: follows so a receiver call inside a helper is attributed to the operation
 #: that inlines it (``splitDAO`` -> ``withdrawRewardFor`` -> ``payOut``).
 _BARE_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+#: Members of the low-level call syntax, not contract receivers. ``x.call.value(v)()``
+#: and ``x.call{value: v}()`` are one call to ``x``; reading the chain as a call
+#: to ``value`` invented an unresolved edge and made a guarded twin INCOMPLETE.
+_LOW_LEVEL_MEMBERS = frozenset({"call", "delegatecall", "staticcall", "send", "transfer"})
 _IGNORED_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
     "string", "bytes", "uint", "int", "bool", "keccak256", "sha256", "ecrecover",
@@ -200,6 +204,8 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                     # ``address(this)``) is not a contract receiver.
                     if (receiver in _IGNORED_RECEIVERS
                             or _split_cast(receiver)[0] in _IGNORED_RECEIVERS):
+                        continue
+                    if receiver in _LOW_LEVEL_MEMBERS:
                         continue
                     evidence = f"{caller}.{func.name}: {receiver}.{op}()"
                     if _self_dispatch(caller, receiver, contracts):

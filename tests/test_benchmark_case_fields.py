@@ -64,6 +64,13 @@ def test_a_seeded_case_with_a_declared_invariant_is_a_hit(tmp_path):
 
 
 def test_without_the_declared_invariant_the_seed_alone_is_not_accused(tmp_path):
+    """Not accused -- and not declared clean either.
+
+    With no invariant the search has nothing to falsify, so the pipeline
+    returns INCOMPLETE and the scorecard reduces it to UNMODELLED. Calling that
+    NO_VIOLATION was a vacuous negative, not evidence.
+    """
     case = _write_case(tmp_path, with_invariant=False)
     result = run_case(case, tmp_path)
-    assert result.outcome is Outcome.NO_VIOLATION, result.reason
+    assert result.outcome is Outcome.UNMODELLED, result.reason
+    assert "invariant" in result.reason
