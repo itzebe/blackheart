@@ -130,3 +130,36 @@ corpus-guided fuzzer and the certifier to be pointed at the right model.
 Every one of those limits is reported by the tool at the point it applies. That is
 the difference between a tool that cannot yet find every bug and a tool that lies
 about the ones it misses.
+
+## The unaided pass (what "no human step" cost)
+
+Running `blackheart pipeline --source <tree>` with no hints on a real two-contract
+file exposed three defects between "modelled" and "proven". Each is fixed with its
+own acceptance bar; the honest limit after each is named.
+
+- **A base contract poisoned the tree.** The sweep screened every production
+  contract and returned the first non-clean child. A modifier holder with no
+  externally callable function is never clean and never modellable, so its
+  `UNMODELLED` outranked the screened result of the contract that inherits it.
+  A contract with no entry point is not a screenable target now: it is skipped and
+  named, and its statements are still analysed through the inheriting contract.
+  `tests/test_source_sweep_unaided.py`.
+- **The compiler was invisible.** `_iter_solc_binaries` scanned the svm/solc-select
+  layouts, so a `solc` directly in a PATH directory was not found and a host that
+  could compile reported `NO_COMPILER`. It asks the toolchain resolver first.
+  `tests/test_solc_discovery.py`.
+- **The PoC proved nothing about specificity.** `render_protocol_poc` asserted on
+  the first contract in the file when the invariant carried no prefix (a sound
+  sibling made the witness test FAIL); the single-contract path rendered no
+  control at all; and the runner executed one test name, so a rendered control was
+  never run. It now asserts on the contract the witness calls, renders the
+  discovered or supplied twin as `test_control_rejects`, runs it, and reports
+  `CONTROL_ALSO_VULNERABLE` when the twin also holds -- which refuses the finding.
+  `pipeline --poc` is the default (`--no-poc` opts out). `tests/test_poc_control.py`.
+
+What this changes about the answer: a source tree now reaches, unaided, a priced
+witness that **passes on the target and fails on the guarded twin under real
+Foundry**, and still stops at `STRONGLY_SUPPORTED` because scope and authorization
+are operator declarations. That is the correct stopping point: the last step from
+`STRONGLY_SUPPORTED` to `CONFIRMED` is a deployment binding and an authorized
+scope, not another engine.
