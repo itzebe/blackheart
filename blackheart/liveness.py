@@ -70,8 +70,9 @@ def classify_deployment_truth(payload: Any) -> tuple[str, str]:
         # talk an operator past a live target.
         return (
             DeploymentLiveness.NOT_DEPLOYED.value,
-            "the address has code but no verified source, so the runtime is "
-            "not verified against a live deployment",
+            "deployment truth status is BYTECODE_ONLY: the address has code but "
+            "no verified source, so the runtime is not verified against a live "
+            "deployment",
         )
     if status not in _VERIFIED_STATUSES:
         # ``UNAVAILABLE`` means the chain could not be read. Nothing is claimed
