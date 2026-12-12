@@ -214,6 +214,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Gates honesty; does not create findings.",
     ),
     Capability(
+        "report-triage-gate",
+        "yes",
+        "Every report path renders only a CONFIRMED, evidence-gated finding; a lead is refused "
+        "with its blocker named, never written as a submission package.",
+        "`blackheart engage report`, `pipeline --report`, `blackheart report`; "
+        "tests/test_engage.py, tests/test_pipeline.py, tests/test_evidence_report.py, "
+        "tests/test_liveness.py",
+        "The gate decides what may be *rendered*; it cannot make an unconfirmed lead true. "
+        "`--draft` writes an internal draft on purpose, and the draft still states the real "
+        "verdict.",
+    ),
+    Capability(
         "solidity-execution",
         "partial",
         "`ingest/solc.py` compiles a source tree itself with a solc standard-JSON "
@@ -1010,6 +1022,16 @@ class Diagnosis:
 
 
 DIAGNOSIS: tuple[Diagnosis, ...] = (
+    Diagnosis(
+        "A report path could render a lead as a submission package",
+        "Every report surface checked deployment liveness only, so a STRONGLY_SUPPORTED or "
+        "UNCONFIRMED record with a live address was written out as if it were a finding.",
+        "fixed",
+        "`engage report`, `pipeline --report` and `blackheart report` now run the triage gate "
+        "first: the verdict must be CONFIRMED and `FindingRecord.missing_confirmation_fields()` "
+        "must be empty. The pipeline records a REFUSED stage and the command exits 2 with the "
+        "blocker; `--draft` is an explicit operator opt-in that still states the real verdict.",
+    ),
     Diagnosis(
         "No repo-to-surface path",
         "Every mission began with hand-transcription, which is slow and skips code.",

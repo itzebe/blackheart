@@ -235,3 +235,13 @@ def test_the_widened_statement_forms_are_claimed_as_modelled():
     for form in ("mapping-to-struct", "arrays of structs", "base-typed receiver"):
         assert form in limitation
     assert "two concrete implementations" in limitation
+
+
+def test_the_report_triage_gate_is_claimed_with_its_limit():
+    """A report path is output; the gate is the filter, and it is stated as one."""
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["report-triage-gate"]
+    assert cap.status == "yes"
+    assert "CONFIRMED" in cap.what_it_does
+    assert "--draft" in cap.limitation
+    assert "cannot make an unconfirmed lead true" in cap.limitation
