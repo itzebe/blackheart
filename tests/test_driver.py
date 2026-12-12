@@ -12,6 +12,7 @@ import json
 import pytest
 
 from blackheart.driver import DriverConfig, DriverResult, _decide, run_driver
+from blackheart.pipeline import PipelineConfig
 
 SOLVENCY = "tests/fixtures/solvency"
 
@@ -114,3 +115,33 @@ def test_an_authorized_driver_composes_and_writes_one_decision(tmp_path):
     assert payload["decision"] == result.decision
     assert payload["authorized"] is True
     assert payload["mission"]["status"]
+
+
+def test_the_driver_composes_like_the_mission_it_wraps():
+    """`mission` composes a target's link closure by default.
+
+    A driver whose own mission modelled one contract in isolation would reach a
+    weaker determination than the command it wraps, so the default must match.
+    """
+    assert DriverConfig(source="x").protocol is True
+    assert DriverConfig(source="x").to_dict()["protocol"] is True
+    assert DriverConfig(source="x", protocol=False).to_dict()["protocol"] is False
+    assert PipelineConfig(source_path="x").protocol is False  # the pipeline default
+
+
+def test_the_mission_stage_carries_the_drivers_composition_choice(tmp_path):
+    """The composed mission is built with ``protocol=config.protocol``."""
+    seen: dict = {}
+
+    def fake_mission(config, **kwargs):
+        seen["protocol"] = config.protocol
+        raise RuntimeError("stop after the mission is built")
+
+    result = run_driver(
+        DriverConfig(source=SOLVENCY, authorization=_authorization(),
+                     protocol=False, output=str(tmp_path / "d.json"),
+                     depth=1, max_sequences=50, corpus_sequences=10,
+                     random_runs=1, strategies=("certify",)),
+        mission_fn=fake_mission)
+    assert result.authorized is True
+    assert seen["protocol"] is False

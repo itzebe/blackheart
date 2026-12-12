@@ -9900,13 +9900,15 @@ def cmd_driver(args: argparse.Namespace) -> int:
             return 2
     known = None
     if args.known_issues:
-        from .program_intel.known import KnownIssueCorpus
-
         try:
-            known = KnownIssueCorpus.load(args.known_issues)
+            known = _load_known_corpus(args.known_issues, args.known_issues_root)
         except Exception as exc:  # noqa: BLE001 -- a bad corpus is a refusal
             print(f"driver: cannot load known issues {args.known_issues}: {exc}",
                   file=sys.stderr)
+            return 2
+        if known is None:
+            print(f"driver: no known-issue corpus for {args.known_issues!r}; run "
+                  "`blackheart preflight` first", file=sys.stderr)
             return 2
     authorization = {
         "program": args.program or policy.get("program") or "",
@@ -9932,6 +9934,7 @@ def cmd_driver(args: argparse.Namespace) -> int:
         policy_source=policy_source,
         authorization=authorization,
         profile=args.profile or "",
+        protocol=args.protocol,
         depth=args.depth,
         max_sequences=args.max_sequences,
         corpus_sequences=args.corpus_sequences,
@@ -13976,13 +13979,20 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["", "opportunist", "organized", "state-grade"],
                     help="condition the search with an adversary profile")
     dr.add_argument("--depth", type=int, default=4)
+    dr.add_argument("--protocol", dest="protocol", action="store_true", default=True,
+                    help="model the target's link closure (default, as `mission` does)")
+    dr.add_argument("--no-protocol", dest="protocol", action="store_false",
+                    help="model only the named contract, not its callees")
     dr.add_argument("--max-sequences", type=int, default=200_000)
     dr.add_argument("--corpus-sequences", type=int, default=4000)
     dr.add_argument("--random-runs", type=int, default=400)
     dr.add_argument("--strategy", action="append", default=[],
                     help="restrict the hunt portfolio (repeatable)")
     dr.add_argument("--known-issues", default="",
-                    help="the program's known-issue corpus (path or JSON)")
+                    help="the program's known-issue corpus: a JSON path or a program "
+                         "name resolved under --known-issues-root (as `mission` does)")
+    dr.add_argument("--known-issues-root", default=DEFAULT_KNOWN_ROOT,
+                    help="where `preflight` writes a program's corpus")
     dr.add_argument("--dedupe", action="store_true")
     dr.add_argument("--severity", default="")
     dr.add_argument("--out", default="", help="driver.json path")

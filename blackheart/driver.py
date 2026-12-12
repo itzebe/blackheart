@@ -41,6 +41,10 @@ class DriverConfig:
     #: An explicit authorization when no policy is supplied.
     authorization: dict = field(default_factory=dict)
     profile: str = ""
+    #: Model the target's link closure, not one contract in isolation. ``mission``
+    #: composes by default, so the driver's own mission must too -- otherwise the
+    #: one command under-reports relative to the command it wraps.
+    protocol: bool = True
     depth: int = 4
     max_sequences: int = 200_000
     corpus_sequences: int = 4000
@@ -59,6 +63,7 @@ class DriverConfig:
             "policy_source": self.policy_source,
             "authorization": self.authorization,
             "profile": self.profile,
+            "protocol": self.protocol,
             "depth": self.depth,
             "max_sequences": self.max_sequences,
             "corpus_sequences": self.corpus_sequences,
@@ -246,6 +251,7 @@ def run_driver(config: DriverConfig, *, hunt_fn: Any = None,
                 PipelineConfig(
                     source_path=config.source,
                     contract_name=config.contract,
+                    protocol=config.protocol,
                     max_depth=config.depth,
                     certify_max_sequences=config.max_sequences,
                     write_finding=False,
