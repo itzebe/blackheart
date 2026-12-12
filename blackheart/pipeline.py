@@ -612,6 +612,45 @@ def _deployment_truth_payload(config: PipelineConfig, model: VerifiedModel) -> d
     }
 
 
+def _source_deployment_truth(config: "PipelineConfig",
+                             files: dict[str, str]) -> dict:
+    """Bind a local tree to the runtime the operator named (read-only).
+
+    An operator who supplies an address makes the *deployment* part of the
+    claim, so the tree is recompiled and compared with the runtime before any
+    finding is written. A failed bind leaves the deployment unproven -- it is
+    never read as disproven, and it never becomes a live-deployment claim.
+    """
+    from .ingest.truth import truth_from_local_source
+
+    runtime = config.runtime_code
+    if runtime is None and config.rpc:
+        from .deployed import verify_contract
+
+        deployment = verify_contract(config.address, config.rpc, at_block=config.block)
+        if deployment.verified and deployment.code:
+            runtime = bytes.fromhex(deployment.code[2:])
+    truth = truth_from_local_source(
+        config.address, config.chain_id, files, runtime or b"",
+        block=config.block, recompile=config.recompile,
+        include_paths=config.include_paths, remappings=config.remappings)
+    return truth.to_dict()
+
+
+def _source_model_binding(result) -> tuple[dict, dict, bool]:
+    """The attestation, binding and ``source_bound`` a source model carries.
+
+    A source run with no named deployment stays source-only (``source_bound``
+    false); one that bound a runtime carries that truth into the finding, which
+    is what lets an address claim reach ``CONFIRMED``.
+    """
+    truth = getattr(result, "deployment", None) or {}
+    if not truth:
+        return {}, {}, False
+    return truth, {"runtime": dict(truth.get("runtime_binding") or {})}, bool(
+        truth.get("source_bound"))
+
+
 def _write_report_if_live(result, record, repo, config) -> None:
     """Write a report only when the finding is bound to a live deployment.
 
@@ -2160,12 +2199,15 @@ def _run_protocol_source_pipeline(
         _stage(result, "finding", "SKIPPED", "write_finding is disabled")
         return result
 
+    attestation, binding, _bound = _source_model_binding(result)
     model = VerifiedModel(
-        status="CERTIFIED", attestation={},
+        status="CERTIFIED", attestation=attestation,
         binding={"source": "local", "path": config.source_path,
-                 "repository": identity.repository, "commit": identity.commit},
+                 "repository": identity.repository, "commit": identity.commit,
+                 **binding},
         contract=target.name, report=None, certificate=violation,
-        target=target, source_bound=False, model_coverage=model_coverage,
+        target=target, source_bound=_source_model_binding(result)[2],
+        model_coverage=model_coverage,
     )
     record = _make_record(config, model, steps, invariant_id, violation,
                           result.economic, result.verification, evidence_ids, identity,
@@ -2271,8 +2313,9 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     supplied tree, builds the executable model, lets the bounded-exhaustive
     certifier find every violating invariant, prices each witness, selects the
     strongest one, re-runs it in a fresh model, optionally runs a source-level
-    Foundry PoC, and records the result. It never claims a deployment binding:
-    ``source_bound`` is false and the finding says the model is local.
+    Foundry PoC, and records the result. A run that names a deployed address
+    binds the tree to that runtime and carries the truth into the finding
+    (``source_bound``); a run that names none stays source-only and says so.
     """
     from .assurance.certify import certify
     from .toolchain.enforce import CompatibilityError, self_test_authority
@@ -2315,6 +2358,21 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = [f"no Solidity source found at {config.source_path!r}"]
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
+    if config.address and (config.rpc or config.runtime_code is not None):
+        # Binding the operator's tree to the address they named is part of the
+        # claim, so every source path (sweep, protocol, single contract) carries
+        # the same truth record. A failed bind stays unproven, never disproven.
+        truth = _source_deployment_truth(config, files)
+        result.deployment = truth
+        bound = bool(truth.get("source_bound"))
+        _stage(result, "deploy", "VERIFIED" if bound else "UNAVAILABLE",
+               (f"local source bound to the runtime at {config.address.lower()}"
+                if bound else
+                "the local source was not bound to the runtime: "
+                + str((truth.get("runtime_binding") or {}).get("reason")
+                      or ", ".join(truth.get("limitations") or [])
+                      or truth.get("status"))),
+               truth)
     if not config.control_source and config.auto_control and config.contract_name:
         # Discover the control as soon as the tree is readable, so the record
         # names it (or why not) even when the search finds nothing to verify.
@@ -2850,12 +2908,15 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "finding", "SKIPPED", "write_finding is disabled")
         return result
 
+    attestation, binding, _bound = _source_model_binding(result)
     model = VerifiedModel(
-        status="CERTIFIED", attestation={},
+        status="CERTIFIED", attestation=attestation,
         binding={"source": "local", "path": config.source_path,
-                 "repository": identity.repository, "commit": identity.commit},
+                 "repository": identity.repository, "commit": identity.commit,
+                 **binding},
         contract=contract.name, report=report, certificate=violation,
-        target=target, source_bound=False, model_coverage=model_coverage,
+        target=target, source_bound=_source_model_binding(result)[2],
+        model_coverage=model_coverage,
     )
     record = _make_record(config, model, steps, invariant_id, violation,
                           result.economic, result.verification, evidence_ids, identity,

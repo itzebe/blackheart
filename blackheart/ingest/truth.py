@@ -15,6 +15,8 @@ compiler and the source fingerprint, and says so.
 
 from __future__ import annotations
 
+import hashlib
+
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
@@ -233,6 +235,48 @@ def deployment_truth(
         implementation_runtime_binding=impl_binding,
         source_origin=source_origin,
     )
+
+
+def truth_from_local_source(
+    address: str,
+    chain_id: int,
+    files: dict[str, str],
+    runtime: bytes,
+    *,
+    block: Optional[int] = None,
+    recompile: Any = None,
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
+) -> DeploymentTruth:
+    """Bind an operator's local tree to a runtime the caller already holds.
+
+    The source pipeline's counterpart of :func:`deployment_truth`: the operator
+    names a deployed address, the tree is not an explorer bundle, and the
+    runtime comparison is the whole evidence. It is what makes ``deployment
+    bind`` the default path from a source witness, so a source run against a
+    named address carries a real runtime binding instead of silently omitting
+    one. Read-only; no transaction path exists here.
+    """
+    if not runtime:
+        deployed = DeployedContract(
+            address=address.lower(), chain_id=chain_id, block_number=block,
+            verified=False,
+            limitations=["no runtime code was read from the deployment"],
+        )
+        return truth_for_deployment(deployed)
+    deployed = DeployedContract(
+        address=address.lower(), chain_id=chain_id, block_number=block,
+        code="0x" + runtime.hex(),
+        code_sha256=hashlib.sha256(runtime).hexdigest(),
+        code_size=len(runtime), is_contract=True, verified=True,
+    )
+    att = local_attestation(chain_id, address, files)
+    binding = bind_verified_source(
+        att, runtime, recompile=recompile, include_paths=include_paths,
+        remappings=remappings)
+    return truth_for_deployment(
+        deployed, attestation=att, runtime_binding=binding,
+        source_origin="local-source")
 
 
 def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
