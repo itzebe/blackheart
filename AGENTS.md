@@ -1519,7 +1519,7 @@ close. Register: `docs/ROAD_TO_9.md`.
 ## Research-depth additions (keep these wired, not decorative)
 
 - **Manipulation ideation** (`blackheart/manipulation/`, `blackheart manipulation`) — the
-  "how can this be made to release value" layer. A 31-primitive catalog across
+  "how can this be made to release value" layer. A 33-primitive catalog across
   fund-release / accounting / authorization / market / state-machine families, each
   with a mechanism, impact, outcome, levers, preconditions, distinctive signals, a
   probe, the evidence to capture, the honest limit and references. The matcher
@@ -1534,6 +1534,26 @@ close. Register: `docs/ROAD_TO_9.md`.
   gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
   calldata. Acceptance bar: `tests/test_manipulation.py`; see
   `docs/MANIPULATION.md`.
+- **Incident replay** (`blackheart/invariants/incident_targets.py`, `blackheart
+  differential --target stake-rate-gap|native-yield-mint`) — two December-2025
+  incidents as executable vulnerable/guarded pairs, so the engine *breaks* the
+  shape instead of describing it. `stake-rate-gap` (hyUSD / Hylo) credits a share
+  claim at the rate the protocol last stored while a flash loan moves the live
+  rate; the invariants are `claim-credited-near-live-rate` and
+  `share-price-never-falls`. `native-yield-mint` (ApeChain) mints supply no
+  reserve asset backs and lets the bridge credit it out; the invariants are
+  `supply-never-exceeds-backing` and `bridge-credit-never-exceeds-backing`. Each
+  guarded twin differs in one method (`_credit_rate`, `_backed`) and holds both
+  invariants. `CATEGORY_EXTRA_KINDS` names them under `oracle-manipulation` /
+  `accounting-manipulation` / `unbacked-debt` / `asset-theft` additively, so the
+  primary category mapping is never replaced. The manipulation catalog gains
+  `flash-loan-rate-gap` and `unbacked-native-mint`, the scanner gains
+  `sol-stored-rate-settlement` and `sol-native-yield-mint` (each with a guard, so
+  the control is a *suppressed* lead), and the recipe is
+  `skills/incident-replay-rate-and-mint/`. Honest limits: the stake model fixes
+  the pool's own accounting; the native-yield model proves the source side only
+  (the remote bridge leg is not modelled). Acceptance bar:
+  `tests/test_incident_targets.py`; see `docs/INCIDENTS.md`.
 - **AST-grade synthesis** (`blackheart/ingest/ast_synth.py`, `blackheart ast-synth`) — the
   lexer's brace matcher is no longer the ceiling. `synthesize_ast_units` walks the solc AST
   (blocks, if/else, literal-bound index-free `for` loops with nested bodies, unchecked blocks,
