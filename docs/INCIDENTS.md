@@ -93,12 +93,42 @@ in the scan report, so a control that looks like the bug is visible and counted.
   comes from an oracle, a TWAP or a reward-per-share accumulator needs its own
   reading; the primitive and the scan rule point at it, the model does not prove
   it.
-- The native-yield model proves the **source-side** invariants. The remote leg
-  of a bridge is not modelled, so a source witness does not prove the destination
-  minted.
+- The native-yield model proves the **source-side** invariants only. The remote
+  leg is a separate model (`bridge-remote-credit`, below), so the source witness
+  and the far-side witness are two results, not one.
 - Neither covers a rate moved by governance, an oracle compromise or a validator.
   Those are different levers and different evidence.
 - A `BUDGET_EXHAUSTED` or `INCOMPLETE` search is never "clean"; the certifier
   states the depth to which it is exact.
 
-Acceptance bar: `tests/test_incident_targets.py`.
+## The far side of a bridge
+
+A source-only witness answers "can unbacked supply be created?", never "who pays
+for it?". `bridge-remote-credit` (in the same module) models both chains in one
+target: the source's `supply`/`backing`, the destination's
+`remote_supply`/`remote_backing`, and the amount the source locked *with a reserve
+behind it*. A bridge-out moves the burned amount of reserve with the burn, so a
+backed transfer preserves the aggregate and an unbacked one does not.
+
+Two invariants:
+
+- `aggregate-supply-backed` — `supply + remote_supply <= backing + remote_backing`;
+- `remote-credit-requires-a-backed-lock` — `remote_supply <= remote_backing +
+  backed_locked`.
+
+The vulnerable model breaks the first at length 1 (`mint(100)`), and the witness
+`mint(500) -> bridgeOut(500) -> redeemRemote(500)` shows where the loss lands: the
+source reserve leaves with the unbacked burn, so the source's honest holders are
+short. The guarded twin (a mint needs a surplus; a burn needs a covered reserve)
+is **CERTIFIED CLEAN to depth 4 over 204204 sequences**.
+
+```bash
+blackheart differential --target bridge-remote-credit
+blackheart differential --target bridge-remote-credit-guarded
+```
+
+Honest limit: the two chains are one model. A real bridge's message layer (the
+guardian set, the light client, the relayer) is not modelled; `bridge-message-spoof`
+models the *verifier* defect on its own.
+
+Acceptance bar: `tests/test_incident_targets.py`, `tests/test_incidents.py`.

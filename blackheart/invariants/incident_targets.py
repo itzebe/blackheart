@@ -376,3 +376,171 @@ class GuardedNativeYieldMint(NativeYieldMint):
 
     def _backed(self, st: NativeYieldState, amount: int) -> bool:
         return st.backing - st.supply >= amount
+
+
+# --------------------------------------------------------------------------- #
+# 3. Bridge remote leg -- the destination credits what the source never backed
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class BridgeState:
+    """Both sides of a bridge, so the *remote* credit is modelled, not assumed.
+
+    ``supply``/``backing`` are the source chain's token and reserve;
+    ``remote_supply``/``remote_backing`` are the destination's. A bridge-out
+    moves the burned amount of *backing* with the burn, so the aggregate is
+    preserved by a backed transfer and broken only by supply that was never
+    backed. ``backed_locked`` counts the burns the source reserve covered.
+    """
+
+    supply: int = 0
+    backing: int = 0
+    remote_supply: int = 0
+    remote_backing: int = 0
+    backed_locked: int = 0
+    wallet: dict[str, int] = field(default_factory=dict)
+    remote_wallet: dict[str, int] = field(default_factory=dict)
+    unbacked_mints: int = 0
+    last_credit: int = 0
+
+
+class BridgeRemoteCredit(PureState, Target):
+    """ApeChain, with the destination in the model.
+
+    The source mints unbacked supply; the bridge burns it and credits the
+    destination; the destination pays its own reserve for the credit. A model
+    that stops at the source cannot see where the loss lands, which is why a
+    source-only witness was never the whole claim. The invariant is the
+    aggregate one: everything that exists on either chain is covered by
+    everything that backs it.
+    """
+
+    name = "bridge-remote-credit"
+    ACTORS = ["attacker", "victim"]
+
+    def reset(self) -> BridgeState:
+        st = BridgeState()
+        st.supply = 1000
+        st.backing = 1000
+        st.remote_supply = 1000
+        st.remote_backing = 1000
+        st.backed_locked = 0
+        st.wallet = {"attacker": 0, "victim": 1000}
+        st.remote_wallet = {"attacker": 0, "victim": 0}
+        st.unbacked_mints = 0
+        st.last_credit = 0
+        return st
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("mint", ["attacker"],
+                   {"amount": [100, 500, 1000]}, weight=5,
+                   description="mint native yield (vulnerable: no backing check)"),
+            OpSpec("depositBacking", ["attacker", "victim"],
+                   {"amount": [100, 500, 1000]}, weight=3,
+                   description="add real assets to the source reserve"),
+            OpSpec("bridgeOut", ["attacker", "victim"],
+                   {"amount": [100, 500, 1000]}, weight=5,
+                   description="burn on the source and credit the destination"),
+            OpSpec("redeemRemote", ["attacker", "victim"],
+                   {"amount": [100, 500, 1000]}, weight=2,
+                   description="pay the destination reserve for credited supply"),
+        ]
+
+    # -- the only difference between the vulnerable and guarded models -- #
+    def _backed(self, st: BridgeState, amount: int) -> bool:
+        """Vulnerable: a mint is never checked against the reserve."""
+        return True
+
+    def _lock_backed(self, st: BridgeState, amount: int) -> bool:
+        """Vulnerable: an unbacked burn still moves the source's reserve out."""
+        return True
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [
+            InvariantSpec(
+                "aggregate-supply-backed",
+                "the supply on both chains never exceeds the backing on both",
+                lambda st: st.supply + st.remote_supply
+                <= st.backing + st.remote_backing,
+                severity_if_broken="critical",
+            ),
+            InvariantSpec(
+                "remote-credit-requires-a-backed-lock",
+                "the destination credits only supply the source locked with a "
+                "reserve behind it",
+                lambda st: st.remote_supply
+                <= st.remote_backing + st.backed_locked,
+                severity_if_broken="critical",
+            ),
+        ]
+
+    def step(self, st: BridgeState, op: str, actor: str,
+             params: dict[str, Any]) -> None:
+        st.last_credit = 0
+        if op == "mint":
+            amount = int(params["amount"])
+            if not self._backed(st, amount):
+                return
+            st.supply += amount
+            st.wallet[actor] = st.wallet.get(actor, 0) + amount
+            if st.supply > st.backing:
+                st.unbacked_mints += 1
+            return
+        if op == "depositBacking":
+            amount = int(params["amount"])
+            if st.wallet.get(actor, 0) < amount:
+                return
+            st.wallet[actor] -= amount
+            st.backing += amount
+            return
+        if op == "bridgeOut":
+            amount = int(params["amount"])
+            if st.wallet.get(actor, 0) < amount:
+                return
+            if not self._lock_backed(st, amount):
+                return
+            st.wallet[actor] -= amount
+            st.supply -= amount
+            st.remote_supply += amount
+            st.remote_wallet[actor] = st.remote_wallet.get(actor, 0) + amount
+            # A backed lock moves the reserve with the burn; that is what keeps
+            # the aggregate intact across a legitimate transfer.
+            st.backing -= amount
+            st.remote_backing += amount
+            st.backed_locked += amount
+            st.last_credit = amount
+            return
+        if op == "redeemRemote":
+            amount = int(params["amount"])
+            if (st.remote_wallet.get(actor, 0) < amount
+                    or st.remote_backing < amount):
+                return
+            st.remote_wallet[actor] -= amount
+            st.remote_backing -= amount
+            st.remote_supply -= amount
+
+    def snapshot(self, st: BridgeState) -> dict[str, Any]:
+        return {
+            "supply": st.supply,
+            "backing": st.backing,
+            "remote_supply": st.remote_supply,
+            "remote_backing": st.remote_backing,
+            "backed_locked": st.backed_locked,
+            "wallet": dict(st.wallet),
+            "remote_wallet": dict(st.remote_wallet),
+            "unbacked_mints": st.unbacked_mints,
+            "last_credit": st.last_credit,
+        }
+
+
+class GuardedBridgeRemoteCredit(BridgeRemoteCredit):
+    """Same bridge, but a mint needs a surplus and a credit a covered reserve."""
+
+    name = "bridge-remote-credit-guarded"
+
+    def _backed(self, st: BridgeState, amount: int) -> bool:
+        return st.backing - st.supply >= amount
+
+    def _lock_backed(self, st: BridgeState, amount: int) -> bool:
+        return st.backing >= amount

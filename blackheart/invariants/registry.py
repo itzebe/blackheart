@@ -31,6 +31,8 @@ from .attack_targets import (
 )
 from .pq_targets import PQ_TARGETS
 from .incident_targets import (
+    BridgeRemoteCredit,
+    GuardedBridgeRemoteCredit,
     GuardedNativeYieldMint,
     GuardedStakeRateGap,
     NativeYieldMint,
@@ -1172,6 +1174,10 @@ TARGET_SPECS.extend([
     TargetSpec("native-yield-mint", "native-yield-mint", NativeYieldMint),
     TargetSpec("native-yield-mint-guarded", "native-yield-mint",
                GuardedNativeYieldMint, guarded=True),
+    TargetSpec("bridge-remote-credit", "bridge-remote-credit",
+               BridgeRemoteCredit),
+    TargetSpec("bridge-remote-credit-guarded", "bridge-remote-credit",
+               GuardedBridgeRemoteCredit, guarded=True),
 ])
 
 DIFFERENTIAL_PAIRS.extend([
@@ -1182,7 +1188,33 @@ DIFFERENTIAL_PAIRS.extend([
     ("native-yield-mint", "native-yield-mint-guarded",
      "a native-yield module mints supply no reserve asset backs, then the bridge "
      "credits the destination for it, so tokens that never existed leave the chain"),
+    ("bridge-remote-credit", "bridge-remote-credit-guarded",
+     "the source mints unbacked supply, the bridge moves real reserve out with the "
+     "unbacked burn, and the destination pays its own reserve for the credit, so the "
+     "source's honest holders are left short (the ApeChain shape, with the far side "
+     "modelled)"),
 ])
+
+# Historical exploit styles: account-abstraction replay, delegated-EOA drains, a
+# transient-storage guard cleared early, an L2 price read with no uptime check,
+# concentrated-liquidity price manipulation, and a bridge verifier that credits
+# an unproved message. Registered from one table so the model, its control and
+# the catalogue entry cannot drift apart.
+from .exploit_styles import EXPLOIT_STYLES  # noqa: E402 -- after TargetSpec
+
+TARGET_SPECS.extend(
+    spec
+    for kind, _pair, vulnerable, guarded in EXPLOIT_STYLES
+    for spec in (
+        TargetSpec(kind, kind, vulnerable),
+        TargetSpec(f"{kind}-guarded", kind, guarded, guarded=True),
+    )
+)
+DIFFERENTIAL_PAIRS.extend(
+    (kind, f"{kind}-guarded", cls.__doc__.strip().splitlines()[0]
+     if cls.__doc__ else kind)
+    for kind, _pair, cls, _guarded in EXPLOIT_STYLES
+)
 
 # Post-quantum signature misuse: the flaws that survive a correct primitive.
 TARGET_SPECS.extend(

@@ -31,6 +31,8 @@ from blackheart.invariants.coverage import (
     coverage_summary,
 )
 from blackheart.invariants.incident_targets import (
+    BridgeRemoteCredit,
+    GuardedBridgeRemoteCredit,
     GuardedNativeYieldMint,
     GuardedStakeRateGap,
     NativeYieldMint,
@@ -51,6 +53,7 @@ ROOT = Path(__file__).resolve().parent.parent
 INCIDENT_CLASSES = [
     (StakeRateGap, GuardedStakeRateGap, "claim-credited-near-live-rate"),
     (NativeYieldMint, GuardedNativeYieldMint, "supply-never-exceeds-backing"),
+    (BridgeRemoteCredit, GuardedBridgeRemoteCredit, "aggregate-supply-backed"),
 ]
 
 
@@ -93,6 +96,9 @@ def test_each_pair_differs_in_exactly_one_control():
     assert GuardedStakeRateGap._apply is StakeRateGap._apply
     assert GuardedNativeYieldMint._backed is not NativeYieldMint._backed
     assert GuardedNativeYieldMint.step is NativeYieldMint.step
+    assert GuardedBridgeRemoteCredit._backed is not BridgeRemoteCredit._backed
+    assert GuardedBridgeRemoteCredit._lock_backed is not BridgeRemoteCredit._lock_backed
+    assert GuardedBridgeRemoteCredit.step is BridgeRemoteCredit.step
 
 
 def test_both_pairs_are_registered_and_in_the_differential_catalogue():
@@ -113,13 +119,16 @@ def test_the_coverage_ledger_names_the_incident_models():
     for category, kind in (("oracle-manipulation", "stake-rate-gap"),
                            ("accounting-manipulation", "stake-rate-gap"),
                            ("unbacked-debt", "native-yield-mint"),
-                           ("asset-theft", "native-yield-mint")):
+                           ("asset-theft", "native-yield-mint"),
+                           ("cross-chain-replay", "bridge-remote-credit")):
         cov = report[category]
         assert cov.coverage is Coverage.MODELLED
         assert kind in CATEGORY_EXTRA_KINDS[category]
         assert any(t.startswith(kind) for t in cov.targets), \
             f"{category} does not name the {kind} model"
-        incident = "hyUSD / Hylo" if kind == "stake-rate-gap" else "ApeChain"
+        incident = {"stake-rate-gap": "hyUSD / Hylo",
+                    "native-yield-mint": "ApeChain",
+                    "bridge-remote-credit": "ApeChain"}[kind]
         assert incident in cov.representative
     # The extra kinds are additive: every category is still modelled, none lost.
     summary = coverage_summary()

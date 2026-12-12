@@ -794,6 +794,167 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
         references=("native yield accounting", "bridge mint/burn conservation",
                     "ApeChain, December 2025"),
     ),
+    ManipulationPrimitive(
+        id="paymaster-replay",
+        name="Replay a sponsored user operation",
+        family="accounting",
+        mechanism="A paymaster validates a user operation and pays its gas, but "
+                  "never consumes the operation's nonce or binds it to one "
+                  "settlement, so a bundler that includes the same operation "
+                  "again is paid again from the paymaster's deposit.",
+        impact="Drain the paymaster's deposit for operations that were never "
+               "executed once, and grief the sponsor out of service.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "inputs"),
+        preconditions=("a paymaster validation path that sponsors an operation",
+                       "no nonce/operation-hash consumption",
+                       "a deposit the paymaster pays from"),
+        signals=("paymaster", "validatepaymasteruserop", "userop", "useroperation",
+                 "entrypoint", "bundler", "nonce", "ophash", "validuntil",
+                 "sponsor"),
+        required_any=("paymaster", "validatepaymasteruserop", "userop"),
+        context_any=("nonce", "ophash", "validuntil", "sponsor"),
+        probe="Submit the same user operation twice with one nonce; check whether "
+              "the paymaster's deposit is debited once or twice.",
+        evidence="the operation hash, the nonce state before and after each "
+                 "submission, and the paymaster deposit delta",
+        limitations="The EntryPoint's own nonce is not modelled; only the "
+                    "paymaster's consumption of it is.",
+        references=("ERC-4337", "paymaster replay", "signed-intent replay"),
+    ),
+    ManipulationPrimitive(
+        id="delegation-drain",
+        name="Spend a delegated EOA's balance",
+        family="authorization",
+        mechanism="A delegation designator gives a contract code execution in an "
+                  "externally owned account's context. Any function that moves the "
+                  "account's balance without a per-transaction consent is a "
+                  "standing authority the owner never scoped.",
+        impact="Take the delegated account's entire balance in one call.",
+        outcome=_BYPASS,
+        levers=("account state", "inputs"),
+        preconditions=("a delegation installed on the account",
+                       "a delegate entry point that moves value",
+                       "no per-transaction consent or scoped allowance"),
+        signals=("delegate", "delegation", "designator", "7702", "execute",
+                 "eoa", "authorization", "consent", "nonce"),
+        required_any=("delegate", "delegation", "designator", "7702"),
+        context_any=("execute", "call", "transfer", "balance"),
+        probe="Install the delegation and call the delegate's value-moving entry "
+              "point with no consent record; check whether the EOA's balance moves.",
+        evidence="the delegation designator, the call, the balance delta, and "
+                 "whether any per-transaction grant was required",
+        limitations="A real wallet's signing UI is not modelled; the consent "
+                    "record is a declared value.",
+        references=("EIP-7702", "delegation drains, 2025"),
+    ),
+    ManipulationPrimitive(
+        id="transient-guard-bypass",
+        name="Re-enter past a transient-storage guard",
+        family="state_machine",
+        mechanism="A reentrancy guard written to transient storage is cleared at "
+                  "the end of the transaction. Releasing it before the external "
+                  "call returns re-opens the function, so the callback re-enters "
+                  "and repeats the effect.",
+        impact="Repeat a withdrawal or a credit within one transaction, taking "
+               "more than was deposited.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "timing", "account state"),
+        preconditions=("a guard implemented with tstore",
+                       "the guard released before the external call returns",
+                       "a callback the attacker controls"),
+        signals=("tstore", "tload", "transient", "nonreentrant", "guard",
+                 "callback", "reenter", "assembly"),
+        required_any=("tstore", "tload", "transient"),
+        context_any=("guard", "nonreentrant", "callback", "reenter"),
+        probe="Call the guarded function with a callback that re-enters; check "
+              "whether the second entry observes the guard held.",
+        evidence="the guard value before and after the external call, and the "
+                 "second entry's effect",
+        limitations="The callback is a declared input on the call; a real "
+                    "attacker contract is not executed.",
+        references=("EIP-1153", "transient-storage guards, 2024"),
+    ),
+    ManipulationPrimitive(
+        id="stale-sequencer-price",
+        name="Liquidate on a price from before a sequencer outage",
+        family="market",
+        mechanism="On an L2 the oracle keeps its last answer while the sequencer "
+                  "is down. A market that reads the price with no uptime feed "
+                  "liquidates a position at a value from before the outage, when "
+                  "the borrower could not have acted.",
+        impact="Seize collateral at a stale value, and take the liquidation "
+               "bonus from a position that was healthy.",
+        outcome=_RECEIVE,
+        levers=("timing", "market conditions"),
+        preconditions=("an L2 deployment",
+                       "a price read with no sequencer uptime feed",
+                       "a liquidation that acts on that price"),
+        signals=("latestrounddata", "sequencer", "uptime", "heartbeat",
+                 "graceperiod", "liquidation", "oracle", "updatedat"),
+        required_any=("latestrounddata", "sequencer", "uptime"),
+        context_any=("liquidation", "borrow", "collateral", "price"),
+        probe="Take the sequencer down, advance past the heartbeat, and liquidate; "
+              "check whether the market refuses or acts.",
+        evidence="the sequencer state, the price timestamp, the block time, and "
+                 "the liquidation that followed",
+        limitations="Uptime and heartbeat are declared values, not a live feed.",
+        references=("Chainlink L2 sequencer guidance", "L2 liquidations, 2022-2023"),
+    ),
+    ManipulationPrimitive(
+        id="tick-price-read",
+        name="Price collateral from a concentrated-liquidity spot",
+        family="market",
+        mechanism="A swap across tick ranges moves a concentrated-liquidity pool's "
+                  "spot far more per unit than a full-range pool. A consumer that "
+                  "values collateral at that spot borrows against a price it just "
+                  "set.",
+        impact="Borrow far more than the collateral is worth, leaving bad debt "
+               "for the protocol.",
+        outcome=_RECEIVE,
+        levers=("market conditions", "inputs"),
+        preconditions=("a consumer that reads the pool's spot",
+                       "a swap that can move it within one transaction",
+                       "a borrow or a valuation that trusts the spot"),
+        signals=("slot0", "tickbitmap", "tick", "sqrtprice", "concentrated",
+                 "liquidity", "observe", "twap", "swap"),
+        required_any=("slot0", "tickbitmap", "sqrtprice", "tick"),
+        context_any=("borrow", "collateral", "price", "liquidat"),
+        probe="Swap to move the spot, then borrow; check whether the borrow "
+              "capacity follows the spot or a lagging average.",
+        evidence="the spot before and after the swap, the borrow capacity, and "
+                 "the debt taken",
+        limitations="A constant-product stand-in for concentrated liquidity; the "
+                    "tick bitmap itself is not modelled.",
+        references=("KyberSwap Elastic, 2023", "CLMM price manipulation"),
+    ),
+    ManipulationPrimitive(
+        id="unverified-bridge-message",
+        name="Credit a bridge message that was never proved",
+        family="authorization",
+        mechanism="The destination credits a value for a message it did not bind "
+                  "to a real source-chain event (chain id, non-zero root, payload "
+                  "hash), so any caller can submit an arbitrary proof and be paid "
+                  "from the destination's reserve.",
+        impact="Drain the destination bridge's reserve with messages the source "
+               "chain never emitted.",
+        outcome=_BYPASS,
+        levers=("inputs", "account state"),
+        preconditions=("a destination claim path",
+                       "a verifier that accepts an unbound proof",
+                       "a reserve that pays the claim"),
+        signals=("bridge", "claim", "message", "proof", "root", "verify",
+                 "sourcechain", "destination", "guardian", "relay"),
+        required_any=("bridge", "message", "proof", "guardian"),
+        context_any=("claim", "root", "verify", "sourcechain"),
+        probe="Submit a proof with a zero root, a foreign chain id, or a payload "
+              "hash that does not match; check whether the destination credits it.",
+        evidence="the submitted proof, the verifier's decision, and the reserve "
+                 "delta",
+        limitations="The proof is a declared tuple; a real guardian set or light "
+                    "client is not modelled.",
+        references=("Nomad, 2022", "Wormhole, 2022", "Poly Network, 2021"),
+    ),
 )
 
 BY_ID: dict[str, ManipulationPrimitive] = {p.id: p for p in CATALOG}

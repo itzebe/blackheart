@@ -823,6 +823,48 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   verified commands. `clang-tidy` and `pip-audit` are `MANUAL` because their CLI
   needs a compile database or a requirements file, and the registry never guesses
   a command line. Acceptance bar: `tests/test_language_scanners.py`.
+- **A source tell is certified without a hand-written invariant.**
+  `synthesize` derives `stale-rate-settlement` when a scalar named like a cached
+  rate (`storedPrice`/`lastRate`/`cachedRate`) is read by a settlement *and* a live
+  source computes that rate (a view function with a return expression). Nothing is
+  derived for a cached rate with no live source, or one nobody settles against, so
+  the check cannot invent a finding; the derivation is one function
+  (`_stale_rate_spec`) used by both the lexer and the AST paths. Three modelling
+  fixes make it reachable: a declaration's initialiser is part of the deployed
+  state (ignoring it left the rate at zero, so the settlement reverted and the
+  defect was unreachable for a reason unrelated to the code); an internal call's
+  return assigned to a *state* variable is a state write (it used to bind a local,
+  so `storedPrice = livePrice()` was a no-op); and the alphabet gains values large
+  enough to move the rate the invariant measures, derived from the contract's own
+  seeded magnitudes and only when that invariant exists. Evidence:
+  `pipeline --source` on a real fixture reports `certify CERTIFIED
+  stale-rate-settlement: 2 step(s)` with witness `donate(1e17) -> deposit(0)`,
+  attacker-reachable, and the guarded twin that refreshes first is CERTIFIED CLEAN
+  at depth 4. Acceptance bar: `tests/test_stale_rate_source.py`.
+- **The far side of a bridge is modelled.** `bridge-remote-credit` (in
+  `blackheart/invariants/incident_targets.py`) carries both chains in one target
+  and asserts `supply + remote_supply <= backing + remote_backing` plus
+  `remote_supply <= remote_backing + backed_locked`; a bridge-out moves the burned
+  amount of reserve with the burn, so a backed transfer preserves the aggregate and
+  an unbacked one does not. Vulnerable breaks at length 1; the guarded twin (mint
+  needs a surplus, burn needs a covered reserve) is CERTIFIED CLEAN to depth 4 over
+  204204 sequences. A source-only witness still never proves the destination paid.
+  Acceptance bar: `tests/test_incident_targets.py`, `tests/test_incidents.py`.
+- **Historical exploit styles are executable, and the catalogue is gated.**
+  `blackheart/invariants/exploit_styles.py` holds six pairs the older models did
+  not cover -- `aa-paymaster-replay`, `eip7702-delegation-drain`,
+  `transient-guard-reentry`, `sequencer-stale-price`, `tick-range-manipulation`,
+  `bridge-message-spoof` -- each with one invariant, one missing control and a twin
+  that differs in one method. `blackheart/incidents/` (`blackheart incidents
+  list|show|coverage`) maps **52 named incidents and documented styles** onto those
+  pairs, and `tests/test_incidents.py` fails if an entry names a target, guarded
+  control, objective category, primitive or scan rule that does not exist, if any
+  of the 30 categories has no entry, or if an entry's replay does not actually
+  replay (vulnerable breaks, control clean, under a fuzz run). Six scan rules
+  (`sol-paymaster-nonce`, `sol-7702-delegate-execute`, `sol-transient-guard`,
+  `sol-sequencer-uptime`, `sol-tick-oracle`, `sol-bridge-proof`) and six
+  primitives name the shapes. Acceptance bars: `tests/test_exploit_styles.py`,
+  `tests/test_incidents.py`; see `docs/EXPLOIT_STYLES.md`.
 - **A branch on an external call return value is modelled, not refused**
   (`synthesize._opaque_condition`, `OpModel.opaques`). The call's outcome becomes
   a declared input with the domain `[0, 1, 10**18]`, so both branches are
@@ -1519,7 +1561,7 @@ close. Register: `docs/ROAD_TO_9.md`.
 ## Research-depth additions (keep these wired, not decorative)
 
 - **Manipulation ideation** (`blackheart/manipulation/`, `blackheart manipulation`) — the
-  "how can this be made to release value" layer. A 33-primitive catalog across
+  "how can this be made to release value" layer. A 39-primitive catalog across
   fund-release / accounting / authorization / market / state-machine families, each
   with a mechanism, impact, outcome, levers, preconditions, distinctive signals, a
   probe, the evidence to capture, the honest limit and references. The matcher

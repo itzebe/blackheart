@@ -364,6 +364,28 @@ def cmd_targets(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_incidents(args: argparse.Namespace) -> int:
+    """The historical-exploit catalogue: what was exploited, and the model that replays it.
+
+    ``list`` groups the entries by objective category; ``show`` prints one with
+    its replay command and its stated limit; ``coverage`` reports any objective
+    category with no entry, so a class the catalogue cannot name is a visible gap
+    rather than an omission. An entry is a representative of the class, never a
+    claim that a deployment is vulnerable.
+    """
+    from .incidents import render_coverage, render_list, render_show
+
+    sub = getattr(args, "incidents_cmd", "list")
+    if sub == "show":
+        print(render_show(args.id))
+        return 0
+    if sub == "coverage":
+        print(render_coverage())
+        return 0
+    print(render_list())
+    return 0
+
+
 def cmd_coverage(args: argparse.Namespace) -> int:
     """Report which objective categories the engine has an executable model for.
 
@@ -12262,6 +12284,17 @@ def build_parser() -> argparse.ArgumentParser:
     cov.add_argument("--json", action="store_true",
                      help="render the ratchet as JSON")
     cov.set_defaults(func=cmd_coverage)
+
+    inc = sub.add_parser(
+        "incidents",
+        help="historical exploit catalogue: what was exploited and the model that replays it",
+    )
+    isub = inc.add_subparsers(dest="incidents_cmd")
+    isub.add_parser("list", help="group every entry by objective category")
+    ish = isub.add_parser("show", help="one entry, its replay command and its limit")
+    ish.add_argument("id", help="incident id (see `blackheart incidents list`)")
+    isub.add_parser("coverage", help="which objective categories carry an entry")
+    inc.set_defaults(func=cmd_incidents)
 
     val = sub.add_parser(
         "value",

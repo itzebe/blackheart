@@ -102,6 +102,62 @@ _SOLIDITY: tuple[ScanRule, ...] = (
                  "old price and the existing holders absorb the difference.",
        question="Can I move the live rate and settle at this stored one before it is "
                 "refreshed, and is there a deviation bound?"),
+    _r("sol-paymaster-nonce", "replay-forgery", "high", ("Solidity",),
+       r"function\s+validatePaymasterUserOp\s*\(",
+       guard=r"usedNonce|consumed|usedOp|opHash\s*\]|_validateAndUpdateNonce"
+             r"|nonces\s*\[|validUntil",
+       guard_lines=25,
+       rationale="A paymaster that validates a user operation without consuming its "
+                 "nonce pays for the same operation every time a bundler includes it.",
+       question="Does this paymaster consume the operation nonce, and is the "
+                "operation hash bound to one settlement?"),
+    _r("sol-7702-delegate-execute", "auth-bypass", "high", ("Solidity",),
+       r"function\s+execute\s*\(\s*address\s+\w+\s*,\s*uint256\s+\w+\s*,"
+       r"\s*bytes\s+(?:calldata|memory)\s+\w+",
+       guard=r"msg\.sender\s*==\s*address\s*\(\s*this\s*\)|onlyOwner|onlyAdmin"
+             r"|_checkOwner|isValidSignature|_isAuthorized",
+       guard_lines=8,
+       rationale="Under EIP-7702 this code runs in an EOA's context, so an execute() "
+                 "with no caller binding lets any delegate spend the account's balance.",
+       question="Can a delegate reach this execute() without the account owner's "
+                "per-transaction consent?"),
+    _r("sol-transient-guard", "callback-reentrancy", "high", ("Solidity",),
+       r"\btstore\s*\(",
+       guard=r"nonReentrant|_nonReentrantBefore|ReentrancyGuard",
+       guard_lines=12,
+       rationale="A reentrancy guard written with tstore is cleared at the end of the "
+                 "transaction, so releasing it before the external call returns re-opens "
+                 "the function to a callback.",
+       question="Is the transient guard held for the whole call, or released before the "
+                "external call returns?"),
+    _r("sol-sequencer-uptime", "oracle-manipulation", "high", ("Solidity",),
+       r"latestRoundData\s*\(",
+       guard=r"sequencerUptime|uptimeFeed|sequencerUp|gracePeriod",
+       guard_lines=12,
+       rationale="On an L2 the oracle's answer can be stale because the sequencer was "
+                 "down; a read with no uptime feed liquidates on a value from before "
+                 "the outage.",
+       question="Does this read check the sequencer uptime feed and the grace period "
+                "after it comes back?"),
+    _r("sol-tick-oracle", "oracle-manipulation", "high", ("Solidity",),
+       r"\bslot0\s*\(|\btickBitmap\b",
+       guard=r"twap|observe\s*\(|secondsAgo|consult\s*\(",
+       guard_lines=6,
+       rationale="A concentrated-liquidity spot price is moved cheaply by a swap "
+                 "across tick ranges, so a consumer that reads it values collateral at "
+                 "a price the attacker set.",
+       question="Is the price a lagging average, or the spot a single swap can move?"),
+    _r("sol-bridge-proof", "cross-chain-replay", "high", ("Solidity",),
+       r"function\s+(?:claim|process|execute|receive)[A-Za-z0-9_]*\s*\([^)]*"
+       r"bytes32\s+\w*[Rr]oot",
+       guard=r"sourceChain|chainId\s*==|root\s*!=\s*0|verify|isValidProof"
+             r"|_verifyMessage",
+       guard_lines=10,
+       rationale="A destination that credits a message without binding it to a source "
+                 "chain, a non-zero root and the payload hash pays for messages that "
+                 "were never proved (the Nomad shape).",
+       question="Is the credited message bound to a real source-chain event, or can any "
+                "caller submit an arbitrary proof?"),
     _r("sol-native-yield-mint", "unbacked-debt", "high", ("Solidity",),
        r"function\s+(?:accrue|harvest|mintYield|claimYield|distributeYield|accrueYield)"
        r"[A-Za-z0-9_]*\s*\(",

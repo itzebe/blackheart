@@ -77,10 +77,18 @@ CATEGORY_KIND: dict[str, str] = {
 #: the engine can break a *shape* of the same class. It is additive: the primary
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
-    "oracle-manipulation": ("stake-rate-gap",),
+    "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
+                            "tick-range-manipulation"),
     "accounting-manipulation": ("stake-rate-gap",),
-    "unbacked-debt": ("native-yield-mint",),
-    "asset-theft": ("native-yield-mint",),
+    "unbacked-debt": ("native-yield-mint", "bridge-remote-credit"),
+    "asset-theft": ("native-yield-mint", "bridge-remote-credit"),
+    "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof"),
+    "replay-forgery": ("aa-paymaster-replay",),
+    "signature-bypass": ("aa-paymaster-replay",),
+    "auth-bypass": ("eip7702-delegation-drain",),
+    "access-control": ("eip7702-delegation-drain",),
+    "callback-reentrancy": ("transient-guard-reentry",),
+    "state-inconsistency": ("transient-guard-reentry",),
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -177,6 +185,27 @@ KIND_NOTE: dict[str, str] = {
                          "the bridge credits the destination for it, so tokens that never "
                          "existed leave the chain (the ApeChain shape); supply and bridged "
                          "credit are checked against the backing",
+    "bridge-remote-credit": "the source mints supply no reserve backs, the bridge "
+                            "moves real reserve out with the unbacked burn, and the "
+                            "destination pays its own reserve for the credit, so the "
+                            "aggregate supply exceeds the aggregate backing (the "
+                            "ApeChain shape with the far side modelled)",
+    "aa-paymaster-replay": "an ERC-4337 paymaster that validates a user operation "
+                           "and pays it again because the nonce is never consumed; "
+                           "the general signed-intent replay",
+    "eip7702-delegation-drain": "an EIP-7702 delegation that gives a contract code "
+                                "execution in the EOA's context, so the delegate "
+                                "spends the balance with no per-transaction consent",
+    "transient-guard-reentry": "a reentrancy guard in transient storage released "
+                               "before the external call returns, so the callback "
+                               "re-enters and withdraws again",
+    "sequencer-stale-price": "an L2 lending market that reads a price with no "
+                             "sequencer uptime feed and liquidates on a value from "
+                             "before the downtime",
+    "tick-range-manipulation": "a consumer that values collateral at a concentrated-"
+                               "liquidity spot a single swap moves",
+    "bridge-message-spoof": "a destination verifier that credits a message it never "
+                            "proved: no source-chain binding, a zero root accepted",
     "settlement": "a deposit or egress settled more than once across two settlement "
                   "paths; a refund replayed with no idempotency check; a release to a "
                   "non-beneficiary; a zero bid that wins the auction",
