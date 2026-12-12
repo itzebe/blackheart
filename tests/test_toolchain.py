@@ -303,3 +303,31 @@ def test_install_sh_pins_what_it_installs() -> None:
     assert f"retire@{by_name['retire'].pinned}" in script
     for name in ("cargo-fuzz", "cargo-audit", "cargo-deny"):
         assert f"{name}@{by_name[name].pinned}" in script, name
+
+
+def test_the_installer_covers_every_registered_tool() -> None:
+    """A registered tool with no installer step is missing on a clean host.
+
+    There are two legitimate installation routes: ``install.sh`` names the tool
+    directly (pip venv, Go module, release tarball, npm), or
+    ``blackheart engines bootstrap`` installs it from the pinned engine manifest.
+    A tool on neither route would make ``tools verify`` fail on a clean machine
+    while passing on the machine where it was installed by hand, which is the
+    defect this test exists to prevent.
+    """
+    import json
+
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "install.sh").read_text(encoding="utf-8")
+    manifest = json.loads(
+        (root / "blackheart" / "engines" / "toolchain.json").read_text(encoding="utf-8"))
+    bootstrapped = set(manifest.get("engines", {}))
+    specs = {s.name: s for s in ToolRegistry.specs()}
+
+    # Every bootstrapped engine must be a registered tool, so its pin is checked
+    # by ``tools verify`` and never drifts into an unchecked install.
+    assert bootstrapped <= set(specs), sorted(bootstrapped - set(specs))
+    orphan = [name for name in specs
+              if name not in script and name not in bootstrapped]
+    assert orphan == [], (
+        "registered tools no installer installs: " + ", ".join(sorted(orphan)))
