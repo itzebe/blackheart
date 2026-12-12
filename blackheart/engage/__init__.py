@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..findings import FindingVerdict
 from .pdf import Block, PDF
 
 __all__ = [
@@ -383,11 +384,25 @@ def render_pdf(record) -> bytes:
 
 
 def render_report(record, out_dir: str | Path = "report", *, force: bool = False) -> dict[str, str]:
+    verdict = str(_as_dict(record).get("status") or "")
+    if verdict != FindingVerdict.CONFIRMED.value:
+        raise PermissionError(
+            f"report refused: verdict is {verdict or 'missing'}, not CONFIRMED; the "
+            "triage gate reports only a confirmed, evidence-gated finding")
     liveness, reason = _liveness(record)
     if liveness != "LIVE" and not getattr(record, "source_only_authorized", False):
         raise PermissionError(
             f"report refused: deployment liveness is {liveness} ({reason}); "
             "a source-only finding is not submittable")
+    # The status flag alone is not the gate: re-apply the evidence check so a
+    # hand-edited record cannot render a submission package.
+    missing = getattr(record, "missing_confirmation_fields", None)
+    if callable(missing):
+        absent = missing()
+        if absent:
+            raise PermissionError(
+                "report refused: the evidence gate is unsatisfied (missing "
+                + ", ".join(absent) + ")")
     out = Path(out_dir)
     ok, why = disclosure_guard(out, force=force)
     if not ok:

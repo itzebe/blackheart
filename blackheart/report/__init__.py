@@ -186,8 +186,20 @@ def render_report(finding: Finding, remediation: str = "") -> str:
     )
 
 
-def write_report(finding: Finding, out_dir: str | os.PathLike, remediation: str = "") -> Path:
-    """Write a report into a private directory and return its path."""
+def write_report(finding: Finding, out_dir: str | os.PathLike, remediation: str = "",
+                 *, draft: bool = False) -> Path:
+    """Write a report into a private directory and return its path.
+
+    The triage gate is the output filter: only a submission-ready finding is
+    written as a report. ``draft=True`` is the explicit operator override for an
+    internal draft, and the rendered text always states the real classification.
+    """
+    if not draft:
+        blockers = submission_blockers(finding)
+        if blockers:
+            raise PermissionError(
+                "report refused: the triage gate is unsatisfied ("
+                + "; ".join(blockers) + "); pass draft=True for an internal draft")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in finding.title.lower())[:60]

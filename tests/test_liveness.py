@@ -90,7 +90,14 @@ def test_an_explicit_policy_exception_allows_source_only():
 def test_engage_report_refuses_a_non_live_finding(tmp_path):
     from blackheart.engage import render_report
 
-    record = FindingRecord(finding_id="F-3", title="t", target="vault")
+    # A confirmed, evidence-gated record with no live deployment: the verdict
+    # gate passes, so the refusal must be liveness, not the verdict.
+    record = FindingRecord(finding_id="F-3", title="t", target="vault",
+                           status="CONFIRMED", evidence_ids=["e"],
+                           verification_result="reproduced",
+                           reviewer="independent-verifier")
+    assert record.missing_confirmation_fields() == [
+        "live deployment (UNKNOWN: no deployment truth record)"]
     with pytest.raises(PermissionError, match="source-only"):
         render_report(record, tmp_path, force=True)
 

@@ -3378,7 +3378,12 @@ def cmd_provision(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     finding = Finding.from_dict(json.loads(Path(args.finding).read_text(encoding="utf-8")))
-    out = write_report(finding, args.out, remediation=args.remediation or "")
+    try:
+        out = write_report(finding, args.out, remediation=args.remediation or "",
+                           draft=args.draft)
+    except PermissionError as exc:
+        print(f"report: {exc}", file=sys.stderr)
+        return 2
     print(f"report written to {out}")
     print(f"submission_ready={is_submission_ready(finding)}")
     return 0
@@ -12352,6 +12357,8 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--finding", required=True)
     rp.add_argument("--out", required=True)
     rp.add_argument("--remediation")
+    rp.add_argument("--draft", action="store_true",
+                    help="write an internal draft even when the triage gate is unsatisfied")
     rp.set_defaults(func=cmd_report)
 
     eg = sub.add_parser("engagement", help="run the full reference engagement end-to-end")

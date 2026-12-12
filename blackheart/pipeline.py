@@ -667,10 +667,17 @@ def _write_report_if_live(result, record, repo, config) -> None:
         _stage(result, "report", "REFUSED",
                "a source-only finding is not a submittable report")
         return
+    if not record.is_confirmed():
+        missing = record.missing_confirmation_fields()
+        _stage(result, "report", "REFUSED",
+               f"verdict is {record.status or 'missing'}, not CONFIRMED"
+               + (f" (missing {', '.join(missing)})" if missing else ""))
+        return
     report_path = (Path(config.reports_root) / f"{record.finding_id}.md").resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(repo.export_markdown(record), encoding="utf-8")
     result.report_path = str(report_path)
+    _stage(result, "report", "WRITTEN", f"confirmed finding written to {report_path}")
 
 
 def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[AttackStep],
