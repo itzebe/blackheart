@@ -212,6 +212,31 @@ The same scorecard was re-run at HEAD on 2026-12-11 and is byte-identical in
 outcome and reason for all 13 cases; the DAO row above was stale at 45 reachable
 items and is corrected to the scorecard's 37.
 
+**Re-measured on 2026-12-12 at `849887d`** (the reverse-engine + market-sandbox
+slice), with `benchmark fetch` materialising all five pinned historical sources
+and `benchmark run --kind historical` / `--kind training` executed separately:
+
+```
+$ python3 -m blackheart benchmark run --kind historical
+dao-2016-reentrancy          UNMODELLED   model coverage incomplete: 37 reachable item(s) ...
+euler-2023-donation          HIT
+cream-2021-reentrancy        UNMODELLED   belief is UNTESTED: 42 claim(s) ...
+compound-2021-distribution   UNMODELLED   belief is UNTESTED: 25 claim(s) ...
+rubixi-2016-constructor      HIT
+2 of 5 vulnerable cases reproduced (40%); 0 of 0 controls clean; 0 false positive(s)
+
+$ python3 -m blackheart benchmark run --kind training
+5 of 5 vulnerable cases reproduced (100%); 3 of 3 controls clean; 0 false positive(s)
+```
+
+**10 of 13 again, and that is the honest result.** The slice added a bytecode
+reverse engine and a market-manipulation sandbox; neither touches the source
+search, so the search row must not move. No case is `BUDGET_EXHAUSTED`, none is
+reported clean without having been searched, and the three misses name their gap
+(`37 reachable item(s) outside the model`; `belief is UNTESTED` 42 and 25). The
+two external hits are real upstream code: Euler's donation/`convertToShares`
+path and Rubixi's unguarded `DynamicPyramid()`.
+
 Unchanged from the earlier baseline in count, which is the honest result: B1–B4
 changed the compile/binding/gate path, not the search, so the search row must not
 move. The three misses are `UNMODELLED` with the gap named (`model coverage
