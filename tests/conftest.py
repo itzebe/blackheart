@@ -35,6 +35,22 @@ def repo_root() -> Path:
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _offline_toolchain_installs(tmp_path_factory):
+    """Keep the suite hermetic: no compiler download, no shared RPC cache.
+
+    ``deployment bind`` may fetch a pinned solc from the official registry, which
+    is right for an operator and wrong for a test (it would make the suite depend
+    on a third party's uptime and would install binaries during a run). The
+    installer's own tests inject a fake downloader instead.
+    """
+    import os
+
+    os.environ["BLACKHEART_SOLC_INSTALL"] = "off"
+    os.environ["BLACKHEART_RPC_CACHE"] = str(tmp_path_factory.mktemp("rpc") / "cache.json")
+    yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _isolated_durable_stores(tmp_path_factory):
     """Point the durable stores at a temporary tree for the whole session.
 

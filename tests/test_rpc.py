@@ -1,26 +1,57 @@
 """Tests for the universal RPC resolver.
 
-The resolver exists so no fork test silently depends on one hardcoded endpoint.
+The resolver exists so no fork test silently depends on one hardcoded endpoint,
+and so a free public endpoint is *usable* -- not merely answering ``eth_chainId``.
 The properties that matter, and are asserted here with no network:
 
   * the operator's explicit value always wins and is never replaced;
-  * only an endpoint that *answered* is returned -- a dead one is never returned
-    as if it were live;
-  * the resolution order is explicit -> registry -> You.com -> probed fallback;
+  * only an endpoint that served a read is returned -- a dead one, and one that
+    answers the chain id but refuses state, are both rejected;
+  * a proven endpoint is remembered while its cache entry is fresh, and a stale
+    one is not trusted;
+  * the resolution order is explicit -> cache -> curated public -> registry ->
+    You.com;
+  * candidates are probed in parallel but the result follows preference order;
   * when nothing answers, the result is honest (``ok=False``, a reason, a trail).
 """
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 import blackheart.rpc as rpc
 
 
+@pytest.fixture(autouse=True)
+def _cache_in_tmp(tmp_path, monkeypatch):
+    """Never let a test read or write the operator's real cache."""
+    monkeypatch.setenv(rpc.CACHE_ENV, str(tmp_path / "rpc-cache.json"))
+    monkeypatch.delenv(rpc.CACHE_TTL_ENV, raising=False)
+
+
 def _fake_probe(live: dict[str, int], *, default_ok: bool = False):
-    def probe(url: str, *, timeout: int = 15):
+    """A probe stub with the resolver's 4-tuple contract."""
+
+    def probe(url: str, *, timeout: int = 15, deep: bool = True):
         if url in live:
-            return True, live[url], ""
-        return default_ok, 0, f"{url}: refused"
+            return True, live[url], "", 100
+        return default_ok, 0, f"{url}: refused", 0
+
     return probe
+
+
+def _no_registry(monkeypatch):
+    import blackheart.intelligence.discover as disc
+
+    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
+    monkeypatch.setattr(disc, "discover_rpc_endpoints", lambda chain, **k: _Empty())
+
+
+class _Empty:
+    verified: list = []
+    candidates: list = []
 
 
 def test_explicit_override_wins_and_is_used_verbatim(monkeypatch):
@@ -28,6 +59,7 @@ def test_explicit_override_wins_and_is_used_verbatim(monkeypatch):
     res = rpc.resolve_rpc("mainnet", explicit="http://mine")
     assert res.ok and res.url == "http://mine"
     assert res.source == "explicit" and res.chain_id == 1
+    assert res.block_number == 100
     # No other source is consulted once the operator's choice answers.
     assert [t["source"] for t in res.tried] == ["explicit"]
 
@@ -48,33 +80,45 @@ def test_explicit_that_does_not_answer_is_reported_not_replaced(monkeypatch):
     assert len(res.tried) == 1
 
 
-def test_registry_answers_before_search(monkeypatch):
-    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://reg": 1}))
+def test_a_free_public_endpoint_is_preferred_over_the_registry(monkeypatch):
+    """The curated pool is probed first: a registry entry can be state-less."""
+    monkeypatch.setattr(rpc, "probe_rpc",
+                        _fake_probe({"https://public.example": 1, "http://reg": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("https://public.example",))
     import blackheart.intelligence.discover as disc
 
     monkeypatch.setattr(disc, "_registry_rpc_urls",
                         lambda chain, timeout=15: ["http://reg"])
-    called = {"search": False}
+    res = rpc.resolve_rpc("mainnet")
+    assert res.ok and res.source == "public" and res.url == "https://public.example"
+
+
+def test_registry_is_used_when_no_public_endpoint_answers(monkeypatch):
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://reg": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://dead-public",))
+    import blackheart.intelligence.discover as disc
+
+    monkeypatch.setattr(disc, "_registry_rpc_urls",
+                        lambda chain, timeout=15: ["http://reg"])
 
     def _no_search(*a, **k):
-        called["search"] = True
         raise AssertionError("You.com search must not run when the registry answers")
 
     monkeypatch.setattr(disc, "discover_rpc_endpoints", _no_search)
     res = rpc.resolve_rpc("mainnet")
     assert res.ok and res.source == "registry" and res.url == "http://reg"
-    assert called["search"] is False
 
 
-def test_youcom_search_is_used_when_registry_is_empty(monkeypatch):
+def test_youcom_search_is_used_when_public_and_registry_are_empty(monkeypatch):
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ())
     import blackheart.intelligence.discover as disc
 
     monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
 
     class _Found:
         verified = [{"url": "http://you", "chain_id": 1}]
-        candidates = []
+        candidates: list = []
 
     monkeypatch.setattr(disc, "discover_rpc_endpoints",
                         lambda chain, **k: _Found())
@@ -82,32 +126,10 @@ def test_youcom_search_is_used_when_registry_is_empty(monkeypatch):
     assert res.ok and res.source == "you.com" and res.url == "http://you"
 
 
-def test_fallback_only_after_registry_and_search_fail(monkeypatch):
-    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({rpc.FALLBACKS[0]: 1}))
-    import blackheart.intelligence.discover as disc
-
-    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
-
-    class _Empty:
-        verified: list = []
-        candidates: list = []
-
-    monkeypatch.setattr(disc, "discover_rpc_endpoints", lambda chain, **k: _Empty())
-    res = rpc.resolve_rpc("mainnet")
-    assert res.ok and res.source == "fallback" and res.url == rpc.FALLBACKS[0]
-
-
 def test_no_endpoint_answering_is_an_honest_failure(monkeypatch):
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({}))
-    import blackheart.intelligence.discover as disc
-
-    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
-
-    class _Empty:
-        verified: list = []
-        candidates: list = []
-
-    monkeypatch.setattr(disc, "discover_rpc_endpoints", lambda chain, **k: _Empty())
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://dead-public",))
+    _no_registry(monkeypatch)
     res = rpc.resolve_rpc("mainnet")
     assert res.ok is False and res.url == ""
     assert res.error
@@ -117,79 +139,192 @@ def test_no_endpoint_answering_is_an_honest_failure(monkeypatch):
 def test_wrong_chain_id_is_not_accepted(monkeypatch):
     # A live endpoint on the wrong chain is not a mainnet endpoint.
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://reg": 137}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ())
     import blackheart.intelligence.discover as disc
 
     monkeypatch.setattr(disc, "_registry_rpc_urls",
                         lambda chain, timeout=15: ["http://reg"])
-
-    class _Empty:
-        verified: list = []
-        candidates: list = []
-
     monkeypatch.setattr(disc, "discover_rpc_endpoints", lambda chain, **k: _Empty())
     res = rpc.resolve_rpc("mainnet", expect_chain_id=1)
     assert res.ok is False
 
 
-def test_probe_rpc_parses_hex_and_decimal_and_never_raises(monkeypatch):
+def test_a_proven_endpoint_is_cached_and_reused(monkeypatch):
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://public": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://public",))
+    _no_registry(monkeypatch)
+    first = rpc.resolve_rpc("mainnet")
+    assert first.ok and first.source == "public"
+    second = rpc.resolve_rpc("mainnet")
+    assert second.ok and second.source == "cache" and second.url == "http://public"
+
+
+def test_a_stale_cache_entry_is_not_trusted(monkeypatch, tmp_path):
+    cache = tmp_path / "rpc-cache.json"
+    cache.write_text(json.dumps({"1": {"url": "http://stale", "chain_id": 1,
+                                       "saved_at": 0}}), encoding="utf-8")
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://fresh": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://fresh",))
+    _no_registry(monkeypatch)
+    res = rpc.resolve_rpc("mainnet")
+    assert res.ok and res.url == "http://fresh"
+
+
+def test_a_cached_endpoint_that_stopped_answering_falls_through(monkeypatch):
+    import time
+
+    rpc._write_cache(1, "http://gone", 1, 1)
+    assert rpc._read_cache(1)
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://fresh": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://fresh",))
+    _no_registry(monkeypatch)
+    res = rpc.resolve_rpc("mainnet")
+    assert res.ok and res.url == "http://fresh"
+    assert [t["source"] for t in res.tried] == ["cache", "public"]
+    assert time.time() - json.loads(
+        (rpc._cache_path()).read_text())["1"]["saved_at"] < 60
+
+
+def test_zero_ttl_disables_the_cache(monkeypatch):
+    monkeypatch.setenv(rpc.CACHE_TTL_ENV, "0")
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://public": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://public",))
+    _no_registry(monkeypatch)
+    rpc.resolve_rpc("mainnet")
+    assert not rpc._cache_path().exists()
+
+
+def test_candidates_are_probed_in_parallel_and_ordered_by_preference(monkeypatch):
+    """A fast later candidate must not beat an earlier one that also works."""
+    import time
+
+    def probe(url: str, *, timeout: int = 15, deep: bool = True):
+        if url == "http://first":
+            time.sleep(0.05)
+            return True, 1, "", 5
+        if url == "http://second":
+            return True, 1, "", 6
+        return False, 0, "refused", 0
+
+    monkeypatch.setattr(rpc, "probe_rpc", probe)
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://first", "http://second"))
+    _no_registry(monkeypatch)
+    started = time.time()
+    res = rpc.resolve_rpc("mainnet", use_cache=False)
+    assert res.ok and res.url == "http://first"
+    # Both probes ran concurrently: the slow first one did not serialise a wait.
+    assert time.time() - started < 0.5
+
+
+def test_a_state_less_endpoint_is_rejected_by_the_deep_probe(monkeypatch):
+    """Chain id alone is not health: the node that broke deployment reads."""
     from blackheart.deployed import ChainClient, RpcUnavailable
 
+    def call(self, method, params):
+        if method == "eth_chainId":
+            return "0x1"
+        raise RpcUnavailable("cannot fulfil request")
+
+    monkeypatch.setattr(ChainClient, "call", call)
+    ok, cid, err, block = rpc.probe_rpc("http://chain-id-only")
+    assert ok is False and cid == 1 and "eth_blockNumber refused" in err
+
+
+def test_the_shallow_probe_accepts_a_chain_id_only_node(monkeypatch):
+    from blackheart.deployed import ChainClient
+
     monkeypatch.setattr(ChainClient, "call", lambda self, m, p: "0x1")
-    ok, cid, err = rpc.probe_rpc("http://x")
+    ok, cid, err, block = rpc.probe_rpc("http://chain-id-only", deep=False)
+    assert ok and cid == 1 and err == "" and block == 0
+
+
+def test_probe_rpc_parses_hex_and_decimal_and_never_raises(monkeypatch):
+    from blackheart.deployed import ChainClient
+
+    monkeypatch.setattr(ChainClient, "call", lambda self, m, p: "0x1")
+    ok, cid, err, _ = rpc.probe_rpc("http://x", deep=False)
     assert ok and cid == 1 and err == ""
 
     monkeypatch.setattr(ChainClient, "call", lambda self, m, p: "1")
-    ok, cid, err = rpc.probe_rpc("http://x")
-    assert ok and cid == 1
-
-    def _boom(self, m, p):
-        raise RpcUnavailable("nope")
-
-    monkeypatch.setattr(ChainClient, "call", _boom)
-    ok, cid, err = rpc.probe_rpc("http://x")
-    assert ok is False and cid == 0 and "nope" in err
+    ok, cid, err, _ = rpc.probe_rpc("http://x", deep=False)
+    assert ok and cid == 1 and err == ""
 
 
 def test_probe_rpc_unparseable_id_is_a_failure(monkeypatch):
     from blackheart.deployed import ChainClient
 
     monkeypatch.setattr(ChainClient, "call", lambda self, m, p: "not-a-number")
-    ok, cid, err = rpc.probe_rpc("http://x")
+    ok, cid, err, _ = rpc.probe_rpc("http://x", deep=False)
     assert ok is False and "unparseable" in err
+
+
+def test_probe_chain_reports_every_candidate(monkeypatch):
+    monkeypatch.setattr(rpc, "probe_rpc",
+                        _fake_probe({"http://good": 1, "http://wrong": 10}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://good", "http://wrong"))
+    _no_registry(monkeypatch)
+    entries = rpc.probe_chain("mainnet")
+    assert [e["matches"] for e in entries] == [True, False]
+    assert entries[1]["chain_id"] == 10 and entries[1]["error"] == ""
 
 
 def test_resolve_mainnet_rpc_returns_empty_string_when_unavailable(monkeypatch):
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({}))
     monkeypatch.delenv(rpc.ENV_VAR, raising=False)
-    import blackheart.intelligence.discover as disc
-
-    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
-
-    class _Empty:
-        verified: list = []
-        candidates: list = []
-
-    monkeypatch.setattr(disc, "discover_rpc_endpoints", lambda chain, **k: _Empty())
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ())
+    _no_registry(monkeypatch)
     assert rpc.resolve_mainnet_rpc() == ""
 
 
 def test_numeric_chain_never_returns_another_chain(monkeypatch):
     """A request for chain 1135 must not be satisfied by a mainnet endpoint."""
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://eth": 1}))
-    monkeypatch.setattr(rpc, "FALLBACKS", ["http://eth"])
-    import blackheart.intelligence.discover as disc
-
-    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1135, ("http://eth",))
+    _no_registry(monkeypatch)
     res = rpc.resolve_rpc(1135, use_search=False)
     assert res.ok is False and res.url == ""
-    assert "no endpoint answered" in res.error
+    assert "no endpoint" in res.error
 
 
 def test_numeric_chain_accepts_the_matching_chain(monkeypatch):
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://lisk": 1135}))
-    monkeypatch.setattr(rpc, "FALLBACKS", ["http://lisk"])
-    import blackheart.intelligence.discover as disc
-
-    monkeypatch.setattr(disc, "_registry_rpc_urls", lambda chain, timeout=15: [])
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1135, ("http://lisk",))
+    _no_registry(monkeypatch)
     res = rpc.resolve_rpc(1135, use_search=False)
     assert res.ok and res.url == "http://lisk" and res.chain_id == 1135
+
+
+def test_chain_names_resolve_to_ids():
+    assert rpc.chain_id_for("mainnet") == 1
+    assert rpc.chain_id_for("Arbitrum") == 42161
+    assert rpc.chain_id_for("8453") == 8453
+    assert rpc.chain_id_for("nope") == 0
+
+
+def test_the_curated_pool_is_keyless_https():
+    for chain, endpoints in rpc.PUBLIC_ENDPOINTS.items():
+        assert isinstance(chain, int) and endpoints
+        for url in endpoints:
+            assert url.startswith("https://"), url
+            assert "$" not in url and "API_KEY" not in url, url
+
+
+def test_the_rpc_command_reports_the_resolved_endpoint(monkeypatch, capsys):
+    from blackheart.cli import main
+
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({"http://public": 1}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://public",))
+    _no_registry(monkeypatch)
+    assert main(["rpc", "--chain", "mainnet"]) == 0
+    out = capsys.readouterr().out
+    assert "http://public" in out and "usable" in out
+
+
+def test_the_rpc_command_exits_2_when_nothing_is_usable(monkeypatch, capsys):
+    from blackheart.cli import main
+
+    monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({}))
+    monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ("http://dead",))
+    _no_registry(monkeypatch)
+    assert main(["rpc", "--chain", "mainnet"]) == 2
+    assert "unresolved" in capsys.readouterr().out

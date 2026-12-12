@@ -2125,6 +2125,65 @@ def cmd_deployment_check(args: argparse.Namespace) -> int:
     return 0 if result.live else 2
 
 
+def cmd_rpc(args: argparse.Namespace) -> int:
+    """Resolve a usable free RPC endpoint, or report every candidate's health.
+
+    Read-only: each candidate is probed with ``eth_chainId`` plus a block and
+    balance read. ``--all`` is the diagnostic -- it says which public endpoints
+    this host can actually use instead of assuming any of them work.
+    """
+    from .rpc import chain_id_for, probe_chain, probe_rpc, resolve_rpc
+
+    if args.probe:
+        ok, cid, err, block = probe_rpc(args.probe, timeout=args.timeout,
+                                        deep=not args.shallow)
+        payload = {"url": args.probe, "ok": ok, "chain_id": cid,
+                   "block_number": block, "error": err}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            state = "usable" if ok else "unusable"
+            print(f"{state:<9} chain {cid} block {block} {args.probe}")
+            if err:
+                print(f"reason    {err}")
+        return 0 if ok else 2
+
+    if args.all:
+        entries = probe_chain(args.chain, timeout=args.timeout,
+                              deep=not args.shallow)
+        if args.json:
+            print(json.dumps({"chain_id": chain_id_for(args.chain),
+                              "endpoints": entries}, indent=2))
+        else:
+            for entry in entries:
+                state = "OK  " if entry["matches"] else "--  "
+                detail = entry["error"] or f"chain {entry['chain_id']} block {entry['block_number']}"
+                print(f"{state} {entry['url']:<52} {detail}")
+            usable = [e for e in entries if e["matches"]]
+            print(f"\n{len(usable)} of {len(entries)} candidate(s) usable "
+                  f"for chain {chain_id_for(args.chain) or '?'}")
+        return 0 if any(e["matches"] for e in entries) else 2
+
+    resolution = resolve_rpc(args.chain, explicit=args.rpc,
+                             timeout=args.timeout, deep=not args.shallow,
+                             use_cache=not args.no_cache)
+    if args.json:
+        print(json.dumps(resolution.to_dict(), indent=2))
+    else:
+        print(f"url          {resolution.url or '-'}")
+        print(f"status       {'usable' if resolution.ok else 'unresolved'}")
+        print(f"chain_id     {resolution.chain_id}")
+        print(f"block_number {resolution.block_number}")
+        print(f"source       {resolution.source or '-'}")
+        if resolution.error:
+            print(f"reason       {resolution.error}")
+        for tried in resolution.tried:
+            if not tried.get("ok"):
+                print(f"  rejected   {tried.get('url') or '-'} "
+                      f"[{tried.get('source')}] {tried.get('error', '')}")
+    return 0 if resolution.ok else 2
+
+
 def cmd_feasibility(args: argparse.Namespace) -> int:
     """Bind a certified witness to a live deployment at one pinned block.
 
@@ -11011,6 +11070,26 @@ def build_parser() -> argparse.ArgumentParser:
     fe.add_argument("--rpc", default="")
     fe.add_argument("--json", action="store_true")
     fe.set_defaults(func=cmd_feasibility)
+
+    rp = sub.add_parser(
+        "rpc",
+        help="resolve a usable free RPC endpoint (or report every candidate's health)",
+    )
+    rp.add_argument("--chain", default="mainnet",
+                    help="chain name or id (mainnet, arbitrum, base, 137, ...)")
+    rp.add_argument("--rpc", default="",
+                    help="operator endpoint used verbatim, never replaced")
+    rp.add_argument("--all", action="store_true",
+                    help="probe every curated and registry candidate and report each")
+    rp.add_argument("--probe", default="",
+                    help="probe one endpoint and report whether it serves reads")
+    rp.add_argument("--shallow", action="store_true",
+                    help="eth_chainId only (a node that refuses state reads passes)")
+    rp.add_argument("--no-cache", action="store_true",
+                    help="ignore a previously proven endpoint")
+    rp.add_argument("--timeout", type=int, default=15)
+    rp.add_argument("--json", action="store_true")
+    rp.set_defaults(func=cmd_rpc)
 
     dp = sub.add_parser(
         "deployment",

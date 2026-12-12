@@ -289,7 +289,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "mail", "eligibility", "scope", "ingress", "threatintel",
     ),
     "Engines & tools": (
-        "tools", "engines", "external", "arsenal", "compat", "fork", "fork-harness", "gha-analyze", "gha-bench",
+        "tools", "engines", "external", "arsenal", "compat", "rpc", "fork", "fork-harness", "gha-analyze", "gha-bench",
         "cloud", "chrome", "testsparker",
     ),
     "Operations": (
