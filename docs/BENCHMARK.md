@@ -147,3 +147,35 @@ assignments with a `set` of value tuples, and an **array parameter**
 (`enterMarkets(address[])`) makes the tuple unhashable, so *any* contract with
 an array parameter crashed the certifier. Values are now frozen to a hashable
 form before deduplication, and `tests/test_benchmark_corpus.py` pins it.
+
+## The source benchmark after the control fix (2026-12-11)
+
+`blackheart benchmark fetch && blackheart benchmark run` on the pinned corpus
+(Foundry 1.10.1, solc 0.8.26, depth 4):
+
+| run | quoted line |
+|---|---|
+| before | `10 of 13 cases reproduced` |
+| after | `7 of 10 vulnerable cases reproduced (70%); 3 of 3 controls clean; 0 false positive(s)` |
+
+The "before" number was inflated: `classify()` returned `Outcome.HIT` for a
+patched twin that stayed clean, so the three controls (`dvdf-erc4626-safe`,
+`corpus-reentrancy-safe`, `training-solvency-safe`) counted as reproductions.
+They are `CONTROL_CLEAN` now, and a control that reports a violation is
+`FALSE_POSITIVE` (it used to be `HIT_ELSEWHERE`, which read as "found it
+somewhere else").
+
+Split by kind, because a training hit is not evidence of generalisation:
+
+| kind | vulnerable | reproduced | unmodelled |
+|---|---|---|---|
+| historical | 5 | 2 (euler-2023-donation, rubixi-2016-constructor) | 3 (dao-2016-reentrancy, cream-2021-reentrancy, compound-2021-distribution) |
+| training | 5 | 5 | 0 |
+| controls | 3 | 3 clean | 0 |
+
+The three historical misses are `UNMODELLED`, not clean: the DAO's 45 reachable
+items are outside the model, and Cream and Compound fail the belief gate with 42
+and 25 claims that were never actually tested. That is the honest shape of the
+gap on code the tool did not write: the engine reproduces the modelled classes
+(ERC-4626 inflation, reentrancy, access control, solvency, the Euler donation
+class) and refuses to report the real large protocols it cannot model.
