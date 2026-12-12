@@ -435,6 +435,13 @@ def _parse_bases(tail: str) -> tuple[str, ...]:
 
 
 def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]:
+    if not isinstance(src, str):
+        # A mapping (``{path: text}``) or a Path here used to fail inside the
+        # stripper with ``KeyError: 0``, which reads as a parser crash rather
+        # than the caller error it is.
+        raise TypeError(
+            f"scan_source expects Solidity source text, got {type(src).__name__}; "
+            "pass one file's text and its path")
     stripped = strip_noise(src)
     pragma_match = re.search(r"pragma\s+solidity\s+([^;]+);", stripped)
     pragma = pragma_match.group(1).strip() if pragma_match else ""

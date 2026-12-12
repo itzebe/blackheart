@@ -2606,10 +2606,46 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
 
     # Source-level Foundry PoC.
     if config.run_poc:
-        candidate = render_source_poc(
-            files, contract.name, report.path, steps, invariant_id,
-            constructor_args=config.constructor_args, proxy=config.proxy,
-        )
+        candidate = None
+        control_name = (str((result.auto_control or {}).get("contract") or "")
+                        or str(control_contract_name or ""))
+        if (control_name and control_name != contract.name
+                and not config.constructor_args and not config.proxy):
+            # The discovered guarded twin is rendered as a control, so the PoC
+            # proves the witness is specific: it passes on the target and fails
+            # on the patched twin. Fall back to the target-only renderer when
+            # the twin cannot be expressed as a second deployment.
+            from .pocgen import render_protocol_poc
+
+            surfaces = {c.name: c for c in contracts
+                        if c.name in {contract.name, control_name}}
+            if len(surfaces) == 2:
+                # A step carries the model's contract id (``ingest:Bank``); the
+                # renderer deploys by contract name. Strip the provenance prefix
+                # so the step resolves to the deployment it names.
+                from dataclasses import replace as _replace_step
+
+                render_steps = [
+                    _replace_step(
+                        step,
+                        target_contract=(step.target_contract.split(":")[-1]
+                                         if step.target_contract
+                                         else step.target_contract))
+                    for step in steps]
+                candidate = render_protocol_poc(
+                    files, surfaces, render_steps, invariant_id,
+                    control_name=control_name)
+                if not candidate.rendered:
+                    result.reasons.append(
+                        f"the guarded twin {control_name!r} could not be rendered "
+                        f"into the PoC ({candidate.status}: {candidate.reason}); "
+                        "the target-only PoC was rendered instead")
+                    candidate = None
+        if candidate is None:
+            candidate = render_source_poc(
+                files, contract.name, report.path, steps, invariant_id,
+                constructor_args=config.constructor_args, proxy=config.proxy,
+            )
         if not candidate.rendered:
             result.poc = candidate.to_dict()
             _stage(result, "poc", candidate.status, candidate.reason,

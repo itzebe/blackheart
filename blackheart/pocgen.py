@@ -884,7 +884,22 @@ def render_protocol_poc(
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason=f"invariant names non-concrete contract {target_name!r}")
     if not target_name:
-        target_name = next(iter(concrete))
+        # An invariant with no contract prefix does not name the contract whose
+        # property it asserts. The witness does: the steps call it. Asserting on
+        # whichever contract happens to come first in the file read the wrong
+        # contract's state -- a sound sibling made the witness test FAIL, and a
+        # vulnerable sibling could make a sound target look violated.
+        called = []
+        for step in steps:
+            name = (step.target_contract.split(":")[-1]
+                    if step.target_contract else "")
+            if not name and "." in step.action:
+                prefix = step.action.split(".", 1)[0]
+                if prefix in concrete:
+                    name = prefix
+            if name and name not in called:
+                called.append(name)
+        target_name = called[0] if len(called) == 1 else next(iter(concrete))
 
     args_by_contract = constructor_args or {}
     order, rendered_args, deploy_error = _plan_protocol_deploys(
@@ -994,9 +1009,38 @@ def execute_source_poc(
     if not candidate.rendered:
         return PocRunOutcome("INCOMPLETE", candidate.reason or candidate.status,
                              candidate.test_name)
-    return run_poc_text(
+    outcome = run_poc_text(
         candidate.solidity, test_name=candidate.test_name,
         compatibility=compatibility, target_component=target_component,
         repository=repository, commit=commit, timeout=timeout, runner=runner,
         sources=candidate.sources, fork_url=fork_url, fork_block=fork_block,
     )
+    control_name = getattr(candidate, "control_test_name", "")
+    if not control_name or outcome.status != "PASS":
+        return outcome
+    # The same attack on the guarded twin must FAIL. A control that passes means
+    # the assertion fires on a contract the program considers sound, so the
+    # witness is not specific to the target and must not be reported as one.
+    control = run_poc_text(
+        candidate.solidity, test_name=control_name,
+        compatibility=compatibility, target_component=target_component,
+        repository=repository, commit=commit, timeout=timeout, runner=runner,
+        sources=candidate.sources, fork_url=fork_url, fork_block=fork_block,
+    )
+    if control.status == "PASS":
+        return PocRunOutcome(
+            "CONTROL_ALSO_VULNERABLE",
+            "the witness also holds on the guarded twin "
+            f"({control_name} passed); the control does not reject it, so the "
+            "violation is not specific to the target",
+            candidate.test_name, control.output, control.project_dir)
+    if control.status == "FAIL":
+        return PocRunOutcome(
+            "PASS", f"{outcome.detail}; the guarded twin rejected it "
+                    f"({control_name} failed as required)",
+            candidate.test_name, outcome.output, outcome.project_dir)
+    return PocRunOutcome(
+        outcome.status,
+        f"{outcome.detail}; the control did not run ({control.status}: "
+        f"{control.detail})",
+        candidate.test_name, outcome.output, outcome.project_dir)

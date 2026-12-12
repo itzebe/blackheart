@@ -14077,7 +14077,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --baseline, exit 1 when the diff contains a new finding")
     pl.add_argument("--rpc", default="", help="RPC endpoint; fetch the deployed runtime and bind the source to it")
     pl.add_argument("--block", type=int, default=None)
-    pl.add_argument("--poc", action="store_true", help="render and run a source-level Foundry PoC")
+    # A source witness is a lead until it runs. The PoC is attempted by default
+    # (a missing forge is BLOCKED, never a silent skip); --no-poc keeps the
+    # model-level result for a fast run.
+    pl.add_argument("--poc", dest="poc", action="store_true", default=True,
+                    help="render and run a source-level Foundry PoC (default)")
+    pl.add_argument("--no-poc", dest="poc", action="store_false",
+                    help="skip the Foundry PoC and keep the model-level result")
     pl.add_argument("--require-independent-engine", action="store_true",
                     help="refuse INDEPENDENTLY_VERIFIED unless a distinct engine "
                          "(a passing Foundry PoC or an explicitly recorded verifier) "
