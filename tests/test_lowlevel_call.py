@@ -165,8 +165,13 @@ def test_the_cei_twin_survives_the_reentry(tmp_path):
     assert state["Bank"]["total"] == 1
 
 
-def test_an_unresolvable_receiver_stays_unmodelled():
-    """A payout to an attacker-named address is a gap, not an assumption."""
+def test_an_actor_named_receiver_is_declared_not_assumed():
+    """A payout to an address the actor supplies is a recorded gap.
+
+    The cast chain is identity, so the receiver resolves to the struct field --
+    but the model does not know what code lives at that address, so it says so
+    instead of guessing a callback or a known contract.
+    """
     source = """
 pragma solidity ^0.8.20;
 
@@ -178,6 +183,33 @@ contract Payee {
     function payOut(Params memory params) external {
         (bool success, ) = payable(address(uint160(uint256(params.toAddress))))
             .call{value: params.amount}("");
+        require(success, "failed");
+    }
+}
+"""
+    contract = _surfaces(source)["Payee"]
+    _target_model, report = synthesize(contract, registry=_surfaces(source))
+    assert report.modelled_ops == ("payOut",)
+    model = _target_model.op_model("payOut")
+    assert model is not None
+    assert [(call.receiver, call.op) for call in model.calls] == [
+        ("params.toAddress", "call")]
+    assert any("effects are applied only by a protocol composition" in note
+               for note in report.notes)
+
+
+def test_a_receiver_that_is_not_an_address_expression_stays_unmodelled():
+    """``abi.decode`` is not a cast: the model cannot name the receiver."""
+    source = """
+pragma solidity ^0.8.20;
+
+contract Payee {
+    mapping(address => uint256) public balances;
+    uint256 public total;
+
+    function payOut(bytes memory data) external {
+        (bool success, ) = payable(abi.decode(data, (address)))
+            .call{value: 1}("");
         require(success, "failed");
     }
 }

@@ -129,9 +129,17 @@ def _number(text: str, multiplier: int = 1) -> int:
 
 
 def _type_bound(type_name: str, member: str) -> int:
-    """``type(uint8).max`` is 255: the width is in the name, so no invention."""
+    """``type(uint8).max`` is 255: the width is in the name, so no invention.
+
+    ``type(X).interfaceId`` (and ``creationCode``/``runtimeCode``) is not a
+    bound: it is the XOR of X's selectors, which this model cannot compute
+    without a keccak. Returning 0 made it a silent zero, so it refuses instead
+    and the caller turns it into a declared input where it can.
+    """
+    if member in ("interfaceId", "creationCode", "runtimeCode", "name"):
+        raise ValueError(f"type({type_name}).{member} has no value in this model")
     if member not in ("max", "min", ""):
-        return 0
+        raise ValueError(f"type({type_name}).{member} is not a bound")
     match = re.fullmatch(r"(u?)int(\d*)", type_name)
     if match:
         bits = int(match.group(2)) if match.group(2) else 256
@@ -334,6 +342,10 @@ class _Parser:
                 self._eat("(")
                 node = self._or()
                 self._eat(")")
+            elif name.startswith("__opaque_"):
+                # A declared input the model introduced for a call it cannot
+                # read. The certifier binds its domain from ``opaques``.
+                node = ("opaque", name)
             elif name == "now":
                 # ``now`` is ``block.timestamp``; normalising here covers a
                 # guard or condition that never passed through the statement
@@ -1249,6 +1261,45 @@ def _rewrite_named_call(match: re.Match, table: dict[str, tuple[str, ...]]
     return f"{target_op}(" + ", ".join(provided[name] for name in names) + ")", None
 
 
+def enum_value_table(contract, registry: dict) -> dict[str, int]:
+    """``Type.Enum.Member`` and ``Enum.Member`` -> the member's index.
+
+    An enum member is a compile-time constant whose value is its declaration
+    index. Leaving it as an identifier made every comparison against it an
+    unresolvable read, so a function that branches on ``WithdrawType.None`` was
+    refused outright -- on a real bridge that is ``bridgeTokens``, the payable,
+    unprivileged entry point. A qualified name (``IMapper.WithdrawType.None``)
+    is always safe to fold. A bare ``Enum.Member`` is folded only for an enum
+    the contract itself declares or inherits, so a variable that happens to
+    share an enum's name is never rewritten.
+    """
+    values: dict[str, int] = {}
+    own = [contract, *(registry.get(base) for base in contract.bases)]
+    for surface in own:
+        if surface is None:
+            continue
+        for enum_name, members in getattr(surface, "enums", ()):
+            for index, member in enumerate(members):
+                values[f"{surface.name}.{enum_name}.{member}"] = index
+                values[f"{enum_name}.{member}"] = index
+    for surface in registry.values():
+        for enum_name, members in getattr(surface, "enums", ()):
+            for index, member in enumerate(members):
+                values.setdefault(
+                    f"{surface.name}.{enum_name}.{member}", index)
+    return values
+
+
+def normalise_enum_members(body: str, values: dict[str, int]) -> str:
+    """Fold every known enum member in ``body`` to its ordinal."""
+    if not values or "." not in body:
+        return body
+    for name in sorted(values, key=len, reverse=True):
+        if name in body:
+            body = re.sub(_alias_pattern(name), str(values[name]), body)
+    return body
+
+
 def normalise_named_argument_calls(body: str, table: dict[str, tuple[str, ...]],
                                    refused: Optional[list[str]] = None) -> str:
     """Rewrite every resolvable named-argument call in ``body`` to positional.
@@ -1496,6 +1547,47 @@ def _is_encoded_calldata(text: str) -> bool:
     return False
 
 
+#: ``new bytes(n)`` / ``new T[](n)``: a value the model does not track.
+_NEW_VALUE_RE = re.compile(
+    r"^new\s+(?P<type>[A-Za-z_]\w*(?:\[\])?)\s*(?:\(.*\)|\[.*\])$", re.S)
+
+#: A named-argument call the tree cannot resolve: ``Lib.f({a: x, b: y})``.
+_UNRESOLVED_NAMED_CALL_RE = re.compile(
+    r"(?P<lib>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(\s*"
+    r"(?P<block>\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})\s*\)")
+
+
+def opaque_named_calls(text: str, opaques: Optional[dict[str, tuple]],
+                       structs: Optional[dict]) -> Optional[str]:
+    """Replace an unresolvable named-argument call with a declared input.
+
+    A guard the model cannot evaluate must not become a silent no-op, and it
+    must not be guessed either. Used only where a *value* is read (a
+    ``require``/``if`` condition or an initializer), never for a bare call
+    statement, because a library call there can write the caller's storage.
+    A struct literal (``Foo({a: 1})``) is a value the model builds, not a call.
+    """
+    if opaques is None or "{" not in text:
+        return None
+    changed = False
+
+    def _sub(match: re.Match) -> str:
+        nonlocal changed
+        lib = match.group("lib")
+        root = lib.split(".")[0]
+        if structs and root in structs:
+            return match.group(0)
+        key = "__opaque_" + re.sub(r"\W+", "_", lib)
+        while key in opaques:
+            key += "_"
+        opaques[key] = (0, 1, 10 ** 18)
+        changed = True
+        return key
+
+    rewritten = _UNRESOLVED_NAMED_CALL_RE.sub(_sub, text)
+    return rewritten if changed else None
+
+
 def _parse_arg(text: str, opaques: Optional[dict[str, tuple]]) -> tuple:
     """Parse a call argument; encoded calldata is a bounded opaque value.
 
@@ -1510,6 +1602,18 @@ def _parse_arg(text: str, opaques: Optional[dict[str, tuple]]) -> tuple:
         while key in opaques:
             key += "_"
         opaques[key] = (0, 1)
+        return ("opaque", key)
+    fresh = _NEW_VALUE_RE.match(text.strip())
+    if fresh is not None:
+        # ``new bytes(n)`` / ``new T[](n)`` builds a value this model does not
+        # track; it is a declared input, never a zero the callee then divides by.
+        if opaques is None:
+            raise ValueError("a freshly built value without an opaque context")
+        safe_type = re.sub(r"\W+", "_", fresh.group("type"))
+        key = f"__new_{safe_type}"
+        while key in opaques:
+            key += "_"
+        opaques[key] = tuple(_opaque_domain(fresh.group("type")))
         return ("opaque", key)
     return parse_expression(text)
 
@@ -1891,8 +1995,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     assign_match = _ASSIGN_SPLIT_RE.match(stmt)
     struct_assign = bool(assign_match and _struct_literal_fields(
         assign_match.group("value").strip()) is not None)
+    # A named-argument block is a value inside a call, not a block statement:
+    # strip every call that carries one and reject only what still has braces.
+    brace_text = stripped_options
+    for pattern in (_CALL_NAMED_RE, _UNRESOLVED_NAMED_CALL_RE):
+        brace_text = pattern.sub("", brace_text)
     if (not struct_value and not struct_push and not struct_assign
-            and ("{" in stripped_options or "}" in stripped_options)):
+            and ("{" in brace_text or "}" in brace_text)):
         unmodelled.append(stmt)
         return False
     m = _STORAGE_ALIAS_RE.match(stmt)
@@ -1913,8 +2022,27 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         try:
             args = tuple(_parse_arg(arg, opaques) for arg in _split_args(m.group("args")))
         except ValueError:
-            unmodelled.append(stmt)
-            return False
+            # ``require(Lib.f({a: x}))``: the callee's arguments cannot be read,
+            # so its outcome is a declared input. A guard is a value, never a
+            # place a library writes storage, so this cannot hide a state change.
+            call_text = f"{m.group('receiver')}.{m.group('op')}({m.group('args')})"
+            rewritten = opaque_named_calls(call_text, opaques, structs)
+            if rewritten is None:
+                unmodelled.append(stmt)
+                return False
+            try:
+                cond = parse_expression(rewritten)
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            if condition is None and allow_guard:
+                guards.append(cond)
+                guard_text.append(f"require({rewritten})")
+            else:
+                effect = _Effect("require", "", None, cond, condition)
+                effects.append(effect)
+                ordered.append(effect)
+            return True
         call = _Call(m.group("receiver"), m.group("op"), args, condition,
                      require_return=True)
         calls.append(call)
@@ -1926,8 +2054,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         try:
             cond = parse_expression(cond_text)
         except ValueError:
-            unmodelled.append(stmt)
-            return False
+            rewritten = opaque_named_calls(cond_text, opaques, structs)
+            if rewritten is None:
+                unmodelled.append(stmt)
+                return False
+            try:
+                cond = parse_expression(rewritten)
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
+            cond_text = rewritten
         if condition is None and allow_guard:
             keyword = "assert" if stmt.startswith("assert") else "require"
             guards.append(cond)
@@ -1954,11 +2090,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _IF_REVERT_RE.match(stmt)
     if m:
+        cond_source = _first_arg(m.group(1))
         try:
-            cond = parse_expression(_first_arg(m.group(1)))
+            cond = parse_expression(cond_source)
         except ValueError:
-            unmodelled.append(stmt)
-            return False
+            rewritten = opaque_named_calls(cond_source, opaques, structs)
+            if rewritten is None:
+                unmodelled.append(stmt)
+                return False
+            try:
+                cond = parse_expression(rewritten)
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
         if condition is None and allow_guard:
             guards.append(("not", cond))
             guard_text.append(f"if ({m.group(1).strip()}) revert")
@@ -2730,7 +2874,8 @@ def _normalise_receiver(text: str) -> str:
     inner = text.strip()
     for _ in range(8):
         cast = re.fullmatch(
-            r"(?:payable|address|I[A-Za-z0-9_]*|[A-Z][A-Za-z0-9_]*)\s*\((.*)\)",
+            r"(?:payable|address|u?int\d*|bytes\d*|I[A-Za-z0-9_]*"
+            r"|[A-Z][A-Za-z0-9_]*)\s*\((.*)\)",
             inner, re.S)
         if cast is None:
             break
@@ -4738,10 +4883,12 @@ def synthesize(contract: ContractSurface, *,
     # callee's declared order. The rewrite runs before interpretation so the
     # guards, the call order and the coverage ledger all see the same text.
     named_table = _named_call_table({**dict(registry or {}), contract.name: contract})
+    enum_values = enum_value_table(contract, dict(registry or {}))
     refused_named: list[str] = []
     contract = replace(contract, functions=tuple(
-        replace(f, body=normalise_named_argument_calls(
-            f.body, named_table, refused_named))
+        replace(f, body=normalise_enum_members(
+            normalise_named_argument_calls(
+                f.body, named_table, refused_named), enum_values))
         for f in contract.functions))
     if solc_version:
         # An explicit compiler version settles the constructor spelling even

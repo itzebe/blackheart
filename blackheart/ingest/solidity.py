@@ -92,6 +92,10 @@ class ContractSurface:
     bases: tuple[str, ...] = ()
     state_types: tuple[tuple[str, str], ...] = ()
     structs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: Declared enums and their members in declaration order. A member's value
+    #: is its index, which is what makes ``Type.Member`` a constant the model
+    #: can evaluate instead of an identifier it cannot resolve.
+    enums: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: Declared event names. An event emission has no state effect, so the
     #: interpreter skips it instead of refusing the whole operation.
     events: tuple[str, ...] = ()
@@ -384,6 +388,24 @@ def _scan_state_types(
     return tuple(out)
 
 
+_ENUM_RE = re.compile(r"\benum\s+([A-Za-z_]\w*)\s*\{")
+
+
+def _scan_enums(
+    stripped: str, body_start: int, body_end: int
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    out: list[tuple[str, tuple[str, ...]]] = []
+    region = stripped[body_start:body_end]
+    for match in _ENUM_RE.finditer(region):
+        open_brace = body_start + match.end() - 1
+        close = _match_brace(stripped, open_brace)
+        members = tuple(
+            part.strip() for part in stripped[open_brace + 1:close].split(",")
+            if part.strip())
+        out.append((match.group(1), members))
+    return tuple(out)
+
+
 def _scan_structs(
     stripped: str, body_start: int, body_end: int
 ) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
@@ -517,6 +539,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
                 structs=_scan_structs(stripped, open_brace + 1, close),
+                enums=_scan_enums(stripped, open_brace + 1, close),
                 events=_scan_events(stripped, open_brace + 1, close),
                 modifier_params=_scan_modifier_params(
                     stripped, open_brace + 1, close),
