@@ -22,9 +22,14 @@ same way, with `"authorized": true` and the reason naming the scope.
 
 1. `hunt` -- the whole search portfolio, conditioned by `--profile`.
 2. `adversary search` -- the profile's bounded-exhaustive witness set.
-3. `pipeline` -- the source model, certifier and independent verification.
+3. `pipeline` -- the source model, certifier and independent verification. It
+   composes the target's link closure by default, as `mission` does, so the
+   driver never reaches a weaker determination than the command it wraps
+   (`--no-protocol` models one contract in isolation).
 4. `bounty gate` -- the program's own policy, known-issue corpus and duplicate
-   check decide whether the witness is payable.
+   check decide whether the witness is payable. `--known-issues` takes a corpus
+   path or a program name resolved under `--known-issues-root`, exactly as
+   `mission` does, so `preflight` output is used without hand-copying a path.
 
 No stage upgrades another: a lead is not a finding, and a clean scan is not a
 secure protocol. The driver's decision is the strongest evidence the run
