@@ -92,6 +92,26 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        guard_lines=2,
        rationale="An ownership transfer reachable by any caller is a takeover of every privileged path.",
        question="Can I call this setter directly and become the owner?"),
+    _r("sol-stored-rate-settlement", "oracle-manipulation", "high", ("Solidity",),
+       r"(?<!\bpublic )\b(?:stored|last|cached|saved)[A-Za-z]*(?:Price|Rate|price|rate)\b",
+       guard=r"deviation|maxDeviation|twap|chainlink|latestRoundData|heartbeat"
+             r"|=\s*[A-Za-z_]*[Ll]ive[A-Za-z_]*\s*\(",
+       guard_lines=1,
+       rationale="A rate cached earlier and read at settlement can be stale while a "
+                 "flash loan moves the live rate; the depositor buys the claim at the "
+                 "old price and the existing holders absorb the difference.",
+       question="Can I move the live rate and settle at this stored one before it is "
+                "refreshed, and is there a deviation bound?"),
+    _r("sol-native-yield-mint", "unbacked-debt", "high", ("Solidity",),
+       r"function\s+(?:accrue|harvest|mintYield|claimYield|distributeYield|accrueYield)"
+       r"[A-Za-z0-9_]*\s*\(",
+       guard=r"(?:require|assert|if)\s*\([^;]{0,120}(?:backing|reserve|surplus|collateral)",
+       guard_lines=10,
+       rationale="A native-yield module that raises supply without checking a realised "
+                 "reserve surplus creates tokens no asset backs; if the bridge credits "
+                 "them they leave the chain.",
+       question="Does this mint require backing, and does the bridge burn or lock the "
+                "supply before crediting the destination?"),
     _r("sol-unchecked-send", "silent-transfer-failure", "medium", ("Solidity",),
        r"\.send\s*\(",
        guard=r"(?:require\s*\(\s*[^;]*\.send|if\s*\(\s*!\s*[^;]*\.send|=\s*[^;]*\.send)",

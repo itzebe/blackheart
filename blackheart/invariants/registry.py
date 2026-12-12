@@ -30,6 +30,12 @@ from .attack_targets import (
     SafePermitToken,
 )
 from .pq_targets import PQ_TARGETS
+from .incident_targets import (
+    GuardedNativeYieldMint,
+    GuardedStakeRateGap,
+    NativeYieldMint,
+    StakeRateGap,
+)
 from .class_targets import (
     AccessRegistry,
     InputUnboundedBatch,
@@ -1155,6 +1161,28 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("oracle-future-timestamp", "oracle-future-timestamp-guarded",
      "an answer is dated in the future"),
 ]
+
+# Two recent incidents, modelled as executable classes: a claim credited at a
+# stored rate after the live one moved (hyUSD / Hylo), and a native-yield mint
+# no asset backs that is bridged out before reconcile (ApeChain).
+TARGET_SPECS.extend([
+    TargetSpec("stake-rate-gap", "stake-rate-gap", StakeRateGap),
+    TargetSpec("stake-rate-gap-guarded", "stake-rate-gap", GuardedStakeRateGap,
+               guarded=True),
+    TargetSpec("native-yield-mint", "native-yield-mint", NativeYieldMint),
+    TargetSpec("native-yield-mint-guarded", "native-yield-mint",
+               GuardedNativeYieldMint, guarded=True),
+])
+
+DIFFERENTIAL_PAIRS.extend([
+    ("stake-rate-gap", "stake-rate-gap-guarded",
+     "a share claim credited at the rate the protocol last stored, while the live "
+     "rate a flash loan can move has already diverged: the depositor buys the claim "
+     "at the stale price and the existing holders absorb the difference"),
+    ("native-yield-mint", "native-yield-mint-guarded",
+     "a native-yield module mints supply no reserve asset backs, then the bridge "
+     "credits the destination for it, so tokens that never existed leave the chain"),
+])
 
 # Post-quantum signature misuse: the flaws that survive a correct primitive.
 TARGET_SPECS.extend(

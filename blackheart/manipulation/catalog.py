@@ -717,6 +717,83 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
         limitations="Commit-reveal and private mempools defeat it.",
         references=("front-running",),
     ),
+    # ------------------------------------------------------------------ #
+    # market / accounting: move the number the code settles against
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="flash-loan-rate-gap",
+        name="Flash-move the live rate, settle at the stored one",
+        family="market",
+        mechanism="A protocol settles a deposit, redemption or claim at a rate "
+                  "it cached earlier (a stored price, a last-synced exchange "
+                  "rate, a checkpoint), while the live rate is derived from pool "
+                  "balances anyone can move. Move the live rate with a flash loan "
+                  "or a donation, transact at the stale rate, then unwind the "
+                  "move in the same block.",
+        impact="Receive more shares or assets than the deposit is worth; the "
+                "difference is paid by the holders already in the pool.",
+        outcome=_ABSORB,
+        levers=("market conditions", "transaction sequence", "timing"),
+        preconditions=("a stored/cached rate the settlement reads",
+                       "a live rate derived from movable pool balances",
+                       "a settlement path (deposit, redeem, claim)"),
+        signals=("storedprice", "stored_rate", "storedrate", "lastprice",
+                 "cachedprice", "cached_rate", "exchangerate", "exchange_rate",
+                 "lastsync", "checkpoint", "settle", "harvest", "accrue",
+                 "flashloan", "flash_loan", "flash", "twap", "deviation"),
+        required_any=("storedprice", "stored_rate", "storedrate", "lastprice",
+                      "cachedprice", "cached_rate", "exchangerate",
+                      "exchange_rate", "lastsync", "checkpoint"),
+        context_any=("settle", "harvest", "accrue", "deposit", "redeem",
+                     "claim", "withdraw"),
+        absent_any=("twapdeviation", "deviationbound", "deviation_bound"),
+        probe="Move the live rate (donate, large deposit, flash swap), then call "
+              "the settlement at the stored rate and unwind; compare the "
+              "attacker's value with a fair settlement at the live rate.",
+        evidence="the stored and live rate before and after the move, the credit "
+                 "the settlement issued, the share price before and after, and "
+                 "the other holders' claim value",
+        limitations="A settlement that reads the live rate, a TWAP with a "
+                    "deviation bound, or a rate that only governance can move "
+                    "defeats it. A model witness is not a deployment finding.",
+        references=("flash-loan price manipulation", "stale oracle/rate settlement",
+                    "hyUSD / Hylo, December 2025"),
+    ),
+    ManipulationPrimitive(
+        id="unbacked-native-mint",
+        name="Mint native supply no asset backs, then bridge it out",
+        family="accounting",
+        mechanism="A chain's native-yield or gas-token module increases supply for "
+                  "an accrued claim without proving a matching asset, and the "
+                  "bridge credits the destination for supply that was never "
+                  "locked or burned on the source. The minted supply leaves the "
+                  "chain before anyone reconciles the reserve.",
+        impact="Create tokens that never existed and move them off the chain, "
+                "draining the destination bridge's backing.",
+        outcome=_RECEIVE,
+        levers=("account state", "transaction sequence", "inputs"),
+        preconditions=("a supply-increase path (mint/accrue/distribute)",
+                       "a bridge that credits without a source-side lock or burn",
+                       "a reserve that is reconciled later, not per mint"),
+        signals=("nativeyield", "native_yield", "yield", "accrued", "accrue",
+                 "mint", "bridge", "bridged", "lock", "burn", "backing",
+                 "reserve", "totalsupply", "supply", "unbacked"),
+        required_any=("nativeyield", "native_yield", "accrued", "backing",
+                      "unbacked"),
+        context_any=("mint", "bridge", "burn", "lock"),
+        probe="Mint or accrue the maximum supply the path allows with no matching "
+              "deposit, then bridge it out; check whether supply exceeds backing "
+              "and whether the destination credit exceeds the source-side lock.",
+        evidence="supply and backing before and after each mint, the bridge "
+                 "credit and the source-side burn/lock, and the reserve "
+                 "reconciliation window",
+        limitations="A mint that requires a realised reserve surplus, a bridge "
+                    "that burns before crediting, and a per-mint reconciliation "
+                    "defeat it. The bridge's remote leg is not modelled here; "
+                    "only the source-side invariant is proved.",
+        references=("native yield accounting", "bridge mint/burn conservation",
+                    "ApeChain, December 2025"),
+    ),
 )
 
 BY_ID: dict[str, ManipulationPrimitive] = {p.id: p for p in CATALOG}

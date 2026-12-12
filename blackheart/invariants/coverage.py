@@ -71,6 +71,18 @@ CATEGORY_KIND: dict[str, str] = {
     "mcp-scope-overreach": "mcp-scope",
 }
 
+#: Categories that carry **additional** executable models beside the primary kind.
+#: The primary kind is the canonical representative (``CATEGORY_KIND``); an extra
+#: kind is a second, independently registered vulnerable/guarded pair that proves
+#: the engine can break a *shape* of the same class. It is additive: the primary
+#: mapping is never replaced, so no existing claim is weakened.
+CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
+    "oracle-manipulation": ("stake-rate-gap",),
+    "accounting-manipulation": ("stake-rate-gap",),
+    "unbacked-debt": ("native-yield-mint",),
+    "asset-theft": ("native-yield-mint",),
+}
+
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
@@ -156,6 +168,15 @@ KIND_NOTE: dict[str, str] = {
     "mcp-consent": "an OAuth code exchanged by a client the user did not consent to",
     "mcp-tenant": "a tool that trusts the requested tenant instead of the token claim",
     "mcp-scope": "a tool that honours the OAuth scope but not the source permission",
+    "stake-rate-gap": "a share claim credited at the rate the protocol last stored while "
+                      "a flash loan moves the live rate, so the depositor buys the claim "
+                      "at the stale price and the existing holders absorb the difference "
+                      "(the hyUSD / Hylo shape); the share price falls and the stale "
+                      "credit is recorded",
+    "native-yield-mint": "a native-yield module mints supply no reserve asset backs and "
+                         "the bridge credits the destination for it, so tokens that never "
+                         "existed leave the chain (the ApeChain shape); supply and bridged "
+                         "credit are checked against the backing",
     "settlement": "a deposit or egress settled more than once across two settlement "
                   "paths; a refund replayed with no idempotency check; a release to a "
                   "non-beneficiary; a zero bid that wins the auction",
@@ -232,9 +253,17 @@ def _coverage_for(category: str) -> CategoryCoverage:
     has_pair = any(not s.guarded for s in TARGET_SPECS if s.kind == kind) and \
         any(s.guarded for s in TARGET_SPECS if s.kind == kind)
     if kind and has_pair:
+        extras = [k for k in CATEGORY_EXTRA_KINDS.get(category, ())
+                  if any(not s.guarded for s in TARGET_SPECS if s.kind == k)
+                  and any(s.guarded for s in TARGET_SPECS if s.kind == k)]
+        for extra in extras:
+            targets = targets + _targets_of_kind(extra)
+        representative = KIND_NOTE.get(kind, "")
+        for extra in extras:
+            representative = f"{representative}; also {KIND_NOTE.get(extra, '')}"
         return CategoryCoverage(
             category=category, coverage=Coverage.MODELLED, kind=kind,
-            targets=targets, representative=KIND_NOTE.get(kind, ""),
+            targets=targets, representative=representative,
             reason=LIVE_VALIDATION.get(category, ""),
         )
     return CategoryCoverage(
