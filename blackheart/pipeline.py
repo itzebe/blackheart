@@ -1408,6 +1408,12 @@ def _sweep_priority(contract) -> int:
     return score
 
 
+def _has_entry_point(contract) -> bool:
+    """Does an unprivileged caller have anything to call on this contract?"""
+    return any(getattr(fn, "externally_callable", False)
+               for fn in getattr(contract, "functions", ()))
+
+
 def _sweep_order(contracts):
     ordered, seen = [], set()
     for c in sorted(contracts, key=lambda c: (
@@ -1431,7 +1437,22 @@ def _run_source_sweep(config, result, files, contracts, surface_source, ast_reas
     first incomplete result, and only NO_VIOLATION when every contract was
     screened and clean within the bound.
     """
-    production = _sweep_order(_production_contracts(contracts))
+    all_production = _sweep_order(_production_contracts(contracts))
+    # A contract with no externally callable function (a base class, a library,
+    # an abstract storage layout) has nothing an unprivileged attacker can call.
+    # Screening it produced UNMODELLED and that verdict then outranked a real
+    # contract's screened result -- a modellable tree reported as unmodelled.
+    # Its code is still analysed: it is inherited by the contract that is
+    # screened, so skipping the frame loses no statement.
+    production = [c for c in all_production if _has_entry_point(c)]
+    skipped = [c.name for c in all_production if not _has_entry_point(c)]
+    if not production:
+        result.status = "UNMODELLED"
+        result.reasons = [
+            "no production contract exposes an externally callable function"
+            + (f" ({', '.join(skipped)} carry no entry point)" if skipped else "")]
+        _stage(result, "sweep", "UNMODELLED", result.reasons[0])
+        return result
     names = [c.name for c in production]
     if len(production) > _SWEEP_CAP:
         chosen = _pick_contract(contracts, "")
@@ -1491,6 +1512,8 @@ def _run_source_sweep(config, result, files, contracts, surface_source, ast_reas
     screened = ", ".join(n for n, _ in children)
     chosen.reasons = [
         f"source sweep screened {len(children)} contract(s): {screened}"
+        + (f"; skipped {', '.join(skipped)} (no externally callable function, "
+           f"analysed through the contract that inherits it)" if skipped else "")
     ] + chosen.reasons
     if chosen.status == "NO_VIOLATION":
         chosen.reasons.insert(

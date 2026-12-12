@@ -168,27 +168,50 @@ def _solc_version(path: Path) -> tuple[int, int, int]:
     return (0, 0, 0)
 
 
+def _path_solc() -> Optional[Path]:
+    """The ``solc`` the toolchain resolver finds, wherever it is installed.
+
+    A host can carry a package-installed ``solc`` that lives in no versioned
+    layout (a distro package, a Foundry bin, a CI image). Scanning only the
+    svm/solc-select directories reported ``NO_COMPILER`` on a machine where
+    ``solc --version`` worked, which is the worst kind of wrong: it hides a
+    model the host could build.
+    """
+    from ..engines.solidity.base import resolve_tool
+
+    resolved = resolve_tool("solc")
+    if resolved is not None and Path(resolved.binary).is_file():
+        return Path(resolved.binary)
+    return None
+
+
 def _iter_solc_binaries() -> Iterable[tuple[tuple[int, int, int], Path]]:
     """Every installed versioned solc, including svm/solc-select layouts."""
     seen: set[str] = set()
+    candidates: list[Path] = []
+    direct = _path_solc()
+    if direct is not None:
+        candidates.append(direct)
     for directory in _solc_dirs():
         if not directory.is_dir():
             continue
-        for pattern in ("solc-*", "*/solc-*", "*/solc"):
+        for pattern in ("solc", "solc-*", "*/solc-*", "*/solc"):
             for path in directory.glob(pattern):
-                if not path.is_file() or not os.access(path, os.X_OK):
-                    continue
-                resolved = str(path.resolve())
-                if resolved in seen:
-                    continue
-                version = _solc_version(path)
-                if version == (0, 0, 0):
-                    match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(path.parent))
-                    if not match:
-                        continue
-                    version = tuple(int(part) for part in match.groups())
-                seen.add(resolved)
-                yield version, path
+                candidates.append(path)
+    for path in candidates:
+        if not path.is_file() or not os.access(path, os.X_OK):
+            continue
+        resolved = str(path.resolve())
+        if resolved in seen:
+            continue
+        version = _solc_version(path)
+        if version == (0, 0, 0):
+            match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(path.parent))
+            if not match:
+                continue
+            version = tuple(int(part) for part in match.groups())
+        seen.add(resolved)
+        yield version, path
 
 
 def _installed_solc_versions() -> list[tuple[tuple[int, int, int], Path]]:
