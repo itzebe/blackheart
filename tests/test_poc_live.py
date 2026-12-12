@@ -95,8 +95,13 @@ def test_source_witness_runs_as_a_foundry_poc(tmp_path, forge):
 
     assert result.status == "REPRODUCED", data
     assert result.poc.get("status") == "PASS", data
-    assert "test_certificate_witness" in result.poc.get("output", ""), data
-    assert '"status":"Success"' in result.poc.get("output", ""), data
+    output = result.poc.get("output", "")
+    # Either renderer is a real run: the single-contract one names the test
+    # ``test_certificate_witness``, the twin-aware one ``test_protocol_witness``
+    # and adds the control test to the same file.
+    assert ("test_certificate_witness" in output
+            or "test_protocol_witness" in output), data
+    assert '"status":"Success"' in output, data
     assert result.verification["independence"] == "INDEPENDENT_ENGINE", data
     assert result.verification["checks"]["independent_engine"]["passed"] is True
     assert result.verification["checks"]["control_integrity"]["passed"] is True
