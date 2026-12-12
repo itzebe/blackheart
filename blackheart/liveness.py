@@ -64,11 +64,22 @@ def classify_deployment_truth(payload: Any) -> tuple[str, str]:
         return DeploymentLiveness.UNKNOWN.value, "no deployment truth record"
 
     status = str(payload.get("status") or "")
-    if status not in _VERIFIED_STATUSES:
+    if status == "BYTECODE_ONLY":
+        # The address does have code; what it lacks is a verified source, so the
+        # runtime cannot be bound to source. Saying "not deployed" here would
+        # talk an operator past a live target.
         return (
             DeploymentLiveness.NOT_DEPLOYED.value,
+            "the address has code but no verified source, so the runtime is "
+            "not verified against a live deployment",
+        )
+    if status not in _VERIFIED_STATUSES:
+        # ``UNAVAILABLE`` means the chain could not be read. Nothing is claimed
+        # about the address, and an unread chain is never a clean result.
+        return (
+            DeploymentLiveness.UNKNOWN.value,
             f"deployment truth status is {status or 'missing'}; "
-            "the code is not verified against a live deployment",
+            "nothing is claimed about the address",
         )
 
     from .ingest.truth import validate_deployment_truth

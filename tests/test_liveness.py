@@ -38,6 +38,18 @@ def test_bytecode_only_is_not_deployed():
     assert "not verified" in reason
 
 
+def test_an_unreadable_deployment_is_unknown_not_absent():
+    """An unreachable chain says nothing about the address."""
+    status, reason = classify_deployment_truth(_truth(status="UNAVAILABLE"))
+    assert status == DeploymentLiveness.UNKNOWN.value
+    assert "nothing is claimed" in reason
+
+
+def test_an_unverified_read_is_unknown():
+    status, _ = classify_deployment_truth(_truth(status="UNVERIFIED"))
+    assert status == DeploymentLiveness.UNKNOWN.value
+
+
 def test_verified_but_unbound_is_stale_source():
     status, _ = classify_deployment_truth(_truth(source_bound=False))
     assert status == DeploymentLiveness.STALE_SOURCE.value
