@@ -4058,28 +4058,63 @@ TOKEN_CLAIM_HINTS = (
 )
 
 
-def _ether_solvency_invariants(mappings: tuple[str, ...]) -> list[InvariantSpec]:
+def _claim_fields(models: tuple["OpModel", ...]) -> dict[str, str]:
+    """Mapping name -> the struct field it records a claim in.
+
+    ``claims[msg.sender].owed`` writes ``target='claims'`` with
+    ``member='owed'``, so the ledger's *field* carries the claim meaning even
+    when the mapping is called ``claims``. Without this a struct-valued ledger
+    derived no invariant at all and the target read as clean.
+    """
+    fields: dict[str, str] = {}
+    for model in models:
+        for effect in model.effects:
+            if effect.member and effect.index is not None:
+                fields.setdefault(effect.target, effect.member)
+    return fields
+
+
+def _ether_solvency_invariants(mappings: tuple[str, ...],
+                               claim_fields: dict[str, str] | None = None
+                               ) -> list[InvariantSpec]:
     """The contract's ether must cover the claims it records.
 
     A payout that leaves without debiting its claim is the bug this catches:
     ``sweep()`` sends ``address(this).balance`` to the caller and reduces
     nothing. It is derived only for a contract that handles value at all, and
-    only for a mapping that records what callers are owed.
+    only for a mapping that records what callers are owed -- by its own name or
+    by the struct field it writes.
     """
-    claims = [m for m in mappings
-              if any(hint in m.lower() for hint in ETHER_CLAIM_HINTS)]
+    claim_fields = claim_fields or {}
+    claims: list[tuple[str, str]] = []
+    for mapping in mappings:
+        field = claim_fields.get(mapping, "")
+        by_name = any(hint in mapping.lower() for hint in ETHER_CLAIM_HINTS)
+        by_field = bool(field) and any(
+            hint in field.lower() for hint in ETHER_CLAIM_HINTS)
+        if by_name or by_field:
+            claims.append((mapping, field))
     return [InvariantSpec(
         f"ether:solvency:{mapping}",
-        f"the contract's ether covers sum({mapping})",
-        _make_ether_solvency(mapping),
+        f"the contract's ether covers sum({mapping}"
+        + (f".{field})" if field else ")"),
+        _make_ether_solvency(mapping, field),
         severity_if_broken="high",
-    ) for mapping in claims]
+    ) for mapping, field in claims]
 
 
-def _make_ether_solvency(mapping: str):
+def _make_ether_solvency(mapping: str, field: str = ""):
+    def amount(entry: object) -> int:
+        if isinstance(entry, dict):
+            if field:
+                value = entry.get(field, 0)
+                return value if isinstance(value, int) else 0
+            return sum(v for v in entry.values() if isinstance(v, int))
+        return entry if isinstance(entry, int) else 0
+
     def check(state: dict) -> bool:
         claims = state.get(mapping) or {}
-        return state.get(_ETHER, 0) >= sum(claims.values())
+        return state.get(_ETHER, 0) >= sum(amount(v) for v in claims.values())
     return check
 
 
@@ -4462,7 +4497,8 @@ def synthesize(contract: ContractSurface, *,
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     if _models_use_ether(tuple(models)):
-        invariants.extend(_ether_solvency_invariants(mappings))
+        invariants.extend(_ether_solvency_invariants(
+            mappings, _claim_fields(tuple(models) + tuple(helpers))))
     has_unchecked = any(e.wrapping for m in models for e in m.effects)
     if ((wrap or has_unchecked)
             and any(i.inv_id.startswith("conservation:") for i in invariants)):

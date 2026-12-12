@@ -1451,3 +1451,59 @@ contract Monitor {
                for c in model.calls)
     assert any(e.target == "paused" and e.condition is not None
                for e in model.effects)
+
+
+# --------------------------------------------------------------------------- #
+# B3: a mapping-to-struct claim ledger
+# --------------------------------------------------------------------------- #
+CLAIMS_VULNERABLE = """
+pragma solidity 0.8.20;
+contract ClaimsV {
+    struct Claim { uint256 owed; }
+    mapping(address => Claim) public claims;
+    function fund() external payable { claims[msg.sender].owed += msg.value; }
+    function withdraw() external {
+        uint256 a = claims[msg.sender].owed;
+        payable(msg.sender).transfer(a);
+    }
+}
+"""
+
+CLAIMS_GUARDED = CLAIMS_VULNERABLE.replace("contract ClaimsV", "contract ClaimsG").replace(
+    "        payable(msg.sender).transfer(a);",
+    "        claims[msg.sender].owed = 0;\n        payable(msg.sender).transfer(a);")
+
+
+def test_a_mapping_to_struct_claim_derives_an_ether_solvency_invariant():
+    """The ledger's *field* carries the claim, not only its name.
+
+    ``claims[msg.sender].owed`` is a struct-field write. Before this, the
+    mapping derived no invariant at all and a contract that pays a claim without
+    zeroing it reported NO_VIOLATION.
+    """
+    target, report = synthesize(_contract(CLAIMS_VULNERABLE))
+    assert "ether:solvency:claims" in report.invariants
+    state = target.reset()
+    assert target.step(state, "fund", "attacker", {"__value__": 5})
+    assert state["claims"]["attacker"]["owed"] == 5
+    assert target.step(state, "withdraw", "attacker", {})
+    # The claim was paid but never debited: solvency is broken.
+    broken = [i for i in target.invariants()
+              if i.inv_id.endswith("ether:solvency:claims") and not i.predicate(state)]
+    assert broken
+
+
+def test_the_guarded_mapping_to_struct_twin_is_clean_and_reproducibly_different(tmp_path):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    vulnerable = tmp_path / "Claims.sol"
+    vulnerable.write_text(CLAIMS_VULNERABLE + "\n" + CLAIMS_GUARDED, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(vulnerable), contract_name="ClaimsV",
+        control_source=str(vulnerable), control_contract="ClaimsG",
+        max_depth=2, write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.invariant_id.endswith("ether:solvency:claims")
+    assert result.verification["checks"]["control_integrity"]["passed"] is True
