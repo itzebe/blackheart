@@ -29,7 +29,7 @@ from blackheart.intelligence import (
     score_source,
 )
 from blackheart.intelligence.providers import RoutedSearch
-from blackheart.intelligence.youcom import IntelResult, Source
+from blackheart.intelligence.youcom import ErrorKind, IntelResult, Source
 
 
 # --------------------------------------------------------------------------- #
@@ -126,8 +126,8 @@ def test_strong_match_is_likely_duplicate():
     assert result.searched is True
     assert result.top is not None and result.top.url == MATCHING.url
     hints = result.gate_hints()
-    assert hints["known_or_fixed"] is True
-    assert hints["duplicate_check"] == MATCHING.url
+    assert hints["known_or_fixed"] is None
+    assert hints["duplicate_check"] == f"possible known issue: {MATCHING.url}"
 
 
 def test_fix_wording_is_known_fixed():
@@ -256,6 +256,134 @@ def test_result_serialises_with_gate_hints():
         {build_queries(_finding())[0]: [MATCHING]}))
     payload = result.to_dict()
     assert payload["status"] == "LIKELY_DUPLICATE"
-    assert payload["gate"]["known_or_fixed"] is True
+    # A strong match does not *claim* the program knows the issue (only
+    # ``assume_known`` does), and it must not clear the novelty gate.
+    assert payload["gate"]["known_or_fixed"] is None
+    assert payload["gate"]["duplicate_check"].startswith("possible known issue:")
     assert json.dumps(payload)  # JSON-serialisable
     assert "lead, not a verdict" in " ".join(payload["limitations"])
+
+
+# --------------------------------------------------------------------------- #
+# A thin search is not novelty: only a substantive provider can say NO_MATCH
+# --------------------------------------------------------------------------- #
+
+class _ThinSearcher:
+    """A keyless entity API: it answers, but it indexes no vulnerability report."""
+
+    provider = "wikipedia"
+
+    def __init__(self):
+        self.calls = 0
+
+    def search(self, query, *, count, order, allow_fallback, timeout):
+        self.calls += 1
+        result = IntelResult(operation="search", ok=True, provider=self.provider,
+                             query=query)
+        result.sources = []
+        return RoutedSearch(ok=True, provider=self.provider, result=result)
+
+
+def test_a_thin_only_search_is_unknown_and_the_gate_refuses_it():
+    from blackheart.bounty.gate import duplicate_check_established
+
+    result = check_duplicate(_finding(), searcher=_ThinSearcher())
+    assert result.searched is True
+    assert result.status == "UNKNOWN"
+    assert "never NO_MATCH" in result.reason
+    hint = result.gate_hints()["duplicate_check"]
+    assert hint.startswith("searched only by thin providers")
+    assert duplicate_check_established(hint)[0] is False
+
+
+def test_a_substantive_empty_search_is_no_match_and_the_gate_accepts_it():
+    from blackheart.bounty.gate import duplicate_check_established
+
+    result = check_duplicate(_finding(), searcher=FakeSearcher())
+    assert result.status == "NO_MATCH" and result.searched
+    hint = result.gate_hints()["duplicate_check"]
+    assert hint == "searched, no strong match"
+    assert duplicate_check_established(hint)[0] is True
+
+
+def test_a_dead_primary_falls_through_to_a_keyless_provider(monkeypatch):
+    """A configured-but-out-of-credit primary must not turn the check into no-search."""
+    import blackheart.intelligence.providers as providers
+
+    calls: list[str] = []
+
+    class _Dead:
+        name = "you.com"
+        requires_key = True
+        paid = False
+
+        def available(self):
+            return True
+
+        def search(self, query, *, count=10, **kwargs):
+            calls.append("you.com")
+            r = IntelResult(operation="search", query=query, provider="you.com")
+            r.error = "HTTP 402: payment required"
+            r.error_kind = ErrorKind.PAYMENT_REQUIRED
+            return r
+
+    class _Live:
+        name = "github"
+        requires_key = False
+        paid = False
+
+        def available(self):
+            return True
+
+        def search(self, query, *, count=10, **kwargs):
+            calls.append("github")
+            r = IntelResult(operation="search", ok=True, query=query, provider="github")
+            r.sources = []
+            return r
+
+    registry = providers.ProviderRegistry()
+    registry._providers = {"you.com": _Dead(), "github": _Live()}
+    router = providers.SearchRouter(registry=registry)
+    routed = router.search("Vault reentrancy", allow_fallback=True)
+    assert routed.ok and routed.provider == "github"
+    assert calls == ["you.com", "github"]
+
+
+class _Cache:
+    """A cache that already holds a thin-provider answer."""
+
+    def __init__(self, hit):
+        self.hit = hit
+        self.puts = 0
+
+    @staticmethod
+    def key(query, **kwargs):
+        return "k"
+
+    def get(self, key):
+        return self.hit
+
+    def put(self, key, result):
+        self.puts += 1
+
+
+def test_a_cached_thin_answer_is_not_served_to_a_novelty_question():
+    thin = IntelResult(operation="search", ok=True, provider="wikipedia", query="q")
+    thin.sources = []
+    cache = _Cache(thin)
+    searcher = FakeSearcher()
+    result = check_duplicate(_finding(), searcher=searcher, cache=cache)
+    assert searcher.calls >= 1, "the thin cached answer was served instead of re-searching"
+    assert result.status == "NO_MATCH"
+    assert cache.puts >= 1
+
+
+def test_a_cached_failure_is_not_served_as_the_current_result():
+    """A past outage must not be replayed as an answer on a later check."""
+    failed = IntelResult(operation="search", provider="you.com", query="q")
+    failed.error = "HTTP 402: payment required"
+    cache = _Cache(failed)
+    searcher = FakeSearcher()
+    result = check_duplicate(_finding(), searcher=searcher, cache=cache)
+    assert searcher.calls >= 1
+    assert result.searched is True and result.status == "NO_MATCH"

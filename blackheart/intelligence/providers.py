@@ -35,6 +35,8 @@ Rules carried from the rest of the project:
 from __future__ import annotations
 
 import json
+import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -162,14 +164,17 @@ class _KeylessProvider:
         return True
 
     def _get_json(self, url: str, *, timeout: int,
-                  user_agent: str = USER_AGENT) -> tuple[Optional[dict], int, str, str]:
+                  user_agent: str = USER_AGENT,
+                  headers: Optional[dict] = None,
+                  ) -> tuple[Optional[dict], int, str, str]:
         """GET ``url`` and parse JSON.
 
         Returns ``(payload, status, error, error_kind)``. A non-2xx, a network
         failure, or an unparsable body yields ``payload=None`` with a reason --
         never a fabricated payload.
         """
-        req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+        merged = {"User-Agent": user_agent, **(headers or {})}
+        req = urllib.request.Request(url, headers=merged)
         try:
             with paced(req.host or url) as slot:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -311,6 +316,80 @@ class WikipediaProvider(_KeylessProvider):
         return result
 
 
+class GitHubProvider(_KeylessProvider):
+    """GitHub issue/PR search (keyless; a token raises the rate limit).
+
+    For a code target this is the most relevant novelty source there is: a prior
+    report, advisory or fix usually lands as an issue, a pull request or a
+    security advisory in the same repository. It is a *substantive* provider --
+    unlike the entity APIs, "no result" here is real evidence that no public
+    report carries the identifiers the query names.
+    """
+
+    name = "github"
+    requires_key = False
+    paid = False
+    description = ("Keyless GitHub issue/PR search (GITHUB_TOKEN raises the rate "
+                   "limit); authoritative for public reports on a code target.")
+    BASE = "https://api.github.com/search/issues"
+
+    @staticmethod
+    def token() -> str:
+        return os.environ.get("GITHUB_TOKEN", "").strip()
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        q = _github_query(query)
+        if not q:
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+        params = urllib.parse.urlencode({
+            "q": q, "per_page": max(1, min(count, 30)), "sort": "updated",
+        })
+        headers = {"Accept": "application/vnd.github+json"}
+        token = self.token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        payload, status, error, kind = self._get_json(
+            f"{self.BASE}?{params}", timeout=timeout, headers=headers)
+        result.raw_status = status
+        if payload is None:
+            result.error = error
+            result.error_kind = kind
+            return result
+        result.ok = True
+        sources: list[Source] = []
+        for item in payload.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("html_url") or "").strip()
+            if not url:
+                continue
+            title = str(item.get("title") or "").strip()[:200]
+            body = str(item.get("body") or "")[:600]
+            sources.append(Source(
+                url=url, title=title, snippets=[body] if body else [],
+                description=body, provider=self.name))
+        result.sources = sources[:count]
+        if not result.sources:
+            result.warnings = ["GitHub issue search returned no matching issues or pull requests"]
+        return result
+
+
+def _github_query(query: str) -> str:
+    """A GitHub search phrase from an engine query.
+
+    The engine's queries carry ``:"`` separators (``ingest:Bank vulnerability``);
+    GitHub reads a colon as a search qualifier, so an unknown one is rejected.
+    Keep the words, drop the qualifier punctuation.
+    """
+    words = re.findall(r"[A-Za-z0-9_.\-]+", query.replace(":", " "))
+    # The search API rejects a query that does not name a result kind.
+    return " ".join(words[:12]) + " is:issue"
+
+
 def _strip_html(text: str) -> str:
     """Remove the <span> highlight markup Wikipedia wraps matches in."""
     out, depth = [], 0
@@ -342,6 +421,7 @@ class ProviderRegistry:
                  project_root: Optional[str] = None) -> None:
         self._providers: dict[str, object] = {}
         self.register(YouComProvider(youcom_client))
+        self.register(GitHubProvider())
         self.register(DuckDuckGoProvider())
         self.register(WikipediaProvider())
         self.disabled: dict[str, str] = {}
@@ -364,6 +444,10 @@ class ProviderRegistry:
         if name not in self._providers:
             raise KeyError(f"unknown provider {name!r}; known: {', '.join(self._providers)}")
         return self._providers[name]
+
+    def find(self, name: str):
+        """The provider, or ``None`` -- the router's tolerant lookup."""
+        return self._providers.get(name)
 
     def names(self) -> list[str]:
         return list(self._providers)
@@ -401,7 +485,12 @@ class ProviderRegistry:
 
 #: Default preference order. You.com first (best coverage), then the keyless
 #: fallbacks. A caller may override with ``order=``.
-DEFAULT_ORDER = ("you.com", "duckduckgo", "wikipedia")
+DEFAULT_ORDER = ("you.com", "github", "duckduckgo", "wikipedia")
+
+#: Providers that index public reports for software. A "no result" from one of
+#: these is evidence; a "no result" from an entity/definition API is not, and a
+#: duplicate check that only reached the thin providers must say so.
+SUBSTANTIVE_PROVIDERS = frozenset({"you.com", "github"})
 
 #: The primary provider. When it is *configured*, it is the only provider the
 #: router uses by default -- the keyless "generic" providers (DuckDuckGo IA,
@@ -481,12 +570,19 @@ class SearchRouter:
         # stops a hunt from silently answering with a generic keyless provider.
         effective = order
         if not allow_fallback and PRIMARY_PROVIDER in order:
-            primary = self.registry.get(PRIMARY_PROVIDER)
-            if primary.available():
+            primary = self.registry.find(PRIMARY_PROVIDER)
+            if primary is not None and primary.available():
                 effective = (PRIMARY_PROVIDER,)
 
         for name in effective:
-            provider = self.registry.get(name)
+            # A provider named in the order may not be registered here (a project
+            # disabled it, or a caller supplied a narrower registry). That is a
+            # skipped provider, not a crash.
+            provider = self.registry.find(name)
+            if provider is None:
+                attempts.append({"provider": name, "skipped": True,
+                                 "reason": "not registered"})
+                continue
             if not provider.available():
                 attempts.append({"provider": name, "skipped": True,
                                  "reason": "not configured"})

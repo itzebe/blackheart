@@ -470,16 +470,29 @@ def review_prompt(record: Any, result: PipelineResult,
     return "\n".join(lines)
 
 
-def _review_verdict(text: str) -> str:
-    """The reviewer's own verdict line, with markdown decoration removed.
+#: The reviewer's verdict vocabulary. A word outside it is not a verdict.
+_VERDICT_WORDS = {
+    "CONFIRM": "CONFIRM", "CONFIRMED": "CONFIRM",
+    "REJECT": "REJECT", "REJECTED": "REJECT",
+    "UNCLEAR": "UNCLEAR", "INCONCLUSIVE": "UNCLEAR", "UNVERIFIED": "UNCLEAR",
+}
 
-    A model that answers ``**VERDICT: CONFIRM**`` confirmed; a missing or
-    unrecognised verdict is not a confirmation.
+
+def _review_verdict(text: str) -> str:
+    """The reviewer's verdict *token* -- ``CONFIRM``, ``REJECT`` or ``UNCLEAR``.
+
+    A real reviewer writes its verdict and then explains it
+    (``VERDICT: CONFIRM -- the guarded control rejects the same sequence``). Only
+    the leading word is the decision; treating the whole line as the verdict
+    rejected every annotated confirmation. An unrecognised word is no verdict,
+    never a confirmation.
     """
     for line in text.splitlines():
         cleaned = line.strip().lstrip("*#>-\u2013 ").strip().upper()
         if cleaned.startswith("VERDICT:"):
-            return cleaned.split(":", 1)[1].strip().strip("*# ").strip()
+            answer = cleaned.split(":", 1)[1].strip().strip("*# ").strip()
+            word = re.split(r"[^A-Z]+", answer, maxsplit=1)[0] if answer else ""
+            return _VERDICT_WORDS.get(word, "")
     return ""
 
 

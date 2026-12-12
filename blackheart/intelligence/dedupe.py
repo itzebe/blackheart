@@ -34,7 +34,13 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .providers import DEFAULT_ORDER, DEFAULT_TIMEOUT, RoutedSearch, SearchRouter
+from .providers import (
+    DEFAULT_ORDER,
+    DEFAULT_TIMEOUT,
+    SUBSTANTIVE_PROVIDERS,
+    RoutedSearch,
+    SearchRouter,
+)
 from .cache import QueryCache
 from .youcom import IntelResult, Source, redact_secrets
 
@@ -230,12 +236,25 @@ class DedupeResult:
         duplicate/known fields, never decide eligibility.
         """
         if self.duplicate and self.top is not None:
-            return {"known_or_fixed": True, "duplicate_check": self.top.url}
-        return {
-            "known_or_fixed": None,
-            "duplicate_check": ("searched, no strong match" if self.searched
-                                else "not searched"),
-        }
+            # A strong match means novelty is *not* established. It is recorded
+            # as the gate's "possible known issue" marker rather than a URL the
+            # novelty gate would read as a clear check; only ``assume_known``
+            # turns it into a knowledge claim.
+            return {"known_or_fixed": None,
+                    "duplicate_check": f"possible known issue: {self.top.url}"}
+        substantive = bool(set(self.providers) & SUBSTANTIVE_PROVIDERS)
+        if self.searched and substantive:
+            # NO_MATCH clears novelty; RELATED says "read these sources" but does
+            # not block. Either way a substantive provider answered.
+            return {"known_or_fixed": None,
+                    "duplicate_check": "searched, no strong match"}
+        if self.searched:
+            # A thin search completed but could not establish novelty; the gate
+            # must read that as unchecked, not as a clear result.
+            return {"known_or_fixed": None,
+                    "duplicate_check": "searched only by thin providers ("
+                                       + ", ".join(self.providers) + ")"}
+        return {"known_or_fixed": None, "duplicate_check": "not searched"}
 
     def to_dict(self) -> dict:
         return {
@@ -269,11 +288,20 @@ class DedupeResult:
 
 def _search(searcher: Any, cache: Optional[QueryCache], query: str, *,
             count: int, order: tuple[str, ...], allow_fallback: bool,
-            timeout: int) -> RoutedSearch:
+            timeout: int, require_substantive: bool = False) -> RoutedSearch:
     if cache is not None:
         key = QueryCache.key(query, count=count, order=order,
                              allow_fallback=allow_fallback)
         hit = cache.get(key)
+        # A cached answer from a thin provider is not an answer to a novelty
+        # question: it was produced when the substantive provider was down, and
+        # serving it again would hide the outage behind a fresh timestamp.
+        # A failed request is not an answer: serving it again would report a
+        # past outage as the current result. A thin answer is not an answer to a
+        # novelty question. Both are re-searched.
+        if hit is not None and (not hit.ok or (
+                require_substantive and hit.provider not in SUBSTANTIVE_PROVIDERS)):
+            hit = None
         if hit is not None:
             return RoutedSearch(ok=hit.ok, provider=hit.provider or "cache",
                                 result=hit,
@@ -288,7 +316,7 @@ def _search(searcher: Any, cache: Optional[QueryCache], query: str, *,
                               query=query)
         return RoutedSearch(ok=False, provider="", result=failure,
                             attempts=[{"provider": "", "ok": False, "error": error}])
-    if cache is not None and routed.result is not None:
+    if cache is not None and routed.ok and routed.result is not None:
         cache.put(QueryCache.key(query, count=count, order=order,
                                  allow_fallback=allow_fallback), routed.result)
     return routed
@@ -302,6 +330,10 @@ def cached_search(searcher: Any, cache: Optional[QueryCache], query: str, *,
     return _search(searcher, cache, query, count=count, order=order,
                    allow_fallback=allow_fallback, timeout=timeout)
 
+
+#: What makes a target/component *identifiable* in a search result: a repository
+#: path or a deployed address. A bare contract name is not one.
+_IDENTITY = re.compile(r"/|0x[0-9a-fA-F]{6,}")
 
 def score_source(finding: Any, source: Source) -> tuple[float, str]:
     """A deterministic, explainable overlap score for one search result.
@@ -329,6 +361,16 @@ def score_source(finding: Any, source: Source) -> tuple[float, str]:
              + 0.15 * min(overlap, 1.0) + 0.10 * authoritative)
     if not (component_hit or target_hit):
         score = min(score, STRONG_SCORE - 0.01)
+    # A bare contract name is not an identity: "VulnerableBank" names a different
+    # example in a dozen unrelated test corpora, and reading that collision as a
+    # duplicate would block a genuine report. A strong duplicate claim needs a
+    # repository path or an address to bind it.
+    identity = str(getattr(finding, "component", "") or "")
+    if not identity.strip():
+        identity = str(getattr(finding, "target", "") or "")
+    identifiable = bool(_IDENTITY.search(identity))
+    if not identifiable:
+        score = min(score, STRONG_SCORE - 0.01)
 
     reasons = []
     if component_hit:
@@ -346,7 +388,7 @@ def score_source(finding: Any, source: Source) -> tuple[float, str]:
 
 def check_duplicate(finding: Any, *, searcher: Any = None,
                     cache: Optional[QueryCache] = None, count: int = 8,
-                    max_queries: int = 3, allow_fallback: bool = False,
+                    max_queries: int = 3, allow_fallback: bool = True,
                     order: tuple[str, ...] = DEFAULT_ORDER,
                     timeout: int = DEFAULT_TIMEOUT) -> DedupeResult:
     """Search for an existing report of this finding and classify the result."""
@@ -361,7 +403,8 @@ def check_duplicate(finding: Any, *, searcher: Any = None,
 
     for query in queries:
         routed = _search(router, cache, query, count=count, order=order,
-                         allow_fallback=allow_fallback, timeout=timeout)
+                         allow_fallback=allow_fallback, timeout=timeout,
+                         require_substantive=True)
         result = routed.result
         if result is not None and result.ok:
             searched = True
@@ -387,9 +430,20 @@ def check_duplicate(finding: Any, *, searcher: Any = None,
     limitations = ["A search result is a lead, not a verdict; NO_MATCH is not proof "
                    "the issue is novel."]
 
+    substantive = sorted(providers & set(SUBSTANTIVE_PROVIDERS))
     if not matches:
-        if searched:
+        if searched and substantive:
             status, reason = "NO_MATCH", "search ran; no result overlapped the finding"
+        elif searched:
+            # An entity API answering "nothing" is not evidence about prior
+            # reports. Say so instead of converting a thin search into novelty.
+            status = "UNKNOWN"
+            reason = ("searched only by providers that do not index vulnerability "
+                      "reports (" + ", ".join(sorted(providers)) + "); this is "
+                      "UNKNOWN, never NO_MATCH")
+            limitations.append(
+                "Only thin providers answered; no substantive provider ("
+                + ", ".join(sorted(SUBSTANTIVE_PROVIDERS)) + ") completed a search.")
         else:
             status = "UNKNOWN"
             reason = "no search completed" + (": " + "; ".join(failures[:3]) if failures else "")
@@ -407,8 +461,16 @@ def check_duplicate(finding: Any, *, searcher: Any = None,
         elif any(m.score >= WEAK_SCORE for m in matches):
             status = "RELATED"
             reason = "weak overlap with existing material; read the sources"
-        else:
+        elif substantive:
             status, reason = "NO_MATCH", "search ran; no result overlapped the finding"
+        else:
+            status = "UNKNOWN"
+            reason = ("searched only by providers that do not index vulnerability "
+                      "reports (" + ", ".join(sorted(providers)) + "); this is "
+                      "UNKNOWN, never NO_MATCH")
+            limitations.append(
+                "Only thin providers answered; no substantive provider ("
+                + ", ".join(sorted(SUBSTANTIVE_PROVIDERS)) + ") completed a search.")
 
     if failures:
         limitations.append(f"{len(failures)} query/queries failed: " + "; ".join(failures[:3]))

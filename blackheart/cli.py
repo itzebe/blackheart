@@ -2655,7 +2655,7 @@ def cmd_scoreboard(args: argparse.Namespace) -> int:
                     getattr(args, "cache", "") or default_cache_dir(),
                     ttl=getattr(args, "ttl", 86400))
                 dedupe_candidate(record, searcher=SearchRouter(), cache=cache,
-                                 allow_fallback=getattr(args, "allow_fallback", False),
+                                 allow_fallback=getattr(args, "allow_fallback", True),
                                  assume_known=getattr(args, "assume_known", False))
             outcome = gate_candidate(record)
         try:
@@ -8358,7 +8358,7 @@ def cmd_bounty(args: argparse.Namespace) -> int:
                 ttl=getattr(args, "ttl", 86400))
             result = dedupe_candidate(
                 record, searcher=SearchRouter(), cache=cache,
-                allow_fallback=getattr(args, "allow_fallback", False),
+                allow_fallback=getattr(args, "allow_fallback", True),
                 assume_known=getattr(args, "assume_known", False))
             dedupe_payload = result.to_dict()
         out = gate_candidate(record)
@@ -9849,7 +9849,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         artifacts = run_mission(
             config, directory=args.out or None, program=program, corpus=corpus,
             dedupe=getattr(args, "dedupe", False), searcher=searcher, cache=cache,
-            allow_fallback=getattr(args, "allow_fallback", False),
+            allow_fallback=getattr(args, "allow_fallback", True),
             assume_known=getattr(args, "assume_known", False),
             deployment=deployment, severity=getattr(args, "severity", "") or "",
             review=review)
@@ -11421,7 +11421,11 @@ def build_parser() -> argparse.ArgumentParser:
     sbr.add_argument("--no-cache", action="store_true")
     sbr.add_argument("--cache", default="")
     sbr.add_argument("--ttl", type=int, default=86400)
-    sbr.add_argument("--allow-fallback", action="store_true")
+    sbr.add_argument("--no-fallback", dest="allow_fallback", action="store_false",
+                     help="do not fall back to a keyless provider")
+    sbr.add_argument("--allow-fallback", dest="allow_fallback", action="store_true",
+                     help=argparse.SUPPRESS)
+    sbr.set_defaults(allow_fallback=True)
     sbr.add_argument("--assume-known", action="store_true")
     sbr.set_defaults(func=cmd_scoreboard)
     sbv = sbsub.add_parser("verify", help="verify the outcome ledger's hash chain")
@@ -12571,8 +12575,11 @@ def build_parser() -> argparse.ArgumentParser:
     dd.add_argument("--max-queries", type=int, default=3)
     dd.add_argument("--order", default=",".join(DEFAULT_ORDER),
                     help="comma-separated provider preference order")
-    dd.add_argument("--allow-fallback", action="store_true",
-                    help="opt in to the keyless fallbacks when the primary fails")
+    dd.add_argument("--no-fallback", dest="allow_fallback", action="store_false",
+                    help="do not fall back to a keyless provider when the primary fails")
+    dd.add_argument("--allow-fallback", dest="allow_fallback", action="store_true",
+                    help=argparse.SUPPRESS)
+    dd.set_defaults(allow_fallback=True)
     dd.add_argument("--cache", default="", help="cache directory (default: user cache)")
     dd.add_argument("--no-cache", action="store_true", help="disable the query cache")
     dd.add_argument("--ttl", type=int, default=86400, help="cache TTL in seconds")
@@ -13400,8 +13407,11 @@ def build_parser() -> argparse.ArgumentParser:
     bg.add_argument("--cache", default="", help="dedupe cache directory")
     bg.add_argument("--no-cache", action="store_true", help="disable the dedupe cache")
     bg.add_argument("--ttl", type=int, default=86400, help="cache TTL in seconds")
-    bg.add_argument("--allow-fallback", action="store_true",
-                    help="opt in to keyless fallbacks when You.com fails")
+    bg.add_argument("--no-fallback", dest="allow_fallback", action="store_false",
+                    help="do not fall back to a keyless provider when the primary fails")
+    bg.add_argument("--allow-fallback", dest="allow_fallback", action="store_true",
+                    help=argparse.SUPPRESS)
+    bg.set_defaults(allow_fallback=True)
     bg.add_argument("--known-issues", default="",
                     help="corpus JSON path or program name; screens the candidate "
                          "against the program's own documented known issues")
@@ -13929,7 +13939,11 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--no-cache", action="store_true")
     ms.add_argument("--cache", default="")
     ms.add_argument("--ttl", type=int, default=86400)
-    ms.add_argument("--allow-fallback", action="store_true")
+    ms.add_argument("--no-fallback", dest="allow_fallback", action="store_false",
+                    help="do not fall back to a keyless provider for the duplicate check")
+    ms.add_argument("--allow-fallback", dest="allow_fallback", action="store_true",
+                    help=argparse.SUPPRESS)
+    ms.set_defaults(allow_fallback=True)
     ms.add_argument("--assume-known", action="store_true")
     ms.add_argument("--out", default="")
     ms.add_argument("--json", action="store_true")
@@ -15016,7 +15030,7 @@ def cmd_engage(args: argparse.Namespace) -> int:
                     getattr(args, "cache", "") or default_cache_dir(),
                     ttl=getattr(args, "ttl", 86400))
                 dedupe_candidate(candidate, searcher=SearchRouter(), cache=cache,
-                                 allow_fallback=getattr(args, "allow_fallback", False),
+                                 allow_fallback=getattr(args, "allow_fallback", True),
                                  assume_known=getattr(args, "assume_known", False))
             outcome = gate_candidate(candidate)
             if not outcome.submission_ready:

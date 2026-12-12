@@ -77,6 +77,7 @@ KNOWN_ISSUE_UNVERIFIED_BLOCKER = BOUNTY_KNOWN_ISSUE_UNVERIFIED
 #: ``NO_MATCH``; neither may stand in for a completed check.
 _DUPLICATE_UNCHECKED = (
     "not searched", "unknown", "unverified", "not checked", "possible known issue",
+    "searched only by thin providers",
 )
 
 #: A duplicate check older than this is stale and must be re-run at submission.
@@ -91,6 +92,17 @@ def _age_days(timestamp: str) -> Optional[int]:
     if then.tzinfo is None:
         then = then.replace(tzinfo=timezone.utc)
     return (datetime.now(timezone.utc) - then).days
+
+
+def duplicate_check_unchecked(value: str | Any) -> bool:
+    """Whether the recorded text is an *unchecked* marker (never a result).
+
+    ``"not searched"``, ``"unknown"`` and ``"searched only by thin providers"``
+    record an attempt that established nothing. A later completed search may
+    replace one; a completed check never may.
+    """
+    text = str(value or "").strip().lower()
+    return (not text) or any(marker in text for marker in _DUPLICATE_UNCHECKED)
 
 
 def duplicate_check_established(value: str | Any) -> tuple[bool, str]:

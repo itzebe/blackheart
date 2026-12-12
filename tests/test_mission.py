@@ -846,3 +846,22 @@ def test_the_review_material_carries_the_control_run_and_the_value_ledger():
         poc_control = {}
 
     assert "GUARDED CONTROL RUN: none" in review_prompt(_Record(), _NoControl())
+
+
+def test_an_annotated_verdict_line_is_read_as_its_leading_token():
+    """A reviewer writes its verdict and then explains it.
+
+    The whole line was compared to "CONFIRM", so every annotated confirmation
+    ('VERDICT: CONFIRM -- the guarded control rejects it') was read as no
+    verdict and PAYABLE could never be reached from `mission --review`.
+    """
+    from blackheart.mission import _review_verdict
+
+    assert _review_verdict(
+        "VERDICT: CONFIRM - the guarded control rejects the same sequence") == "CONFIRM"
+    assert _review_verdict("**VERDICT: CONFIRM**") == "CONFIRM"
+    assert _review_verdict("VERDICT: REJECT -- no control run") == "REJECT"
+    assert _review_verdict("VERDICT: UNCLEAR -- evidence missing") == "UNCLEAR"
+    # An ambiguous word is not a confirmation.
+    assert _review_verdict("VERDICT: CONFIRMATION PENDING") == ""
+    assert _review_verdict("no verdict here") == ""
