@@ -427,6 +427,19 @@ def _stage(result: PipelineResult, stage: str, status: str,
     result.stages.append(PipelineStage(stage, status, summary, detail or {}))
 
 
+def _no_invariant(target: Any) -> str:
+    """The reason a target with no declared invariant is not a clean result.
+
+    A search proves nothing when the model states no claim: "no violation" over
+    an empty invariant set is vacuous, and reporting it is how a real bug in an
+    unmodelled ledger reads as safety.
+    """
+    if tuple(target.invariants()):
+        return ""
+    return ("no invariant was derived for this target, so the search had nothing "
+            "to falsify; an empty invariant set is not a clean result")
+
+
 def _belief_blocks_clean(result: PipelineResult) -> bool:
     """A clean search is not a clean target while the belief is untested."""
     return not result.belief.get("tested", False)
@@ -1913,6 +1926,12 @@ def _run_protocol_source_pipeline(
             result.reasons = [truncated]
             _stage(result, "certify", "INCOMPLETE", truncated)
             return result
+        empty = _no_invariant(target)
+        if empty:
+            result.status = "INCOMPLETE"
+            result.reasons = [empty]
+            _stage(result, "certify", "INCOMPLETE", empty)
+            return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
                           "composed protocol model; this is a bound, not proof of safety"]
@@ -2596,6 +2615,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "INCOMPLETE"
             result.reasons = [truncated]
             _stage(result, "certify", "INCOMPLETE", truncated)
+            return result
+        empty = _no_invariant(target)
+        if empty:
+            result.status = "INCOMPLETE"
+            result.reasons = [empty]
+            _stage(result, "certify", "INCOMPLETE", empty)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "

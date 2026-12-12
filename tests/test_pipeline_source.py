@@ -106,16 +106,38 @@ def test_source_pipeline_uses_a_guarded_control_when_supplied(tmp_path):
 def test_source_pipeline_reports_a_bounded_negative_honestly(tmp_path):
     path = tmp_path / "Safe.sol"
     path.write_text(
-        "contract Safe { uint256 public x; function set(uint256 v) external {"
-        " require(v < 10); x = v; } }",
+        "contract Safe { uint256 public x; address public owner;"
+        " constructor() { owner = msg.sender; }"
+        " modifier onlyOwner() { require(msg.sender == owner); _; }"
+        " function set(uint256 v) external onlyOwner { require(v < 10); x = v; } }",
         encoding="utf-8",
     )
     result = run_source_pipeline(PipelineConfig(
         source_path=str(path), contract_name="Safe", max_depth=2,
         write_finding=False, evidence_root=str(tmp_path / "evidence"),
     ))
-    assert result.status == "NO_VIOLATION"
+    assert result.status == "NO_VIOLATION", result.to_dict()
     assert "bound" in result.reasons[0]
+
+
+def test_a_contract_with_no_invariant_is_incomplete_not_clean(tmp_path):
+    """Nothing to falsify is not a clean result.
+
+    A model that states no claim cannot report NO_VIOLATION: the search was
+    vacuous, and a real bug in an unmodelled ledger would read as safety.
+    """
+    path = tmp_path / "Nothing.sol"
+    path.write_text(
+        "contract Nothing { uint256 public x; function set(uint256 v) external {"
+        " require(v < 10); x = v; } }",
+        encoding="utf-8",
+    )
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path), contract_name="Nothing", max_depth=2,
+        write_finding=False, evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "INCOMPLETE", result.to_dict()
+    assert "nothing to falsify" in result.reasons[0]
 
 
 def test_source_pipeline_writes_an_evidence_backed_strongly_supported_finding(tmp_path):
