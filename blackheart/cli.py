@@ -4384,7 +4384,16 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
 
 
 def cmd_capability(args: argparse.Namespace) -> int:
-    """Print the honest capability matrix and self-diagnosis."""
+    """Print the honest capability matrix, or its ranking by blocking power."""
+    if getattr(args, "rank", False):
+        from . import capability_ranking
+
+        if getattr(args, "json", False):
+            print(json.dumps(capability_ranking.as_dict(), indent=2))
+        else:
+            print(capability_ranking.render_markdown())
+        return 0
+
     from .capability import as_dict, render_markdown
 
     if getattr(args, "json", False):
@@ -11746,6 +11755,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="what the engine can and cannot do, and the gaps found in the last missions",
     )
     cap.add_argument("--json", action="store_true", help="emit the matrix as JSON")
+    cap.add_argument(
+        "--rank", action="store_true",
+        help="rank the capabilities by what blocks the goal, with what is lacking")
     cap.set_defaults(func=cmd_capability)
 
     lang = sub.add_parser(

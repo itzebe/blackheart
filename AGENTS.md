@@ -261,6 +261,23 @@ same command **without** `--poc` was `POTENTIALLY PAYABLE`, and the reviewer's
 `REJECT` named the reason (no guarded-control run). The machinery is proven; a
 real payout additionally needs a real program and a real target.
 
+**Capability is ranked by what blocks the goal, not graded by opinion.**
+`blackheart capability --rank` (`blackheart/capability_ranking.py`,
+`docs/CAPABILITY_RANKING.md`) scores every capability on a six-rung ladder --
+`ABSENT` / `LEAD` / `MODELLED` / `EXECUTED` / `BOUND` / `PAYABLE`, each rung a
+claim about what a command *did* on real code -- and ranks by
+`len(blocks) * (target - level)`: the width of the blockage times the distance
+left. The answer to "can it find a payable bug unaided" is a conjunction
+(`not any(row.open)`), never a score, so one capability below target makes it
+`No` however strong the rest is. Current binding constraint: `source-model`
+(MODELLED at 2, target 5) -- the live whitechain run modelled 6 of 20 `Bridge`
+operations with 34 reachable gaps -- then `control-synthesis` (2), then
+`contract-selection` (2), then `toolchain-portability` (4). Every row names its
+evidence, what is lacking, the next action and acceptance paths that a test
+asserts exist; the doc must equal the renderer or `tests/test_capability_ranking.py`
+fails. Do not raise a level without a measurement, and do not rank a capability
+up because its module got bigger.
+
 **One command finds a program and gets to work.** `blackheart recruit
 {list,plan,run}` (`blackheart/recruit/`) is the intake layer: it reads candidate
 programs from the watchlist registry or an operator file, fetches each one's

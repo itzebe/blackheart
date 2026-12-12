@@ -1,0 +1,170 @@
+# The capability ranking: what to fix first
+
+> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (MODELLED at level 2, target 5), and 12 of 14 capabilities are below target.
+
+Priority is `blocked × distance`: the number of capabilities this one gates, times how far it still has to climb. A capability nothing depends on ranks low even when it is far from done, because closing it would not move the goal.
+
+## The ladder
+
+| level | name | what it claims |
+|---|---|---|
+| 0 | ABSENT | no command and no model |
+| 1 | LEAD | a scanner or rule produces a lead; nothing is executed |
+| 2 | MODELLED | an executable model covers a bounded subset; a witness can be produced on a fixture, not on arbitrary third-party code |
+| 3 | EXECUTED | the model is derived from real third-party source and runs on it |
+| 4 | BOUND | the execution is bound to a deployment or a control and independently reproduced: a distinct engine re-runs it and a guarded twin rejects the same sequence |
+| 5 | PAYABLE | the whole chain reaches a policy-gated PAYABLE determination with evidence and no human step |
+
+## Ranked
+
+| # | capability | level | target | blocks | priority |
+|---|---|---|---|---|---|
+| 1 | `source-model` — Statement model over real third-party source | 2 MODELLED | 5 | 6 | 18 |
+| 2 | `control-synthesis` — Manufacture the guarded control | 2 MODELLED | 5 | 3 | 9 |
+| 3 | `contract-selection` — Choose the contract that is actually deployed | 2 MODELLED | 4 | 2 | 4 |
+| 4 | `toolchain-portability` — Install and verify every engine on a clean host | 4 BOUND | 5 | 3 | 3 |
+| 5 | `independent-review` — An independent reviewer that is actually independent | 3 EXECUTED | 5 | 1 | 2 |
+| 6 | `cross-contract` — Compose a protocol across contracts and proxies | 3 EXECUTED | 4 | 1 | 1 |
+| 7 | `deployment-binding` — Prove the source is the deployed runtime | 4 BOUND | 5 | 1 | 1 |
+| 8 | `poc-generation` — A Foundry PoC that runs without a human finishing it | 4 BOUND | 5 | 1 | 1 |
+| 9 | `program-intake` — Find a program and start work | 4 BOUND | 5 | 1 | 1 |
+| 10 | `autonomy` — One command to a determination | 4 BOUND | 5 | 0 | 0 |
+| 11 | `language-breadth` — Depth outside Solidity | 2 MODELLED | 3 | 0 | 0 |
+| 12 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
+| 13 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
+| 14 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
+
+### 1. `source-model` — Statement model over real third-party source
+
+- **Now**: level 2 (MODELLED), target 5 (PAYABLE).
+- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` 6 of 20 operations modelled, 34 reachable items outside the model, `certify INCOMPLETE`, first gap `Bridge.sol:139 initialize`. The same wall on the pinned benchmark: DAO 45 reachable items outside the model, Cream 42, Compound 25.
+- **What is lacking**: assembly blocks, `try/catch`, `while`/unbounded loops, index-dependent bounds, ternaries and multi-call expressions, and the proxy `initialize` idiom are unmodelled, so a real bridge cannot be certified even when its logic is simple.
+- **Next**: close the highest-frequency unmodelled construct on a real tree -- the proxy `initialize`/assembly-free constructor pattern -- one construct per commit, each with a guarded twin and a coverage number that moves.
+- **Acceptance**: a real tree's modelled share rises and no guarded twin fires; `blackheart closure coverage` reports the new construct MODELLED (`tests/test_synthesize.py`, `tests/test_ast_synthesis.py`, `tests/test_model_coverage.py`, `docs/CLOSURE.md`)
+- **Blocks**: `cross-contract`, `state-machine-search`, `poc-generation`, `control-synthesis`, `autonomy`, `language-breadth`
+
+### 2. `control-synthesis` — Manufacture the guarded control
+
+- **Now**: level 2 (MODELLED), target 5 (PAYABLE).
+- **Evidence**: `blackheart/control.py` fetches a pinned patched commit and replays the witness against it; the mission refuses to confirm without a control, and it cannot make one. `recruit run` on whitechain stopped at `no reproduction` rather than inventing a twin.
+- **What is lacking**: a patched twin must already exist upstream or be supplied by the operator, so the loop cannot close on a target with no fix commit.
+- **Next**: synthesise a minimal patch from the invariant family (zero the claim before the payout, add the missing guard, snapshot before the read) and require REPRODUCED on the target and CLEAN on the patch.
+- **Acceptance**: a witness confirmed against a synthesised control, with the patch recorded as evidence (`blackheart/control.py`, `tests/test_control.py`, `docs/CLOSURE.md`)
+- **Blocks**: `poc-generation`, `independent-review`, `autonomy`
+
+### 3. `contract-selection` — Choose the contract that is actually deployed
+
+- **Now**: level 2 (MODELLED), target 4 (BOUND).
+- **Evidence**: the recruiter's ranking scored OpenZeppelin bases at share 1.0 and the bridge at 0.3, so the pipeline's size heuristic chose the bridge; nothing in the tree said which contract the program deployed, and the ranking is recorded as information only.
+- **What is lacking**: entry-point selection is a heuristic over source shape. The deployment manifest (Hardhat ignition, a Foundry script, a proxy admin) is not read, so the model can be spent on a base class or a library.
+- **Next**: derive the target contract from the protocol's own deployment configuration and its proxy, and record why it was chosen.
+- **Acceptance**: the whitechain ranking names the deployed bridge implementation, and a base class is never selected as the target (`tests/test_protocol_semantics.py`, `docs/INGEST.md`)
+- **Blocks**: `source-model`, `autonomy`
+
+### 4. `toolchain-portability` — Install and verify every engine on a clean host
+
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: `engines doctor` verifies every pin and exits 1 on a gap; `install.sh` installs the scanners and the Rust/Substrate and live-protocol layers; `resolve_tool` searches the install paths explicitly. Halmos builds but fails on forge-std 1.17 `deployCode`; aderyn was removed because its download URL 404s.
+- **What is lacking**: the pins are verified on this host, not proven on a clean one: no CI job installs them and runs `engines doctor` + `tools verify` from scratch, and one engine (Halmos) is recorded UNSUPPORTED on a common harness shape.
+- **Next**: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.
+- **Acceptance**: a green clean-host job with 0 missing engines and 0 missing tools (`tests/test_toolchain.py`, `tests/test_language_scanners.py`, `docs/SECURITY_TOOL_COMPATIBILITY.md`)
+- **Blocks**: `state-machine-search`, `poc-generation`, `deployment-binding`
+
+### 5. `independent-review` — An independent reviewer that is actually independent
+
+- **Now**: level 3 (EXECUTED), target 5 (PAYABLE).
+- **Evidence**: gate 6 records `INDEPENDENT_MODEL` / `SAME_MODEL` / `UNRECORDED` and refuses a same-model `CONFIRMED`; `resolve_reviewer_model` reports `configured`, `verified` and `available` separately, so a key that is present but invalid is never read as a reviewer.
+- **What is lacking**: no verified distinct reviewer is configured here, so the workflow falls back to a same-model review recorded honestly as SAME_MODEL, which cannot confirm. The credential is an external input.
+- **Next**: verify one distinct provider with a liveness probe, and make the mission name the missing input instead of silently degrading.
+- **Acceptance**: a `CONFIRMED` determination whose gate-6 provenance is `INDEPENDENT_MODEL` and whose probe passed (`tests/test_reviewer_optional.py`, `tests/test_verification_independence.py`, `docs/MULTI_MODEL.md`)
+- **Blocks**: `autonomy`
+
+### 6. `cross-contract` — Compose a protocol across contracts and proxies
+
+- **Now**: level 3 (EXECUTED), target 4 (BOUND).
+- **Evidence**: `ingest/protocol.py` composes several contracts with explicit links and rolls the caller back when a callee reverts; an interface-typed receiver resolves to the one concrete implementation and two candidates are ambiguous, never guessed.
+- **What is lacking**: a receiver with two concrete implementations, `delegatecall` to a receiver the actor chooses, and proxy storage slots beyond EIP-1967 and ZeppelinOS stay unmodelled.
+- **Next**: resolve the proxy implementation in the model itself (read the slot, execute the implementation body) and record the resolution.
+- **Acceptance**: a proxy target is certified through its implementation with the slot read recorded as evidence (`tests/test_protocol_semantics.py`, `tests/test_token_interface.py`)
+- **Blocks**: `source-model`
+
+### 7. `deployment-binding` — Prove the source is the deployed runtime
+
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: `deployment bind` resolves an RPC, fetches the verified source, recompiles with metadata stripped and emits a complete `CompatibilityRecord`; `FindingRecord` refuses `CONFIRMED` for an address target without a runtime-bound truth record.
+- **What is lacking**: a runtime match plus ABI-selector evidence is not a semantic-equivalence proof, and a compiler version that differs from the deployed one degrades to `STALE_SOURCE` rather than a proof.
+- **Next**: select the compiler from the deployed metadata and require byte-equality of the metadata-stripped runtime, else stay `STALE_SOURCE`.
+- **Acceptance**: an address target reaches `CONFIRMED` only through a runtime-bound truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused (`tests/test_deployment_binding.py`, `tests/test_verified_pipeline.py`, `docs/CLOSURE.md`)
+- **Blocks**: `autonomy`
+
+### 8. `poc-generation` — A Foundry PoC that runs without a human finishing it
+
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: eleven templates chosen from the recovered surface, plus the template-free `generic:token-conservation`; a real pair selects nine; DVDF `UnstoppableVault` is falsified against a patched control under the same harness and the control is clean.
+- **What is lacking**: constructor arguments, helper deployments and proxies are inferred only for the shapes the templates know; the Aave wrapper's four-interface constructor remains a named limit and a surface that supports none is `UNMODELLED`.
+- **Next**: infer constructor arguments and helper deployments from the deployment manifest, and return INCOMPLETE (never invent) when a required argument cannot be derived.
+- **Acceptance**: a source witness runs as a Foundry PoC on a tree the generator has never seen, and fails on the guarded twin (`tests/test_pocgen.py`, `tests/test_foundry_backend.py`, `tests/test_harnessgen.py`, `docs/HARNESS.md`)
+- **Blocks**: `autonomy`
+
+### 9. `program-intake` — Find a program and start work
+
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: `recruit plan --slug whitechain` -> READY with the policy sha256 recorded; `recruit run` cloned 143 files at `a9b7a82e`, excluded 9 known issues and reached a determination with no operator input beyond the slug.
+- **What is lacking**: candidates come from a registry or an operator file; discovery of a *new* program is a separate, partial layer, and nothing here submits a report or records a payout.
+- **Next**: join `watch discover` to `recruit plan` so a newly listed program is assessed without an operator step, and keep submission manual.
+- **Acceptance**: a discovered program reaches a determination without an operator typing its slug (`tests/test_recruit.py`, `tests/test_watch_discover.py`, `docs/RECRUIT.md`)
+- **Blocks**: `autonomy`
+
+### 10. `autonomy` — One command to a determination
+
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: `mission`, `driver` and `autonomy` reach a determination under one authorization; a source-only witness is `POTENTIALLY PAYABLE`, never `PAYABLE`.
+- **What is lacking**: the human still chooses the target and supplies the two external inputs (control, reviewer). The chain is honest about that; it is not free of it.
+- **Next**: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
+- **Acceptance**: a determination reached with no human step beyond authorization (`tests/test_mission.py`, `tests/test_driver.py`, `tests/test_autonomy.py`, `docs/AUTONOMY.md`)
+
+### 11. `language-breadth` — Depth outside Solidity
+
+- **Now**: level 2 (MODELLED), target 3 (EXECUTED).
+- **Evidence**: 23 code languages scanned by a fail-closed rule pack, 11 derive a model, 2 are replay-only and 10 are leads-only; every tier is read from one registry.
+- **What is lacking**: only Solidity is deep. Rust/Anchor, Go and Vyper are modelled at authorization/accounting level; the rest is a lead or a narrow two-account token shape.
+- **Next**: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
+- **Acceptance**: a non-Solidity target reaches `REPRODUCED` on its own source (`tests/test_languages.py`, `docs/LANGUAGES.md`)
+
+### 12. `state-machine-search` — Search the model for a witness
+
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: certifier 130/130 on the 130-pair differential corpus at depth 6; 17/17 modelled historical classes at depth 4; a stochastic negative is reported as not-found-within-budget.
+- **What is lacking**: it searches the model it is given. Its reach is the model's reach, so it is not the bottleneck and must not be optimised first.
+- **Next**: keep it bound to the model; do not raise the search budget to compensate for a model gap.
+- **Acceptance**: no witness is ever claimed outside the model's reach (`tests/test_assurance.py`, `tests/test_differential_escalation.py`, `docs/SELF_EVALUATION.md`)
+
+### 13. `evidence-triage` — Evidence, findings and the triage gate
+
+- **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
+- **Evidence**: findings repository, SARIF 2.1.0 round-trip with a re-applied confirmation gate, content-addressed baseline, and a triage gate that refuses `STRONGLY_SUPPORTED` as a finding.
+- **Next**: nothing; keep the gate in front of every report path.
+- **Acceptance**: no report renders a `STRONGLY_SUPPORTED` record as a finding (`tests/test_findings.py`, `tests/test_sarif.py`, `tests/test_acceptance.py`, `docs/SARIF.md`)
+
+### 14. `policy-gate` — Eligibility from the program's own policy
+
+- **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
+- **Evidence**: Gates A-D, six dispositions, the program's known-issue corpus mandatory before `POTENTIALLY PAYABLE`, and a duplicate check that must have searched; no score is read.
+- **Next**: nothing; keep it fail-closed.
+- **Acceptance**: a candidate without a verified policy snapshot stays `F_NOT_ASSESSED` (`tests/test_bounty_gate.py`, `tests/test_policy_temporal.py`, `docs/BOUNTY.md`)
+
+## What it takes, in order
+
+1. `source-model` to level 5: close the highest-frequency unmodelled construct on a real tree -- the proxy `initialize`/assembly-free constructor pattern -- one construct per commit, each with a guarded twin and a coverage number that moves.
+2. `control-synthesis` to level 5: synthesise a minimal patch from the invariant family (zero the claim before the payout, add the missing guard, snapshot before the read) and require REPRODUCED on the target and CLEAN on the patch.
+3. `contract-selection` to level 4: derive the target contract from the protocol's own deployment configuration and its proxy, and record why it was chosen.
+4. `toolchain-portability` to level 5: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.
+5. `independent-review` to level 5: verify one distinct provider with a liveness probe, and make the mission name the missing input instead of silently degrading.
+6. `cross-contract` to level 4: resolve the proxy implementation in the model itself (read the slot, execute the implementation body) and record the resolution.
+7. `deployment-binding` to level 5: select the compiler from the deployed metadata and require byte-equality of the metadata-stripped runtime, else stay `STALE_SOURCE`.
+8. `poc-generation` to level 5: infer constructor arguments and helper deployments from the deployment manifest, and return INCOMPLETE (never invent) when a required argument cannot be derived.
+9. `program-intake` to level 5: join `watch discover` to `recruit plan` so a newly listed program is assessed without an operator step, and keep submission manual.
+10. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
+11. `language-breadth` to level 3: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
+12. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
+

@@ -286,6 +286,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — tools, versions, verification states
 - [docs/SECURITY_TOOL_COMPATIBILITY.md](docs/SECURITY_TOOL_COMPATIBILITY.md) — the mandatory language-aware policy and the verified per-language tool registry
 - [docs/CAPABILITIES.md](docs/CAPABILITIES.md) — deployed-contract intelligence (read-only on-chain verification)
+- [docs/CAPABILITY_RANKING.md](docs/CAPABILITY_RANKING.md) — the capabilities ranked by what blocks the goal, with the ladder, the evidence, what is lacking and the next action (`blackheart capability --rank`)
 - [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) — the authorization gate
 - [docs/INTEGRITY.md](docs/INTEGRITY.md) — log integrity: threat model, hash chain, HMAC, checkpoints
 - [docs/PORTABILITY.md](docs/PORTABILITY.md) — running across independent sandboxes
