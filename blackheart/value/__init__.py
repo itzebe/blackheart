@@ -586,7 +586,7 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
     acct.attacker_profit = (
         acct.attacker_final_capital - acct.attacker_initial_capital
         if attacker is not None else 0)
-    acct.victim_loss = (victim_loss(start_model, end_model, attacker)
+    acct.victim_loss = (victim_loss(start_model, end_model, attacker or "")
                         + writeoff - attacker_writeoff)
 
     # Protocol loss: protocol-held scalar value that decreased (value that left
