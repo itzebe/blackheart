@@ -324,8 +324,16 @@ def render_source_poc(
     deployed_address: str = "",
     proxy: bool = False,
     helper_deployments: tuple[tuple[str, list[Any]], ...] = (),
+    control_name: str = "",
 ) -> PocCandidate:
-    """Render a Foundry test from the witness, or say why it cannot."""
+    """Render a Foundry test from the witness, or say why it cannot.
+
+    With ``control_name`` (a guarded twin in the same source map) the file also
+    carries ``test_control_rejects``: the same witness replayed against the twin
+    with the same violation assertion, which must FAIL. Without it the reviewer
+    has no executed evidence that the witness is specific to the vulnerable
+    contract, and can only reject the finding.
+    """
     conservation = _CONSERVATION.match(invariant_id)
     authorization = _AUTHORIZATION.match(invariant_id)
     solvency = _SOLVENCY.match(invariant_id)
@@ -454,7 +462,6 @@ def render_source_poc(
     if ".." in parts:
         parts = [parts[-1]]
     import_path = "../src/" + "/".join(parts)
-    helper_names = "".join(f", {name}" for name, _ in helper_deployments)
     proxy_contract = ""
     if proxy:
         proxy_contract = """
@@ -529,6 +536,68 @@ contract BHReentrantActor {
 
     snapshot = (f"        address initialOwner = target.{authorization.group(1)}();\n"
                 if authorization else "")
+
+    control_function = ""
+    control_test_name = ""
+    control_import = ""
+    control_sources: tuple[str, ...] = ()
+    if control_name and control_name != contract:
+        control_reason = ""
+        if deployed_address or proxy:
+            # The witness runs against an existing address; there is no twin
+            # deployed beside it to run the control against.
+            control_reason = ("a fork or proxy target cannot deploy a guarded twin; "
+                              "the control test is not rendered")
+        elif not _IDENT.match(control_name):
+            control_reason = f"control name {control_name!r} is not an identifier"
+        else:
+            control_path = _source_path(control_name, files, "")
+            if not control_path:
+                control_reason = (f"the guarded twin {control_name!r} has no source "
+                                  "in the PoC's file map")
+            else:
+                twin_args, twin_helpers, twin_reason = infer_deployment(
+                    files, control_name)
+                if twin_reason:
+                    control_reason = (f"the guarded twin {control_name!r} cannot be "
+                                      f"deployed: {twin_reason}")
+                else:
+                    def _to_control(text: str) -> str:
+                        text = text.replace("target.", "control.").replace(
+                            "address(target)", "address(control)")
+                        for actor in ("attacker", "victim"):
+                            text = text.replace(f"{actor}Actor",
+                                                f"{actor}ControlActor")
+                        return text
+
+                    twin_helper_lines = "\n".join(
+                        f"        {name} {name.lower()} = new {name}"
+                        f"({', '.join(_literal(v) for v in values)});"
+                        for name, values in twin_helpers)
+                    control_function = f"""
+    function test_control_rejects() public {{
+        address attacker = address(0xA11CE);
+        address victim = address(0xB0B);
+{twin_helper_lines}
+        {control_name} control = new {control_name}({', '.join(_literal(v) for v in twin_args)});
+{_to_control(actor_helpers)}
+{_to_control(deal_line)}{_to_control(snapshot)}{_to_control(calls)}
+{_to_control(assertion)}
+    }}
+"""
+                    control_test_name = "test_control_rejects"
+                    control_import = f", {control_name}"
+                    control_sources = (control_path,)
+        if control_reason:
+            control_note = "; " + control_reason
+        else:
+            control_note = "; the guarded twin is replayed as test_control_rejects"
+    else:
+        control_note = ""
+    if control_name and control_name != contract:
+        inferred_note += control_note
+
+    helper_names = "".join(f", {name}" for name, _ in helper_deployments) + control_import
     solidity = f"""// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
@@ -558,13 +627,14 @@ contract BlackheartCertificateTest {{
 {deal_line}{snapshot}{calls}
 {assertion}
     }}
-}}
+{control_function}}}
 """
     return PocCandidate("RENDERED", solidity=solidity, invariant_id=invariant_id,
+                        control_test_name=control_test_name,
                         constructor_args=tuple(constructor_args or ()),
                         deployed_address=deployed_address, proxy=proxy,
                         helpers=tuple(helper_deployments),
-                        sources=_poc_sources(files, keep=(contract_path,)),
+                        sources=_poc_sources(files, keep=(contract_path, *control_sources)),
                         reason="rendered from the source model" + inferred_note)
 
 
@@ -820,7 +890,8 @@ def render_protocol_poc(
                 params=dict(step.params), target_contract=step.target_contract))
         return render_source_poc(
             files, target_name, surface_path, normalized, assertion_id,
-            constructor_args=(constructor_args or {}).get(target_name, []))
+            constructor_args=(constructor_args or {}).get(target_name, []),
+            control_name=control_name)
     if not (conservation or authorization or solvency or bounded):
         return PocCandidate(
             "UNSUPPORTED", invariant_id=invariant_id,

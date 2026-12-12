@@ -920,6 +920,12 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             _record_poc_source(result, candidate, outcome)
             _stage(result, "poc", outcome.status, outcome.detail,
                    result.poc)
+            if outcome.control is not None:
+                result.poc_control = outcome.control.as_dict()
+                _stage(result, "poc-control", outcome.control.status,
+                       _control_stage_detail(outcome.control.status,
+                                             outcome.control.detail),
+                       result.poc_control)
     else:
         _stage(result, "poc", "SKIPPED", "run_poc is disabled")
 

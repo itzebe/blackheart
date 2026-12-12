@@ -138,3 +138,67 @@ def test_no_twin_means_no_control_run_and_the_gap_is_stated(tmp_path):
     assert calls == ["test_certificate_witness"], calls
     assert result.poc_control == {}
     assert "poc-control" not in {s.stage for s in result.stages}
+
+
+CORPUS = '''
+contract VulnerableBank {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalDeposits;
+
+    function deposit() external payable {
+        balanceOf[msg.sender] += msg.value;
+        totalDeposits += msg.value;
+    }
+
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0, "nothing to withdraw");
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+        balanceOf[msg.sender] = 0;
+        totalDeposits -= amount;
+    }
+
+    receive() external payable {}
+}
+
+contract SafeBank {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalDeposits;
+
+    function deposit() external payable {
+        balanceOf[msg.sender] += msg.value;
+        totalDeposits += msg.value;
+    }
+
+    function withdraw() external {
+        uint256 amount = balanceOf[msg.sender];
+        require(amount > 0, "nothing to withdraw");
+        balanceOf[msg.sender] = 0;
+        totalDeposits -= amount;
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "send failed");
+    }
+
+    receive() external payable {}
+}
+'''
+
+
+def test_an_auto_discovered_twin_in_the_same_file_runs_as_the_control(tmp_path):
+    """The DAO shape: a re-entrant witness and a twin discovered in the same file.
+
+    ``render_protocol_poc`` delegates ``ether:solvency`` to the single-contract
+    renderer; that delegation dropped the control name, so the twin was named in
+    the record but never executed and the reviewer could only reject the finding.
+    """
+    source = tmp_path / "Bank.sol"
+    source.write_text(CORPUS, encoding="utf-8")
+    calls: list[str] = []
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(source), contract_name="VulnerableBank", max_depth=3,
+        run_poc=True, write_finding=False,
+        evidence_root=str(tmp_path / "evidence"), poc_runner=_fake_runner(calls)))
+    assert "test_control_rejects" in calls, calls
+    assert (result.poc_control or {}).get("status") == "FAIL"
+    assert (result.auto_control or {}).get("contract") == "SafeBank"
