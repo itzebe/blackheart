@@ -279,6 +279,8 @@ class OpenAICompatibleProvider:
                         if attempt <= max_retries:
                             time.sleep(self._backoff(attempt, None))
                             continue
+                        # Exhausted retries: try the next model id (a retired or
+                        # cold model is a model problem), then the next key.
                         break
                 if key_rejected:
                     break
@@ -303,7 +305,8 @@ class OpenAICompatibleProvider:
             text = msg.get("content") or choices[0].get("text") or ""
         return text, payload.get("usage") or {}
 
-    def health(self, *, timeout: int = 15) -> HealthResult:
+    def health(self, *, timeout: int = 0) -> HealthResult:
+        timeout = timeout or getattr(self.spec, "probe_timeout", 30) or 30
         key = self._api_key()
         if self.spec.requires_key and not key:
             return HealthResult(self.name, False,

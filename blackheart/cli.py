@@ -8772,12 +8772,14 @@ def cmd_models(args: argparse.Namespace) -> int:
         from .providers.router import probe_reviewer_models, resolve_reviewer_model
 
         probed = not getattr(args, "no_probe", False)
-        resolution = resolve_reviewer_model(router, probe=probed)
+        budget = int(getattr(args, "probe_timeout", 0) or 0)
+        resolution = resolve_reviewer_model(router, probe=probed, timeout=budget)
         payload = resolution.to_dict()
         # The full table: which credential answered, with which model id, and
         # whether it is a different model from the primary. An operator holding
         # several keys sees exactly which one works instead of "unavailable".
-        payload["providers"] = probe_reviewer_models(router) if probed else []
+        payload["providers"] = (
+            probe_reviewer_models(router, timeout=budget) if probed else [])
         payload["note"] = (
             "The reviewer model is optional. 'available' requires a verified "
             "credential (a liveness probe succeeded); a key that is present but "
@@ -10912,7 +10914,8 @@ def cmd_improve(args: argparse.Namespace) -> int:
         from .improve.review_gate import gate_review
         router = ModelRouter.from_env()
         reviewer = resolve_reviewer_model(
-            router, primary=args.primary, probe=args.probe)
+            router, primary=args.primary, probe=args.probe,
+            timeout=int(getattr(args, "probe_timeout", 0) or 0))
         return emit(gate_review(
             reviewer, require_independent=not args.allow_same_model).to_dict())
 
@@ -13480,6 +13483,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="report configured-but-unverified without a liveness probe "
              "(a present key is never reported as available on its own)",
     )
+    mrv.add_argument(
+        "--timeout", type=int, default=0, dest="probe_timeout",
+        help="seconds a liveness probe may spend per provider (default: the "
+             "provider's own budget, 30s); a slow provider is not a dead one",
+    )
     mrv.set_defaults(func=cmd_models)
 
     ce = sub.add_parser(
@@ -14244,6 +14252,8 @@ def build_parser() -> argparse.ArgumentParser:
     crev.add_argument("--prompt", required=True, help="prompt file")
     crev.add_argument("--primary", default="")
     crev.add_argument("--no-probe", action="store_true")
+    crev.add_argument("--timeout", type=int, default=0, dest="probe_timeout",
+                      help="seconds a reviewer liveness probe may spend per provider")
     crev.add_argument("--budget-tokens", type=int, default=None,
                       help="cap model tokens for this run (a wrap-up reserve is kept)")
     crev.add_argument("--budget-turns", type=int, default=None,

@@ -99,6 +99,10 @@ class ProviderSpec:
     fallback_models: tuple[str, ...] = ()
     requires_key: bool = True
     openai_compatible: bool = True
+    #: Seconds a liveness probe may spend on this provider. A provider with a
+    #: cold first token (Gemini measured at >15 s on a healthy key) must not be
+    #: reported dead because a faster provider's budget was applied to it.
+    probe_timeout: int = 30
     free_tier_note: str = ""
     data_terms_url: str = ""
     verified_on: str = ""

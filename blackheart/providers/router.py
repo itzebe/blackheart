@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Optional
@@ -437,6 +437,11 @@ class ReviewerModel:
     #: an independent reviewer, but it is a real model and may perform the
     #: same-model adversarial review in a fresh context.
     same_family_model: str = ""
+    #: The provider the review was measured against, and whether the caller named
+    #: it. A defaulted primary (the offline analyst) is a legitimate baseline for
+    #: an engine-produced finding, but the claim must be readable, not implied.
+    primary: str = ""
+    primary_defaulted: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -446,6 +451,8 @@ class ReviewerModel:
             "provider": self.provider,
             "model": self.model,
             "same_family_model": self.same_family_model,
+            "primary": self.primary,
+            "primary_defaulted": self.primary_defaulted,
             "reason": self.reason,
             "independence": self.independence.value,
             "probes": [dict(p) for p in self.probes],
@@ -533,7 +540,32 @@ def resolve_reviewer_model(
     data_class: str = DataClass.PUBLIC,
     preferred: Optional[list[str]] = None,
     probe: bool = False,
-    timeout: int = 15,
+    timeout: int = 0,
+) -> ReviewerModel:
+    """Resolve the optional reviewer model, stamping the baseline it was measured against.
+
+    ``primary`` is the model that produced the work under review. When the caller
+    does not name it, the offline analyst is used, and ``primary_defaulted`` is
+    recorded so an independence claim is auditable rather than implied.
+    """
+    resolved = _resolve_reviewer_model(
+        router, primary=primary, data_class=data_class, preferred=preferred,
+        probe=probe, timeout=timeout,
+    )
+    return replace(
+        resolved, primary=primary or router.primary(),
+        primary_defaulted=not primary,
+    )
+
+
+def _resolve_reviewer_model(
+    router: "ModelRouter",
+    *,
+    primary: str = "",
+    data_class: str = DataClass.PUBLIC,
+    preferred: Optional[list[str]] = None,
+    probe: bool = False,
+    timeout: int = 0,
 ) -> ReviewerModel:
     """Resolve the optional reviewer model without ever requiring one.
 
@@ -659,8 +691,10 @@ def resolve_reviewer_model(
             probes.append({"provider": candidate, "model": candidate_model,
                            "healthy": False, "detail": "provider not constructible"})
             continue
+        budget = timeout or getattr(
+            getattr(provider, "spec", None), "probe_timeout", 0) or 30
         try:
-            health = provider.health(timeout=timeout)
+            health = provider.health(timeout=budget)
         except Exception as exc:  # a broken probe is a failure, never a pass
             probes.append({"provider": candidate, "model": candidate_model,
                            "healthy": False,
@@ -731,7 +765,9 @@ def probe_reviewer_models(
         except KeyError:
             model = ""
         try:
-            health = provider.health(timeout=timeout)
+            budget = timeout or getattr(
+                getattr(provider, "spec", None), "probe_timeout", 0) or 30
+            health = provider.health(timeout=budget)
         except Exception as exc:
             rows.append({"provider": name, "model": model, "healthy": False,
                          "detail": f"probe raised {type(exc).__name__}: {exc}",
