@@ -35,3 +35,31 @@ jobs:
         run: |
           forge --version
           anvil --version
+      - name: Smoke-test the bytecode reverse engine (no source, no RPC)
+        run: |
+          python -m blackheart reverse --code @tests/fixtures/reverse/Vault.bin-runtime
+      - name: Smoke-test the manipulation sandbox (attack vs control)
+        run: |
+          python - <<'PY'
+          import json, subprocess, tempfile, pathlib
+          spot = {"venue": "lending",
+                  "state": {"oracle": "spot", "price": 10**18, "ltv_bps": 8000,
+                            "pool": {"reserve_x": 10**20, "reserve_y": 10**20},
+                            "collateral_asset": "x", "debt_asset": "y"},
+                  "holdings": {"x": 10**21}, "prices": {"x": 1, "y": 1, "collateral": 1},
+                  "steps": [{"kind": "supply_collateral", "params": {"amount": 10**21}},
+                            {"kind": "flashloan", "params": {"asset": "y", "amount": 10**20}},
+                            {"kind": "swap", "params": {"direction": "y->x", "amount": "all"}},
+                            {"kind": "borrow", "params": {"amount": 2 * 10**21}}]}
+          fixed = json.loads(json.dumps(spot)); fixed["state"]["oracle"] = "fixed"
+          with tempfile.TemporaryDirectory() as d:
+              for name, scenario, want in (("spot", spot, "PROFITABLE"),
+                                           ("fixed", fixed, "UNPROFITABLE")):
+                  path = pathlib.Path(d) / f"{name}.json"
+                  path.write_text(json.dumps(scenario))
+                  out = subprocess.run(["python", "-m", "blackheart", "market",
+                                        "simulate", "--scenario", str(path)],
+                                       capture_output=True, text=True).stdout
+                  assert f"verdict: {want}" in out, out
+          print("market sandbox discriminates the manipulation from its control")
+          PY

@@ -386,6 +386,124 @@ def cmd_incidents(args: argparse.Namespace) -> int:
     return 0
 
 
+def _reverse_render(report, *, as_json: bool) -> str:
+    import json as _json
+
+    if as_json:
+        return _json.dumps(report.to_dict(), indent=2)
+    lines = [f"runtime: {report.code_size} bytes",
+             f"verdict: {report.verdict}",
+             f"proxy: {report.proxy.get('kind', 'NONE')}"]
+    lines.append(f"functions ({len(report.functions)}):")
+    for fn in report.functions:
+        caller = "checked" if fn.caller_checked else ("seen" if fn.caller_seen else "none")
+        calls = ", ".join(c.kind for c in fn.calls) or "-"
+        slots = [hex(s) for s in fn.storage_writes if s is not None]
+        lines.append(f"  0x{fn.selector} {fn.signature or '(unresolved)'}"
+                     f"  writes={slots or '-'}  calls={calls}  caller={caller}")
+        for reason in fn.incomplete:
+            lines.append(f"    incomplete: {reason}")
+    if report.findings:
+        lines.append(f"leads ({len(report.findings)}):")
+        for lead in report.findings:
+            lines.append(f"  [{lead.severity_hint}] {lead.rule}  {lead.signature or lead.selector}"
+                         f" @ {lead.offset:#06x}")
+            lines.append(f"    evidence: {lead.evidence}")
+            lines.append(f"    question: {lead.question}")
+            lines.append(f"    limit:    {lead.limit}")
+    else:
+        lines.append("leads: none")
+    if report.unresolved_selectors:
+        lines.append("unresolved selectors: " + ", ".join(report.unresolved_selectors))
+    for reason in report.incomplete:
+        lines.append(f"incomplete: {reason}")
+    for limit in getattr(report, "limits", []):
+        lines.append(f"limit: {limit}")
+    lines.append("note: a recovered body is UNMODELLED; a lead is never a finding.")
+    return "\n".join(lines)
+
+
+def cmd_reverse(args: argparse.Namespace) -> int:
+    """Reverse-engineer a closed component from its runtime bytecode.
+
+    The surface a decompiler gives is a lead, and this command is explicit about
+    it: it recovers the CFG, the dispatch-reachable functions, their storage and
+    call behaviour, the proxy shape and the selector names, then lists the leads
+    the bytecode supports. ``INCOMPLETE`` (a dynamic jump, a truncated operand, no
+    recovered function) exits 2 -- code that was not read is never reported clean.
+    """
+    from .reverse import reverse_report
+
+    code = ""
+    if args.code:
+        raw = args.code
+        if raw.startswith("@"):
+            raw = open(raw[1:], "r", encoding="utf-8").read()
+        elif not raw.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in raw) \
+                and len(raw) > 2:
+            raw = "0x" + raw
+        code = raw
+    elif args.address:
+        from .deployed import ChainClient
+        from .rpc import resolve_rpc
+
+        resolution = resolve_rpc(args.chain, explicit=args.rpc)
+        if not resolution.ok:
+            print(f"reverse: no RPC for {args.chain}: {resolution.error}")
+            return 2
+        try:
+            code = ChainClient(resolution.url).call("eth_getCode", [args.address, "latest"])
+        except Exception as exc:  # a read failure is a blocked read, not empty code
+            print(f"reverse: eth_getCode failed: {exc}")
+            return 2
+        if not code or code in ("0x", "0x0"):
+            print(f"reverse: no code at {args.address} on {args.chain}")
+            return 2
+    else:
+        print("reverse: pass --code HEX|@FILE or --address ADDR")
+        return 2
+
+    report = reverse_report(code, with_cfg=args.cfg)
+    print(_reverse_render(report, as_json=args.json))
+    if args.json and args.cfg and report.cfg is not None:
+        import json as _json
+
+        print(_json.dumps(report.cfg.to_dict(), indent=2))
+    return 0 if report.verdict in ("LEADS ONLY", "NO LEADS") else 2
+
+
+def cmd_market(args: argparse.Namespace) -> int:
+    """Price a declared market-manipulation scenario.
+
+    The scenario is data: a venue, its state, and the attacker's steps. The
+    result is one number (net profit after gas and bribe) and a verdict. An
+    unpriced asset, a missing state key or an unmodelled step is ``INCOMPLETE``
+    and exits 2; the command never invents a price, a market or a profit.
+    """
+    import json as _json
+
+    from .manipulation.sandbox import Scenario, run_scenario
+
+    try:
+        data = _json.loads(open(args.scenario, "r", encoding="utf-8").read())
+    except (OSError, ValueError) as exc:
+        print(f"market: cannot read scenario {args.scenario}: {exc}")
+        return 2
+    result = run_scenario(Scenario.from_dict(data))
+    if args.json:
+        print(_json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"venue: {result.venue}")
+        print(f"verdict: {result.verdict}")
+        for step in result.steps:
+            print(f"  {step.kind:18s} {step.detail}")
+        print(f"start={result.start_value} end={result.end_value} gross={result.gross}"
+              f" gas={result.gas} bribe={result.bribe} net={result.net} ({result.unit})")
+        for note in result.notes:
+            print(f"note: {note}")
+    return 0 if result.verdict in ("PROFITABLE", "UNPROFITABLE") else 2
+
+
 def cmd_coverage(args: argparse.Namespace) -> int:
     """Report which objective categories the engine has an executable model for.
 
@@ -12295,6 +12413,28 @@ def build_parser() -> argparse.ArgumentParser:
     ish.add_argument("id", help="incident id (see `blackheart incidents list`)")
     isub.add_parser("coverage", help="which objective categories carry an entry")
     inc.set_defaults(func=cmd_incidents)
+
+    rev = sub.add_parser(
+        "reverse",
+        help="reverse-engineer a closed component from its runtime bytecode",
+    )
+    rev.add_argument("--code", default="", help="runtime bytecode as hex, or @FILE")
+    rev.add_argument("--address", default="", help="deployed address (read-only eth_getCode)")
+    rev.add_argument("--chain", default="mainnet", help="chain name or id for --address")
+    rev.add_argument("--rpc", default=None, help="RPC endpoint for --address")
+    rev.add_argument("--cfg", action="store_true", help="include the control-flow graph")
+    rev.add_argument("--json", action="store_true", help="render the report as JSON")
+    rev.set_defaults(func=cmd_reverse)
+
+    mkt = sub.add_parser(
+        "market",
+        help="price a market-manipulation scenario: fund, manipulate, extract",
+    )
+    msub = mkt.add_subparsers(dest="market_cmd", required=True)
+    msim = msub.add_parser("simulate", help="run a declarative scenario and price the attacker")
+    msim.add_argument("--scenario", required=True, help="scenario JSON file")
+    msim.add_argument("--json", action="store_true", help="render the result as JSON")
+    mkt.set_defaults(func=cmd_market)
 
     val = sub.add_parser(
         "value",

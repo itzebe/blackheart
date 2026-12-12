@@ -250,6 +250,10 @@ class DispatchSelector:
     push4_offsets: list[int] = field(default_factory=list)
     #: Offsets where the value is compared and that comparison guards a JUMPI.
     dispatch_offsets: list[int] = field(default_factory=list)
+    #: The jump destinations the dispatch reaches -- the function bodies. A
+    #: caller that wants to analyse a function needs its entry, and this is the
+    #: only place the dispatcher's own edge is known.
+    destinations: list[int] = field(default_factory=list)
     #: Human-readable justification, so a reviewer can audit the verdict.
     evidence: str = ""
     #: True when the shape was unresolved. Such a selector is reported
@@ -267,6 +271,7 @@ class DispatchSelector:
             "status": self.status,
             "push4_offsets": self.push4_offsets,
             "dispatch_offsets": self.dispatch_offsets,
+            "destinations": self.destinations,
             "evidence": self.evidence,
             "ambiguous": self.ambiguous,
         }
@@ -320,6 +325,33 @@ class SelectorDispatchReport:
             "present_only": [s.to_dict() for s in self.present_only],
             "ambiguous": [s.to_dict() for s in self.ambiguous],
         }
+
+
+def _dispatch_destination(
+    instrs: list[tuple[int, int, Optional[bytes]]], idx: int
+) -> Optional[int]:
+    """The destination the comparison at ``idx`` jumps to, or ``None``.
+
+    Mirrors :func:`_guards_a_jump`: skip the comparison's neutral consumers, then
+    take the immediate of the PUSH that feeds the JUMPI. The value is returned
+    only when a JUMPI follows it, so a PUSH that is merely data is not a target.
+    """
+    j = idx + 1
+    n = len(instrs)
+    while j < n and instrs[j][1] in _STACK_NEUTRAL_BETWEEN:
+        j += 1
+    if j < n and instrs[j][1] == _ISZERO:
+        j += 1
+        while j < n and instrs[j][1] in _STACK_NEUTRAL_BETWEEN:
+            j += 1
+    if j < n and 0x60 <= instrs[j][1] <= 0x7F:
+        operand = instrs[j][2] or b""
+        k = j + 1
+        while k < n and instrs[k][1] in _STACK_NEUTRAL_BETWEEN:
+            k += 1
+        if k < n and instrs[k][1] == _JUMPI and operand:
+            return int.from_bytes(operand, "big")
+    return None
 
 
 def _guards_a_jump(
@@ -407,6 +439,7 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
 
     for sel, offsets in sorted(pushes.items()):
         dispatch_offsets: list[int] = []
+        destinations: list[int] = []
         ambiguous = False
         for off in offsets:
             idx = index_of.get(off)
@@ -424,10 +457,16 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
             if op == _EQ:
                 if _guards_a_jump(instrs, j, jumpdests):
                     dispatch_offsets.append(off)
+                    dest = _dispatch_destination(instrs, j)
+                    if dest is not None:
+                        destinations.append(dest)
             elif op == _SUB:
                 # via-IR equality: a - b tested for zero selects the body.
                 if _guards_a_jump(instrs, j, jumpdests):
                     dispatch_offsets.append(off)
+                    dest = _dispatch_destination(instrs, j)
+                    if dest is not None:
+                        destinations.append(dest)
             elif op in (_JUMPI, 0x56):
                 # The constant reaches control flow without a recognisable
                 # comparison; that is an unresolved dispatcher shape, not proof.
@@ -439,6 +478,7 @@ def analyse_selectors(code: str | bytes) -> SelectorDispatchReport:
                 status=REACHABLE,
                 push4_offsets=offsets,
                 dispatch_offsets=dispatch_offsets,
+                destinations=destinations,
                 evidence=(
                     "PUSH4 operand is compared (EQ or SUB-for-zero) and the "
                     "comparison guards a JUMPI whose destination is a real "

@@ -56,6 +56,14 @@ class ToolPaths:
         return {"binary": self.binary, "bin_dir": self.bin_dir,
                 "solc": self.solc, "source": self.source}
 
+    def __str__(self) -> str:
+        # A resolver result is used as a command path in many call sites; str()
+        # must be the executable, not the dataclass repr.
+        return self.binary
+
+    def __fspath__(self) -> str:
+        return self.binary
+
 
 #: Extra directories the bootstrap populates. Order matters: an isolated venv
 #: wins over a stray global install, because the global one is what breaks tests.

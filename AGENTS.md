@@ -1488,6 +1488,31 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   no `sendTransaction` in the package and the RPC client refuses it by name. A `PASS` is an
   observation, never a finding. Acceptance bar: `tests/test_svm.py`; see `docs/SVM.md`.
 
+- **A closed component is read from its bytecode, not guessed.** `blackheart reverse`
+  (`blackheart/reverse/`) recovers a deployed contract's CFG, dispatch-reachable
+  functions, per-function storage/call/caller behaviour, proxy shape and selector
+  names with no source and no RPC. `analyse_selectors` (in `deployed_selectors.py`)
+  now also records each selector's **dispatch destination**, so a function's entry
+  is the jump the dispatcher actually takes rather than the fall-through revert
+  stub. Internal calls and `return` jumps are modelled per traversal: a function's
+  post-call writes are in its summary and a function that makes no call inherits
+  nothing -- the union-of-return-sites shortcut made every function inherit every
+  other function's writes and invented caller checks. A range-checked computed jump
+  (a jump table) leaves code unread and is `INCOMPLETE` (exit 2); `clean` is always
+  `False`; a lead is never a finding. Acceptance bar: `tests/test_reverse.py`
+  (including a real solc-compiled contract); see `docs/REVERSE.md`.
+
+- **Manipulation is priced, and the control decides.** `blackheart market simulate`
+  (`blackheart/manipulation/sandbox.py`) runs a declarative scenario over a modelled
+  venue -- constant-product AMM (victim swap, sandwich), ERC-4626 (first-depositor
+  donation), lending (spot vs fixed oracle, flash loan, LTV, liquidation) and an
+  order book -- and prices the attacker's end value net of gas and bribe. The
+  load-bearing property is discrimination: the same attack must be `PROFITABLE` on
+  the manipulable model and `UNPROFITABLE` on its control. An unpriced asset, a
+  missing state key or an unmodelled step is `INCOMPLETE` (exit 2), capital is never
+  invented, and an unpaid debt is settled by the collateral exactly once.
+  Acceptance bar: `tests/test_manipulation_sandbox.py`; see `docs/MARKET.md`.
+
 - **Project memory**: `.openhands/memory/MEMORY.md` (agent-written; may be stale —
   verify before trusting).
 

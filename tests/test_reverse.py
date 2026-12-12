@@ -1,0 +1,371 @@
+"""Reverse engineering: the CFG, the summary, the proxy, the lead.
+
+Every property is tested in both directions. A summariser that finds nothing is
+as useless as one that finds everything, so each rule has a shape that must fire
+and a twin that must stay silent. The guarded twin is the load-bearing one: it
+is what keeps a caller check from being reported as a missing one.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from blackheart.deployed import function_selector
+from blackheart.reverse import (
+    build_cfg,
+    detect_proxy,
+    resolve_signature,
+    reverse_report,
+)
+from blackheart.reverse.abi import SIGNATURES
+from blackheart.reverse.behaviour import summarise
+from blackheart.reverse.findings import INCOMPLETE, LEADS_ONLY, NO_LEADS, RULE_CATEGORIES
+
+OPS = {
+    "STOP": "00", "ADD": "01", "SUB": "03", "EQ": "14", "ISZERO": "15",
+    "GT": "11", "LT": "10", "CALLER": "33", "CALLVALUE": "34",
+    "CALLDATALOAD": "35", "CALLDATASIZE": "36", "SLOAD": "54", "SSTORE": "55",
+    "JUMP": "56", "JUMPI": "57", "JUMPDEST": "5b", "DUP1": "80",
+    "RETURN": "f3", "DELEGATECALL": "f4", "STATICCALL": "fa", "CALL": "f1",
+    "SELFDESTRUCT": "ff", "REVERT": "fd", "POP": "50",
+}
+
+
+def asm(program: list) -> bytes:
+    """A tiny label-aware assembler, so a test's offsets cannot be wrong by hand.
+
+    Items: ``("op", NAME)``, ``("push", size, value)``, ``("push_label", size,
+    name)``, ``("label", name)``, ``("raw", hex)``.
+    """
+    offsets: dict[str, int] = {}
+    cursor = 0
+    for item in program:
+        kind = item[0]
+        if kind == "label":
+            offsets[item[1]] = cursor
+        elif kind == "op":
+            cursor += 1
+        elif kind == "push":
+            cursor += 1 + item[1]
+        elif kind == "push_label":
+            cursor += 1 + item[1]
+        elif kind == "raw":
+            cursor += len(item[1]) // 2
+        else:  # pragma: no cover - a typo in a test is a test bug
+            raise AssertionError(kind)
+    out = bytearray()
+    for item in program:
+        kind = item[0]
+        if kind == "label":
+            continue
+        if kind == "op":
+            out.append(int(OPS[item[1]], 16))
+        elif kind == "push":
+            size, value = item[1], item[2]
+            out.append(0x5F + size)
+            out += value.to_bytes(size, "big")
+        elif kind == "push_label":
+            size, name = item[1], item[2]
+            out.append(0x5F + size)
+            out += offsets[name].to_bytes(size, "big")
+        else:
+            out += bytes.fromhex(item[1])
+    return bytes(out)
+
+
+def runtime(selector: str, body: list, *, name: str = "body") -> bytes:
+    """A valid dispatcher for one selector, then the body at its JUMPDEST."""
+    return asm([
+        ("push", 1, 0x80),
+        ("raw", f"8063{selector}14"),
+        ("push_label", 2, name),
+        ("op", "JUMPI"),
+        ("op", "STOP"),
+        ("label", name),
+        ("op", "JUMPDEST"),
+        *body,
+    ])
+
+
+GUARDED_WRITE = [
+    ("op", "CALLER"),
+    ("push", 1, 0),
+    ("op", "EQ"),
+    ("push_label", 1, "ok"),
+    ("op", "JUMPI"),
+    ("op", "REVERT"),
+    ("label", "ok"),
+    ("op", "JUMPDEST"),
+    ("push", 1, 1),
+    ("push", 1, 7),
+    ("op", "SSTORE"),
+    ("op", "STOP"),
+]
+
+UNGUARDED_WRITE = [
+    ("push", 1, 1),
+    ("push", 1, 7),
+    ("op", "SSTORE"),
+    ("op", "STOP"),
+]
+
+
+def test_the_cfg_resolves_both_branches_of_a_jumpi():
+    code = runtime("a9059cbb", GUARDED_WRITE)
+    cfg = build_cfg(code)
+    assert cfg.complete
+    entry = cfg.blocks[0]
+    assert len(entry.successors) == 2, "a JUMPI has a jump edge and a fall-through"
+    assert any(b.instructions[0].name == "JUMPDEST" for b in cfg.blocks[1:])
+    assert all(b.start in cfg.reachable for b in cfg.blocks)
+
+
+def test_a_range_checked_computed_jump_is_a_jump_table_and_makes_the_graph_incomplete():
+    # GT before a computed JUMP is the shape of a jump table: code behind it was
+    # not read, so the report must say so.
+    code = runtime("a9059cbb", [
+        ("op", "CALLDATALOAD"),
+        ("push", 1, 5),
+        ("op", "GT"),
+        ("op", "JUMP"),
+    ])
+    cfg = build_cfg(code)
+    assert cfg.has_dynamic_jumps
+    assert cfg.jump_tables
+    assert not cfg.complete
+    assert any("dynamic jump" in r for r in reverse_report(code).incomplete)
+
+
+def test_a_computed_jump_without_a_range_check_is_a_return_and_keeps_the_caller_s_continuation():
+    """An internal call must not hide the caller's post-call write.
+
+    ``caller`` calls ``helper`` (a constant JUMP), the helper returns (a computed
+    JUMP), and the caller then writes slot 9. The write is reachable, so the
+    summary must contain it -- and a *different* function that makes no call must
+    not inherit it.
+    """
+    code = asm([
+        ("push", 1, 0x80),
+        ("raw", "8063a9059cbb14"),
+        ("push_label", 2, "caller_body"),
+        ("op", "JUMPI"),
+        ("raw", "8063deadbeef14"),
+        ("push_label", 2, "other_body"),
+        ("op", "JUMPI"),
+        ("op", "STOP"),
+        ("label", "caller_body"),
+        ("op", "JUMPDEST"),
+        ("push_label", 2, "helper"),
+        ("op", "JUMP"),
+        ("label", "after_call"),
+        ("op", "JUMPDEST"),
+        ("push", 1, 1),
+        ("push", 1, 9),
+        ("op", "SSTORE"),
+        ("op", "STOP"),
+        ("label", "other_body"),
+        ("op", "JUMPDEST"),
+        ("op", "STOP"),
+        ("label", "helper"),
+        ("op", "JUMPDEST"),
+        ("op", "CALLDATALOAD"),
+        ("op", "JUMP"),
+    ])
+    cfg = build_cfg(code)
+    assert not cfg.has_dynamic_jumps, "a computed jump with no range check is a return"
+    assert cfg.return_jumps >= 1
+    functions = {f.selector: f for f in summarise(code, cfg=cfg)}
+    assert functions["a9059cbb"].storage_writes == (9,)
+    assert functions["deadbeef"].storage_writes == (), \
+        "a function that makes no call must not inherit another's writes"
+
+
+def test_a_constant_target_that_is_not_a_jumpdest_is_never_a_silent_edge():
+    # JUMPI to offset 0x03, which is inside the pushed operand: invalid EVM.
+    code = runtime("a9059cbb", [("push", 1, 3), ("op", "JUMPI"), ("op", "STOP")])
+    report = reverse_report(code)
+    assert report.verdict == INCOMPLETE
+    assert any("not a block start" in r for r in report.incomplete)
+
+
+def test_an_unguarded_state_write_is_a_lead_and_the_guarded_twin_is_silent():
+    vulnerable = reverse_report(runtime("a9059cbb", UNGUARDED_WRITE))
+    guarded = reverse_report(runtime("a9059cbb", GUARDED_WRITE))
+    assert [f.rule for f in vulnerable.findings] == ["unguarded-state-write"]
+    assert vulnerable.findings[0].is_finding is False
+    assert guarded.findings == []
+    assert guarded.functions[0].caller_checked
+    assert not vulnerable.functions[0].caller_seen
+
+
+def test_the_guard_is_only_believed_when_the_comparison_guards_a_jump():
+    # CALLER compared, result POPped: a read, not a check.
+    code = runtime("a9059cbb", [
+        ("op", "CALLER"), ("push", 1, 0), ("op", "EQ"), ("op", "POP"),
+        *UNGUARDED_WRITE,
+    ])
+    behaviour = summarise(code)[0]
+    assert behaviour.caller_seen
+    assert not behaviour.caller_checked
+    # A bare CALLER is not a guard, but it is also not "no CALLER at all", so the
+    # unguarded-write rule stays silent: an ambiguity is never promoted.
+    assert reverse_report(code).findings == []
+
+
+def test_a_delegatecall_whose_target_is_read_from_calldata_is_controlled():
+    code = runtime("a9059cbb", [
+        ("push", 1, 0), ("op", "CALLDATALOAD"),
+        ("push", 1, 0), ("push", 1, 0), ("push", 1, 0),
+        ("push", 1, 0), ("op", "DELEGATECALL"), ("op", "STOP"),
+    ])
+    report = reverse_report(code)
+    assert [f.rule for f in report.findings] == ["delegatecall-controlled"]
+    assert report.findings[0].severity_hint == "high"
+
+
+def test_selfdestruct_reachable_without_a_caller_check_is_a_lead():
+    report = reverse_report(runtime("a9059cbb", [("op", "SELFDESTRUCT")]))
+    assert [f.rule for f in report.findings] == ["selfdestruct-reachable"]
+
+
+def test_a_value_carrying_call_without_a_guard_is_a_lead():
+    code = runtime("a9059cbb", [
+        ("op", "CALLVALUE"), ("op", "POP"),
+        ("push", 1, 0), ("push", 1, 0), ("push", 1, 0),
+        ("push", 1, 0), ("push", 1, 0), ("op", "CALL"), ("op", "STOP"),
+    ])
+    rules = [f.rule for f in reverse_report(code).findings]
+    assert "unchecked-call-value" in rules
+
+
+def test_a_minimal_proxy_is_recognised_from_its_prefix_and_embedded_address():
+    implementation = "11" * 20
+    code = bytes.fromhex("363d3d373d3d3d363d73" + implementation
+                         + "5af43d82803e903d91602b57fd5bf3")
+    facts = detect_proxy(code)
+    assert facts.kind == "EIP-1167"
+    assert facts.embedded_implementation == "0x" + implementation
+    assert facts.is_proxy
+
+
+def test_an_eip1967_slot_constant_is_recognised_and_a_plain_contract_is_not():
+    slot = bytes.fromhex("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc")
+    proxy_code = runtime("a9059cbb", [("push", 32, int.from_bytes(slot, "big")),
+                                      ("op", "SLOAD"), ("op", "POP"), ("op", "STOP")])
+    facts = detect_proxy(proxy_code)
+    assert facts.kind == "EIP-1967"
+    assert facts.slots
+    assert detect_proxy(runtime("a9059cbb", UNGUARDED_WRITE)).kind == "NONE"
+
+
+def test_a_delegatecall_with_no_recognised_slot_is_unknown_not_none():
+    code = runtime("a9059cbb", [("push", 1, 0), ("op", "DELEGATECALL")])
+    assert detect_proxy(code).kind == "UNKNOWN"
+
+
+def test_a_proxy_slot_write_without_a_guard_is_a_lead():
+    slot = bytes.fromhex("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc")
+    # SSTORE pops (slot, value): the value is pushed first, the slot last.
+    body = [("push", 1, 1), ("push", 32, int.from_bytes(slot, "big")),
+            ("op", "SSTORE"), ("op", "STOP")]
+    rules = [f.rule for f in reverse_report(runtime("a9059cbb", body)).findings]
+    assert "proxy-write-unprotected" in rules
+
+
+def test_an_initializer_that_writes_state_with_no_caller_read_is_a_lead():
+    selector = function_selector("initialize()")
+    body = [("push", 1, 1), ("push", 1, 0), ("op", "SSTORE"), ("op", "STOP")]
+    report = reverse_report(runtime(selector, body))
+    rules = [f.rule for f in report.findings]
+    assert "unprotected-initializer" in rules
+    assert report.functions[0].signature == "initialize()"
+
+
+def test_the_standard_signature_table_is_computed_not_typed():
+    assert len(SIGNATURES) >= 50
+    assert resolve_signature("0x" + function_selector("transfer(address,uint256)")).signature \
+        == "transfer(address,uint256)"
+    assert resolve_signature("0x70a08231").signature == "balanceOf(address)"
+    unknown = resolve_signature("0xdeadbeef")
+    assert unknown.status == "UNRESOLVED"
+    assert unknown.signature == ""
+
+
+def test_an_unresolved_selector_is_named_as_unresolved_not_guessed():
+    report = reverse_report(runtime("deadbeef", UNGUARDED_WRITE))
+    assert report.unresolved_selectors == ["0xdeadbeef"]
+
+
+def test_no_foundry_makes_the_online_lookup_unavailable_never_a_guess(monkeypatch):
+    import blackheart.reverse.abi as abi
+
+    monkeypatch.setattr(abi, "resolve_tool", lambda name, **kw: None)
+    result = abi.lookup_signature_online("0xdeadbeef")
+    assert result.status == "UNAVAILABLE"
+    assert result.signature == ""
+
+
+def test_a_closed_component_is_never_clean():
+    report = reverse_report(runtime("a9059cbb", [("op", "STOP")]))
+    assert report.clean is False
+    assert report.verdict in (NO_LEADS, LEADS_ONLY, INCOMPLETE)
+    assert all(f.is_finding is False for f in report.findings)
+    assert set(RULE_CATEGORIES) >= {f.rule for f in report.findings}
+
+
+def test_an_empty_bytecode_is_incomplete_not_clean():
+    report = reverse_report(b"")
+    assert report.verdict == INCOMPLETE
+    assert report.clean is False
+
+
+def test_a_real_compiled_contract_is_summarised_from_its_bytecode():
+    """Compile with solc (no forge) and reverse the real runtime code."""
+    from blackheart.engines.solidity.base import resolve_tool
+    from blackheart.ingest.compile import compile_standard_json
+
+    solc = resolve_tool("solc")
+    if not solc:
+        pytest.skip("solc is not installed; the in-engine compile is unavailable")
+    source = """
+    pragma solidity ^0.8.20;
+    contract Vault {
+        mapping(address => uint256) public balances;
+        uint256 public total;
+        function deposit(uint256 amount) external {
+            balances[msg.sender] += amount;
+            total += amount;
+        }
+        function sweep() external {
+            total = 0;
+        }
+    }
+    """
+    outcome = compile_standard_json({"Vault.sol": source}, solc.binary)
+    assert outcome.status == "OK", outcome.reason
+    artifact = next(iter(outcome.artifacts.values()))
+    runtime_hex = artifact.runtime_bytecode
+    assert runtime_hex
+    report = reverse_report(runtime_hex)
+    assert report.verdict != NO_LEADS or report.findings, "a real vault has writes"
+    names = {f.signature for f in report.functions}
+    assert "deposit(uint256)" in names
+    assert "sweep()" in names
+    assert any(f.rule == "unguarded-state-write" for f in report.findings)
+
+
+def test_a_committed_compiled_fixture_reverses_without_solc():
+    """The fixture is real solc 0.8.26 output, committed so the check needs no compiler."""
+    from pathlib import Path
+
+    hexcode = (Path(__file__).parent / "fixtures" / "reverse" / "Vault.bin-runtime"
+               ).read_text().strip()
+    report = reverse_report(hexcode)
+    assert report.code_size > 400
+    signatures = {f.signature for f in report.functions}
+    assert {"owner()", "balances(address)", "total()"} <= signatures
+    sweep = next(f for f in report.functions if f.signature == "sweep()")
+    assert sweep.caller_checked and sweep.storage_writes
+    owner = next(f for f in report.functions if f.signature == "owner()")
+    assert not owner.storage_writes
+    assert not report.clean

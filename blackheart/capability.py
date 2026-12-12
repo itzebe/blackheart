@@ -1010,6 +1010,41 @@ CAPABILITIES: tuple[Capability, ...] = (
         "declare is not inferred, and a negative is only as strong as the "
         "conditioned bound.",
     ),
+    Capability(
+        "bytecode-reverse-engineering",
+        "partial",
+        "`blackheart reverse` recovers a closed component's structure from its "
+        "runtime bytecode with no source and no RPC: the control-flow graph, the "
+        "dispatch-reachable functions and their selectors, per-function storage "
+        "reads/writes, external calls, caller checks and selfdestruct, the proxy "
+        "shape (EIP-1967/1822/ZeppelinOS/EIP-1167) and a signature name from a "
+        "computed table of standard interfaces. It lists the leads the bytecode "
+        "supports, each with its offset, its question and its limit.",
+        "`python3 -m blackheart reverse --code HEX|@FILE|--address ADDR`; "
+        "tests/test_reverse.py",
+        "A recovered body is UNMODELLED: the summary says what the code does with "
+        "storage, value and calls, not what the values mean. A range-checked computed "
+        "jump (a jump table) leaves code unread and the report INCOMPLETE; a caller "
+        "check assembled differently from CALLER/EQ/JUMPI reads as not seen. A lead is "
+        "never a finding.",
+    ),
+    Capability(
+        "market-manipulation-sandbox",
+        "partial",
+        "`blackheart market simulate` runs a declarative manipulation scenario over "
+        "a modelled venue -- constant-product AMM (with a victim swap and a "
+        "sandwich), ERC-4626 vault (first-depositor donation), lending market (spot "
+        "vs fixed oracle, flash loan, LTV, liquidation) and an order book -- and "
+        "prices the attacker's end value net of gas and bribe. The same attack is "
+        "run against the manipulable model and its control, and the verdict "
+        "discriminates between them.",
+        "`python3 -m blackheart market simulate --scenario FILE`; "
+        "tests/test_manipulation_sandbox.py",
+        "It prices a declared state, not a deployment: the state, the prices and the "
+        "victim flow are the operator's, an unpriced asset or unmodelled step is "
+        "INCOMPLETE, and a PROFITABLE verdict is a priced hypothesis that still needs "
+        "a fork reproduction and a deployment binding.",
+    ),
 )
 
 

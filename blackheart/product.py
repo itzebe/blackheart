@@ -270,10 +270,10 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "coverage",
         "coverage-engine", "graph", "targets", "value", "interrogate", "explore",
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
-        "search", "dedupe", "manipulation", "incidents", "falsify", "semantic", "plan",
+        "search", "dedupe", "manipulation", "market", "incidents", "falsify", "semantic", "plan",
     ),
     "Ingest & model": (
-        "ingest", "synthesis-metric", "scan", "languages", "dossier", "dataflow", "verified-model", "pipeline", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure",
+        "ingest", "synthesis-metric", "scan", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure",
         "deployed", "deployment", "feasibility", "live-state", "intake", "belief", "ast-synth", "ir", "mine", "svm", "mcp",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
         "forge-gen", "lang-repro",

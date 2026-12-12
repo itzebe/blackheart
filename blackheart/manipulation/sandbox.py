@@ -1,0 +1,512 @@
+"""A market-manipulation sandbox: fund, manipulate, extract, price the result.
+
+The pricing modules answer a single question each (what does this sandwich net,
+what does this donation mint). This module is the *scenario* layer over them:
+declare a market's state and an attacker's steps, run them in order, and read one
+number -- what the attacker is worth at the end, net of gas and bribe, in the
+scenario's own unit.
+
+Three rules make the number trustworthy:
+
+  * **No invented value.** Every asset is priced by the scenario. An asset with no
+    price makes the result ``INCOMPLETE``; it is never assumed to be worth one.
+  * **No invented step.** A step whose kind or parameters the venue cannot model
+    makes the result ``INCOMPLETE`` with the reason, never a silent no-op that
+    would read as "the attack did nothing".
+  * **No invented profit.** ``PROFITABLE`` requires a positive net after the
+    costs the scenario declares. A gross gain smaller than the gas is
+    ``UNPROFITABLE``, because on chain it is.
+
+The verdict is a *priced hypothesis*. It says what the model computes, not that a
+deployed protocol is exploitable: the deployment binding and the reproduction are
+separate gates.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from ..value.market import walk_levels, Level
+from ..venues.amm import Pool, get_amount_out
+
+PROFITABLE = "PROFITABLE"
+UNPROFITABLE = "UNPROFITABLE"
+INCOMPLETE = "INCOMPLETE"
+
+VENUES = ("constant_product", "erc4626", "lending", "orderbook")
+
+
+@dataclass(frozen=True)
+class Step:
+    """One attacker action. ``params`` is venue-specific and validated by it."""
+
+    kind: str
+    params: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "params": dict(self.params)}
+
+
+@dataclass
+class Scenario:
+    venue: str
+    state: dict[str, Any]
+    steps: tuple[Step, ...]
+    #: Assets the attacker starts with, and their amounts.
+    holdings: dict[str, int] = field(default_factory=dict)
+    #: Wei per unit for every asset the scenario touches.
+    prices: dict[str, int] = field(default_factory=dict)
+    gas_units: int = 0
+    gas_price_wei: int = 0
+    bribe_bps: int = 0
+    unit: str = "wei"
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Scenario":
+        return cls(
+            venue=str(data.get("venue", "")),
+            state=dict(data.get("state", {})),
+            steps=tuple(Step(kind=s["kind"], params=dict(s.get("params", {})))
+                        for s in data.get("steps", [])),
+            holdings={k: int(v) for k, v in (data.get("holdings") or {}).items()},
+            prices={k: int(v) for k, v in (data.get("prices") or {}).items()},
+            gas_units=int(data.get("gas_units", 0)),
+            gas_price_wei=int(data.get("gas_price_wei", 0)),
+            bribe_bps=int(data.get("bribe_bps", 0)),
+            unit=str(data.get("unit", "wei")),
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "venue": self.venue,
+            "state": dict(self.state),
+            "steps": [s.to_dict() for s in self.steps],
+            "holdings": dict(self.holdings),
+            "prices": dict(self.prices),
+            "gas_units": self.gas_units,
+            "gas_price_wei": self.gas_price_wei,
+            "bribe_bps": self.bribe_bps,
+            "unit": self.unit,
+        }
+
+
+@dataclass
+class StepResult:
+    kind: str
+    detail: str
+    #: Signed change in the attacker's priced value, in the scenario's unit.
+    delta: int = 0
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "detail": self.detail, "delta": self.delta,
+                "note": self.note}
+
+
+@dataclass
+class ScenarioResult:
+    venue: str
+    verdict: str
+    steps: list[StepResult] = field(default_factory=list)
+    gross: int = 0
+    gas: int = 0
+    bribe: int = 0
+    net: int = 0
+    start_value: int = 0
+    end_value: int = 0
+    notes: list[str] = field(default_factory=list)
+    unit: str = "wei"
+
+    @property
+    def profitable(self) -> bool:
+        return self.verdict == PROFITABLE
+
+    def to_dict(self) -> dict:
+        return {
+            "venue": self.venue,
+            "verdict": self.verdict,
+            "profitable": self.profitable,
+            "steps": [s.to_dict() for s in self.steps],
+            "gross": self.gross,
+            "gas": self.gas,
+            "bribe": self.bribe,
+            "net": self.net,
+            "start_value": self.start_value,
+            "end_value": self.end_value,
+            "notes": list(self.notes),
+            "unit": self.unit,
+        }
+
+
+class _Ledger:
+    """Attacker holdings plus the scenario's prices, and the arithmetic on them."""
+
+    def __init__(self, scenario: Scenario) -> None:
+        self.holdings: dict[str, int] = dict(scenario.holdings)
+        self.prices = dict(scenario.prices)
+        self.unpriced: set[str] = set()
+
+    def add(self, asset: str, amount: int) -> None:
+        self.holdings[asset] = self.holdings.get(asset, 0) + amount
+
+    def take(self, asset: str, amount: int) -> bool:
+        """Remove ``amount`` if the ledger holds it; never go negative."""
+        if self.holdings.get(asset, 0) < amount:
+            return False
+        self.holdings[asset] -= amount
+        return True
+
+    def value(self) -> int | None:
+        total = 0
+        for asset, amount in self.holdings.items():
+            if amount == 0:
+                continue
+            price = self.prices.get(asset)
+            if price is None:
+                self.unpriced.add(asset)
+                continue
+            total += amount * price
+        return None if self.unpriced else total
+
+
+# --------------------------------------------------------------------------- #
+# Venue models
+# --------------------------------------------------------------------------- #
+
+
+def _constant_product(scenario: Scenario, ledger: _Ledger,
+                      results: list[StepResult]) -> None:
+    state = scenario.state
+    pool = Pool(int(state["reserve_x"]), int(state["reserve_y"]),
+                int(state.get("fee_bps", 30)))
+    x, y = state.get("asset_x", "x"), state.get("asset_y", "y")
+    for step in scenario.steps:
+        if step.kind == "swap":
+            direction = step.params.get("direction", "x->y")
+            asset_in, asset_out = ((x, y) if direction == "x->y" else (y, x))
+            amount = _amount(step.params.get("amount", 0), ledger.holdings, asset_in)
+            if amount <= 0:
+                results.append(StepResult("swap", "no amount", note="amount must be positive"))
+                continue
+            if not ledger.take(asset_in, amount):
+                results.append(StepResult(
+                    "swap", f"attacker lacks {amount} {asset_in}",
+                    note="the scenario must fund the swap; capital is not invented"))
+                continue
+            out, pool = _swap(pool, direction, amount)
+            ledger.add(asset_out, out)
+            results.append(StepResult("swap", f"{amount} {asset_in} -> {out} {asset_out}"))
+        elif step.kind == "victim_swap":
+            direction = step.params.get("direction", "x->y")
+            amount = int(step.params.get("amount", 0))
+            _out, pool = _swap(pool, direction, amount)
+            results.append(StepResult(
+                "victim_swap", f"victim traded {amount} ({direction})",
+                note="victim flow moves the price and is not the attacker's value"))
+        elif step.kind == "donate":
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(x, amount):
+                results.append(StepResult("donate", f"attacker lacks {amount} {x}"))
+                continue
+            pool = pool.with_reserves(pool.reserve_x + amount, pool.reserve_y)
+            results.append(StepResult(
+                "donate", f"donated {amount} {x} to the pool",
+                note="a donation raises the price for the next trade; it is a cost, "
+                     "not a gain"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by constant_product",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+    # The pool's final reserves are not the attacker's; nothing to settle.
+    del scenario, x, y
+
+
+def _amount(value: Any, holdings: dict[str, int], asset: str) -> int:
+    """Resolve a step amount: an int, or ``"all"`` for the whole holding."""
+    if value == "all":
+        return int(holdings.get(asset, 0))
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _swap(pool: Pool, direction: str, amount_in: int) -> tuple[int, Pool]:
+    reserve_in, reserve_out = pool.reserves(direction)
+    out = get_amount_out(amount_in, reserve_in, reserve_out, pool.fee_bps)
+    if direction == "x->y":
+        return out, pool.with_reserves(pool.reserve_x + amount_in, pool.reserve_y - out)
+    return out, pool.with_reserves(pool.reserve_x - out, pool.reserve_y + amount_in)
+
+
+def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """ERC-4626 share accounting, including the first-depositor donation.
+
+    The share price is ``total_assets / total_shares`` with integer division, which
+    is what the vault does: a deposit that would mint zero shares mints zero, and
+    the depositor's assets stay in the vault for the existing holders.
+    """
+    asset = scenario.state.get("asset", "asset")
+    total_assets = int(scenario.state.get("total_assets", 0))
+    total_shares = int(scenario.state.get("total_shares", 0))
+    for step in scenario.steps:
+        if step.kind == "deposit":
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(asset, amount):
+                results.append(StepResult("deposit", f"attacker lacks {amount} {asset}"))
+                continue
+            shares = amount * total_shares // total_assets if total_assets else amount
+            total_assets += amount
+            total_shares += shares
+            ledger.add("shares", shares)
+            results.append(StepResult(
+                "deposit", f"{amount} {asset} -> {shares} shares",
+                note="zero shares for a non-zero deposit is the donation attack's "
+                     "precondition, not a profit on its own"))
+        elif step.kind == "donate":
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(asset, amount):
+                results.append(StepResult("donate", f"attacker lacks {amount} {asset}"))
+                continue
+            total_assets += amount
+            results.append(StepResult(
+                "donate", f"donated {amount} {asset} to the vault",
+                note="the donation raises the share price for whoever holds shares"))
+        elif step.kind == "victim_deposit":
+            amount = int(step.params.get("amount", 0))
+            shares = amount * total_shares // total_assets if total_assets else amount
+            total_assets += amount
+            total_shares += shares
+            results.append(StepResult(
+                "victim_deposit", f"victim deposited {amount} {asset} for {shares} shares",
+                note="the victim's deposit is the value a donation attack redistributes"))
+        elif step.kind == "redeem":
+            shares = int(step.params.get("shares", ledger.holdings.get("shares", 0)))
+            if shares <= 0 or shares > ledger.holdings.get("shares", 0):
+                results.append(StepResult("redeem", f"attacker holds no {shares} shares"))
+                continue
+            assets = shares * total_assets // total_shares if total_shares else 0
+            total_shares -= shares
+            total_assets -= assets
+            ledger.holdings["shares"] -= shares
+            ledger.add(asset, assets)
+            results.append(StepResult("redeem", f"{shares} shares -> {assets} {asset}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by erc4626",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
+def _lending(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """Collateral, debt and an oracle the scenario declares.
+
+    ``oracle: "spot"`` prices the collateral from the pool in ``state['pool']`` and
+    moves with a swap the attacker makes -- the manipulable case. ``oracle:
+    "fixed"`` takes ``state['price']`` and ignores the pool -- the control. That
+    difference is the whole point of the model: the same attack must be profitable
+    on one and not on the other, or the model proves nothing.
+    """
+    state = scenario.state
+    collateral_asset = state.get("collateral_asset", "collateral")
+    debt_asset = state.get("debt_asset", "debt")
+    ltv_bps = int(state.get("ltv_bps", 7500))
+    pool = None
+    if state.get("pool"):
+        pool_state = state["pool"]
+        pool = Pool(int(pool_state["reserve_x"]), int(pool_state["reserve_y"]),
+                    int(pool_state.get("fee_bps", 30)))
+
+    def price() -> int | None:
+        if state.get("oracle") == "spot" and pool is not None:
+            return pool.reserve_y * 10**18 // pool.reserve_x
+        value = state.get("price")
+        return int(value) if value is not None else None
+
+    debt = 0
+    loans: list[tuple[str, int]] = []
+    for step in scenario.steps:
+        if step.kind == "flashloan":
+            asset = step.params.get("asset", debt_asset)
+            amount = _amount(step.params.get("amount", 0), ledger.holdings, asset)
+            fee_bps = int(step.params.get("fee_bps", 9))
+            ledger.add(asset, amount)
+            loans.append((asset, amount + amount * fee_bps // 10_000))
+            results.append(StepResult(
+                "flashloan", f"borrowed {amount} {asset} for {fee_bps} bps",
+                note="repaid at settle; an unpaid loan is a loss, not free capital"))
+            continue
+        if step.kind == "swap" and pool is not None:
+            direction = step.params.get("direction", "x->y")
+            asset_in = state.get("asset_x", "x") if direction == "x->y" else state.get("asset_y", "y")
+            asset_out = state.get("asset_y", "y") if direction == "x->y" else state.get("asset_x", "x")
+            amount = _amount(step.params.get("amount", 0), ledger.holdings, asset_in)
+            if not ledger.take(asset_in, amount):
+                results.append(StepResult("swap", f"attacker lacks {amount} {asset_in}"))
+                continue
+            out, pool = _swap(pool, direction, amount)
+            ledger.add(asset_out, out)
+            results.append(StepResult("swap", f"{amount} {asset_in} -> {out} {asset_out}"))
+        elif step.kind == "supply_collateral":
+            amount = _amount(step.params.get("amount", 0), ledger.holdings,
+                             collateral_asset)
+            if not ledger.take(collateral_asset, amount):
+                results.append(StepResult("supply_collateral",
+                                          f"attacker lacks {amount} {collateral_asset}"))
+                continue
+            ledger.add("collateral", amount)
+            results.append(StepResult("supply_collateral", f"{amount} {collateral_asset}"))
+        elif step.kind == "borrow":
+            amount = _amount(step.params.get("amount", 0), ledger.holdings, debt_asset)
+            spot = price()
+            if spot is None:
+                results.append(StepResult("borrow", "no oracle price",
+                                          note="an unpriced oracle is not a borrowable one"))
+                ledger.unpriced.add("oracle")
+                continue
+            capacity = (ledger.holdings.get("collateral", 0) * spot // 10**18) \
+                * ltv_bps // 10_000
+            if amount > capacity:
+                results.append(StepResult(
+                    "borrow", f"{amount} exceeds the {capacity} the collateral supports",
+                    note="a borrow beyond LTV reverts on chain"))
+                continue
+            debt += amount
+            ledger.add(debt_asset, amount)
+            results.append(StepResult("borrow", f"borrowed {amount} {debt_asset}"))
+        elif step.kind == "repay":
+            amount = int(step.params.get("amount", debt))
+            if not ledger.take(debt_asset, amount):
+                results.append(StepResult("repay", f"attacker lacks {amount} {debt_asset}"))
+                continue
+            debt -= amount
+            results.append(StepResult("repay", f"repaid {amount} {debt_asset}"))
+        elif step.kind == "withdraw_collateral":
+            amount = int(step.params.get("amount", ledger.holdings.get("collateral", 0)))
+            if debt > 0:
+                results.append(StepResult(
+                    "withdraw_collateral", "blocked: debt outstanding",
+                    note="the position must be repaid before the collateral moves"))
+                continue
+            ledger.holdings["collateral"] -= amount
+            ledger.add(collateral_asset, amount)
+            results.append(StepResult("withdraw_collateral", f"{amount} {collateral_asset}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by lending",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+    for asset, owed in loans:
+        ledger.add(asset, -owed)
+        results.append(StepResult("settle", f"repaid {owed} {asset} (flash loan)"))
+    if debt > 0:
+        # The borrowed funds are already in the ledger; an unpaid debt is settled
+        # *by* the collateral. Seizing it (up to the debt) is the whole cost, and
+        # any collateral above the debt is returned. Subtracting the debt as well
+        # would count the loss twice.
+        held = ledger.holdings.get("collateral", 0)
+        seized = min(held, debt)
+        ledger.holdings["collateral"] = held - seized
+        results.append(StepResult(
+            "settle", f"{debt} {debt_asset} debt outstanding, {seized} collateral seized",
+            note="the collateral settles the debt (1:1 in this model); the excess "
+                 "is returned, so the loss is counted once"))
+
+
+def _orderbook(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    state = scenario.state
+    asks = [Level(price=int(level["price"]), size=int(level["size"]))
+            for level in state.get("asks", [])]
+    bids = [Level(price=int(level["price"]), size=int(level["size"]))
+            for level in state.get("bids", [])]
+    base, quote = state.get("base", "base"), state.get("quote", "quote")
+    for step in scenario.steps:
+        if step.kind == "market_buy":
+            amount = int(step.params.get("amount", 0))
+            fill = walk_levels(asks, amount)
+            if not ledger.take(quote, fill.notional):
+                results.append(StepResult("market_buy", "attacker lacks the quote amount"))
+                continue
+            ledger.add(base, fill.filled)
+            results.append(StepResult(
+                "market_buy", f"bought {fill.filled} {base} for {fill.notional} {quote}"))
+        elif step.kind == "market_sell":
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(base, amount):
+                results.append(StepResult("market_sell", "attacker lacks the base amount"))
+                continue
+            fill = walk_levels(bids, amount)
+            ledger.add(quote, fill.notional)
+            results.append(StepResult(
+                "market_sell", f"sold {fill.filled} {base} for {fill.notional} {quote}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by orderbook",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
+#: State keys a venue cannot run without. A scenario missing one is incomplete.
+_REQUIRED_STATE: dict[str, tuple[str, ...]] = {
+    "constant_product": ("reserve_x", "reserve_y"),
+    "erc4626": (),
+    "lending": (),
+    "orderbook": ("asks", "bids"),
+}
+
+_MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
+    "constant_product": _constant_product,
+    "erc4626": _erc4626,
+    "lending": _lending,
+    "orderbook": _orderbook,
+}
+
+
+def run_scenario(scenario: Scenario) -> ScenarioResult:
+    """Run a declared manipulation scenario and price the attacker's outcome."""
+    model = _MODELS.get(scenario.venue)
+    if model is None:
+        return ScenarioResult(
+            venue=scenario.venue, verdict=INCOMPLETE, unit=scenario.unit,
+            notes=[f"venue {scenario.venue!r} is not modelled; known: {', '.join(VENUES)}"])
+    missing = [key for key in _REQUIRED_STATE.get(scenario.venue, ())
+               if key not in scenario.state]
+    if missing:
+        return ScenarioResult(
+            venue=scenario.venue, verdict=INCOMPLETE, unit=scenario.unit,
+            notes=[f"state is missing {', '.join(missing)}; a market is not "
+                   "invented from nothing"])
+
+    ledger = _Ledger(scenario)
+    start = ledger.value()
+    results: list[StepResult] = []
+    model(scenario, ledger, results)
+    end = ledger.value()
+
+    gas = scenario.gas_units * scenario.gas_price_wei
+    gross = (end - start) if (start is not None and end is not None) else 0
+    bribe = max(gross, 0) * scenario.bribe_bps // 10_000
+    net = gross - gas - bribe
+    notes: list[str] = []
+    if ledger.unpriced:
+        notes.append("unpriced: " + ", ".join(sorted(ledger.unpriced)))
+        verdict = INCOMPLETE
+    elif any(r.note == "unmodelled step" for r in results):
+        verdict = INCOMPLETE
+    elif net > 0:
+        verdict = PROFITABLE
+    else:
+        verdict = UNPROFITABLE
+        if gross > 0:
+            notes.append("gross gain does not cover gas and bribe")
+    return ScenarioResult(
+        venue=scenario.venue,
+        verdict=verdict,
+        steps=results,
+        gross=gross,
+        gas=gas,
+        bribe=bribe,
+        net=net,
+        start_value=start or 0,
+        end_value=end or 0,
+        notes=notes,
+        unit=scenario.unit,
+    )
