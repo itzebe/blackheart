@@ -109,6 +109,13 @@ before an unknown cap and to make usage visible.
   history). It measures the judgement roles; it does not prove a finding.
 - Role outputs are advisory by construction; the confirmation gate lives in the
   investigation engine and the independent verifier, not here.
+- **The reviewer is given the program's own policy.** `mission --review` includes
+  the official policy text (framed as untrusted data) in the review material, so
+  impact is judged against the program's published requirement instead of a bar
+  the reviewer invents. Every answer — confirm or reject — records
+  `verification.review_attempt` with the provider, model id and verdict, so a NO
+  is auditable. `review_independence` stays empty unless the review actually
+  confirmed, because the bounty gate reads it.
 - **The reviewer model is optional.** No separately configured reviewer API key is
   required to run the core research or release workflow. `resolve_reviewer_model`
   distinguishes three states honestly: `configured` (a distinct provider has a

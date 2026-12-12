@@ -65,7 +65,12 @@ deployment claim: `source_bound` is false and the finding says the model is
 local.
 
 `--control-source/--control-contract` supplies a guarded twin from source; the
-verifier then records control integrity without a second deployment. A local run
+verifier then records control integrity without a second deployment. A twin read
+from its own file is merged into the PoC's sources, so its control test is
+rendered and executed: the run records a `poc-control` stage and
+`PipelineResult.poc_control` with the twin's own status (`FAIL` is the required
+answer), and `MISSION.md` prints it. Without a twin nothing is invented — the
+record says the control is absent, and a reviewer can only reject. A local run
 still cannot establish on-chain scope or authorization, so the strongest honest
 status is `REPRODUCED` unless `--in-scope --authorized` are also supplied. That
 is not a missing feature: an unauthorized local reproduction must not be upgraded
