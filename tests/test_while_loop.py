@@ -47,3 +47,14 @@ def test_a_while_loop_bug_is_found_and_the_guarded_twin_is_clean():
     assert certify(t, CertifyConfig()).violations
     tg, _r = _synth(WHILE_GUARDED, "WhileGuarded")
     assert not certify(tg, CertifyConfig()).violations
+
+
+NESTED_WHILE = (
+    "contract NestedWhile { uint total; function f() external { "
+    "uint i=0; while (i<2){ uint j=0; while (j<2){ total += 1; j++; } i++; } } }"
+)
+
+
+def test_a_nested_while_loop_is_modelled():
+    _t, r = _synth(NESTED_WHILE, "NestedWhile")
+    assert r.modelled_ops == ("f",)

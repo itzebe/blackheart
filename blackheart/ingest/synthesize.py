@@ -3565,17 +3565,14 @@ def _strip_increment(body: str, var: str) -> str:
 
     A ``for`` header carries the step; a ``while`` carries ``i++`` in the body,
     and substituting ``i`` -> ``k`` would make it ``0++`` (not an lvalue). The
-    unroll drives ``k``, so the step is removed and ``a[i]`` -> ``a[k]``.
+    unroll drives ``k``, so the step is removed wherever it is a statement --
+    including after a nested block's ``}`` -- and ``a[i]`` -> ``a[k]`` stays.
     """
-    kept = []
-    for part in body.split(";"):
-        t = part.strip()
-        if (re.fullmatch(rf"(?:\+\+\s*{re.escape(var)}|{re.escape(var)}\s*\+\+)", t)
-                or re.fullmatch(rf"{re.escape(var)}\s*\+=\s*1", t)
-                or re.fullmatch(rf"{re.escape(var)}\s*=\s*{re.escape(var)}\s*\+\s*1", t)):
-            continue
-        kept.append(part)
-    return ";".join(kept)
+    v = re.escape(var)
+    for pat in (rf"\b{v}\s*\+\+\s*;", rf"\+\+\s*{v}\s*;",
+                rf"\b{v}\s*\+=\s*1\s*;", rf"\b{v}\s*=\s*{v}\s*\+\s*1\s*;"):
+        body = re.sub(pat, "", body)
+    return body
 
 
 def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
