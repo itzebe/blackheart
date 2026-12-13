@@ -145,3 +145,59 @@ def test_the_mission_stage_carries_the_drivers_composition_choice(tmp_path):
         mission_fn=fake_mission)
     assert result.authorized is True
     assert seen["protocol"] is False
+
+
+def test_the_mission_stage_is_charged_its_own_budget_not_the_hunts(tmp_path):
+    """B7: the driver must not under-report relative to the command it wraps.
+
+    ``--max-sequences`` bounds the hunt and the adversary search; the mission's
+    bounded-exhaustive search is a different budget with its own default. Using
+    the hunt's 200k made the driver report INCOMPLETE/UNRESOLVED on the solvency
+    fixture where `mission` itself finds the witness at 1M.
+    """
+    seen: dict = {}
+
+    def fake_mission(config, **kwargs):
+        seen["certify"] = config.certify_max_sequences
+        raise RuntimeError("stop after the mission is built")
+
+    run_driver(
+        DriverConfig(source=SOLVENCY, authorization=_authorization(),
+                     output=str(tmp_path / "d.json"), depth=1,
+                     max_sequences=50, corpus_sequences=10, random_runs=1,
+                     strategies=("certify",)),
+        mission_fn=fake_mission)
+    assert seen["certify"] == 1_000_000
+    assert seen["certify"] != DriverConfig(source="x").max_sequences
+
+
+def test_the_mission_stage_resolves_a_program_name_corpus(tmp_path):
+    """B7: ``--known-issues NAME`` reached the gate as a bare string.
+
+    The gate called ``corpus.match`` on it, the driver swallowed the
+    ``AttributeError`` as a failed stage, and no determination was ever reached.
+    A reference and an already-loaded corpus must both arrive as a corpus.
+    """
+    from blackheart.program_intel import KnownIssueCorpus, corpus_path_for
+
+    corpus = KnownIssueCorpus(program="acme")
+    corpus.add_text("## Known issues\n\n- L-01 no event on setOwner.\n")
+    corpus.save(corpus_path_for("acme", root=str(tmp_path / "corpora")))
+
+    seen: dict = {}
+
+    def fake_mission(config, **kwargs):
+        seen["corpus"] = kwargs.get("corpus")
+        raise RuntimeError("stop after the mission is built")
+
+    run_driver(
+        DriverConfig(source=SOLVENCY, authorization=_authorization(),
+                     output=str(tmp_path / "d.json"), depth=1,
+                     max_sequences=50, corpus_sequences=10, random_runs=1,
+                     strategies=("certify",), known_issues="acme",
+                     known_issues_root=str(tmp_path / "corpora")),
+        mission_fn=fake_mission)
+    corpus_arg = seen["corpus"]
+    assert corpus_arg is not None
+    assert hasattr(corpus_arg, "match"), type(corpus_arg)
+    assert corpus_arg.issues, "the corpus did not load"

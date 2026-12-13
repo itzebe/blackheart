@@ -47,10 +47,17 @@ class DriverConfig:
     protocol: bool = True
     depth: int = 4
     max_sequences: int = 200_000
+    #: The mission's bounded-exhaustive budget. It is not the hunt budget: the
+    #: two searches are different, and charging the mission the hunt's default
+    #: made the driver report INCOMPLETE where `mission` itself finds the witness
+    #: (200k vs 1M on the solvency fixture). `mission`'s own default is used.
+    certify_max_sequences: int = 1_000_000
     corpus_sequences: int = 4000
     random_runs: int = 400
     strategies: tuple[str, ...] = ()
     known_issues: Any = None
+    #: Where a program-name reference is resolved (`preflight` writes there).
+    known_issues_root: str = ""
     dedupe: bool = False
     severity: str = ""
     output: str = ""
@@ -66,9 +73,11 @@ class DriverConfig:
             "protocol": self.protocol,
             "depth": self.depth,
             "max_sequences": self.max_sequences,
+            "certify_max_sequences": self.certify_max_sequences,
             "corpus_sequences": self.corpus_sequences,
             "random_runs": self.random_runs,
             "strategies": list(self.strategies),
+            "known_issues_root": self.known_issues_root,
             "dedupe": self.dedupe,
             "severity": self.severity,
             "output": self.output,
@@ -196,7 +205,7 @@ def run_driver(config: DriverConfig, *, hunt_fn: Any = None,
     from .adversary import profile as get_profile
     from .adversary import search_for_profile as default_adversary
     from .hunt import HuntConfig, hunt as default_hunt
-    from .mission import run_mission as default_mission
+    from .mission import load_known_corpus, run_mission as default_mission
     from .pipeline import PipelineConfig
 
     hunt_fn = hunt_fn or default_hunt
@@ -266,13 +275,14 @@ def run_driver(config: DriverConfig, *, hunt_fn: Any = None,
                     contract_name=config.contract,
                     protocol=config.protocol,
                     max_depth=config.depth,
-                    certify_max_sequences=config.max_sequences,
+                    certify_max_sequences=config.certify_max_sequences,
                     write_finding=False,
                     in_scope=True,
                     authorization_gate_passed=True,
                 ),
                 program=_resolve_program(config) or None,
-                corpus=config.known_issues,
+                corpus=load_known_corpus(config.known_issues,
+                                         config.known_issues_root),
                 dedupe=config.dedupe,
                 severity=config.severity,
             )

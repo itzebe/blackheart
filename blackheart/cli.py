@@ -8773,13 +8773,9 @@ DEFAULT_KNOWN_ROOT = ".blackheart/known-issues"
 
 def _load_known_corpus(reference: str, root: str = DEFAULT_KNOWN_ROOT):
     """Load a corpus from a JSON path or a program name resolved under ``root``."""
-    from .program_intel import load_corpus
+    from .mission import load_known_corpus
 
-    if not reference:
-        return None
-    if reference.endswith(".json") or Path(reference).is_file():
-        return load_corpus(path=reference)
-    return load_corpus(reference, root=root)
+    return load_known_corpus(reference, root)
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
@@ -10321,10 +10317,12 @@ def cmd_driver(args: argparse.Namespace) -> int:
         protocol=args.protocol,
         depth=args.depth,
         max_sequences=args.max_sequences,
+        certify_max_sequences=args.certify_budget,
         corpus_sequences=args.corpus_sequences,
         random_runs=args.random_runs,
         strategies=tuple(args.strategy or ()),
         known_issues=known,
+        known_issues_root=getattr(args, "known_issues_root", DEFAULT_KNOWN_ROOT),
         dedupe=args.dedupe,
         severity=args.severity or "",
         output=args.out or "",
@@ -14708,6 +14706,9 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--no-protocol", dest="protocol", action="store_false",
                     help="model only the named contract, not its callees")
     dr.add_argument("--max-sequences", type=int, default=200_000)
+    dr.add_argument("--certify-budget", type=int, default=1_000_000,
+                    help="the mission's bounded-exhaustive budget (default: "
+                         "`mission`'s own, so the driver never under-reports)")
     dr.add_argument("--corpus-sequences", type=int, default=4000)
     dr.add_argument("--random-runs", type=int, default=400)
     dr.add_argument("--strategy", action="append", default=[],

@@ -641,6 +641,27 @@ def _bind_record_to_deployment(result: PipelineResult, config: PipelineConfig,
     return []
 
 
+def load_known_corpus(reference: Any, root: str = ""):
+    """Resolve ``--known-issues``: a corpus JSON path or a program name.
+
+    The driver documents the same reference the mission accepts, but passed the
+    raw string straight into the gate, which raised ``AttributeError`` and was
+    swallowed as a failed mission stage -- so ``driver --known-issues`` could
+    never reach a determination. One resolver, used by both entry points.
+    """
+    from .program_intel import load_corpus
+    from .program_intel.preflight import DEFAULT_ROOT
+
+    if not reference:
+        return None
+    if not isinstance(reference, str):
+        # Already resolved (the CLI loads it to fail with a clear message).
+        return reference
+    if reference.endswith(".json") or Path(reference).is_file():
+        return load_corpus(path=reference)
+    return load_corpus(reference, root=root or DEFAULT_ROOT)
+
+
 def assess_payability(result: PipelineResult, config: PipelineConfig, *,
                       program: dict, corpus: Any = None,
                       dedupe: bool = False, searcher: Any = None,
