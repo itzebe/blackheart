@@ -8,7 +8,9 @@ without requiring a compiler to be installed.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
+import pytest
 
 from blackheart.ingest import compile as compile_mod
 from blackheart.ingest.compile import (
@@ -215,3 +217,83 @@ def test_recompile_runtime_threads_optimizer_settings(monkeypatch):
     assert seen["optimizer"] is True
     assert seen["optimizer_runs"] == 200
     assert seen["evm_version"] == "paris"
+
+
+# --------------------------------------------------------------------------- #
+# The in-engine compile: a real fixture tree, a real compiler, no Foundry.
+# --------------------------------------------------------------------------- #
+
+FIXTURE = Path(__file__).parent / "fixtures" / "solvency"
+
+
+def _solc_present() -> bool:
+    from blackheart.engines.solidity.base import resolve_tool
+
+    return resolve_tool("solc") is not None
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_a_fixture_tree_compiles_with_solc_and_no_forge(monkeypatch):
+    """B1: bytecode and AST from the in-engine standard-JSON compile.
+
+    ``forge`` is hidden from the resolver, so this can only pass through solc.
+    A host that has no Foundry at all -- the common case -- must still get a
+    compiled, bound model.
+    """
+    from blackheart.engines.solidity import base
+
+    real = base.resolve_tool
+    monkeypatch.setattr(base, "resolve_tool",
+                        lambda tool: None if tool == "forge" else real(tool))
+
+    outcome = compile_project(FIXTURE, compatibility=self_test_record(),
+                              target_component="*", repository="blackheart")
+    assert outcome.status == "OK", outcome.reason
+    assert outcome.tool == "solc", "the compile fell back to a framework"
+    bank = outcome.artifacts["VulnerableBank"]
+    assert bank.abi, "no ABI"
+    assert bank.runtime_bytecode, "no runtime bytecode"
+    assert bank.ast, "no source-unit AST"
+    assert bank.storage_layout.get("storage"), "no storage layout"
+
+    models = models_from_compiled(outcome)
+    assert {"VulnerableBank", "SafeBank", "SolvencyToken"} <= set(models)
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_the_compiled_runtime_binds_to_its_own_source(monkeypatch):
+    """The model is bound: the compiled runtime is the deployed runtime's identity."""
+    from blackheart.engines.solidity import base
+    from blackheart.ingest.equivalence import check_equivalence
+    from blackheart.ingest.verified import bind_runtime
+
+    real = base.resolve_tool
+    monkeypatch.setattr(base, "resolve_tool",
+                        lambda tool: None if tool == "forge" else real(tool))
+
+    outcome = compile_project(FIXTURE, compatibility=self_test_record(),
+                              target_component="*", repository="blackheart")
+    assert outcome.status == "OK", outcome.reason
+    raw = outcome.artifacts["VulnerableBank"].runtime_bytecode
+    runtime = bytes.fromhex(raw[2:] if raw.startswith(("0x", "0X")) else raw)
+    assert bind_runtime(runtime, runtime).status == "EXACT"
+
+    files = {path.name: path.read_text(encoding="utf-8")
+             for path in sorted(FIXTURE.glob("*.sol"))}
+    report = check_equivalence(files, runtime, compiler="solc")
+    # The recompile writes its sources to a scratch path, so the CBOR trailer
+    # differs while the code does not: a tail-only binding, never "equivalent".
+    assert report.status in ("EQUIVALENT", "METADATA_ONLY"), report.detail
+    assert report.binding.get("status") in ("EXACT", "METADATA_ONLY")
+    assert report.source_selectors, "no selector evidence"
+    assert not report.missing_in_deployment, report.missing_in_deployment
+
+
+def test_no_compiler_at_all_is_blocked_and_names_the_reason(monkeypatch):
+    """A host with neither solc nor forge is BLOCKED, never a silent empty model."""
+    monkeypatch.setattr(compile_mod, "find_compiler", lambda: None)
+    outcome = compile_project(FIXTURE, compatibility=self_test_record(),
+                              target_component="*", repository="blackheart")
+    assert outcome.status == "BLOCKED"
+    assert "no Solidity compiler" in outcome.reason
+    assert outcome.artifacts == {}

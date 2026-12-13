@@ -460,7 +460,9 @@ def compile_project(
                               reason="no Solidity compiler (forge/solc) is installed on "
                                      "this host; nothing was compiled")
     tool, path = compiler
-    root = Path(root)
+    # solc resolves ``--base-path`` relative to its own cwd, which is the root
+    # too, so a relative root compiles the wrong tree (root/root). Resolve once.
+    root = Path(root).expanduser().resolve()
 
     try:
         if tool == "forge":
