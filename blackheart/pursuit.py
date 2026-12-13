@@ -48,6 +48,7 @@ BUDGET = "BUDGET"
 NO_TACTIC = "NO_TACTIC"
 SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"
 NOT_DERIVABLE = "NOT_DERIVABLE"
+ERROR = "ERROR"
 
 
 class PursuitContractError(RuntimeError):
@@ -275,6 +276,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
 
     result: PursuitResult
     rounds_done: list[Round] = []
+    errors: list[str] = []
     pipeline = None
     status = INCOMPLETE
     try:
@@ -296,7 +298,20 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                     write_finding=False, write_report=False,
                 )
                 round_started = time.time()
-                pipeline = run_source_pipeline(config)
+                try:
+                    pipeline = run_source_pipeline(config)
+                except ModelNotDerivable:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- one failed round is not a
+                    # verdict about the target: record it and escalate, because a
+                    # crash is the one outcome that would look like giving up.
+                    errors.append(f"{type(exc).__name__}: {exc}")
+                    rounds_done.append(Round(
+                        index=index, depth=attempt_depth, status=ERROR,
+                        tactic_hits=len(tactics_matched),
+                        seconds=time.time() - round_started,
+                        note=errors[-1][:160]))
+                    continue
                 seconds = time.time() - round_started
                 hits = len(tactics_matched)
                 rounds_done.append(Round(
@@ -325,6 +340,23 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
             tactics=[m.to_dict() for m in tactics_matched],
             learned=learned, seconds=time.time() - started, notes=notes)
         return result
+
+    if status == INCOMPLETE and pipeline is None and errors:
+        detail = errors[-1]
+        error_actions = (NextAction("read the failure and fix the input, then re-run",
+                                    f"the engine raised on every round: {detail}",
+                                    "cheap", 1),
+                         NextAction("run the pipeline directly for the full trace "
+                                    "(blackheart pipeline --source PATH)",
+                                    "the pursuit records one line per round; the "
+                                    "pipeline prints the stage that failed",
+                                    "cheap", 2))
+        return PursuitResult(
+            status=BLOCKED, target=str(source), rounds=rounds_done,
+            residual=Residual(kind=ERROR, detail=detail, next_actions=error_actions),
+            next_actions=error_actions,
+            tactics=[m.to_dict() for m in tactics_matched], learned=learned,
+            seconds=time.time() - started, notes=notes + [f"error: {detail}"])
 
     if status == INCOMPLETE and pipeline is None:
         # The budget closed before a single round ran: that is a gap with a fix,

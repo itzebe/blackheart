@@ -150,3 +150,30 @@ def test_a_derived_model_that_cannot_be_built_is_blocked_not_clean(tmp_path):
     assert result.status == BLOCKED
     assert result.residual is not None
     assert result.next_actions
+
+
+def test_a_raising_round_is_recorded_and_escalated_not_fatal(monkeypatch):
+    """A crash inside one round is not a verdict about the target."""
+    import blackheart.pursuit as pursuit
+    from blackheart.pipeline import PipelineConfig
+
+    calls = {"n": 0}
+    real = pursuit.pursue
+
+    class Boom(RuntimeError):
+        pass
+
+    import blackheart.pipeline as pipeline_module
+
+    def exploding_run(config: PipelineConfig):
+        calls["n"] += 1
+        raise Boom("engine blew up")
+
+    monkeypatch.setattr(pipeline_module, "run_source_pipeline", exploding_run)
+    result = real(FIXTURE, contract="VulnerableQueue", rounds=2, depth=2,
+                  budget_seconds=60)
+    assert calls["n"] == 2, "every round must be attempted"
+    assert result.status == BLOCKED
+    assert "Boom" in result.residual.detail
+    assert result.next_actions
+    assert all(round_.status == "ERROR" for round_ in result.rounds)
