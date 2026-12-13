@@ -11526,6 +11526,60 @@ def cmd_improve(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_chain_matrix(args: argparse.Namespace) -> int:
+    """Chain-specific primitives and the compound with a value-moving class."""
+    from .chains.matrix import render, scan_chains, to_json
+
+    if not Path(args.root).is_dir():
+        print(f"not a directory: {args.root}", file=sys.stderr)
+        return 2
+    report = scan_chains(args.root)
+    print(to_json(report) if args.json else render(report))
+    return 0
+
+
+def cmd_pqc(args: argparse.Namespace) -> int:
+    """PQ misuse models, or the migration-code reviewer over real source."""
+    if args.pqc_command == "models":
+        from .invariants.registry import TARGET_SPECS
+
+        specs = [s for s in TARGET_SPECS if s.name.startswith("pq-")]
+        for spec in specs:
+            print(f"  {'guarded' if spec.guarded else 'vulnerable':10} "
+                  f"{spec.kind:18} {spec.name}")
+        print(f"\n{len(specs)} executable PQ model(s), each a vulnerable/guarded pair.")
+        return 0
+
+    from .pqc.migration import render, scan_migration, to_json
+
+    if not Path(args.root).is_dir():
+        print(f"not a directory: {args.root}", file=sys.stderr)
+        return 2
+    report = scan_migration(args.root)
+    print(to_json(report) if args.json else render(report))
+    return 0
+
+
+def cmd_logic_review(args: argparse.Namespace) -> int:
+    """Oracle-free logic review: a model proposes falsifiable leads from source."""
+    from .review.logic import render, review_logic, to_json
+
+    if not Path(args.root).is_dir():
+        print(f"not a directory: {args.root}", file=sys.stderr)
+        return 2
+    router = None
+    if not args.no_model:
+        from .providers.router import build_router
+
+        candidate = build_router()
+        router = candidate if candidate.available() else None
+    data_class = "PUBLIC" if args.public_source else "INTERNAL"
+    report = review_logic(args.root, router=router, max_files=args.max_files,
+                          data_class=data_class)
+    print(to_json(report) if args.json else render(report))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -12684,6 +12738,44 @@ def build_parser() -> argparse.ArgumentParser:
     cov.add_argument("--json", action="store_true",
                      help="render the ratchet as JSON")
     cov.set_defaults(func=cmd_coverage)
+
+    cxm = sub.add_parser(
+        "chain-matrix",
+        help="each chain's own bug classes, and the compound with a value class",
+    )
+    cxm.add_argument("root", nargs="?", default=".",
+                     help="source tree to scan (default: current directory)")
+    cxm.add_argument("--json", action="store_true", help="render the report as JSON")
+    cxm.set_defaults(func=cmd_chain_matrix)
+
+    pqc = sub.add_parser(
+        "pqc",
+        help="post-quantum misuse models and the migration-code reviewer",
+    )
+    pqsub = pqc.add_subparsers(dest="pqc_command", required=True)
+    pqsub.add_parser("models", help="list the executable PQ vulnerable/guarded pairs")
+    pqscan = pqsub.add_parser(
+        "scan", help="review migration code: hybrid, rotation, legacy claim, verifier")
+    pqscan.add_argument("root", nargs="?", default=".",
+                        help="source tree to scan (default: current directory)")
+    pqscan.add_argument("--json", action="store_true", help="render the report as JSON")
+    pqc.set_defaults(func=cmd_pqc)
+
+    lor = sub.add_parser(
+        "logic-review",
+        help="oracle-free logic review: a model proposes falsifiable leads from source",
+    )
+    lor.add_argument("root", nargs="?", default=".",
+                     help="source tree to review (default: current directory)")
+    lor.add_argument("--no-model", action="store_true",
+                     help="force UNAVAILABLE instead of using a configured provider")
+    lor.add_argument("--max-files", type=int, default=20,
+                     help="cap on files sent to the model (default: 20)")
+    lor.add_argument("--public-source", action="store_true",
+                     help="the source is public; allow it to reach a remote model "
+                          "(default: the privacy gate keeps it on-host)")
+    lor.add_argument("--json", action="store_true", help="render the report as JSON")
+    lor.set_defaults(func=cmd_logic_review)
 
     inc = sub.add_parser(
         "incidents",

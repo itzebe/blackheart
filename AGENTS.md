@@ -1905,6 +1905,40 @@ silently reporting zero artifacts. It also reads the solc standard JSON
   --json --ast` actually emits — the missing shape made every `deployment
   bind` a `RECOMPILE_FAILED`.
 
+## Three lessons, applied
+
+Three field reports shaped the last capability round. Each became code with an
+acceptance bar; none added a search engine.
+
+1. **Each chain has its own bug types; business logic is the same everywhere; the
+   product is the critical.** `blackheart/chains/matrix.py` (`blackheart
+   chain-matrix`) holds a per-chain primitive table (EVM delegatecall /
+   `tx.origin` / `ecrecover`; Solana `AccountInfo` owner, signer, arbitrary CPI;
+   TON `recv_internal` sender, unchecked `load_data`; Cosmos `MsgServer` signer,
+   unbounded iterator; Aptos `public entry fun` signer, copyable capability; Sui
+   entry sender, caller-supplied object id; Stellar `require_auth`, storage TTL,
+   `env.invoker()`). It reports a **compound** lead when a chain primitive and a
+   value-moving business flag appear in the same file. Same-file co-occurrence is
+   not proof they share a path, and the report says so. Acceptance bar:
+   `tests/test_chain_matrix.py`.
+2. **Post-quantum risk is the migration code, not the quantum computer.** Three
+   new executable pairs in `blackheart/invariants/pq_targets.py` (a signature
+   replayed across a key rotation, a legacy key binding a PQ key with no
+   authorization or proof of possession, a verifier with no domain/algorithm
+   binding), each mapped to an existing objective category so the ledger stays
+   `30/30`. `blackheart/pqc/migration.py` (`blackheart pqc scan`) finds those
+   shapes in real source and names the model to run; only files mentioning a PQ
+   primitive are in scope and skips are counted. Acceptance bars:
+   `tests/test_pqc.py`, `tests/test_pq_migration.py`; doc `docs/PQC.md`.
+3. **A model is a generator, not a verifier.** `blackheart/review/logic.py`
+   (`blackheart logic-review`) reads source with no hint, no spec and no oracle
+   and proposes only falsifiable leads that cite a file actually sent, an
+   objective category and a real disproof. A hallucinated path is rejected with
+   the reason kept; an unreachable model is `UNAVAILABLE`; an empty reply is
+   `NO_HYPOTHESES` and never "clean". What proves a lead is still the stateful
+   search, the certifier and the independent verifier. Acceptance bar:
+   `tests/test_logic_review.py`.
+
 ## Copied from ARTEX (operational depth)
 
 These were adapted from the ARTEX autonomous-pentest platform. Each is a small,

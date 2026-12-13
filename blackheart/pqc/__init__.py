@@ -17,6 +17,12 @@ from .wots import (
     sign,
     verify,
 )
+from .migration import (
+    RULES as MIGRATION_RULES,
+    MigrationLead,
+    MigrationReport,
+    scan_migration,
+)
 
 __all__ = [
     "WOTSError",
@@ -25,4 +31,8 @@ __all__ = [
     "disclosed_floor",
     "sign",
     "verify",
+    "MIGRATION_RULES",
+    "MigrationLead",
+    "MigrationReport",
+    "scan_migration",
 ]

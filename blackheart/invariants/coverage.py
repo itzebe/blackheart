@@ -82,10 +82,12 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "accounting-manipulation": ("stake-rate-gap",),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit"),
-    "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof"),
-    "replay-forgery": ("aa-paymaster-replay",),
-    "signature-bypass": ("aa-paymaster-replay",),
-    "auth-bypass": ("eip7702-delegation-drain",),
+    "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
+                           "pq-verifier-domain"),
+    "replay-forgery": ("aa-paymaster-replay", "pq-rotation"),
+    "signature-bypass": ("aa-paymaster-replay", "pq-legacy-claim",
+                         "pq-verifier-domain"),
+    "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
     "access-control": ("eip7702-delegation-drain",),
     "callback-reentrancy": ("transient-guard-reentry",),
     "state-inconsistency": ("transient-guard-reentry",),
@@ -212,6 +214,15 @@ KIND_NOTE: dict[str, str] = {
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
                  "a signature from a non-owner counted toward the quorum",
     "randomness": "a lottery whose outcome is a block value the attacker can bias",
+    "pq-rotation": "a signature minted before a key rotation and replayed after it, "
+                   "because the verifier never binds the signature to the epoch it "
+                   "was made in",
+    "pq-legacy-claim": "a legacy key registering a PQ key for an identity with no "
+                       "proof of possession, so an attacker binds their own key and "
+                       "authenticates as the victim today",
+    "pq-verifier-domain": "a verifier that checks the signature but not its domain "
+                          "or algorithm, so a signature minted for one context "
+                          "verifies in another",
     "forced-balance": "a vault that uses address(this).balance as total assets, so a "
                       "selfdestruct send inflates the share price",
 }

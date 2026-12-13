@@ -29,7 +29,7 @@ from .attack_targets import (
     ProxyVault,
     SafePermitToken,
 )
-from .pq_targets import PQ_TARGETS
+from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
 from .incident_targets import (
     BridgeRemoteCredit,
     GuardedBridgeRemoteCredit,
@@ -1220,6 +1220,13 @@ DIFFERENTIAL_PAIRS.extend(
 TARGET_SPECS.extend(
     TargetSpec(name, "permit", cls, guarded=name.endswith("-guarded"))
     for name, cls in PQ_TARGETS
+)
+
+# Post-quantum *migration* code: rotation replay, a legacy-key claim with no
+# proof of possession, and a verifier that ignores its domain and algorithm.
+TARGET_SPECS.extend(
+    TargetSpec(name, kind, cls, guarded=name.endswith("-guarded"))
+    for name, kind, cls in PQ_MIGRATION_TARGETS
 )
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

@@ -51,6 +51,9 @@ def test_two_signatures_on_one_key_forge_a_third_message():
     ("xmss-ots-reuse", "DETECTED"),
     ("xmss-restart-reuse", "DETECTED"),
     ("pq-hybrid-downgrade", "DETECTED"),
+    ("pq-key-rotation-replay", "DETECTED"),
+    ("pq-legacy-key-claim", "DETECTED"),
+    ("pq-verifier-domain", "DETECTED"),
 ])
 def test_pq_target_breaks_and_its_guarded_twin_holds(name, expected):
     with self_test_authority("repository self-test"):
@@ -60,3 +63,53 @@ def test_pq_target_breaks_and_its_guarded_twin_holds(name, expected):
                                FuzzConfig(runs=10, steps_per_run=8, seed=0)).run()
     assert any(f.reachable_by_attacker for f in vuln.failures), expected
     assert not guard.failures, f"{name}-guarded must hold"
+
+
+# --------------------------------------------------------------------------- #
+# Migration code: each pair must differ in exactly the one control it names.
+# --------------------------------------------------------------------------- #
+
+def _drive(target, ops):
+    """Apply (op, actor, params) tuples to a fresh state, returning it."""
+    state = target.reset()
+    for op, actor, params in ops:
+        target.step(state, op, actor, params)
+    return state
+
+
+def test_rotation_replay_needs_a_retired_key_and_the_guard_refuses_it():
+    from blackheart.invariants.pq_targets import (
+        RotationReplay,
+        RotationReplayGuarded,
+    )
+
+    sequence = [("sign", "owner", {"message": 1}),
+                ("rotate", "owner", {}),
+                ("submit", "attacker", {})]
+    assert _drive(RotationReplay(), sequence).accepted_retired == 1
+    assert _drive(RotationReplayGuarded(), sequence).accepted_retired == 0
+
+
+def test_a_legacy_claim_without_authorization_binds_the_attackers_key():
+    from blackheart.invariants.pq_targets import LegacyKeyClaim, LegacyKeyClaimGuarded
+
+    sequence = [("claim_unproven", "attacker", {}),
+                ("authenticate", "attacker", {})]
+    vuln = _drive(LegacyKeyClaim(), sequence)
+    assert vuln.pq_of["owner"] == "attacker-key"
+    assert vuln.authed_unproven == 1
+    guard = _drive(LegacyKeyClaimGuarded(), sequence)
+    assert "owner" not in guard.pq_of
+    assert guard.authed_unproven == 0
+
+
+def test_a_signature_does_not_verify_in_another_domain_or_algorithm():
+    from blackheart.invariants.pq_targets import (
+        VerifierDomainConfusion,
+        VerifierDomainConfusionGuarded,
+    )
+
+    signed = ("sign", "owner", {"domain": "session", "alg": "ecdsa"})
+    replay = ("verify", "attacker", {"domain": "account", "alg": "ml-dsa"})
+    assert _drive(VerifierDomainConfusion(), [signed, replay]).wrong_domain == 1
+    assert _drive(VerifierDomainConfusionGuarded(), [signed, replay]).wrong_domain == 0

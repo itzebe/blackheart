@@ -70,6 +70,10 @@ walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
 | DeFi attack classes the engine can break (**cross-chain replay**, **AMM slippage**, **silent transfer failure**, **flash-loan governance**, **griefing DoS**, **reward manipulation**, **storage collision**, **decimals mismatch**) | `blackheart/invariants/defi_targets.py` | `tests/test_defi_classes.py` |
 | MCP-server attack classes the engine can break (**audience/tenant confusion** — a token accepted by a resource or site it was not minted for, **CORS credential leak** — a reflected Origin paired with allow-credentials); the three remaining accepted classes are authorization-logic models with a recorded live-validation caveat; `blackheart mcp study` reads OAuth metadata, CORS and tools/list read-only | `blackheart/invariants/mcp_targets.py` | `tests/test_mcp_classes.py` |
 | Class-coverage ledger (every objective category → the executable vulnerable/guarded model that covers it, or a **named gap** — a category with no model is a class every search is blind to; honest "representative, not exhaustive" framing; enforced as a hard failure in `doctor` and CI) | `blackheart/invariants/coverage.py`, `blackheart coverage` | `tests/test_logic_classes.py`, `tests/test_defi_classes.py` |
+| **PQ migration models** (executable vulnerable/guarded pairs for a signature replayed across a key rotation, a legacy key binding a PQ key with no proof of possession, and a verifier with no domain separation — the flaws that are exploitable today, not after a quantum computer) | `blackheart/invariants/pq_targets.py`, `blackheart pqc models` | `tests/test_pqc.py` |
+| **PQ migration reviewer** (finds the hybrid-OR verifier, the rotation with no epoch, the unproven legacy claim and the domain-less verifier in real source; each lead names the executable model that can prove it; only PQ-mentioning files are in scope and skips are counted) | `blackheart/pqc/migration.py`, `blackheart pqc scan` | `tests/test_pq_migration.py` |
+| **Chain bug-class matrix** (each chain's own primitive — delegatecall/`tx.origin`/`ecrecover`, `AccountInfo` owner/signer/CPI, `recv_internal` sender, `MsgServer` signer, `public entry fun` signer, `require_auth`/TTL — and the **compound** with a value-moving class in the same file, the shape a critical needs) | `blackheart/chains/matrix.py`, `blackheart chain-matrix` | `tests/test_chain_matrix.py` |
+| **Oracle-free logic review** (a model reads source with no hint and no oracle and proposes only falsifiable leads that cite a sent file and a real disproof; a hallucinated path is rejected, an unreachable model is `UNAVAILABLE`, an empty reply is never "clean") | `blackheart/review/logic.py`, `blackheart logic-review` | `tests/test_logic_review.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
 | Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
@@ -238,6 +242,12 @@ python3 -m blackheart fork verify --target twyne-aave-wrapper   # independent ve
 python3 -m blackheart dvdf UnstoppablePoC          # exploit + control both pass
 python3 -m blackheart dvdf UnstoppableInvariants --invariant  # the violated invariant
 python3 -m blackheart dvdf UnstoppableRegression   # guarded remediation regression
+
+# 11. Post-quantum migration, chain-specific primitives, oracle-free logic review
+python3 -m blackheart pqc models                    # executable PQ misuse pairs
+python3 -m blackheart pqc scan path/to/protocol     # migration-code shapes -> the model to run
+python3 -m blackheart chain-matrix path/to/protocol # per-chain primitive + value = compound lead
+python3 -m blackheart logic-review path/to/protocol # a model proposes falsifiable leads
 ```
 
 The fork harness compiles the **real** in-scope source (pinned commit) against
@@ -276,6 +286,7 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/VALUE.md](docs/VALUE.md) — the universal value & profitability engine: structural classification, the priced account, the profit-guided search
 - [docs/COVERAGE.md](docs/COVERAGE.md) — completeness assurance: the oracle audit (is each declared invariant able to fire?), the bounded-exhaustive certifier (proving absence to a bound), the search portfolio (the union of every strategy, with a coverage ledger) and the class-coverage ledger (which attack classes the engine can break)
 - [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — the preflight: read the program's documents and exclude its known issues before any work starts, and at the gate
+- [docs/PQC.md](docs/PQC.md) — post-quantum signature misuse: the executable XMSS/hybrid/rotation/legacy-claim/domain models, and the migration-code reviewer that names the model for each shape
 - [docs/CONTINUOUS_EVALUATION.md](docs/CONTINUOUS_EVALUATION.md) — continuous adversarial evaluation: executable tests (TestSparker), honest metrics with explicit denominators, a fail-closed authorization gate, baselines, and controlled learning; the reviewer model is optional, so review is recorded as SAME_MODEL unless a verified reviewer exists
 - [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and You.com as the enforced search provider
 - [docs/PIPELINE.md](docs/PIPELINE.md) — close the loop: verified deployment → model → price → independent verification → finding, with every honest status
