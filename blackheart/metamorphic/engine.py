@@ -822,6 +822,25 @@ def run_metamorphic(target: Any,
         report.notes.append(
             "no divergence in the bounded relation set; this is not a proof of "
             "equivalence or of safety")
+
+    # A source model with unmodelled functions can turn an operation into a
+    # silent no-op; two identical states then read as equivalent. That is the
+    # repository's coverage rule: a no-violation result on an incomplete model is
+    # INCOMPLETE, never a clean negative.
+    coverage = getattr(target, "model_coverage", None)
+    if (isinstance(coverage, dict) and coverage.get("available")
+            and not coverage.get("complete")
+            and report.verdict in (NO_DIVERGENCE, INCONCLUSIVE)):
+        summary = coverage.get("summary") or {}
+        # the negative note no longer stands: the model cannot support it
+        if report.notes and report.notes[-1].startswith("no divergence"):
+            report.notes.pop()
+        report.verdict = INCOMPLETE
+        report.notes.append(
+            "the source model is incomplete "
+            f"({summary.get('unmodelled_functions', '?')} unmodelled function(s), "
+            f"{summary.get('gaps', '?')} gap(s)); a no-divergence result is not "
+            "established")
     return report
 
 

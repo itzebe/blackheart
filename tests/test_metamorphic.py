@@ -282,6 +282,17 @@ class _DictVault(PureState, Target):
         return {"balances": dict(st["Vault"]["balances"])}
 
 
+class _IncompleteCoverage(_DictVault):
+    name = "synthetic-incomplete-coverage"
+    model_coverage = {"available": True, "complete": False,
+                      "summary": {"unmodelled_functions": 3, "gaps": 5}}
+
+
+class _CompleteCoverage(_DictVault):
+    name = "synthetic-complete-coverage"
+    model_coverage = {"available": True, "complete": True, "summary": {}}
+
+
 def _run(target):
     with self_test_authority(target.name):
         return run_metamorphic(target)
@@ -399,6 +410,27 @@ def test_seeding_gives_a_source_shaped_model_capital():
         )
     assert seeded.plans_run > 0
     assert seeded.verdict == NO_DIVERGENCE  # join(100) == join(50) + join(50)
+
+
+def test_an_incomplete_source_model_is_never_a_clean_negative():
+    """A silent no-op on an unmodelled body must not read as equivalent."""
+    with self_test_authority("synthetic-incomplete-coverage"):
+        report = run_metamorphic(
+            _IncompleteCoverage(),
+            MetamorphicConfig(seed={"attacker": 1000, "victim": 1000}),
+        )
+    assert report.leads == []
+    assert report.verdict == INCOMPLETE
+    assert any("incomplete" in note for note in report.notes)
+
+
+def test_a_complete_model_can_report_no_divergence():
+    with self_test_authority("synthetic-complete-coverage"):
+        report = run_metamorphic(
+            _CompleteCoverage(),
+            MetamorphicConfig(seed={"attacker": 1000, "victim": 1000}),
+        )
+    assert report.verdict == NO_DIVERGENCE
 
 
 def test_tolerance_is_a_declared_assumption():

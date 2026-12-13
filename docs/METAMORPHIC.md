@@ -158,3 +158,8 @@ other engines cannot reach, not a replacement for them.
   (e.g. `accounts[vault][account].pendingRewards`) is not yet flattened into a
   per-actor field, so such a contract stays `INCOMPLETE`. An `INCOMPLETE` source
   run is never "safe".
+* **An incomplete model is never a clean negative.** If the target exposes
+  `model_coverage` with `complete: false`, a `NO_DIVERGENCE`/`INCONCLUSIVE`
+  verdict is downgraded to `INCOMPLETE`, because an unmodelled operation can be a
+  silent no-op and two identical states then read as equivalent. This is the
+  repository's coverage rule applied to the metamorphic engine.
