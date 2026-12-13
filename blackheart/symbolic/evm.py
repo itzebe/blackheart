@@ -119,6 +119,52 @@ def _key_values(expr: Optional[Expr], domains: dict[str, tuple[int, int]],
     return list(range(start, int(hi) + 1, step))
 
 
+def _sha3_branches(state, off, length, domains, pc):
+    """Fork SHA3 over the concrete values of the symbolic memory words hashed.
+
+    A mapping key is ``keccak(abi.encode(k1, k2, ...))``. When a key component is
+    symbolic over a small finite domain, each combination is a concrete key, so
+    the hash is computed exactly per combination and the path is forked on it.
+    Returns None when a word is unbounded or the combinations exceed the cap.
+    """
+    import itertools
+
+    if off % 32 or length % 32:
+        return None
+    idxs = list(range(off // 32, (off + length) // 32))
+    symbolic = []
+    for w in idxs:
+        word = state.memory.get(w, Const(0))
+        if _const(word) is None:
+            values = _key_values(word, domains)
+            if values is None:
+                return None
+            symbolic.append((w, word, values))
+    if not symbolic:
+        return None
+    total = 1
+    for _, _, vals in symbolic:
+        total *= len(vals)
+    if total > 256:
+        return None
+    out = []
+    for combo in itertools.product(*[vals for _, _, vals in symbolic]):
+        chosen = {w: v for (w, _, _), v in zip(symbolic, combo)}
+        branch = state.clone()
+        for (w, expr, _), v in zip(symbolic, combo):
+            branch.constraints.append(eq(expr, Const(v)))
+        data = bytearray()
+        for w in idxs:
+            c = chosen.get(w)
+            if c is None:
+                c = _const(state.memory.get(w, Const(0)))
+            data += int(c).to_bytes(32, "big")
+        branch.stack.append(Const(int.from_bytes(keccak256(bytes(data)), "big")))
+        branch.pc = pc + 1
+        out.append(branch)
+    return out
+
+
 def _branch_over_key(state: EvmPath, key: Expr, values: list[int],
                      domains: dict[str, tuple[int, int]], pc: int,
                      apply) -> list[EvmPath]:
@@ -409,23 +455,29 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         state.pc = pc + 1
         return [state]
 
-    if op == 0x20:  # SHA3/Keccak-256 of concrete memory
+    if op == 0x20:  # SHA3/Keccak-256
         offset, size = pop(), pop()
         off, length = (_const(v) if v is not None else None for v in (offset, size))
         if off is None or length is None or length > 4096:
             _unsupported_op("sha3(symbolic)")
             return [state]
+        concrete = True
         data = bytearray()
         for i in range(off, off + length):
-            word = state.memory.get(i // 32, Const(0))
-            c = _const(word)
+            c = _const(state.memory.get(i // 32, Const(0)))
             if c is None:
-                _unsupported_op("sha3(symbolic memory)")
-                return [state]
+                concrete = False
+                break
             data.append((c >> (8 * (31 - i % 32))) & 0xFF)
-        push(Const(int.from_bytes(keccak256(bytes(data)), "big")))
-        state.pc = pc + 1
-        return [state]
+        if concrete:
+            push(Const(int.from_bytes(keccak256(bytes(data)), "big")))
+            state.pc = pc + 1
+            return [state]
+        branches = _sha3_branches(state, off, length, domains, pc)
+        if branches is None:
+            _unsupported_op("sha3(symbolic memory)")
+            return [state]
+        return branches
 
     # Arithmetic / comparison: EVM pops a (top), then b, and computes a op b.
     # Constant results wrap at 256 bits exactly as the EVM does.

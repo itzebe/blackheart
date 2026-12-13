@@ -163,11 +163,15 @@ def test_sha3_of_concrete_memory_matches_keccak():
     assert _final(code) == Const(expected)
 
 
-def test_sha3_with_symbolic_memory_is_reported_not_guessed():
-    # MSTORE calldata word, then SHA3(0, 32)
+def test_sha3_with_bounded_symbolic_memory_is_enumerated_not_guessed():
+    # MSTORE calldata word, then SHA3(0, 32): a bounded domain is enumerated to
+    # concrete keys (the mapping-key fix); an unbounded one is still reported.
     code = bytes([0x60, 0x00, 0x35, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0x20, 0x00])
-    result = explore(code, inputs={"cd0": (0, 10)})
-    assert "sha3(symbolic memory)" in result.unsupported
+    bounded = explore(code, inputs={"cd0": (0, 10)})
+    assert "sha3(symbolic memory)" not in bounded.unsupported
+    assert any(p.halt == "stop" for p in bounded.paths)
+    wide = explore(code, inputs={"cd0": (0, 2**200)})
+    assert "sha3(symbolic memory)" in wide.unsupported
 
 
 def test_constant_bitwise_folds_and_symbolic_masks_are_carried():
