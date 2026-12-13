@@ -310,3 +310,15 @@ def test_every_language_that_claims_derivability_names_a_real_module():
         module = languages.MODEL_MODULES.get(name, "")
         assert module, f"{name} claims derivability with no model module"
         importlib.import_module(module)
+
+
+def test_the_table_names_the_command_for_a_model_the_seam_cannot_build():
+    """The rendered table never promises a derivation the seam refuses."""
+    rendered = languages.render_markdown()
+    for name in ("Go", "TON FunC/Tact"):
+        if languages.derivable(name):
+            continue
+        command = languages.model_via(name)
+        assert command, f"{name} has a model but no command named"
+        row = next(line for line in rendered.splitlines() if line.startswith(f"| {name} |"))
+        assert command in row, row

@@ -466,6 +466,10 @@ def render_markdown() -> str:
     ]
     for language in _TABLE:
         model = ", ".join(language.models) or "—"
+        if language.models and not derivable(language.name) and language.command:
+            # A model the source seam cannot build must say where it does live, or
+            # the table promises a derivation `derive_model_target` refuses.
+            model += f" (via `{language.command}`)"
         repro = language.repro or "—"
         lines.append(f"| {language.name} | {language.tier} | {model} | {repro} | "
                      f"{language.limitation.replace('|', '/')} |")
