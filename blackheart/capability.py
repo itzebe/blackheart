@@ -948,9 +948,13 @@ CAPABILITIES: tuple[Capability, ...] = (
         "fork and a re-entrant callback harness for an ether witness.",
         "`blackheart.pocgen`, `closure foundry --auto`; tests/test_pocgen.py, "
         "tests/test_foundry_backend.py",
-        "Only five invariant forms are rendered; the re-entrant harness is limited to a "
-        "no-argument callback and one re-entry; a non-renderable invariant is UNSUPPORTED, "
-        "never guessed.",
+        "Only five invariant forms are rendered. The re-entrant harness carries the "
+        "callback's own arguments and its own calldata, so it can re-enter a different "
+        "operation, but a re-entry into a parameterised operation carries no second "
+        "argument set and is refused rather than invented. An array ledger is read through "
+        "its element getter over a bound taken from the witness, so a longer ledger is "
+        "under-counted (which can only fail to demonstrate). A non-renderable invariant is "
+        "UNSUPPORTED, never guessed.",
     ),
     Capability(
         "deployment-binding",
@@ -1329,9 +1333,9 @@ def as_dict() -> dict:
 #: kept here so the honest answer cannot drift from what the tool actually did.
 MEASUREMENT: tuple[str, ...] = (
     "source benchmark, pinned historical corpus (Foundry 1.10.1, solc 0.8.26): "
-    "7 of 10 vulnerable cases reproduced -- historical 2 of 5, training 5 of 5 -- "
-    "3 of 3 patched controls clean, 0 false positives; the three misses are "
-    "UNMODELLED, not clean (DAO: 45 reachable items outside the model; Cream: 42 "
+    "8 of 11 vulnerable cases reproduced -- historical 2 of 5, training 6 of 6 -- "
+    "4 of 4 patched controls clean, 0 false positives; the three misses are "
+    "UNMODELLED, not clean (DAO: 37 reachable items outside the model; Cream: 42 "
     "and Compound: 25 claims the belief gate never tested)",
     "model-level benchmark: 17 of 17 modelled historical classes proven at depth "
     "4 with 0 false positives on the paired controls",
