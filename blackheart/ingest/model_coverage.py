@@ -637,10 +637,8 @@ def _coverage_for_contract(
 def _direct_owner_guard(guard_text: tuple) -> "str | None":
     """The owner slot of a *direct* ``require(msg.sender == X)`` guard.
 
-    Only the direct form is recognised: the ``only*`` shortcut that synthesises
-    ``msg.sender == owner`` for an unread modifier body is a heuristic (it is
-    wrong for a guard like ``onlyTokenholders``), so it is never used to claim
-    reachability.
+    Only the direct form is recognised here; the indirect form is resolved by
+    :func:`_guard_slot` and the ``only*`` shortcut is never trusted.
     """
     import re
 
@@ -658,17 +656,101 @@ def _direct_owner_guard(guard_text: tuple) -> "str | None":
     return None
 
 
-def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
-    """The guard slot if a direct owner guard excludes every unprivileged actor.
+def _resolve_expr(expr: str, contract: Any, depth: int) -> "str | None":
+    """Resolve a guard operand to a state slot, following a view helper's return.
 
-    Sound because the condition is *no other non-constructor function can change
-    the slot*: no direct assignment to it, and no ``delegatecall``/``assembly``
-    that could write it. If any other function can move it, the guard could be
-    satisfied and the function stays a real (UNMODELLED) gap.
+    ``owner()`` whose body is ``return _owner;`` resolves to ``_owner`` when it is
+    a declared state variable. A namespaced-storage read (``OwnableStorage.layout()
+    ._owner``) or a mapping read does not resolve and stays a gap.
     """
     import re
 
+    expr = (expr or "").strip()
+    m = re.fullmatch(r"([A-Za-z_]\w*)\s*\(\s*\)", expr)
+    if m:
+        if depth <= 0:
+            return None
+        f = next((f for f in contract.functions if f.name == m.group(1)), None)
+        if f is None:
+            return None
+        r = re.search(r"\breturn\s+([A-Za-z_]\w*)\s*(\(\s*\))?\s*;", f.body or "")
+        if not r:
+            return None
+        return _resolve_expr(r.group(1) + ("()" if r.group(2) else ""), contract, depth - 1)
+    if expr in set(getattr(contract, "state_vars", ())):
+        return expr
+    return None
+
+
+def _slot_from_body(body: str, contract: Any, depth: int) -> "str | None":
+    """The state slot a ``msg.sender == ...`` guard in ``body`` checks, if any."""
+    import re
+
+    if depth <= 0 or not body:
+        return None
+    ident = r"([A-Za-z_]\w*(?:\s*\(\s*\))?)"
+    for m in re.finditer(rf"require\s*\(\s*msg\.sender\s*==\s*{ident}", body):
+        slot = _resolve_expr(m.group(1), contract, depth)
+        if slot:
+            return slot
+    for m in re.finditer(rf"require\s*\(\s*{ident}\s*==\s*msg\.sender", body):
+        slot = _resolve_expr(m.group(1), contract, depth)
+        if slot:
+            return slot
+    for m in re.finditer(r"^\s*([A-Za-z_]\w*)\s*\(\s*\)\s*;", body, re.M):
+        f = next((f for f in contract.functions if f.name == m.group(1)), None)
+        if f is not None:
+            slot = _slot_from_body(f.body or "", contract, depth - 1)
+            if slot:
+                return slot
+    return None
+
+
+def _func_guard_slot(func: Any, contract: Any, depth: int = 4) -> "str | None":
+    """The slot a function's own modifiers/body guard on ``msg.sender``."""
+    mods = {name: body for name, body in getattr(contract, "modifier_bodies", ())}
+    for mod in getattr(func, "modifiers", ()):
+        slot = _slot_from_body(mods.get(mod, ""), contract, depth)
+        if slot:
+            return slot
+    return _slot_from_body(func.body or "", contract, depth)
+
+
+def _guard_slot(model: Any, contract: Any, func: Any, depth: int = 4) -> "str | None":
+    """The slot a direct-or-indirect ``msg.sender == <slot>`` guard checks.
+
+    Follows a direct ``require`` in the model, an inlined modifier body, and one
+    or more view helpers (``onlyOwner`` -> ``_checkOwner()`` -> ``owner()`` ->
+    ``_owner``). The ``only*`` shortcut is never used: it is a heuristic the
+    synthesiser itself flags as unsafe for a guard like ``onlyTokenholders``.
+    """
     slot = _direct_owner_guard(getattr(model, "guard_text", ()))
+    if slot:
+        return slot
+    slot = _func_guard_slot(func, contract, depth)
+    if slot:
+        return slot
+    for call in getattr(model, "calls", ()):
+        f = next((f for f in contract.functions if f.name == getattr(call, "op", "")), None)
+        if f is not None:
+            slot = _slot_from_body(f.body or "", contract, depth)
+            if slot:
+                return slot
+    return None
+
+
+def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
+    """The guard slot if a direct/indirect owner guard excludes every actor.
+
+    Sound because the condition is *no attacker-reachable function can change the
+    slot*: every other non-constructor function that writes it (directly, or via
+    ``delegatecall``/``assembly``) must itself be guarded on the same slot, which
+    an unprivileged caller cannot satisfy. Otherwise the guard could be satisfied
+    and the function stays a real (UNMODELLED) gap.
+    """
+    import re
+
+    slot = _guard_slot(model, contract, func)
     if slot is None:
         return None
     write_re = re.compile(rf"\b{re.escape(slot)}\s*(?:=|\+=|-=|\*=|/=|%=|\+\+|--)")
@@ -676,8 +758,11 @@ def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
         if other.is_constructor or other is func:
             continue
         body = other.body or ""
-        if write_re.search(body) or "delegatecall" in body or "assembly" in body:
-            return None
+        if not (write_re.search(body) or "delegatecall" in body or "assembly" in body):
+            continue
+        if _func_guard_slot(other, contract) == slot:
+            continue  # a writer guarded on the same slot is not attacker-callable
+        return None
     return slot
 
 
