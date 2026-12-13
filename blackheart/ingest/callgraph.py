@@ -212,6 +212,15 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         continue
                     if receiver in _LOW_LEVEL_MEMBERS:
                         continue
+                    # ``items.push(x)`` on a state array is a built-in array
+                    # operation, not a call to another contract. Counting it as
+                    # an unresolved receiver made a modelled array ledger look
+                    # like a coverage gap, so the guarded twin could never be
+                    # compared.
+                    root = receiver.split("[", 1)[0]
+                    declared_type = dict(surface.state_types).get(root, "")
+                    if op in ("push", "pop") and declared_type.endswith("]"):
+                        continue
                     evidence = f"{caller}.{func.name}: {receiver}.{op}()"
                     if _self_dispatch(caller, receiver, contracts):
                         # The caller's own code runs; the composition resolves
