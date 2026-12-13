@@ -374,9 +374,10 @@ def test_pinned_sha256_mismatch_fails_closed(tmp_path):
     blob.write_bytes(b"not the pinned bytes")
     with pytest.raises(RuntimeError, match="does not match the pinned"):
         tc._verify_sha256(blob, "0" * 64, "asset")
-    # The correct digest passes, and an absent pin is a no-op rather than a pass
-    # claim: the caller decided there is nothing to verify.
-    tc._verify_sha256(blob, "", "asset")
+    # An absent pin is a refusal, not a pass: an unverified download must never
+    # be reported as installed.
+    with pytest.raises(RuntimeError, match="no pinned sha256"):
+        tc._verify_sha256(blob, "", "asset")
 
 
 def test_doctor_accounts_for_a_missing_bytecode_tool(monkeypatch, tmp_path):
