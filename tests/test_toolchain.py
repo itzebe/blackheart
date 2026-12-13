@@ -347,3 +347,78 @@ def test_the_installer_bounds_every_network_step_that_can_hang() -> None:
         lines = [line for line in script.splitlines() if call in line]
         assert lines, call
         assert all(line.lstrip().startswith("timeout ") for line in lines), lines
+
+
+def test_every_pinned_release_resolves_a_digest_for_this_host() -> None:
+    """A pin keyed in one arch namespace must be found from the other.
+
+    solc's digest was keyed ``x86_64`` while the asset is named ``amd64``, so the
+    lookup missed it and the download was installed **unverified** -- the pin
+    looked present and did nothing. Every release must resolve a digest here.
+    """
+    from blackheart.engines.toolchain import host_arch, pinned_sha256
+
+    missing = []
+    for group, name, spec, _url in _pinned_releases():
+        digest = pinned_sha256(spec, host_arch())
+        if len(digest) != 64:
+            missing.append((group, name, host_arch(), digest))
+    assert missing == [], missing
+
+
+def test_no_pinned_digest_is_declared_empty() -> None:
+    """An empty entry is not a pin; it is a pin-shaped hole."""
+    empties = []
+    for group, name, spec, _url in _pinned_releases():
+        per_arch = spec.get("sha256_by_arch") or {}
+        for arch, value in per_arch.items():
+            if not value:
+                empties.append((group, name, arch))
+        if not str(spec.get("sha256") or "") and not per_arch:
+            empties.append((group, name, "no digest at all"))
+    assert empties == [], empties
+
+
+def test_an_unpinned_arch_is_refused_before_any_download(monkeypatch) -> None:
+    """Fail closed: refuse, and do not even fetch, when the arch has no digest."""
+    from blackheart.engines import toolchain as tc
+
+    spec = {
+        "version": "1.2.3",
+        "kind": "github-release",
+        "repo": "example/thing",
+        "asset_template": "thing-{version}-{arch}",
+        "asset_arch": {"x86_64": "amd64"},
+        "sha256_by_arch": {"aarch64": "0" * 64},
+        "asset_is_binary": True,
+        "binary": "thing",
+    }
+
+    def _no_network(*_a, **_k):
+        raise AssertionError("an unpinned asset must not be downloaded")
+
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(tc, "host_arch", lambda: "x86_64")
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._download_release(spec, Path("/tmp/blackheart-unpinned"))
+    assert "no pinned sha256" in str(excinfo.value)
+
+
+def test_a_download_with_no_digest_is_refused_not_trusted(tmp_path) -> None:
+    from blackheart.engines import toolchain as tc
+
+    asset = tmp_path / "thing"
+    asset.write_bytes(b"unverified")
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._verify_sha256(asset, "", "thing")
+    assert "refusing to install an unverified binary" in str(excinfo.value)
+
+
+def test_a_mismatched_digest_is_refused(tmp_path) -> None:
+    from blackheart.engines import toolchain as tc
+
+    asset = tmp_path / "thing"
+    asset.write_bytes(b"tampered")
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._verify_sha256(asset, "0" * 64, "thing")
+    assert "does not match" in str(excinfo.value)

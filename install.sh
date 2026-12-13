@@ -75,6 +75,18 @@ install_python_pkg() {
     say "WARN: editable install failed; you can still run 'python3 -m blackheart' from the repo root"
 }
 
+install_solc() {
+  # The compiler the in-engine standard-JSON path needs, from the pinned
+  # manifest. It used to arrive only as a side effect of the slither venv, so a
+  # `--core` install left forge working and solc missing -- and the pin was never
+  # verified because the digest was keyed by the host arch while the lookup used
+  # the asset name. `engines bootstrap` verifies the digest and refuses an
+  # unpinned architecture.
+  say "installing pinned solc (blackheart engines bootstrap --engine solc)"
+  python3 -m blackheart engines bootstrap --engine solc >/dev/null 2>&1 || \
+    say "WARN: pinned solc install failed; run 'python3 -m blackheart engines bootstrap --engine solc'"
+}
+
 install_solidity_engines() {
   # The Solidity analysis engines are installed from the pinned manifest, into
   # isolated venvs. Installing slither-analyzer into the system interpreter
@@ -116,9 +128,10 @@ install_python_tools() {
   fi
 
   # A default solc so slither/forge can compile without network per-run.
-  # solc-select ships inside the slither venv, not the system interpreter.
+  # solc-select ships inside the slither venv, not the system interpreter; it is
+  # only a fallback now that `install_solc` pins the compiler from the manifest.
   local solc_select="$VENV_DIR/slither/bin/solc-select"
-  if [ -x "$solc_select" ]; then
+  if [ -x "$solc_select" ] && [ ! -x "$BIN_DIR/solc" ]; then
     if "$solc_select" install 0.8.26 >/dev/null 2>&1 && \
        "$solc_select" use 0.8.26 >/dev/null 2>&1; then
       # The verifier resolves tools from ~/.blackheart/bin; expose the shim
@@ -360,6 +373,7 @@ verify_tools() {
 # --------------------------------------------------------------------------- #
 if [ "$VERIFY_ONLY" = 0 ]; then
   install_foundry
+  install_solc
   install_harness_deps
   install_go
   install_system_pkgs

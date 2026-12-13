@@ -76,6 +76,9 @@
         "x86_64": "x86_64",
         "aarch64": "aarch64"
       },
+      "sha256_by_arch": {
+        "x86_64": "a77a90501dd6269e12807156e9d409b160ce0c87fbb36fe323a896a4fb7a2d1d"
+      },
       "binary": "echidna",
       "upstream": "https://github.com/crytic/echidna",
       "license": "AGPL-3.0",
@@ -86,7 +89,7 @@
         "solidity-file",
         "foundry-project"
       ],
-      "resource_notes": "Native binary, no Python. Needs crytic-compile (from the slither venv) and forge to compile a Foundry target. Fuzzing is CPU-bound; --test-limit bounds the work.",
+      "resource_notes": "Native binary, no Python. Needs crytic-compile (from the slither venv) and forge to compile a Foundry target. Fuzzing is CPU-bound; --test-limit bounds the work. The x86_64 digest was taken from the official v2.4.0 release asset on 2026-12-13; arm64 is not pinned, so the installer refuses there rather than installing unverified.",
       "requires_shared": [
         "crytic-compile"
       ],
@@ -119,8 +122,7 @@
       ],
       "requires_toolchain": [],
       "sha256_by_arch": {
-        "x64": "ddfe1517ae9028ef9fc331b00f5a6a9d5406f3fcd11a715d60c6b6fb3e4546d3",
-        "arm64": ""
+        "x64": "ddfe1517ae9028ef9fc331b00f5a6a9d5406f3fcd11a715d60c6b6fb3e4546d3"
       }
     }
   },
@@ -135,9 +137,8 @@
         "aarch64": "arm64"
       },
       "sha256_by_arch": {
-        "x86_64": "577ba5548f74748c7e75bd324a98084b8812b1a34001b5c9527c832975ad06bc",
-        "aarch64": ""
-      },
+        "x86_64": "577ba5548f74748c7e75bd324a98084b8812b1a34001b5c9527c832975ad06bc"
+              },
       "binary": "forge",
       "provides": [
         "forge",
@@ -159,9 +160,8 @@
         "aarch64": "arm64"
       },
       "sha256_by_arch": {
-        "x86_64": "d5f23436f443edb85d8e76906d12f0a86ce0490e7663a9e608efeb7a93f149ef",
-        "aarch64": ""
-      },
+        "x86_64": "d5f23436f443edb85d8e76906d12f0a86ce0490e7663a9e608efeb7a93f149ef"
+              },
       "asset_is_binary": true,
       "binary": "solc",
       "install_dir": "~/.blackheart/bin",

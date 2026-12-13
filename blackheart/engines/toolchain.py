@@ -357,20 +357,57 @@ def pinned_sha256(spec: dict[str, Any], arch: str) -> str:
     """The pinned digest for ``arch``: a direct ``sha256`` or a per-arch map.
 
     A release may ship one archive per architecture; one hash cannot cover both.
-    An empty entry means that architecture is not pinned (the installer reports
-    it rather than pretending it verified).
+    The map may be keyed by the host architecture (``x86_64``) or by the name the
+    asset uses (``amd64``, ``x64``), because both spellings appear upstream. Both
+    namespaces are resolved here: keying solc's digest ``x86_64`` while the asset
+    is called ``amd64`` used to miss the entry and skip verification silently.
+
+    An absent digest means that architecture is not pinned; the installer refuses
+    it rather than pretending it verified.
     """
     direct = str(spec.get("sha256") or "")
     if direct:
         return direct
     by_arch = spec.get("sha256_by_arch") or {}
-    return str(by_arch.get(arch, "") or "")
+    for key in arch_keys(spec, arch):
+        value = str(by_arch.get(key) or "")
+        if value:
+            return value
+    return ""
+
+
+def arch_keys(spec: dict[str, Any], arch: str) -> list[str]:
+    """Every name ``arch`` may be keyed by in ``sha256_by_arch``.
+
+    ``arch`` is either a host architecture or an asset name. The asset mapping is
+    walked in both directions so a pin written in one namespace is found when the
+    lookup arrives in the other.
+    """
+    asset_arch = spec.get("asset_arch") or {}
+    keys = [arch]
+    if arch in asset_arch:
+        keys.append(str(asset_arch[arch]))
+    for host, asset in asset_arch.items():
+        if asset == arch:
+            keys.append(str(host))
+    seen: list[str] = []
+    for key in keys:
+        if key not in seen:
+            seen.append(key)
+    return seen
 
 
 def _verify_sha256(path: Path, expected: str, asset: str) -> None:
-    """Fail closed when a downloaded asset does not match its pinned digest."""
+    """Fail closed when a downloaded asset is unpinned or does not match.
+
+    An absent digest is a refusal, not a pass: an unverified download reported as
+    installed is the one outcome this installer must never produce.
+    """
     if not expected:
-        return
+        raise RuntimeError(
+            f"{asset} has no pinned sha256 for this host ({host_arch()}); "
+            "refusing to install an unverified binary. Pin it in "
+            "blackheart/engines/toolchain.json (sha256_by_arch) first.")
     actual = hashlib.sha256(path.read_bytes()).hexdigest()
     if actual != expected:
         raise RuntimeError(
@@ -389,8 +426,12 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
     url = release_url(spec)
     asset = url.rsplit("/", 1)[-1]
     binary_name = str(spec.get("binary") or str(spec["repo"]).split("/")[-1])
-    arch = (spec.get("asset_arch") or {}).get(host_arch(), host_arch())
-    expected_sha = pinned_sha256(spec, arch)
+    expected_sha = pinned_sha256(spec, host_arch())
+    if not expected_sha:
+        raise RuntimeError(
+            f"{asset} has no pinned sha256 for this host ({host_arch()}); "
+            "refusing to download an unverified binary. Pin it in "
+            "blackheart/engines/toolchain.json (sha256_by_arch) first.")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     provides = [str(name) for name in (spec.get("provides") or [])] or [binary_name]
