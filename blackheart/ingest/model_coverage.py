@@ -431,7 +431,15 @@ def _coverage_for_contract(
             elif model is None:
                 status, reason = UNMODELLED, "no executable operation was synthesized"
             elif not model.modelled:
-                status, reason = UNMODELLED, "the statement parser rejected at least one statement"
+                guard_slot = _guarded_unreachable(model, contract, func)
+                if guard_slot is not None:
+                    reachable = False
+                    status, reason = UNREACHABLE, (
+                        f"direct `msg.sender == {guard_slot}` guard that no reachable "
+                        "function can satisfy; the unmodelled body is unreachable for "
+                        "an unprivileged actor")
+                else:
+                    status, reason = UNMODELLED, "the statement parser rejected at least one statement"
             else:
                 modelled_statements = len(model.effects) + len(model.calls)
         elif reachable:
@@ -623,6 +631,54 @@ def _coverage_for_contract(
         paths=tuple(path_cov),
         notes=tuple(notes),
     )
+
+
+
+def _direct_owner_guard(guard_text: tuple) -> "str | None":
+    """The owner slot of a *direct* ``require(msg.sender == X)`` guard.
+
+    Only the direct form is recognised: the ``only*`` shortcut that synthesises
+    ``msg.sender == owner`` for an unread modifier body is a heuristic (it is
+    wrong for a guard like ``onlyTokenholders``), so it is never used to claim
+    reachability.
+    """
+    import re
+
+    for text in guard_text or ():
+        if text.startswith("require("):
+            m = (re.search(r"msg\.sender\s*==\s*([A-Za-z_]\w*)", text)
+                 or re.search(r"\b([A-Za-z_]\w*)\s*==\s*msg\.sender", text))
+            if m:
+                return m.group(1)
+        elif text.startswith("if ("):
+            m = (re.search(r"msg\.sender\s*!=\s*([A-Za-z_]\w*)", text)
+                 or re.search(r"\b([A-Za-z_]\w*)\s*!=\s*msg\.sender", text))
+            if m:
+                return m.group(1)
+    return None
+
+
+def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
+    """The guard slot if a direct owner guard excludes every unprivileged actor.
+
+    Sound because the condition is *no other non-constructor function can change
+    the slot*: no direct assignment to it, and no ``delegatecall``/``assembly``
+    that could write it. If any other function can move it, the guard could be
+    satisfied and the function stays a real (UNMODELLED) gap.
+    """
+    import re
+
+    slot = _direct_owner_guard(getattr(model, "guard_text", ()))
+    if slot is None:
+        return None
+    write_re = re.compile(rf"\b{re.escape(slot)}\s*(?:=|\+=|-=|\*=|/=|%=|\+\+|--)")
+    for other in contract.functions:
+        if other.is_constructor or other is func:
+            continue
+        body = other.body or ""
+        if write_re.search(body) or "delegatecall" in body or "assembly" in body:
+            return None
+    return slot
 
 
 def coverage_for_contract(contract: ContractSurface, report: Any,
