@@ -1939,6 +1939,40 @@ acceptance bar; none added a search engine.
    search, the certifier and the independent verifier. Acceptance bar:
    `tests/test_logic_review.py`.
 
+## Staying on top
+
+Three field notes turned into a loop rather than three more engines: *find new
+lessons online regularly*, *learn from past exploits and implement them*, *form
+new ways in*, and *digest a whole codebase and try to make it misbehave*.
+
+`blackheart lessons` composes what exists -- the tactic corpus, the chain matrix,
+the class ledger and the stateful search -- and adds no search engine.
+
+- **`lessons sync`** reads the built-in feeds and any operator feed (`--feed URL`
+  or `~/.blackheart/feeds.json`), merges by content fingerprint, and maps each
+  lesson to a modelled class. The chain vocabulary in `tactics/extract.py` now
+  maps non-EVM mechanisms (missing signer, account owner, arbitrary CPI, storage
+  TTL, copyable capability), so a Solana/TON/Move/Sui/Stellar lesson is usable
+  instead of silently dropped. A feed must be https and credential-free; an
+  unreadable feed exits 2.
+- **`lessons digest`** inventories a tree: languages, attributed chains,
+  value-moving sinks, the gates in front of them, and the chain matrix's verdict.
+  An unattributed file is counted, never guessed.
+- **`lessons plan`** ranks conjectures from compounds, matched tactics and
+  **undeclared class pairs** (two classes in one file that the declared
+  composition table does not chain -- the engine formulating a new way in, and
+  labelled a conjecture because the pairing has no evidence). Each names the
+  registered model pair that can falsify it. `--execute` runs that pair in the
+  self-test context and reports `MODEL_FIRES` / `MODEL_SILENT` /
+  `MODEL_UNGUARDED` / `UNMODELLED`. A firing model proves the model, not the
+  target.
+- **`lessons backlog`** turns a learned mechanism with no model into an
+  implementation task (file, `Target` shape, guarded twin, registry line,
+  coverage mapping, acceptance bar). A learned *name* with no mechanism is not a
+  task. The engine never generates a model: a generated model is a fake model.
+
+Acceptance bar: `tests/test_lessons.py`; doc `docs/LESSONS.md`.
+
 ## Copied from ARTEX (operational depth)
 
 These were adapted from the ARTEX autonomous-pentest platform. Each is a small,

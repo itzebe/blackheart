@@ -1,0 +1,350 @@
+"""The three lessons as code: digest, formulate, exercise, backlog, feeds.
+
+The bars these tests hold:
+
+* a digest is an inventory -- it never guesses an unattributed file's chain;
+* a conjecture is a question with a model, never a finding;
+* a model run reports what it did, including a defective pair;
+* a learned name with no mechanism is not an implementation task;
+* a feed is a document a human can open, so it must be https and credential-free.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from blackheart.chains.matrix import ChainReport, CompoundLead
+from blackheart.lessons import (Digest, FeedRefused, FeedSpec, backlog, digest,
+                                exercise, formulate, load_feed_specs,
+                                merged_feeds, name_only)
+from blackheart.lessons.plan import Conjecture, Plan
+from blackheart.tactics import TacticCorpus
+from blackheart.tactics.extract import category_for
+from blackheart.tactics.model import USABLE, Provenance, Tactic
+
+SOL = """pragma solidity ^0.8.0;
+contract Vault {
+    function withdraw(uint256 amount) external {
+        require(amount <= balance[msg.sender]);
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok);
+        balance[msg.sender] -= amount;
+    }
+    function sweep(address token, address to) external onlyOwner {
+        IERC20(token).transfer(to, IERC20(token).balanceOf(address(this)));
+    }
+}
+"""
+
+SOLANA = """use anchor_lang::prelude::*;
+#[program]
+pub mod staking {
+    pub fn claim(ctx: Context<Claim>) -> Result<()> {
+        let reward = ctx.accounts.stake.pending_reward;
+        **ctx.accounts.vault.try_borrow_mut_lamports()? -= reward;
+        Ok(())
+    }
+}
+#[derive(Accounts)]
+pub struct Claim<'info> {
+    #[account(mut)]
+    pub stake: AccountInfo<'info>,
+}
+"""
+
+
+def _tactic(tactic_id: str, category: str, signal: str, *, family: str = "accounting") -> Tactic:
+    return Tactic(
+        id=tactic_id, name=f"lesson {tactic_id}", family=family,
+        mechanism=f"a mechanism whose fingerprint is {signal}", category=category,
+        signals=(signal,), probe=f"probe {signal}",
+        provenance=Provenance.of("test", f"doc {tactic_id}"), status=USABLE,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# digest: an inventory, never a verdict
+# --------------------------------------------------------------------------- #
+
+def test_the_digest_inventories_languages_sinks_and_gates(tmp_path):
+    (tmp_path / "Vault.sol").write_text(SOL)
+    (tmp_path / "stake.rs").write_text(SOLANA)
+
+    report = digest(tmp_path)
+
+    assert report.files == 2
+    assert report.by_language == {"Solidity": 1, "Rust/Substrate": 1}
+    assert set(report.chains) == {"evm", "solana"}
+    assert any(s.chain == "evm" and s.label == "token transfer" for s in report.sinks())
+    assert any(s.chain == "evm" and s.label == "role modifier" for s in report.gates())
+    assert any(s.chain == "solana" and s.label == "lamport mutation" for s in report.sinks())
+    assert report.verdict == "SURFACES"
+
+
+def test_an_unattributed_file_is_not_guessed(tmp_path):
+    # A .sol file with no contract and no pragma is not attributable to a chain.
+    (tmp_path / "notes.sol").write_text("IERC20(token).transfer(to, 1);\n")
+
+    report = digest(tmp_path)
+
+    assert report.files == 1
+    assert report.surfaces == []
+    assert report.chains == []
+    assert report.verdict == "NO_SURFACES"
+
+
+def test_a_missing_root_is_an_error_not_an_empty_digest(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        digest(tmp_path / "absent")
+
+
+def test_the_digest_carries_the_chain_matrix_verdict(tmp_path):
+    (tmp_path / "stake.rs").write_text(SOLANA)
+
+    report = digest(tmp_path)
+
+    assert report.chain_report is not None
+    assert report.chain_report.verdict == "CHAIN_LEADS"
+
+
+# --------------------------------------------------------------------------- #
+# plan: a conjecture is a question with a model
+# --------------------------------------------------------------------------- #
+
+def test_a_compound_becomes_a_conjecture_with_its_model(tmp_path):
+    source = tmp_path / "stake.rs"
+    source.write_text(SOLANA)
+    report = ChainReport(root=str(tmp_path))
+    report.compound_leads.append(CompoundLead(
+        chain="solana", chain_rule="solana-account-owner-unchecked",
+        primitive="AccountInfo whose owner is never checked",
+        business_rule="reward-credit", business_category="reward-manipulation",
+        path=str(source), chain_line=4, business_line=5,
+        question="Does the unchecked account reach the reward path?",
+    ))
+
+    plan = formulate(Digest(root=str(tmp_path), chain_report=report))
+
+    assert len(plan.conjectures) == 1
+    item = plan.conjectures[0]
+    assert item.origin == "compound"
+    assert item.category == "reward-manipulation"
+    assert item.model and item.guarded.endswith("-guarded")
+    assert item.model != item.guarded
+    assert item.status == "CONJECTURE"
+    assert "Does the unchecked account" in item.question
+
+
+def test_a_matched_tactic_becomes_a_conjecture(tmp_path):
+    (tmp_path / "Vault.sol").write_text(SOL)
+    tactic = _tactic("t-reentry", "callback-reentrancy", ".call")
+
+    plan = formulate(digest(tmp_path), tactics=[tactic])
+
+    tactic_items = [c for c in plan.conjectures if c.origin == "tactic"]
+    assert len(tactic_items) == 1
+    assert tactic_items[0].category == "callback-reentrancy"
+    assert tactic_items[0].line == 5
+    assert tactic_items[0].model
+
+
+def test_an_undeclared_pair_is_labelled_a_conjecture(tmp_path):
+    (tmp_path / "Vault.sol").write_text(SOL + "\n// alpha beta\n")
+    first = _tactic("t-a", "denial-of-service", "alpha")
+    second = _tactic("t-b", "asset-theft", "beta")
+
+    plan = formulate(digest(tmp_path), tactics=[first, second])
+
+    pairs = [c for c in plan.conjectures if c.origin == "undeclared-pair"]
+    assert len(pairs) == 1
+    assert pairs[0].category in {"asset-theft", "denial-of-service"}
+    assert "asset-theft" in pairs[0].question and "denial-of-service" in pairs[0].question
+    assert "not pair them" in pairs[0].question
+    assert "conjecture" in pairs[0].question
+
+
+def test_a_declared_pair_is_not_reported_as_new(tmp_path):
+    (tmp_path / "Vault.sol").write_text(SOL + "\n// alpha beta\n")
+    first = _tactic("t-oracle", "oracle-manipulation", "alpha")
+    second = _tactic("t-theft", "asset-theft", "beta")
+
+    plan = formulate(digest(tmp_path), tactics=[first, second])
+
+    assert not [c for c in plan.conjectures if c.origin == "undeclared-pair"]
+
+
+def test_a_pair_two_documents_agree_on_is_not_called_new(tmp_path):
+    from blackheart.tactics.extract import ObservedPair
+
+    (tmp_path / "Vault.sol").write_text(SOL + "\n// alpha beta\n")
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.observe([
+        ObservedPair("asset-theft", "denial-of-service", "doc-a"),
+        ObservedPair("asset-theft", "denial-of-service", "doc-b"),
+    ])
+    first = _tactic("t-a", "denial-of-service", "alpha")
+    second = _tactic("t-b", "asset-theft", "beta")
+
+    plan = formulate(digest(tmp_path), tactics=[first, second], corpus=corpus)
+
+    assert not [c for c in plan.conjectures if c.origin == "undeclared-pair"]
+
+
+def test_an_empty_plan_says_why_it_is_empty(tmp_path):
+    (tmp_path / "Vault.sol").write_text(SOL)
+
+    plan = formulate(digest(tmp_path))
+
+    assert plan.verdict == "NO_CONJECTURES"
+    assert any("lessons sync" in note for note in plan.notes)
+
+
+# --------------------------------------------------------------------------- #
+# exercise: the model run reports what it did
+# --------------------------------------------------------------------------- #
+
+def _plan_for(category: str, model: str, guarded: str) -> Plan:
+    return Plan(root=".", conjectures=[Conjecture(
+        id="c1", origin="tactic", chain="", category=category, path="x", line=1,
+        evidence="e", question="q", model=model, guarded=guarded)])
+
+
+def test_a_sound_pair_reports_that_the_model_fires():
+    runs = exercise(_plan_for("callback-reentrancy", "callback-reentrancy",
+                              "callback-guarded"), runs=6, steps=6)
+
+    assert [r.status for r in runs] == ["MODEL_FIRES"]
+
+
+def test_an_unmodelled_class_is_reported_as_such():
+    runs = exercise(_plan_for("asset-theft", "", ""))
+
+    assert [r.status for r in runs] == ["UNMODELLED"]
+
+
+def test_a_defective_pair_is_reported_not_hidden():
+    # Both names are vulnerable models, so the "guarded" side breaks too.
+    runs = exercise(_plan_for("callback-reentrancy", "callback-reentrancy",
+                              "readonly-reentrancy"), runs=10, steps=8)
+
+    assert [r.status for r in runs] == ["MODEL_UNGUARDED"]
+
+
+# --------------------------------------------------------------------------- #
+# backlog: a lesson with no model is a task, a name is not
+# --------------------------------------------------------------------------- #
+
+def test_backlog_turns_a_mechanism_into_a_task(tmp_path):
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.merge([_tactic("t-unmapped", "", "getReserves")])
+
+    tasks = backlog(corpus)
+
+    assert len(tasks) == 1
+    task = tasks[0]
+    assert task.tactic_id == "t-unmapped"
+    assert any("registry.py" in step for step in task.steps)
+    assert any("guarded" in step.lower() for step in task.steps)
+    assert "differential" in task.acceptance
+
+
+def test_a_name_without_a_mechanism_is_not_a_task(tmp_path):
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    named = Tactic(id="incident-1", name="SomeProtocol (20260101)", family="accounting",
+                   mechanism="a heading, not a mechanism",
+                   provenance=Provenance.of("index", "a list"), signals=())
+    corpus.merge([named])
+
+    assert backlog(corpus) == []
+    assert name_only(corpus) == ("incident-1",)
+
+
+# --------------------------------------------------------------------------- #
+# feeds: a document a human can open
+# --------------------------------------------------------------------------- #
+
+def test_a_feed_must_be_https():
+    with pytest.raises(FeedRefused):
+        FeedSpec(id="x", url="http://example.com/a.md")
+
+
+def test_a_feed_must_not_carry_credentials():
+    with pytest.raises(FeedRefused):
+        FeedSpec(id="x", url="https://user:pass@example.com/a.md")
+
+
+def test_an_unknown_feed_kind_is_refused():
+    with pytest.raises(FeedRefused):
+        FeedSpec(id="x", url="https://example.com/a.md", kind="binary")
+
+
+def test_an_absent_feeds_file_is_no_feeds(tmp_path):
+    assert load_feed_specs(tmp_path / "absent.json") == ()
+
+
+def test_operator_feeds_are_appended_once(tmp_path):
+    path = tmp_path / "feeds.json"
+    path.write_text(json.dumps([
+        {"id": "op", "url": "https://example.com/op.md"},
+        {"id": "dup", "url": "https://example.com/op.md"},
+    ]))
+
+    feeds = merged_feeds(("https://example.com/one-off.md",), path)
+
+    urls = [feed.url for feed in feeds]
+    assert len(urls) == len(set(urls))
+    assert "https://example.com/op.md" in urls
+    assert "https://example.com/one-off.md" in urls
+
+
+# --------------------------------------------------------------------------- #
+# the chain vocabulary makes a non-EVM lesson usable
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("text,expected", [
+    ("A missing signer check lets anyone claim.", "auth-bypass"),
+    ("The account owner is never validated.", "access-control"),
+    ("An arbitrary CPI target can be substituted.", "cross-protocol-trust"),
+    ("A storage TTL that is never extended.", "denial-of-service"),
+    ("A copyable capability hands out authority.", "privilege-escalation"),
+])
+def test_chain_vocabulary_maps_to_a_modelled_class(text, expected):
+    assert category_for(text) == expected
+
+
+# --------------------------------------------------------------------------- #
+# the CLI wires it and never claims a clean result
+# --------------------------------------------------------------------------- #
+
+def test_the_cli_digests_and_plans(tmp_path, capsys):
+    from blackheart.cli import main
+
+    (tmp_path / "Vault.sol").write_text(SOL)
+    corpus = tmp_path / "corpus.json"
+
+    assert main(["lessons", "digest", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "source digest" in out and "not a verdict" in out
+
+    assert main(["lessons", "plan", str(tmp_path), "--corpus", str(corpus)]) == 0
+    out = capsys.readouterr().out
+    assert "attack plan" in out and "never a finding" in out
+
+
+def test_the_cli_exits_two_when_no_feed_can_be_read(tmp_path, capsys):
+    from blackheart.cli import main
+
+    code = main(["lessons", "sync", "--corpus", str(tmp_path / "c.json"),
+                 "--cache", str(tmp_path / "cache"), "--offline", "--json"])
+
+    assert code == 2
+    assert "SOURCE_UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_the_guide_names_lessons():
+    from blackheart.product import COMMAND_GROUPS
+
+    names = {name for group in COMMAND_GROUPS.values() for name in group}
+    assert "lessons" in names

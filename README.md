@@ -74,6 +74,10 @@ walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
 | **PQ migration reviewer** (finds the hybrid-OR verifier, the rotation with no epoch, the unproven legacy claim and the domain-less verifier in real source; each lead names the executable model that can prove it; only PQ-mentioning files are in scope and skips are counted) | `blackheart/pqc/migration.py`, `blackheart pqc scan` | `tests/test_pq_migration.py` |
 | **Chain bug-class matrix** (each chain's own primitive — delegatecall/`tx.origin`/`ecrecover`, `AccountInfo` owner/signer/CPI, `recv_internal` sender, `MsgServer` signer, `public entry fun` signer, `require_auth`/TTL — and the **compound** with a value-moving class in the same file, the shape a critical needs) | `blackheart/chains/matrix.py`, `blackheart chain-matrix` | `tests/test_chain_matrix.py` |
 | **Oracle-free logic review** (a model reads source with no hint and no oracle and proposes only falsifiable leads that cite a sent file and a real disproof; a hallucinated path is rejected, an unreachable model is `UNAVAILABLE`, an empty reply is never "clean") | `blackheart/review/logic.py`, `blackheart logic-review` | `tests/test_logic_review.py` |
+| **Lesson loop: sync** (learn from public documents regularly — the built-in SWC registry, DeFiHackLabs index and Trail of Bits catalogue plus operator feeds from `--feed`/`~/.blackheart/feeds.json`; a lesson is usable only when it maps to a modelled class, and a feed that cannot be read is `SOURCE_UNAVAILABLE` and exit 2, never "nothing new") | `blackheart/lessons/feeds.py`, `blackheart lessons sync` | `tests/test_lessons.py` |
+| **Lesson loop: digest** (inventory a whole codebase — languages, chains, value-moving sinks, the gates in front of them, and the chain matrix's verdict; an unattributed file is counted, never guessed; a sink is a name the code uses, not a proven path) | `blackheart/lessons/digest.py`, `blackheart lessons digest` | `tests/test_lessons.py` |
+| **Lesson loop: plan + exercise** (ranked conjectures from compounds, learned tactics and *undeclared* class pairs, each naming the registered model pair that can falsify it; `--execute` runs that pair and reports `MODEL_FIRES`/`MODEL_SILENT`/`MODEL_UNGUARDED`/`UNMODELLED` — a firing model proves the model, not the target) | `blackheart/lessons/plan.py`, `blackheart/lessons/exercise.py`, `blackheart lessons plan --execute` | `tests/test_lessons.py` |
+| **Lesson loop: backlog** (every learned mechanism with no model becomes an implementation task with the file, the `Target` shape, the guarded twin, the registry line, the coverage mapping and the acceptance bar; a learned *name* with no mechanism is not a task) | `blackheart/lessons/backlog.py`, `blackheart lessons backlog` | `tests/test_lessons.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
 | Damn Vulnerable DeFi training harness (local-only, deterministic) | `blackheart/dvdf/`, `harnesses/dvdf/` | `tests/test_dvdf_exploit.py`, `blackheart dvdf` |
@@ -248,6 +252,13 @@ python3 -m blackheart pqc models                    # executable PQ misuse pairs
 python3 -m blackheart pqc scan path/to/protocol     # migration-code shapes -> the model to run
 python3 -m blackheart chain-matrix path/to/protocol # per-chain primitive + value = compound lead
 python3 -m blackheart logic-review path/to/protocol # a model proposes falsifiable leads
+
+# 12. Staying on top: learn, digest, formulate, exercise
+python3 -m blackheart lessons sync                       # public sources -> usable lessons
+python3 -m blackheart lessons digest path/to/protocol    # sinks, gates, chains: an inventory
+python3 -m blackheart lessons plan path/to/protocol      # conjectures, each with its model
+python3 -m blackheart lessons plan path/to/protocol --execute  # run the models (self-test)
+python3 -m blackheart lessons backlog                    # lessons with no model -> tasks
 ```
 
 The fork harness compiles the **real** in-scope source (pinned commit) against

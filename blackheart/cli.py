@@ -11580,6 +11580,99 @@ def cmd_logic_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_lessons(args: argparse.Namespace) -> int:
+    """Stay on top: learn new lessons, digest code, formulate and exercise a plan."""
+    from .lessons import (FeedRefused, backlog, digest, exercise, formulate,
+                          merged_feeds, name_only, render_backlog,
+                          render_digest, render_exercise, render_plan)
+    from .tactics import TacticCorpus, compose, ingest
+
+    sub = args.lessons_command
+    corpus = TacticCorpus.load(getattr(args, "corpus", None))
+    cache_dir = getattr(args, "cache", "") or str(corpus.path.parent / "cache")
+
+    if sub == "sync":
+        try:
+            feeds = merged_feeds(tuple(getattr(args, "feed", []) or ()),
+                                 getattr(args, "feeds_file", None) or None)
+        except FeedRefused as exc:
+            print(f"FEED_REFUSED: {exc}", file=sys.stderr)
+            return 2
+        report = ingest(feeds, cache_dir=cache_dir,
+                        offline=getattr(args, "offline", False),
+                        limit=getattr(args, "limit", None))
+        edges = corpus.observe(report.observations)
+        merged = corpus.merge(report.tactics)
+        if report.tactics or edges:
+            corpus.save()
+        usable = [t for t in report.tactics if t.usable]
+        unmapped = [t for t in report.tactics if not t.usable]
+        payload = {
+            "feeds": report.to_dict(),
+            "merge": merged.to_dict(),
+            "usable": [t.id for t in usable],
+            "needs_a_model": [t.id for t in unmapped],
+            "corpus": corpus.summary(),
+            "note": ("a lesson with no modelled class is UNMAPPED: it is listed by "
+                     "`blackheart lessons backlog`, never probed"),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            for result in report.results:
+                print(f"  [{result.status:18}] {result.feed:24} {result.detail}")
+            summary = corpus.summary()
+            print(f"\nlessons: {len(report.tactics)} in this ingest, "
+                  f"{len(usable)} usable, {len(unmapped)} need a model")
+            print(f"corpus: {summary['total']} tactics, {summary['usable']} usable, "
+                  f"{summary['gaps']} gaps")
+        if report.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {', '.join(r.feed for r in report.unavailable)}",
+                  file=sys.stderr)
+            return 2
+        return 0
+
+    if sub == "backlog":
+        tasks = backlog(corpus)
+        names = name_only(corpus)
+        if args.write:
+            Path(args.write).write_text(render_backlog(tasks, len(names)),
+                                        encoding="utf-8")
+        if args.json:
+            print(json.dumps({"tasks": [task.to_dict() for task in tasks],
+                              "name_only": list(names)}, indent=2, sort_keys=True))
+        else:
+            print(render_backlog(tasks, len(names)))
+        return 0
+
+    if not Path(args.root).is_dir():
+        print(f"not a directory: {args.root}", file=sys.stderr)
+        return 2
+
+    if sub == "digest":
+        report = digest(args.root)
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
+              if args.json else render_digest(report))
+        return 0
+
+    tactics = list(corpus.usable())
+    if getattr(args, "with_composed", True):
+        tactics += list(compose(corpus))
+    plan = formulate(digest(args.root), tactics=tactics, corpus=corpus,
+                     max_conjectures=args.max)
+    runs = exercise(plan, runs=args.runs, steps=args.steps) if args.execute else []
+    if args.json:
+        payload = plan.to_dict()
+        payload["model_runs"] = [run.to_dict() for run in runs]
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(render_plan(plan))
+        if args.execute:
+            print()
+            print(render_exercise(runs))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -12776,6 +12869,55 @@ def build_parser() -> argparse.ArgumentParser:
                           "(default: the privacy gate keeps it on-host)")
     lor.add_argument("--json", action="store_true", help="render the report as JSON")
     lor.set_defaults(func=cmd_logic_review)
+
+    les = sub.add_parser(
+        "lessons",
+        help="stay on top: learn new lessons, digest code, formulate and exercise a plan",
+    )
+    lessub = les.add_subparsers(dest="lessons_command", required=True)
+
+    les_sync = lessub.add_parser(
+        "sync", help="ingest public lesson sources and map each lesson to a model")
+    les_sync.add_argument("--feed", action="append", default=[],
+                          help="one more https lesson URL (repeatable)")
+    les_sync.add_argument("--feeds-file", default="",
+                          help="a JSON list of feeds (default: ~/.blackheart/feeds.json)")
+    les_sync.add_argument("--offline", action="store_true",
+                          help="read the cache only; a cache miss is SOURCE_UNAVAILABLE")
+    les_sync.add_argument("--limit", type=int, default=None,
+                          help="cap on entries read from a listing feed")
+    les_sync.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    les_digest = lessub.add_parser(
+        "digest", help="inventory a tree: languages, sinks, gates, chain primitives")
+    les_digest.add_argument("root", nargs="?", default=".",
+                            help="source tree to digest (default: current directory)")
+    les_digest.add_argument("--json", action="store_true", help="render the digest as JSON")
+
+    les_plan = lessub.add_parser(
+        "plan", help="ranked conjectures, each naming the model that can falsify it")
+    les_plan.add_argument("root", nargs="?", default=".",
+                          help="source tree to plan against (default: current directory)")
+    les_plan.add_argument("--execute", action="store_true",
+                          help="run each named model pair in the authorised self-test context")
+    les_plan.add_argument("--runs", type=int, default=10)
+    les_plan.add_argument("--steps", type=int, default=8)
+    les_plan.add_argument("--max", type=int, default=60,
+                          help="cap on conjectures shown (default: 60)")
+    les_plan.add_argument("--no-composed", dest="with_composed", action="store_false",
+                          help="do not add the composed tactics to the matcher")
+    les_plan.add_argument("--json", action="store_true", help="render the plan as JSON")
+
+    les_back = lessub.add_parser(
+        "backlog", help="learned mechanisms with no model, as implementation tasks")
+    les_back.add_argument("--write", default="", help="write the task list to a path")
+    les_back.add_argument("--json", action="store_true", help="render the tasks as JSON")
+    for les_sub in (les_sync, les_digest, les_plan, les_back):
+        les_sub.add_argument("--corpus", default="",
+                             help="the tactic corpus file (default: ~/.blackheart/tactics.json)")
+        les_sub.add_argument("--cache", default="",
+                             help="the feed cache directory (default: beside the corpus)")
+    les.set_defaults(func=cmd_lessons)
 
     inc = sub.add_parser(
         "incidents",

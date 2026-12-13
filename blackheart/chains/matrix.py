@@ -339,6 +339,15 @@ def _chains_for(path: Path, text: str) -> list[str]:
     return chains
 
 
+def chains_for(path: str | Path, text: str) -> list[str]:
+    """The chains a file belongs to, from its extension *and* its content.
+
+    A file whose chain cannot be identified returns ``[]`` -- unattributed, never
+    guessed. Public so a digest and the matrix agree on attribution.
+    """
+    return _chains_for(Path(path), text)
+
+
 def scan_chains(root: str | Path) -> ChainReport:
     """Scan ``root`` for chain-specific primitives and their compound shape."""
     root = Path(root).expanduser()

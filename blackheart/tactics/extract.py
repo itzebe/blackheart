@@ -90,6 +90,21 @@ CATEGORY_HINTS: tuple[tuple[str, str], ...] = (
     ("oauth scope", "mcp-scope-overreach"),
     ("consent", "mcp-consent-bypass"),
     ("tenant", "mcp-cross-tenant-disclosure"),
+    # Chain-specific primitives: the same authorization idea in each execution
+    # model. Multi-word only -- a short token would match inside other words.
+    ("signer check", "auth-bypass"),
+    ("missing signer", "auth-bypass"),
+    ("signer validation", "auth-bypass"),
+    ("owner check", "access-control"),
+    ("account owner", "access-control"),
+    ("unchecked account", "access-control"),
+    ("arbitrary cpi", "cross-protocol-trust"),
+    ("cross-program invocation", "cross-protocol-trust"),
+    ("require_auth", "auth-bypass"),
+    ("time to live", "denial-of-service"),
+    ("storage ttl", "denial-of-service"),
+    ("copyable capability", "privilege-escalation"),
+    ("public entry fun", "auth-bypass"),
 )
 
 FAMILY_HINTS: tuple[tuple[str, str], ...] = (
@@ -118,6 +133,9 @@ FAMILY_HINTS: tuple[tuple[str, str], ...] = (
     ("privilege", "authorization"),
     ("signature", "authorization"),
     ("replay", "authorization"),
+    ("signer", "authorization"),
+    ("capability", "authorization"),
+    ("cpi", "authorization"),
 )
 
 #: A signal must be a *code-shaped* token, so a generic English word never
