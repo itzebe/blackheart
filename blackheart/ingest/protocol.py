@@ -29,6 +29,7 @@ from .callgraph import CallGraph, infer_calls
 from .semantics import REVERTED, UNMODELLED, CallResult, returned, reverted, unmodelled
 from .solidity import ContractSurface
 from .synthesize import (
+    _unwrap_receiver,
     ACTORS,
     TOKEN_CLAIM_HINTS,
     SynthesisReport,
@@ -100,12 +101,15 @@ def _may_call_actor(call, model: Any = None, params: Optional[dict] = None,
     actor -- so the receiver is resolved through the parameters at run time; the
     candidate scan uses the same rule to decide whether to offer a choice.
     """
-    if call.receiver in _ACTOR_RECEIVERS:
+    # A cast around the receiver is identity: ``IFlasher(receiver)`` calls the
+    # contract ``receiver`` names, so a cast of a parameter is still a callback.
+    receiver = _unwrap_receiver(call.receiver)
+    if receiver in _ACTOR_RECEIVERS:
         return True
     if params is not None:
-        return params.get(call.receiver) == actor
+        return params.get(receiver) == actor
     declared = getattr(model, "params", ())
-    return call.receiver in declared
+    return receiver in declared
 
 
 def _is_erc20_state(reset: dict) -> bool:
