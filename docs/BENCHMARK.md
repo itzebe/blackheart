@@ -120,6 +120,41 @@ so the guard was silently dropped and every `if (...) _;` modifier was bypassabl
 `tests/test_synthesize.py::test_a_positive_if_placeholder_modifier_is_a_guard`.
 Closing the three remaining historical gaps is the next capability task, below.
 
+## Re-measured (2026-12-11, array-ledger slice)
+
+`python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`:
+
+| before (2026-12-11, 13 cases) | after (2026-12-11, 15 cases) |
+|---|---|
+| 7 of 10 vulnerable (70%) | **8 of 11 vulnerable (73%)** |
+| historical 2 of 5 | historical 2 of 5 |
+| training 5 of 5 | **training 6 of 6** |
+| 3 of 3 controls clean | **4 of 4 controls clean** |
+| 0 false positives | 0 false positives |
+
+The new pair is `harnesses/struct-queue`, a claim ledger held in an **array of
+structs** rather than a mapping: `VulnerableQueue` pays `items[i].owed` to
+whoever calls and never debits the record (`HIT`,
+`VulnerableQueue:ether:solvency:items`, 2 steps); `SafeQueue` debits first and
+is `CONTROL_CLEAN` with no coverage gap.
+
+Two real defects were behind the new pair, and both were fail-closed bugs:
+
+1. `items.push(Item(msg.sender, msg.value))` was unmodelled, because only the
+   named struct literal was read. The positional form now resolves against the
+   declared struct, so the funding operation exists and the claim array fills.
+2. `items.push(x)` was recorded by the call graph as a call to an **unknown
+   contract**, so a fully modelled array ledger reported a coverage gap. The
+   vulnerable case still reproduced, but its guarded twin came back `UNMODELLED`
+   and could never be compared -- the control gate would have refused a real
+   finding. A `push`/`pop` on a state array is a built-in and is skipped now.
+
+The historical row is unchanged at 2 of 5. The three misses stay `UNMODELLED`
+with their gaps named (`dao-2016-reentrancy`: 37 reachable items outside the
+model; `cream-2021-reentrancy` and `compound-2021-distribution`: the belief gate
+is `UNTESTED`), and `BUDGET_EXHAUSTED` is 0 -- a stopped search is never counted
+as clean.
+
 ## What the baseline says to do next
 
 The taxonomy is more useful than the number:

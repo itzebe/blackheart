@@ -325,6 +325,37 @@
         }
       ],
       "time_budget": 120
+    },
+    {
+      "id": "corpus-struct-queue",
+      "title": "An array-of-structs claim ledger pays a record without debiting it",
+      "class": "accounting",
+      "kind": "training",
+      "source": "../../harnesses/struct-queue/src",
+      "contract": "VulnerableQueue",
+      "protocol": false,
+      "max_depth": 2,
+      "budget": 200000,
+      "expect_contracts": [
+        "VulnerableQueue"
+      ],
+      "impact": "the contract's ether no longer covers the claims its records state"
+    },
+    {
+      "id": "corpus-struct-queue-safe",
+      "title": "The array-of-structs queue's patched twin debits the record first",
+      "class": "accounting",
+      "kind": "training",
+      "source": "../../harnesses/struct-queue/src",
+      "contract": "SafeQueue",
+      "protocol": false,
+      "max_depth": 2,
+      "budget": 200000,
+      "expect_contracts": [
+        "SafeQueue"
+      ],
+      "expect_safe": true,
+      "impact": "negative control: the guarded queue must stay solvent"
     }
   ]
 }
