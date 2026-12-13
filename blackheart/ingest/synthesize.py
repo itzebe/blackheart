@@ -1011,6 +1011,11 @@ _TUPLE_LOWLEVEL_CALL_RE = re.compile(
     r"^\((?P<targets>[^()]*)\)\s*=\s*(?P<receiver>.+?)\."
     r"(?P<op>call|delegatecall|staticcall|send|transfer)\s*"
     r"(?P<opts>\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
+#: ``(address token0, address token1) = tokenA < tokenB ? (tokenA, tokenB) :
+#: (tokenB, tokenA)``. The sorted-order swap is how every DEX pair is created.
+_TUPLE_TERNARY_DECL_RE = re.compile(
+    r"^\((?P<targets>[^()]*)\)\s*=\s*(?P<cond>.*?)\?\s*"
+    r"\((?P<when>[^()]*)\)\s*:\s*\((?P<other>[^()]*)\)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
@@ -1994,6 +1999,70 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
     return True
 
 
+def _top_level_assign(inner: str) -> Optional[tuple[str, str]]:
+    """Split ``name = expr`` at a depth-zero ``=``, never at ``==``/``!=``."""
+    depth = 0
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if char in "\"'":
+            index += 1
+            while index < len(inner) and inner[index] != char:
+                index += 2 if inner[index] == "\\" else 1
+            index += 1
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "=" and depth == 0:
+            before = inner[index - 1] if index else ""
+            after = inner[index + 1] if index + 1 < len(inner) else ""
+            if before in "=!<>+-*/%&|^" or after == "=":
+                return None
+            lhs, rhs = inner[:index].strip(), inner[index + 1:].strip()
+            if re.fullmatch(r"[A-Za-z_]\w*(?:\s*\[[^\]]*\])?", lhs) and rhs:
+                return lhs, rhs
+            return None
+        index += 1
+    return None
+
+
+def _hoist_guard_assignments(text: str) -> tuple[list[str], str]:
+    """Move ``(name = expr)`` out of a guard condition.
+
+    ``require((owner = _ownerOf[id]) != address(0))`` uses the assigned value in
+    the same expression, and an assignment yields that value. A guard is a
+    precondition evaluated before any effect, so the assignment becomes an
+    effect and the guard keeps the expression it tested.
+    """
+    assignments: list[str] = []
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "\"'":
+            start = index
+            index += 1
+            while index < len(text) and text[index] != char:
+                index += 2 if text[index] == "\\" else 1
+            index += 1
+            out.append(text[start:index])
+            continue
+        if char == "(":
+            end = _match_paren(text, index)
+            split = _top_level_assign(text[index + 1:end])
+            if split is not None:
+                lhs, rhs = split
+                assignments.append(f"{lhs} = {rhs}")
+                out.append(f"({rhs})")
+                index = end + 1
+                continue
+        out.append(char)
+        index += 1
+    return assignments, "".join(out)
+
+
 def _strip_comments(text: str) -> str:
     """Remove Solidity comments, leaving string and character literals intact.
 
@@ -2363,6 +2432,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     m = _REQUIRE_RE.match(stmt) or _ASSERT_RE.match(stmt)
     if m:
         cond_text = _first_arg(m.group(1))
+        hoisted, cond_text = _hoist_guard_assignments(cond_text)
+        for assignment in hoisted:
+            if not _parse_simple(
+                    assignment, condition, guards, guard_text, effects, calls,
+                    ordered, unmodelled, allow_guard=False,
+                    allow_locals=allow_locals, opaques=opaques, structs=structs,
+                    local_types=local_types, aliases=aliases,
+                    state_names=state_names, internal_names=internal_names,
+                    bare_call_names=bare_call_names, wrapping=wrapping):
+                return False
         try:
             cond = parse_expression(cond_text)
         except ValueError:
@@ -2376,6 +2455,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 unmodelled.append(stmt)
                 return False
             cond_text = rewritten
+        cond = _opaque_foreign(cond, opaques)
         if condition is None and allow_guard:
             keyword = "assert" if stmt.startswith("assert") else "require"
             guards.append(cond)
@@ -2423,6 +2503,37 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effects.append(effect)
             ordered.append(effect)
         return True
+    m = _TUPLE_TERNARY_DECL_RE.match(stmt)
+    if m:
+        parts = _split_args(m.group("targets"))
+        targets = tuple(_assign_name(part) for part in parts)
+        types = tuple(part.strip().rsplit(None, 1)[0]
+                      if len(part.strip().split()) > 1 else "" for part in parts)
+        when = _split_args(m.group("when"))
+        other = _split_args(m.group("other"))
+        if (not any(targets) or len(when) != len(targets)
+                or len(other) != len(targets)
+                or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
+                       for target in targets)):
+            unmodelled.append(stmt)
+            return False
+        try:
+            values = tuple(
+                _parse_arg(f"({m.group('cond').strip()}) ? ({left}) : ({right})",
+                           opaques)
+                for left, right in zip(when, other))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        for name, typ, value in zip(targets, types, values):
+            if not name:
+                continue
+            if local_types is not None:
+                local_types.setdefault(name, typ)
+            effect = _Effect("assign", name, None, value, condition, local=True)
+            effects.append(effect)
+            ordered.append(effect)
+        return False
     m = _TUPLE_LOWLEVEL_CALL_RE.match(stmt)
     if m:
         # ``(bool ok, )`` declares a type with the name; the model needs the name.
@@ -2842,6 +2953,43 @@ def _opaque_value(node: tuple, name: str, typ: str,
     return ("fallback", node, ("opaque", key))
 
 
+def _mentions_foreign_code(node: tuple) -> bool:
+    """True when an expression needs bytecode of an address the model lacks.
+
+    ``to.code.length`` and ``Type.fn.selector`` both read a foreign contract:
+    the model cannot know whether an address holds code or which selector it
+    returns, and guessing either would decide a guard that is really unknown.
+    """
+    if node[0] == "member":
+        if node[2] == "selector":
+            return True
+        if (node[2] == "length" and node[1][0] == "member"
+                and node[1][2] == "code"):
+            return True
+        return _mentions_foreign_code(node[1])
+    for child in node[1:]:
+        if isinstance(child, tuple) and child and isinstance(child[0], str):
+            if _mentions_foreign_code(child):
+                return True
+        elif isinstance(child, (tuple, list)):
+            for item in child:
+                if isinstance(item, tuple) and item and isinstance(item[0], str):
+                    if _mentions_foreign_code(item):
+                        return True
+    return False
+
+
+def _opaque_foreign(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
+    """Make a foreign-code probe a declared input, so both outcomes are explored."""
+    if opaques is None or not _mentions_foreign_code(node):
+        return node
+    key = "__opaque_foreign_guard"
+    while key in opaques:
+        key += "_"
+    opaques[key] = (0, 1)
+    return ("opaque", key)
+
+
 def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     """Replace an external call inside a condition with a bounded input.
 
@@ -2852,6 +3000,8 @@ def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple
     """
     if opaques is None:
         return node
+    if _mentions_foreign_code(node):
+        return _opaque_foreign(node, opaques)
     kind = node[0]
     if kind == "mcall":
         receiver = node[1][1] if node[1][0] == "id" else "call"

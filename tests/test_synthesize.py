@@ -1829,3 +1829,106 @@ contract Roles {
     state["n"] = 1
     assert target.step(state, "shift", "attacker", {"k": 2})
     assert state["n"] == 4
+
+
+# --------------------------------------------------------------------------- #
+# Guards that assign, and guards that read foreign code
+# --------------------------------------------------------------------------- #
+
+GUARD_ASSIGNS = """
+pragma solidity 0.8.20;
+contract Vault {
+    mapping(uint256 => address) internal _ownerOf;
+    mapping(address => uint256) public shares;
+
+    function mint(uint256 id, address to) external { _ownerOf[id] = to; }
+
+    function ownerOf(uint256 id) public view returns (address owner) {
+        require((owner = _ownerOf[id]) != address(0), "NOT_MINTED");
+    }
+
+    function deposit(uint256 amount) external returns (uint256 credited) {
+        require((credited = amount * 2) != 0, "ZERO");
+        shares[msg.sender] += credited;
+    }
+}
+"""
+
+
+def test_a_guard_that_assigns_the_value_it_tests_is_modelled():
+    target, report = synthesize(_contract(GUARD_ASSIGNS))
+    assert set(report.modelled_ops) == {"mint", "ownerOf", "deposit"}
+    assert not report.unmodelled_statements
+
+    model = target.op_model("ownerOf")
+    # The guard reads the mapping, not a local the effect has not written yet.
+    assert model.guard_text == ("require((_ownerOf[id]) != address(0))",)
+
+    state = target.reset()
+    state["_ownerOf"] = {7: "0xabc"}
+    assert target.step(state, "ownerOf", "victim", {"id": 7})
+    assert not target.step(state, "ownerOf", "victim", {"id": 9})
+
+    state = target.reset()
+    assert target.step(state, "deposit", "attacker", {"amount": 5})
+    assert state["shares"]["attacker"] == 10
+    assert not target.step(state, "deposit", "attacker", {"amount": 0})
+
+
+FOREIGN_CODE_GUARD = """
+pragma solidity 0.8.20;
+interface IHook { function onReceive(address from, uint256 id) external returns (bytes4); }
+interface IHookSelector { }
+contract Hooked {
+    mapping(uint256 => address) public owner;
+    mapping(uint256 => address) public approved;
+    function onReceive(address, uint256) external pure returns (bytes4) { return 0; }
+
+    function transfer(uint256 id, address to) external {
+        require(owner[id] == msg.sender, "NOT_OWNER");
+        owner[id] = to;
+        approved[id] = address(0);
+        if (to.code.length != 0) {
+            require(IHook(to).onReceive(msg.sender, id) == this.onReceive.selector, "UNSAFE");
+        }
+    }
+}
+"""
+
+
+def test_a_guard_that_reads_foreign_code_is_a_declared_input():
+    surfaces = {c.name: c for c in _contracts(FOREIGN_CODE_GUARD)}
+    target, report = synthesize(surfaces["Hooked"], registry=surfaces)
+    assert "transfer" in report.modelled_ops
+    model = target.op_model("transfer")
+    # ``to.code.length`` and ``.selector`` cannot be evaluated without bytecode,
+    # so the branch is a bounded input the certifier explores, never a guess.
+    assert model.opaques
+    state = target.reset()
+    state["owner"] = {1: "attacker"}
+    # The certifier enumerates these inputs; here they are supplied directly,
+    # and 1 takes both the "recipient has code" and "hook accepted" branches.
+    params = {"id": 1, "to": "0xbeef", **{key: 1 for key in model.opaques}}
+    assert target.step(state, "transfer", "attacker", params)
+    assert state["owner"][1] == "0xbeef"
+    assert state["approved"][1] == 0
+
+
+def test_a_tuple_ternary_declaration_keeps_both_values():
+    src = """
+pragma solidity 0.8.20;
+contract Sort {
+    uint256 public lo;
+    uint256 public hi;
+    function sort(uint256 a, uint256 b) external {
+        (uint256 x, uint256 y) = a < b ? (a, b) : (b, a);
+        lo = x;
+        hi = y;
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "sort" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "sort", "attacker", {"a": 5, "b": 3})
+    assert (state["lo"], state["hi"]) == (3, 5)
