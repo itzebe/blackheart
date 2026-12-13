@@ -195,6 +195,10 @@ class CaseResult:
         return {
             "id": self.case.id, "title": self.case.title, "class": self.case.klass,
             "kind": self.case.kind, "contract": self.case.contract,
+            # A reader of the artifact must be able to tell a control from a
+            # vulnerable case without re-reading the manifest: a "hit" on a
+            # patched twin means something different from a hit on a target.
+            "expect_safe": self.case.expect_safe,
             "outcome": self.outcome.value, "status": self.status,
             "invariant_id": self.invariant_id, "steps": self.steps,
             "seconds": round(self.seconds, 1), "reason": self.reason,

@@ -283,3 +283,32 @@ def test_recall_is_reported_per_kind_not_as_one_blended_number():
 
     report = render_markdown(card, title="t")
     assert "By kind: historical 1/2; training 1/1" in report
+
+
+def test_a_run_writes_the_committed_evidence_beside_the_scorecard(tmp_path):
+    """The claim's evidence must be committable, so it is written, not derived by hand.
+
+    A scorecard is run output and git-ignored. `results.json` is the same run
+    projected to one row per case without timings, which is what a reader (and
+    `test_capability`) checks the published recall sentence against.
+    """
+    import json
+
+    from blackheart.benchmark.corpus import CaseResult, Scorecard
+    from blackheart.benchmark.run import write_scorecard
+
+    card = Scorecard(results=[
+        CaseResult(case=_case(id="v", kind="historical"), outcome=Outcome.HIT,
+                   invariant_id="Bank:ether:solvency:balanceOf"),
+        CaseResult(case=_case(id="c", kind="training", expect_safe=True),
+                   outcome=Outcome.CONTROL_CLEAN),
+    ])
+    evidence = tmp_path / "results.json"
+    write_scorecard(card, json_path=tmp_path / "scorecard.json",
+                    evidence_path=evidence)
+    payload = json.loads(evidence.read_text())
+    assert [r["id"] for r in payload["cases"]] == ["v", "c"]
+    assert payload["cases"][0]["expect_safe"] is False
+    assert payload["cases"][1]["expect_safe"] is True
+    assert payload["cases"][0]["invariant_id"] == "Bank:ether:solvency:balanceOf"
+    assert "seconds" not in payload["cases"][0]

@@ -245,3 +245,45 @@ def test_the_report_triage_gate_is_claimed_with_its_limit():
     assert "CONFIRMED" in cap.what_it_does
     assert "--draft" in cap.limitation
     assert "cannot make an unconfirmed lead true" in cap.limitation
+
+
+def test_the_measured_benchmark_sentence_matches_the_recorded_scorecard():
+    """The one-line recall claim is bound to the committed scorecard, not prose.
+
+    ``MEASUREMENT[0]`` is the number a reader takes as "what it scored on code it
+    did not write". If it can drift from the artifact the benchmark wrote, the
+    honest answer becomes a claim again. So: recompute the split from the recorded
+    per-case rows and require the sentence to state exactly those figures.
+    """
+    import json
+    from pathlib import Path
+
+    from blackheart.capability import MEASUREMENT
+
+    # The scorecard itself is run output and git-ignored; `results.json` is the
+    # committed projection of the same run, so this check works on a clean
+    # checkout instead of silently passing because the file is absent.
+    evidence = json.loads(
+        (Path(__file__).resolve().parents[1] / "benchmarks/historical/results.json")
+        .read_text(encoding="utf-8"))
+    rows = evidence["cases"]
+
+    def recall(rows):
+        vul = [r for r in rows if not r.get("expect_safe")]
+        return sum(1 for r in vul if r["outcome"] == "HIT"), len(vul)
+
+    hits, vulnerable = recall(rows)
+    controls = [r for r in rows if r.get("expect_safe")]
+    clean = sum(1 for r in controls if r["outcome"] == "CONTROL_CLEAN")
+    false_positives = sum(1 for r in controls if r["outcome"] == "FALSE_POSITIVE")
+    by_kind = {}
+    for kind in sorted({r["kind"] for r in rows}):
+        by_kind[kind] = recall([r for r in rows if r["kind"] == kind])
+
+    sentence = MEASUREMENT[0]
+    assert f"{hits} of {vulnerable} vulnerable cases reproduced" in sentence
+    for kind, (khits, kvul) in by_kind.items():
+        assert f"{kind} {khits} of {kvul}" in sentence, (kind, sentence)
+    assert f"{clean} of {len(controls)} patched controls clean" in sentence
+    assert f"{false_positives} false positive" in sentence
+    assert len(rows) == 15, "the evidence covers the whole pinned corpus"

@@ -267,13 +267,42 @@ def render_markdown(scorecard: Scorecard, *, title: str = "Historical recall") -
     ])
 
 
+def evidence_payload(scorecard: Scorecard) -> dict:
+    """The committed evidence behind a recall claim: one row per case, no timings.
+
+    A scorecard is run output and stays out of version control. The claim it
+    supports is not: the one-line answer in ``blackheart capability`` is only
+    honest if a reader can check it against rows that are in the repository, so
+    this compact form is written beside the scorecard and tracked.
+    """
+    return {
+        "generated": date.today().isoformat(),
+        "cases": [
+            {
+                "id": r.case.id,
+                "kind": r.case.kind,
+                "expect_safe": r.case.expect_safe,
+                "outcome": r.outcome.value,
+                "invariant_id": r.invariant_id,
+                "reason": r.reason,
+            }
+            for r in scorecard.results
+        ],
+    }
+
+
 def write_scorecard(scorecard: Scorecard, *, json_path: str | Path,
                     md_path: Optional[str | Path] = None,
-                    title: str = "Historical recall") -> dict:
+                    title: str = "Historical recall",
+                    evidence_path: Optional[str | Path] = None) -> dict:
     payload = scorecard.to_dict()
     payload["generated"] = date.today().isoformat()
     Path(json_path).parent.mkdir(parents=True, exist_ok=True)
     Path(json_path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if evidence_path:
+        Path(evidence_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(evidence_path).write_text(
+            json.dumps(evidence_payload(scorecard), indent=2), encoding="utf-8")
     if md_path:
         Path(md_path).write_text(render_markdown(scorecard, title=title), encoding="utf-8")
     return payload

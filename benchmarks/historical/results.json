@@ -1,0 +1,125 @@
+{
+  "generated": "2026-12-13",
+  "cases": [
+    {
+      "id": "dao-2016-reentrancy",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "UNMODELLED",
+      "invariant_id": "",
+      "reason": "model coverage incomplete: 37 reachable item(s) are outside the model; first at : (external: call). A clean search is not a clean target"
+    },
+    {
+      "id": "euler-2023-donation",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "EToken:euler-solvency",
+      "reason": ""
+    },
+    {
+      "id": "cream-2021-reentrancy",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "UNMODELLED",
+      "invariant_id": "",
+      "reason": "belief is UNTESTED: 42 claim(s) were never actually tested; an untested claim is not believed; model coverage 168/249 reachable functions, 217 gap(s); a clean search is not a clean target"
+    },
+    {
+      "id": "compound-2021-distribution",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "UNMODELLED",
+      "invariant_id": "",
+      "reason": "belief is UNTESTED: 25 claim(s) were never actually tested; an untested claim is not believed; model coverage 44/59 reachable functions, 56 gap(s); a clean search is not a clean target"
+    },
+    {
+      "id": "dvdf-unstoppable",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "UnstoppableVault:erc4626:nonzero-shares",
+      "reason": ""
+    },
+    {
+      "id": "dvdf-erc4626-vulnerable",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableVault:erc4626:nonzero-shares",
+      "reason": ""
+    },
+    {
+      "id": "dvdf-erc4626-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "reason": "the patched twin stayed clean"
+    },
+    {
+      "id": "corpus-reentrancy-bank",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableBank:ether:solvency:balanceOf",
+      "reason": ""
+    },
+    {
+      "id": "corpus-reentrancy-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "reason": "the patched twin stayed clean"
+    },
+    {
+      "id": "corpus-access-control",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableRegistry:authorization:owner",
+      "reason": ""
+    },
+    {
+      "id": "training-solvency-double-pay",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableBank:solvency:balanceOf-SolvencyToken",
+      "reason": ""
+    },
+    {
+      "id": "training-solvency-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "reason": "the patched twin stayed clean"
+    },
+    {
+      "id": "rubixi-2016-constructor",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "authorization:creator",
+      "reason": ""
+    },
+    {
+      "id": "corpus-struct-queue",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableQueue:ether:solvency:items",
+      "reason": ""
+    },
+    {
+      "id": "corpus-struct-queue-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "reason": "the patched twin stayed clean"
+    }
+  ]
+}

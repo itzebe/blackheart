@@ -46,6 +46,14 @@ Sources are cloned at an exact commit with `--filter=blob:none` and a sparse
 checkout into the git-ignored `vendor/` directory. Nothing third-party is
 redistributed by this repository, and each case's licence stays with its owner.
 
+The scorecard is run output and stays out of version control. A run against the
+canonical corpus root also writes `results.json`, one row per case (kind, whether
+it is a control, outcome, invariant, reason, no timings), which **is** tracked:
+it is the evidence the one-line recall claim in `blackheart capability` is checked
+against, so a sentence in the tool can never drift from the run that produced it
+(`tests/test_capability.py`). Re-measuring means re-running and committing the new
+rows with the new sentence -- never editing one without the other.
+
 ## Outcomes
 
 | outcome | meaning |

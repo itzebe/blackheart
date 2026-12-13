@@ -10036,6 +10036,9 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         md_path=None if args.json else (Path(args.out).with_suffix(".md")
                                         if args.out else root / "scorecard.md"),
         title=args.title,
+        # The scorecard is run output and git-ignored; the rows behind the
+        # published recall claim are written where they can be committed.
+        evidence_path=None if args.out else root / "results.json",
     )
     if args.json:
         print(json.dumps(payload, indent=2))
