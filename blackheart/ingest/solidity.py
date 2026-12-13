@@ -447,6 +447,26 @@ def _scan_enums(
     return tuple(out)
 
 
+def _file_level_structs(
+    stripped: str, spans: list[tuple[int, int]]
+) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    """Structs declared outside every contract, visible to every contract.
+
+    ``struct Entry { ... }`` at file scope is the dominant modern layout, and
+    the scanner only read structs inside a contract body. A positional literal
+    (``entries.push(Entry(msg.sender, amount))``) resolves its field names from
+    the declared struct, so the whole statement was unmodelled for that layout.
+    """
+    if not spans:
+        return _scan_structs(stripped, 0, len(stripped))
+    masked = list(stripped)
+    for start, end in spans:
+        for i in range(max(start, 0), min(end + 1, len(masked))):
+            if masked[i] != "\n":
+                masked[i] = " "
+    return _scan_structs("".join(masked), 0, len(masked))
+
+
 def _scan_structs(
     stripped: str, body_start: int, body_end: int
 ) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
@@ -555,7 +575,13 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
     pragma_match = re.search(r"pragma\s+solidity\s+([^;]+);", stripped)
     pragma = pragma_match.group(1).strip() if pragma_match else ""
     contracts: list[ContractSurface] = []
-    for m in _CONTRACT_RE.finditer(stripped):
+    matches = list(_CONTRACT_RE.finditer(stripped))
+    bodies = []
+    for m in matches:
+        open_brace = m.end() - 1
+        bodies.append((open_brace, _match_brace(stripped, open_brace)))
+    file_structs = _file_level_structs(stripped, bodies)
+    for m in matches:
         kind = re.sub(r"\s+", " ", m.group(1))
         name = m.group(2)
         open_brace = m.end() - 1
@@ -580,7 +606,8 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
                 state_inits=_scan_state_inits(stripped, open_brace + 1, close),
-                structs=_scan_structs(stripped, open_brace + 1, close),
+                structs=(file_structs
+                         + _scan_structs(stripped, open_brace + 1, close)),
                 enums=_scan_enums(stripped, open_brace + 1, close),
                 events=_scan_events(stripped, open_brace + 1, close),
                 modifier_params=_scan_modifier_params(

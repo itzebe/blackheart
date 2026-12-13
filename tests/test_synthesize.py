@@ -1554,6 +1554,56 @@ def test_the_guarded_array_of_structs_twin_is_clean(tmp_path):
     assert result.verification["checks"]["control_integrity"]["passed"] is True
 
 
+FILE_SCOPED_QUEUE = """
+pragma solidity 0.8.20;
+struct Item { address owner; uint256 owed; }
+contract FileQueueV {
+    Item[] public items;
+    function fund() external payable { items.push(Item(msg.sender, msg.value)); }
+    function withdraw(uint256 i) external {
+        (bool ok,) = msg.sender.call{value: items[i].owed}("");
+        require(ok);
+    }
+}
+"""
+
+
+def test_a_file_scoped_struct_resolves_a_positional_literal():
+    """``struct Item`` at file scope is visible to every contract in the file.
+
+    The scanner only read structs inside a contract body, so a positional
+    literal (``items.push(Item(msg.sender, msg.value))``) could not resolve its
+    field names and the whole funding operation was unmodelled -- silently, for
+    the dominant modern layout. The literal now resolves and the record is a
+    claim ledger.
+    """
+    target, report = synthesize(_contract(FILE_SCOPED_QUEUE))
+    assert "fund" in report.modelled_ops
+    assert not report.unmodelled_ops, report.unmodelled_ops
+    state = target.reset()
+    assert target.step(state, "fund", "attacker", {"__value__": 5})
+    assert state["items"][0] == {"owner": "attacker", "owed": 5}
+    assert "ether:solvency:items" in report.invariants
+
+
+def test_a_push_with_no_literal_stays_unmodelled():
+    """The guarded twin: an unreadable push is a named gap, never a guessed record."""
+    source = """
+pragma solidity 0.8.20;
+struct Item { address owner; uint256 owed; }
+contract Queue {
+    Item[] public items;
+    function fund() external payable { items.push(); }
+}
+"""
+    target, report = synthesize(_contract(source))
+    assert "fund" not in report.modelled_ops
+    op = target.op_model("fund")
+    assert op is not None and not op.modelled
+    assert any("items.push()" in item for item in op.unmodelled)
+    assert "ether:solvency:items" not in report.invariants
+
+
 def test_the_guarded_mapping_to_struct_twin_is_clean_and_reproducibly_different(tmp_path):
     from blackheart.pipeline import PipelineConfig, run_source_pipeline
 
