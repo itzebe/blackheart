@@ -158,12 +158,18 @@ def assess_coverage(
                 f"{language}: {count} production file(s); scanner '{SCANNER_FOR_LANGUAGE[language]}' "
                 f"exists but was not the scanner used"
             )
-        elif languages.has_model(language):
+        elif languages.derivable(language):
             reasons.append(
                 f"{language}: {count} production file(s); no surface scanner, but the "
                 f"engine models it ({'/'.join(languages.models_for(language))} via "
                 f"{languages.MODEL_MODULES.get(language, '?')}) -- run `blackheart hunt "
                 f"--source PATH` or `blackheart pursue --source PATH`"
+            )
+        elif languages.models_for(language):
+            reasons.append(
+                f"{language}: {count} production file(s); a model exists "
+                f"({'/'.join(languages.models_for(language))}) but not behind the "
+                f"source seam -- run `{languages.model_via(language)}`"
             )
         else:
             reasons.append(

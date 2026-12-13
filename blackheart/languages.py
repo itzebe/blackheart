@@ -383,14 +383,37 @@ def models_for(name: str) -> tuple[str, ...]:
     return language.models if language else ()
 
 
-def has_model(name: str) -> bool:
-    """True when the engine can build an executable model from this language.
+#: The model families ``ingest.source_model.derive_model_target`` can build here
+#: and now. A family in ``MODELS`` but not here is real capability behind another
+#: command (``blackheart cosmos``, ``blackheart ton``), and ``derive_model_target``
+#: refuses it with that command's name -- so it must not read as derivable.
+#: ``tests/test_languages.py`` binds this to ``source_model.DERIVERS`` both ways.
+DERIVABLE_FAMILIES: tuple[str, ...] = (
+    "synthesize", "vyper-synthesize", "pallet", "js-ts", "python", "ledger",
+)
 
-    A language with a model and no surface scanner is *workable* -- ``hunt`` and
-    ``pursue`` route it to ``derive_model_target`` -- so no caller has to guess
-    from a message. This is the one predicate the routing reads.
+
+def derivable(name: str) -> bool:
+    """True when ``derive_model_target`` can build this language's model now."""
+    return any(family in DERIVABLE_FAMILIES for family in models_for(name))
+
+
+def has_model(name: str) -> bool:
+    """True when the engine can build an executable model from this language now.
+
+    This is the one predicate the routing reads: ``hunt`` and ``pursue`` send a
+    tree to ``derive_model_target`` only when it answers True. A language whose
+    model lives behind another command answers False and is routed to that
+    command by name -- promising a derivation the seam cannot perform is the
+    defect this predicate exists to prevent.
     """
-    return bool(models_for(name))
+    return derivable(name)
+
+
+def model_via(name: str) -> str:
+    """The command that derives this language's model ("" when there is none)."""
+    language = get(name)
+    return language.command if language and language.models else ""
 
 
 #: Language -> the module implementing its scanner.

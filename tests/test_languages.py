@@ -274,3 +274,39 @@ def test_the_coverage_message_names_the_model_a_tree_can_be_worked_with(tmp_path
     assert "the engine models it" in reason
     assert "js_ts_synth" in reason
     assert "pursue" in reason
+
+
+# --------------------------------------------------------------------------- #
+# The derivable set is one declaration, enforced in both directions
+# --------------------------------------------------------------------------- #
+def test_the_derivable_families_are_exactly_the_source_seam_derivers():
+    """`DERIVABLE_FAMILIES` and `source_model.DERIVERS` cannot drift apart.
+
+    `has_model()` routes a tree to `derive_model_target`, so a family the registry
+    calls derivable but the seam cannot build would make a run promise a model it
+    then refuses. Both directions are checked, so neither side can add a family
+    alone.
+    """
+    from blackheart.ingest.source_model import DERIVERS
+
+    assert set(languages.DERIVABLE_FAMILIES) == set(DERIVERS)
+
+
+def test_a_model_behind_another_command_is_not_derivable():
+    """Go and TON have models; the seam cannot derive them, so they say so."""
+    assert languages.models_for("Go") == ("cosmos",)
+    assert not languages.has_model("Go")
+    assert languages.model_via("Go").startswith("blackheart cosmos")
+    assert languages.models_for("TON FunC/Tact") == ("ton-derive",)
+    assert not languages.derivable("TON FunC/Tact")
+
+
+def test_every_language_that_claims_derivability_names_a_real_module():
+    import importlib
+
+    for name in languages.MODELS:
+        if not languages.derivable(name):
+            continue
+        module = languages.MODEL_MODULES.get(name, "")
+        assert module, f"{name} claims derivability with no model module"
+        importlib.import_module(module)
