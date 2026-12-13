@@ -167,6 +167,16 @@ def eval_expr(expr: Expr, env: dict[str, Any]) -> Any:
             if right == 0:
                 raise ZeroDivisionError("modulo by zero")
             return left % right
+        if op == "<<":
+            return 0 if right >= 256 else ((left & ((1 << 256) - 1)) << right) & ((1 << 256) - 1)
+        if op == ">>":
+            return 0 if right >= 256 else (left & ((1 << 256) - 1)) >> right
+        if op == ">>>":
+            v = left & ((1 << 256) - 1)
+            signed = v - (1 << 256) if v >> 255 else v
+            if right >= 256:
+                return ((1 << 256) - 1) if signed < 0 else 0
+            return (signed >> right) & ((1 << 256) - 1)
         if op == "&": return left & right
         if op == "|": return left | right
         if op == "^": return left ^ right

@@ -384,9 +384,15 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
 
     if op in (0x1B, 0x1C, 0x1D):  # SHL / SHR / SAR
         shift, value = pop(), pop()
-        cs, cv = (_const(v) if v is not None else None for v in (shift, value))
+        if value is None or shift is None:
+            _halt(state, "stack_underflow")
+            return [state]
+        cs, cv = _const(shift), _const(value)
         if cs is None or cv is None:
-            _unsupported_op(f"0x{op:02x}(symbolic)")
+            token = {0x1B: "<<", 0x1C: ">>", 0x1D: ">>>"}[op]
+            notes.add(f"0x{op:02x}: symbolic shift over-approximated (bounded)")
+            push(_bin(value, shift, token))
+            state.pc = pc + 1
             return [state]
         if cs >= 256:
             if op == 0x1D and cv >> 255:
@@ -436,6 +442,16 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         0x17: ("|", lambda a, b: a | b),
         0x18: ("^", lambda a, b: a ^ b),
     }
+    if op in (0x12, 0x13):  # SLT / SGT (signed comparison via sign-flip)
+        a, b = pop(), pop()
+        if a is None or b is None:
+            _halt(state, "stack_underflow")
+            return [state]
+        flip = Const(1 << 255)
+        la, lb = _bin(a, flip, "^"), _bin(b, flip, "^")
+        push(lt(la, lb) if op == 0x12 else gt(la, lb))
+        state.pc = pc + 1
+        return [state]
     if op in binary:
         a, b = pop(), pop()
         if a is None or b is None:

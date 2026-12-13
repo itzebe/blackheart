@@ -108,6 +108,25 @@ def interval(expr: Expr, bounds: dict[str, tuple[float, float]]) -> tuple[float,
                 qs = (a[0] / b[0], a[0] / b[1], a[1] / b[0], a[1] / b[1])
                 return (min(qs), max(qs))
             return (-INF, INF)
+        if op in ("<<", ">>", ">>>"):
+            # A shift is bounded only when the shift amount is concrete. A
+            # symbolic shift amount falls back to the full 256-bit domain --
+            # a sound over-approximation, never a guessed single value.
+            if not (b[0] == b[1] and 0 <= b[0] < 256):
+                return (-INF, INF)
+            shift = int(b[0])
+            if not (-INF < a[0] and a[1] < INF):
+                return (-INF, INF)
+            lo_i, hi_i = int(a[0]), int(a[1])
+            if lo_i < 0:
+                return (-INF, INF)
+            if op == ">>>" and hi_i >= (1 << 255):
+                return (-INF, INF)
+            if op == "<<":
+                if hi_i >= (1 << 256) or (hi_i << shift) >= (1 << 256):
+                    return (0, (1 << 256) - 1)
+                return (lo_i << shift, hi_i << shift)
+            return (lo_i >> shift, hi_i >> shift)
         if op in ("&", "|", "^"):
             if a[0] >= 0 and b[0] >= 0 and -INF < a[1] and a[1] < INF \
                     and -INF < b[1] and b[1] < INF:
