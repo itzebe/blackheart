@@ -98,6 +98,24 @@ Every result carries `corpus: {path, usable, edges_supported, composed, learned}
 so a verdict says which learned state produced it. `BLACKHEART_TACTICS` or
 `--corpus` points a run at a specific corpus instead of the home directory.
 
+## It works a tree whose model is not Solidity
+
+The source pipeline only knows a `ContractSurface`, so it refuses a JS/TS, Python,
+Substrate or Anchor tree with `BLOCKED — LANGUAGE COVERAGE` or `NOT_DERIVABLE`.
+That refusal is a *routing* fact, not a verdict: the pursuit then certifies the
+model `derive_model_target` actually built, with the same bounded-exhaustive
+certifier `hunt` and `drive` use.
+
+```
+pursue --source js-tree/ --control-source guarded-tree/  ->  REPRODUCED
+pursue --source same-tree/ --control-source same-tree/   ->  CONTROL_ALSO_VULNERABLE
+pursue --source a-tree-no-scanner-can-model/             ->  BLOCKED: NOT_DERIVABLE
+```
+
+Verified by hand on a JavaScript `Token` and a Python `Token`: both reproduce with
+a clean guarded twin, and a control that shares the flaw is refused rather than
+promoted. A tree the scanner cannot model is still `BLOCKED`, never clean.
+
 ## It is shared, not a side command
 
 `hunt` attaches the same residual to any hunt that ends without a verified or

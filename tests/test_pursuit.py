@@ -280,3 +280,74 @@ def test_driver_and_mission_carry_the_residual(tmp_path):
                                blockers=["no deployment"])
     assert blocked.residual["kind"] == "EVIDENCE"
     assert "residual" in blocked.to_dict()
+
+
+JS_VULNERABLE = """
+export class Token {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(from, to, amount) { this.balances[to] += amount; }
+}
+"""
+
+JS_GUARDED = """
+export class Token {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(from, to, amount) {
+    if (this.balances[from] < amount) throw new Error("insufficient");
+    this.balances[from] -= amount;
+    this.balances[to] += amount;
+  }
+}
+"""
+
+
+def _tree(root, name: str, body: str):
+    path = root / name
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "token.js").write_text(body, encoding="utf-8")
+    return str(path)
+
+
+def test_the_pursuit_works_a_tree_without_a_solidity_surface(tmp_path):
+    """A JS/TS target is worked by the derived model, not refused as 'no surface'."""
+    from blackheart.pursuit import pursue
+
+    source = _tree(tmp_path, "vuln", JS_VULNERABLE)
+    control = _tree(tmp_path, "guard", JS_GUARDED)
+    result = pursue(source, control_source=control, rounds=1, depth=2,
+                    budget_seconds=60)
+    assert result.status == "CERTIFIED_LEAD", result.notes
+    assert result.rounds[0].status == "REPRODUCED"
+    assert result.rounds[0].invariant  # the invariant that broke is named
+    assert result.residual is None, "a lead carries no residual"
+
+
+def test_a_control_that_breaks_the_same_invariant_is_not_a_lead(tmp_path):
+    """A witness the control shares distinguishes nothing, so it is not a lead."""
+    from blackheart.pursuit import pursue
+
+    source = _tree(tmp_path, "vuln", JS_VULNERABLE)
+    control = _tree(tmp_path, "twin", JS_VULNERABLE)
+    result = pursue(source, control_source=control, rounds=1, depth=2,
+                    budget_seconds=60)
+    assert result.rounds[0].status == "CONTROL_ALSO_VULNERABLE"
+    assert result.status != "CERTIFIED_LEAD"
+    assert result.status != "REPRODUCED"
+
+
+def test_a_tree_the_scanner_cannot_model_stays_blocked(tmp_path):
+    """No model is BLOCKED, never a clean result."""
+    from blackheart.pursuit import pursue
+
+    source = tmp_path / "odd"
+    source.mkdir()
+    (source / "token.py").write_text(
+        "class Token:\n"
+        "    def __init__(self):\n"
+        "        self.balances = {}\n"
+        "    def transfer(self, a, b, amount):\n"
+        "        self.balances[b] = self.balances.get(b, 0) + amount\n",
+        encoding="utf-8")
+    result = pursue(str(source), rounds=1, depth=2, budget_seconds=30)
+    assert result.status == "BLOCKED"
+    assert result.residual.kind == "NOT_DERIVABLE"
