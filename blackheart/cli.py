@@ -10092,10 +10092,13 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
+        kinds = "; ".join(f"{k} {v['hits']} of {v['vulnerable']}"
+                          for k, v in sorted(scorecard.by_kind().items()))
         print(f"\n{scorecard.hits} of {scorecard.vulnerable_total} vulnerable "
               f"cases reproduced ({scorecard.recall:.0%}); "
               f"{scorecard.controls_clean} of {scorecard.control_total} controls "
-              f"clean; {scorecard.false_positives} false positive(s)")
+              f"clean; {scorecard.false_positives} false positive(s)"
+              + (f"; by kind: {kinds}" if kinds else ""))
     if regressions and getattr(args, "fail_on_regression", False):
         return 1
     return 0 if scorecard.total() else 2
