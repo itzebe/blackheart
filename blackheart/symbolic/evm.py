@@ -294,6 +294,10 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
     if op == 0x00:  # STOP
         _halt(state, "stop")
         return [state]
+    if op == 0x5F:  # PUSH0 (EIP-3855)
+        push(Const(0))
+        state.pc = pc + 1
+        return [state]
     if 0x60 <= op <= 0x7F:  # PUSH1..PUSH32
         size = op - 0x5F
         raw = code[pc + 1: pc + 1 + size]
