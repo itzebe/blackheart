@@ -259,8 +259,8 @@ def deployment_truth(
     if deployed.proxy and deployed.implementation:
         impl_att = attest(deployed.chain_id, deployed.implementation,
                           client=source_client)
-    runtime_binding = None
-    equivalence = None
+    runtime_binding: Any = None
+    equivalence: Any = None
     runtime = _runtime_bytes(deployed.code)
     if bind_runtime and runtime and att.verified:
         files = _solidity_files(att)

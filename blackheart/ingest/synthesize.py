@@ -4797,10 +4797,10 @@ def _claim_fields(models: tuple["OpModel", ...]) -> dict[str, str]:
                 # ``items.push(Item(owner, owed))`` credits a record the same
                 # way a mapping write does; the claim is the struct field whose
                 # name says so, so an array ledger is not invisible.
-                for field, _expr in effect.value[1]:
-                    if any(hint in str(field).lower()
+                for field_name, _expr in effect.value[1]:
+                    if any(hint in str(field_name).lower()
                            for hint in ETHER_CLAIM_HINTS):
-                        fields.setdefault(effect.target, str(field))
+                        fields.setdefault(effect.target, str(field_name))
                         break
     return fields
 
