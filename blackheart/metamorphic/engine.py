@@ -288,15 +288,25 @@ def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int]:
 
 
 def _actor_maps(snapshot: dict) -> dict[str, dict[str, int]]:
-    """Every field that is structurally a ``{actor: int}`` mapping.
+    """Every field that is structurally a ``{actor: int}`` value mapping.
 
     Structure, not name: ``redeemable`` and ``wallet`` are both per-actor value
     even though only one carries a value-like token. Comparing field-by-field
     avoids summing ``shares`` and ``underlying``, which are different units.
+
+    A **permission** (an allowance/approval mapping) is excluded: a grant is
+    neither owned nor owed, so comparing it as capital reports the standard
+    ``approve(100)`` vs ``approve(50)+approve(50)`` overwrite as a divergence.
+    The value engine's structural classifier decides, so the rule is the same one
+    the accounting layer uses, not a second name list.
     """
+    from ..value import FieldKind, classify_field
+
     out: dict[str, dict[str, int]] = {}
     for name, value in snapshot.items():
         if not isinstance(value, dict) or not value:
+            continue
+        if classify_field(str(name), value) is FieldKind.PERMISSION:
             continue
         flat: dict[str, int] = {}
         ok = True
@@ -674,10 +684,11 @@ def _sides_for(plan: Plan, verdict: str,
         return ((var_maps, base_maps, var_snap, base_snap, plan.variant)
                 if verdict == GAIN
                 else (base_maps, var_maps, base_snap, var_snap, plan.baseline))
-    # split-additivity
-    return ((var_maps, base_maps, var_snap, base_snap, plan.variant)
-            if verdict == GAIN
-            else (base_maps, var_maps, base_snap, var_snap, plan.baseline))
+    # split-additivity: the actor chose the split (variant) in both directions.
+    # A GAIN means the split helped; a LOSS means it hurt (the safe direction),
+    # so ``after`` is always the variant and a LOSS prices at zero, not as a
+    # positive counterfactual.
+    return var_maps, base_maps, var_snap, base_snap, plan.variant
 
 
 def _classify_commutativity(base: dict[str, dict[str, int]],
@@ -744,7 +755,8 @@ def run_metamorphic(target: Any,
             "another loses in the same field; a divergence is a lead, never a "
             "finding -- it still needs a bound deployment and an independent "
             "reproduction")
-    elif any(r.verdict in (GAIN, LOSS) for r in report.results):
+    elif any(r.verdict == GAIN or (r.verdict == LOSS and r.favored_gain > 0)
+             for r in report.results):
         report.verdict = UNPRICED_DIVERGENCE
         report.notes.append(
             "a divergence with no matched loss in the same field: a counter, a "

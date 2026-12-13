@@ -50,6 +50,16 @@ removed real false positives measured on the repository's own corpus:
    cannot precede the supply that funds it), so commutativity is restricted to
    the same operation invoked by two distinct unprivileged actors -- the first
    mover edge and nothing else.
+4. **A permission is not capital.** An allowance/approval mapping is a grant,
+   neither owned nor owed, so it is excluded from the value vector using the
+   value engine's own structural classifier. Without this, the standard
+   `approve(100)` vs `approve(50)+approve(50)` overwrite (the second overwrites
+   the first) reads as a divergence on real code. This was found by running the
+   engine on a live Stake DAO verified source.
+
+A `LOSS` (the actor does *worse* by splitting or reordering -- the safe
+direction, e.g. a per-call fee or slippage) is reported as information, not as
+an `UNPRICED_DIVERGENCE`. Only a `GAIN` with no matched loss is unpriced.
 
 The value of a lead is measured in **one field's unit** -- the field that moved
 most -- never a sum of denominations. Summing shares and underlying is how a real
@@ -132,3 +142,8 @@ other engines cannot reach, not a replacement for them.
   conservation engine is the authority for it.
 * Path and parameter coverage is the certifier's bounded job; this engine adds
   relations, not depth.
+* On a **source-derived model** (`--source`), the actors start with no seeded
+  balance, so value-moving operations revert and the run is `INCOMPLETE`, not
+  `NO_DIVERGENCE`. That is the documented source-model limitation: seed the
+  per-actor value (as a fork or a hand-built model does) for the relations to
+  evaluate. An `INCOMPLETE` source run is never "safe".

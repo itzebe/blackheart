@@ -208,6 +208,52 @@ class _Empty(PureState, Target):
         return {}
 
 
+class _AllowanceOnly(PureState, Target):
+    """A permission field (allowance) must not be read as capital."""
+
+    name = "synthetic-allowance-only"
+
+    def reset(self):
+        return _VaultState(shares={}, wallet={}, pool=0)
+
+    def ops(self):
+        return [OpSpec("approve", ["attacker"], {"amount": [100]}, weight=1)]
+
+    def invariants(self):
+        return []
+
+    def step(self, st, op, actor, params):
+        if op != "approve":
+            return
+        st.shares = {"allowances": {actor: int(params["amount"])}}  # a grant, not value
+
+    def snapshot(self, st):
+        return {"allowances": dict(st.shares.get("allowances", {}))}
+
+
+class _PerCallFee(PureState, Target):
+    """Splitting pays a per-call fee, so the split is worse (the safe direction)."""
+
+    name = "synthetic-per-call-fee"
+
+    def reset(self):
+        return _VaultState(shares={"attacker": 0}, wallet={}, pool=0)
+
+    def ops(self):
+        return [OpSpec("join", ["attacker"], {"amount": [100]}, weight=1)]
+
+    def invariants(self):
+        return []
+
+    def step(self, st, op, actor, params):
+        if op != "join":
+            return
+        st.shares[actor] = st.shares.get(actor, 0) + int(params["amount"]) - 1
+
+    def snapshot(self, st):
+        return {"credited": dict(st.shares)}
+
+
 def _run(target):
     with self_test_authority(target.name):
         return run_metamorphic(target)
@@ -298,6 +344,20 @@ def test_a_target_with_no_relation_is_nothing_applicable():
     report = _run(_Empty())
     assert report.verdict == NOTHING_APPLICABLE
     assert report.leads == []
+
+
+def test_a_permission_field_is_not_read_as_capital():
+    """ERC20 approve overwrite is standard; an allowance is not value."""
+    report = _run(_AllowanceOnly())
+    assert report.leads == []
+    assert report.verdict != UNPRICED_DIVERGENCE
+
+
+def test_a_safe_direction_loss_alone_is_not_an_unpriced_divergence():
+    """A per-call fee makes splitting worse; that is the safe direction."""
+    report = _run(_PerCallFee())
+    assert report.leads == []
+    assert report.verdict == NO_DIVERGENCE
 
 
 def test_tolerance_is_a_declared_assumption():
