@@ -9875,7 +9875,19 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
             payload["poc"] = {"path": args.poc_out, **poc.to_dict()}
         else:
             payload["poc"] = None
+    verdict = None
+    if getattr(args, "property", None):
+        from .symbolic.property import check_property
+
+        verdict = check_property(result, args.property)
+        payload["property"] = verdict.to_dict()
     print(json.dumps(payload, indent=2))
+    if verdict is not None:
+        if verdict.status == "VIOLATED":
+            return 1
+        if verdict.status in ("INCOMPLETE", "TRUNCATED"):
+            return 2
+        return 0
     return 1 if result.reverted_paths else 0
 
 
@@ -14546,6 +14558,9 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--poc-out", help="write a Foundry test from the first witness")
     sym.add_argument("--minimize", action="store_true",
                      help="shrink the witness calldata while it still reproduces")
+    sym.add_argument("--property",
+                     help="check a property: storage-unchanged:<slot>, "
+                          "storage-equals:<slot>:<value>, no-revert, revert")
     sym.set_defaults(func=cmd_symbolic_evm)
 
     lay = sub.add_parser("layout", help="extract or compare solc storage layouts")
