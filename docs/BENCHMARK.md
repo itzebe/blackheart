@@ -128,6 +128,29 @@ so the guard was silently dropped and every `if (...) _;` modifier was bypassabl
 `tests/test_synthesize.py::test_a_positive_if_placeholder_modifier_is_a_guard`.
 Closing the three remaining historical gaps is the next capability task, below.
 
+## Re-measured (2026-12-13, modelled-vs-proven slice)
+
+`python3 -m blackheart benchmark run` on the same 15 cases: **8 of 11 vulnerable
+(73%) again, historical 2 of 5, training 6 of 6, 4 of 4 controls clean, 0 false
+positives** -- the score did not move, and the reasons are worth recording.
+
+What moved is the **size of the named gap**. The DAO's coverage ledger read 37
+reachable items outside the model; after two parser fixes and one ledger fix it
+reads **5**, and the remaining three are named: a struct-field-typed receiver
+(`proposals[i].splitData[0].newDAO`), and two calls to an address the caller
+supplies (`proposals[i].recipient.call`, `newContract(_newContract)`). The DAO's
+split drain is also not expressible in the single-contract model at all:
+`certify_exhaustive` on the DAO model at depth 3 returns `proven=False,
+exhausted=False`, so `UNMODELLED` is the honest verdict on both counts.
+
+The fixes: a call lifted out of a condition names its real receiver
+(`super.transfer`, not the whole `&&` chain), and `receiver_contracts` walks the
+base chain, because a contract that declares nothing itself and inherits every
+variable had an empty receiver map. Neither changes a score; both remove a gap
+that was invented rather than found. `Cream` and `Compound` remain
+belief-`UNTESTED` (42 and 25 claims the gate never tested) -- that is the gate
+working, not a search failure.
+
 ## Re-measured (2026-12-11, array-ledger slice)
 
 `python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`:
