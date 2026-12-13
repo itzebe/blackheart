@@ -3724,7 +3724,8 @@ class SynthesizedTarget(Target, PureState):
                  no_effect: frozenset[str] = frozenset(),
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
-                 array_vars: tuple[tuple[str, str], ...] = ()) -> None:
+                 array_vars: tuple[tuple[str, str], ...] = (),
+                 array_length: int = 2) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -3739,6 +3740,7 @@ class SynthesizedTarget(Target, PureState):
         self._mappings = mappings
         self._scalars = scalars
         self._array_vars = array_vars
+        self.array_length = array_length
         #: Pre-0.8 arithmetic wraps; 0.8+ reverts unless the effect is unchecked.
         self._wrap = wrap
         #: ``(stored variable, live expression, live source)`` when the contract
@@ -3778,7 +3780,7 @@ class SynthesizedTarget(Target, PureState):
         for var in self._scalars:
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
         for var, typ in self._array_vars:
-            state[var] = _seed_state_array(typ)
+            state[var] = _seed_state_array(typ, self.array_length)
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
             state[_ETHER_FLOW] = {}
@@ -4626,19 +4628,22 @@ def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str,
     return tuple(mappings), tuple(scalars)
 
 
-def _seed_state_array(typ: str) -> dict:
+def _seed_state_array(typ: str, length: int = 2) -> dict:
     """A non-empty bounded array for a state array, so a loop over it runs.
 
     Seeded empty, ``for (i; i < arr.length; i++)`` unrolls to zero iterations and
-    the body is invisible -- a false clean. Two elements (the actors for an
-    address array) make the body execute; a witness found is real for that array.
+    the body is invisible -- a false clean. ``length`` elements (the actors for an
+    address array) make the body execute; the length is explored 1..MAX_ARRAY by
+    :func:`certify_array_lengths`, and a witness found at any length is real.
     """
     elem = typ.strip()[:-2].strip()
     if elem == "address" or elem.startswith("contract") or elem.startswith("IERC"):
-        return {0: "attacker", 1: "victim"}
-    if elem == "bool":
-        return {0: False, 1: True}
-    return {0: 1, 1: 2}
+        base = ["attacker", "victim"]
+    elif elem == "bool":
+        base = [False, True]
+    else:
+        base = [1, 2]
+    return {i: base[i % len(base)] for i in range(max(1, length))}
 
 
 def _looped_state_arrays(contract: ContractSurface) -> tuple[tuple[str, str], ...]:

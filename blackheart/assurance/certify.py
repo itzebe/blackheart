@@ -819,3 +819,38 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
                 f"sequence budget {cfg.max_sequences} reached at depth {depth}")
             return
         cert.complete_to_depth = depth
+
+
+def certify_array_lengths(target: Any, config: Optional["CertifyConfig"] = None) -> Any:
+    """Certify across every bounded state-array length (1..MAX_ARRAY).
+
+    A loop over a state array is bounded to the seeded length, so a boundary that
+    only manifests at a shorter array is invisible to a single run. Each length is
+    searched; the first certificate with a counterexample is returned (its witness
+    is real), else the last with a note. A target with no looped state array runs
+    exactly once.
+    """
+    if not getattr(target, "_array_vars", None):
+        return certify(target, config)
+    from ..ingest.synthesize import MAX_ARRAY
+
+    lengths = tuple(range(1, MAX_ARRAY + 1))
+    fallback = None
+    import copy
+
+    for length in lengths:
+        fresh = copy.deepcopy(target)
+        fresh.array_length = length
+        cert = certify(fresh, config)
+        if cert.violations:
+            return _with_note(cert, f"state arrays explored at length {length}")
+        fallback = cert
+    return _with_note(fallback, f"state arrays explored at lengths {list(lengths)}")
+
+
+def _with_note(cert: Any, note: str) -> Any:
+    import dataclasses
+
+    if dataclasses.is_dataclass(cert):
+        return dataclasses.replace(cert, notes=tuple(getattr(cert, "notes", ())) + (note,))
+    return cert

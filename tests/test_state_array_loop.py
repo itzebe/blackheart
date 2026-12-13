@@ -51,3 +51,27 @@ def test_the_array_bound_is_recorded_in_the_report():
     c = next(x for x in scan_source(LOOP_OWNER, "LoopOwner.sol") if x.name == "LoopOwner")
     _target, report = synthesize(c)
     assert any("seeded with 2 elements" in n for n in report.notes)
+
+
+LEN1_ONLY = """
+contract Len1Only {
+    address[] holders;
+    address public owner;
+    constructor() { owner = msg.sender; }
+    function rotate() external {
+        require(holders.length == 1);
+        for (uint i = 0; i < holders.length; i++) { owner = holders[i]; }
+    }
+}
+"""
+
+
+def test_a_length_one_only_bug_is_found_by_exploring_lengths():
+    from blackheart.assurance.certify import certify, certify_array_lengths
+
+    c = next(x for x in scan_source(LEN1_ONLY, "Len1Only.sol") if x.name == "Len1Only")
+    plain_target, _ = synthesize(c)
+    assert not certify(plain_target, CertifyConfig()).violations  # length 2 misses it
+    target, _ = synthesize(c)
+    res = certify_array_lengths(target, CertifyConfig())
+    assert res.violations, "a length-1-only bug must be found by exploring lengths"
