@@ -151,6 +151,58 @@ that was invented rather than found. `Cream` and `Compound` remain
 belief-`UNTESTED` (42 and 25 claims the gate never tested) -- that is the gate
 working, not a search failure.
 
+## Re-measured (2026-12-13, receiver-path slice)
+
+`python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`:
+**8 of 11 vulnerable (73%), historical 2 of 5, training 6 of 6, 4 of 4 controls
+clean, 0 false positives** -- unchanged, as it should be when a fix removes an
+invented gap rather than adding a detector.
+
+What moved is the ledger again: the DAO reads **4** reachable items outside the
+model, down from 37 (and from 5 in the slice above). Cream moves 217 -> 215 and
+Compound 56 -> 55. The four remaining DAO gaps are each a real limit of a
+single-tree model, and each is named:
+
+1. `proposals[i].recipient.call.value(...)(p.data)` -- a call with calldata to an
+   address a proposal supplies. The callee is genuinely unknown.
+2. `proposals[i].splitData[0].newDAO.createTokenProxy` -- a **second DAO
+   deployed at run time**; a self-link would apply the operation to the wrong
+   instance's state, so it stays a link with no target.
+3-4. `extraBalance.call.value(v)()` in `createTokenProxy` (twice, once per
+   contract that declares it) -- a value-only call into `ManagedAccount`'s
+   **fallback**, which really does run code (`accumulatedInput += msg.value`).
+   A fallback is not an operation the composition can apply.
+
+The fixes, each with a guarded twin in `tests/test_receiver_paths.py`:
+
+- **A receiver is resolved by its declared type, not by its spelling.** The
+  walk follows inherited state (`DAO` declares nothing and inherits everything),
+  struct fields and array elements (`proposals[i].splitData[0].newDAO` is a
+  `DAO`), public getters (`originalClient.DAOrewardAccount()` is a
+  `ManagedAccount`) and function parameters.
+- **A native payment is not an unknown call.** `payee.send(v)` and
+  `payable(x).transfer(v)` run no callee code, and `x.value(v)`/`x.gas(g)` are
+  call options, not calls. The receiver's *declared type* decides, so
+  `asset.transfer(to, amount)` on a token typed in the tree keeps its link --
+  the first version of this fix skipped it and turned two guarded twins
+  (`dvdf-erc4626-safe`, `training-solvency-safe`) `INCOMPLETE`. That regression
+  is why the rule reads the type.
+- **A getter read is a read.** `token.totalSupply()` cannot change state, so it
+  is `MODELLED` as `getter-read`, exactly as a view function is outside the
+  state search.
+- **A coarse gap does not override the model.** The callgraph reads receiver
+  names from stripped text and sees `creator.send` where the model recorded
+  `proposals[i].creator.send` and proved it is a payment; a gap for a call the
+  model itself modelled is a duplicate. A call the model did *not* record stays
+  a gap.
+- **A link declared on a base contract resolves the inherited edge** (`DAO`
+  inherits `refund` from `TokenCreation`), and a `LINKED` edge resolves through
+  a declared link exactly as an `EXTERNAL` one does.
+
+The DAO still cannot be a `HIT`, and that is the honest answer: its drain is a
+call into a contract the proposal names, which no single-tree model can resolve,
+and `certify_exhaustive` on its model returns `proven=False, exhausted=False`.
+
 ## Re-measured (2026-12-11, array-ledger slice)
 
 `python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`:

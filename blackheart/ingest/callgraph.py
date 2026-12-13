@@ -21,7 +21,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from .solidity import ContractSurface
 
@@ -91,6 +91,144 @@ def _split_cast(receiver: str) -> tuple[str, str]:
     return match.group(1), match.group(2).strip()
 
 
+_TYPE_PREFIXES = ("contract ", "interface ", "library ", "abstract contract ")
+
+
+def _bare_type(type_name: str) -> str:
+    name = (type_name or "").strip()
+    for prefix in _TYPE_PREFIXES:
+        if name.startswith(prefix):
+            return name[len(prefix):].strip()
+    return name
+
+
+def _element_type(type_name: str) -> str:
+    """The value type of ``mapping(K => V)`` / ``V[]`` / ``V[N]``, else itself."""
+    name = _bare_type(type_name)
+    while True:
+        if name.startswith("mapping"):
+            _, _, rest = name.partition("=>")
+            name = rest.strip().rstrip(")").strip()
+            continue
+        stripped = re.sub(r"\[[^\]]*\]\s*$", "", name).strip()
+        if stripped == name:
+            return name
+        name = stripped
+
+
+def _inherited(surface: ContractSurface, contracts: Mapping[str, ContractSurface],
+               attr: str) -> dict[str, Any]:
+    """``state_types``/``structs`` merged across the base chain.
+
+    A contract that declares nothing itself and inherits every variable (the DAO
+    is one) had an empty map, so a call through an inherited contract-typed
+    variable read as unresolved and every native payment through an inherited
+    address read as an unknown external call.
+    """
+    out: dict[str, Any] = {}
+    seen: set[str] = set()
+
+    def visit(current: ContractSurface) -> None:
+        if current.name in seen:
+            return
+        seen.add(current.name)
+        for base in getattr(current, "bases", ()) or ():
+            name = _bare_type(base)
+            if name in contracts:
+                visit(contracts[name])
+        for key, value in getattr(current, attr, ()) or ():
+            out.setdefault(key, value)
+
+    visit(surface)
+    return out
+
+
+def _param_types(func: object) -> dict[str, str]:
+    """``("address payable to", "uint x")`` -> ``{"to": "address payable", ...}``."""
+    out: dict[str, str] = {}
+    for raw in getattr(func, "params", ()) or ():
+        tokens = str(raw).split()
+        if len(tokens) >= 2:
+            out[tokens[-1]] = " ".join(tokens[:-1])
+    return out
+
+
+def declared_receiver_type(receiver: str, surface: ContractSurface,
+                           contracts: Mapping[str, ContractSurface],
+                           params: Optional[Mapping[str, str]] = None) -> str:
+    """The declared type a receiver path names, walking fields and getters.
+
+    ``proposals[_id].splitData[0].newDAO`` is ``DAO``: the root is a state
+    mapping of ``Proposal``, the field is ``SplitData[]``, and the field of
+    ``SplitData`` is a ``DAO``. ``originalClient.DAOrewardAccount()`` is
+    ``ManagedAccount``: the receiver calls a public getter, whose declared type
+    is the state variable's. Without the walk a call through a struct field or a
+    getter could never name the code that runs, so the ledger called it unknown.
+    """
+
+    def state_type(owner: ContractSurface, name: str) -> str:
+        return _element_type(str(_inherited(owner, contracts, "state_types").get(name, "")))
+
+    segments = [seg for seg in _split_path(receiver) if seg]
+    if not segments:
+        return ""
+    owner = surface
+    root = segments[0].split("[", 1)[0].split("(", 1)[0].strip()
+    current = _element_type((params or {}).get(root, "")) or state_type(owner, root)
+    for segment in segments[1:]:
+        name = segment.split("[", 1)[0].strip().split("(", 1)[0].strip()
+        # A struct field is declared by the surface that declares the struct;
+        # a state variable or a getter by the surface that declares the type.
+        fields = dict(_inherited(owner, contracts, "structs").get(
+            _bare_type(current)) or ())
+        if name in fields:
+            current = _element_type(fields[name])
+        else:
+            declared_by = contracts.get(_bare_type(current))
+            if declared_by is None:
+                return ""
+            owner = declared_by
+            current = state_type(owner, name)
+        if not current:
+            return ""
+    return _bare_type(current)
+
+
+def _is_address_receiver(receiver: str, surface: ContractSurface,
+                         contracts: Mapping[str, ContractSurface],
+                         params: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether the receiver is an address, so ``transfer``/``send`` pays ether.
+
+    An unknown receiver is *not* address-like: a token whose declared type is not
+    in the tree is a contract call and must stay a gap, never be read as a
+    payment.
+    """
+    if _split_cast(receiver)[0] in ("address", "address payable"):
+        return True
+    declared = declared_receiver_type(receiver, surface, contracts, params).strip()
+    return declared in ("address", "address payable")
+
+
+def _split_path(receiver: str) -> list[str]:
+    """Split ``a[i].b[0].c`` on dots that are outside brackets."""
+    parts: list[str] = []
+    depth = 0
+    current = ""
+    for char in receiver or "":
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        if char == "." and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        current += char
+    if current:
+        parts.append(current)
+    return parts
+
+
 def _self_dispatch(caller: str, receiver: str,
                    contracts: dict[str, ContractSurface]) -> bool:
     """Whether ``receiver`` is the caller object cast to a base type.
@@ -156,6 +294,11 @@ def _transitive_bodies(body: str, bodies: dict[str, str]) -> list[str]:
 def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
     """Infer call edges among the supplied contracts, resolving only uniquely."""
     known_ops = _known_ops(contracts)
+    #: A public state variable is read through a synthesised getter. The read
+    #: cannot change state, so it is not a call edge the search must model --
+    #: exactly as a view function is outside the state search.
+    getter_ops = {var for surface in contracts.values()
+                  for var in getattr(surface, "state_vars", ()) or ()}
     by_op: dict[str, list[str]] = {}
     for contract, ops in known_ops.items():
         for op in ops:
@@ -171,8 +314,9 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             # change the callee (except the self-dispatch handled above).
             declared = cast_type
         else:
-            typ = dict(contracts[caller].state_types).get(receiver, "")
-            declared = typ or (receiver if receiver in contracts else "")
+            declared = (declared_receiver_type(receiver, contracts[caller], contracts)
+                        or (receiver if receiver in contracts else ""))
+
         if declared:
             candidates = sorted(
                 name for name, surface in contracts.items()
@@ -201,7 +345,11 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
         for func in surface.functions:
             if not func.externally_callable:
                 continue
-            for text in _transitive_bodies(func.body, bodies):
+            params = _param_types(func)
+            for index, text in enumerate(_transitive_bodies(func.body, bodies)):
+                # A helper's body has the helper's parameters, not the entry
+                # function's: binding the wrong type could hide a real call.
+                scoped = params if index == 0 else {}
                 for match in _RECEIVER_CALL.finditer(text):
                     receiver = match.group(1) + (match.group(2) or "")
                     op = match.group(3)
@@ -212,13 +360,30 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         continue
                     if receiver in _LOW_LEVEL_MEMBERS:
                         continue
+                    # ``x.send(v)`` and ``payable(x).transfer(v)`` move ether:
+                    # no callee code runs, and the model implements the payment.
+                    # ``x.value(v)``/``x.gas(g)`` are call options on the call
+                    # that follows, not calls of their own. Counting either as a
+                    # contract call made every contract that pays ether, and the
+                    # DAO's ``createTokenProxy.value(...)``, read as unknown.
+                    # ``token.transfer(to, amount)`` is *not* one of them: the
+                    # receiver's declared type decides, so a token typed in the
+                    # tree keeps its edge.
+                    if match.group(3) in ("value", "gas"):
+                        continue
+                    if match.group(3) in getter_ops:
+                        continue
+                    if (match.group(3) in ("send", "transfer")
+                            and _is_address_receiver(receiver, surface, contracts,
+                                                     scoped)):
+                        continue
                     # ``items.push(x)`` on a state array is a built-in array
                     # operation, not a call to another contract. Counting it as
                     # an unresolved receiver made a modelled array ledger look
                     # like a coverage gap, so the guarded twin could never be
                     # compared.
                     root = receiver.split("[", 1)[0]
-                    declared_type = dict(surface.state_types).get(root, "")
+                    declared_type = _inherited(surface, contracts, "state_types").get(root, "")
                     if op in ("push", "pop") and declared_type.endswith("]"):
                         continue
                     evidence = f"{caller}.{func.name}: {receiver}.{op}()"

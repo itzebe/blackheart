@@ -211,7 +211,10 @@ contract Vault {
 
     unresolved, _report = build_protocol(contracts, links=(), name="protocol")
     assert unresolved.model_coverage["complete"] is False
-    assert any(edge["status"] == "EXTERNAL"
+    # The receiver's declared type is a contract in the tree, so the edge is a
+    # declared link the composition *could* model -- but with no link supplied
+    # it stays a named gap, never a clean model.
+    assert any(edge["status"] == "LINKED"
                for edge in unresolved.model_coverage["call_edges"])
 
 

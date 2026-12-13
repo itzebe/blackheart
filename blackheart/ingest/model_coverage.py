@@ -33,7 +33,8 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
-from .synthesize import is_native_transfer
+from .callgraph import declared_receiver_type
+from .synthesize import is_native_transfer, is_value_only_call
 
 MODELLED = "MODELLED"
 UNMODELLED = "UNMODELLED"
@@ -304,6 +305,23 @@ def receiver_contracts(contract: ContractSurface,
     return out
 
 
+def _path_contract(receiver: str, contract: ContractSurface,
+                   tree: Mapping[str, ContractSurface]) -> str:
+    """The in-tree contract a receiver path names, or ``""``.
+
+    A bare state variable is the common case; a struct field, an array element
+    and a nested path (``proposals[i].splitData[0].newDAO``) are resolved the
+    same way, through the declared types the scanner recorded.
+    """
+    declared = declared_receiver_type(receiver, contract, tree)
+    if not declared:
+        return ""
+    surface = tree.get(declared)
+    if surface is not None and _has_body(surface):
+        return declared
+    return ""
+
+
 _TYPE_PREFIXES = ("contract ", "interface ", "library ", "abstract contract ")
 
 
@@ -538,11 +556,24 @@ def _coverage_for_contract(
                         edge, status=MODELLED, kind="actor-callback",
                         reason=("actor-controlled callback: modelled as a bounded "
                                 "re-entry and the value transfer"))
-                elif edge.callee in receivers:
+                elif _is_getter_read(edge, contract, tree, receivers):
+                    # ``token.totalSupply()`` is a public state variable read.
+                    # It cannot change state, so it is outside the state search
+                    # exactly as a view function is -- not an unresolved call.
+                    edge = replace(
+                        edge, status=MODELLED, kind="getter-read",
+                        reason=("read-only getter: a public state variable read "
+                                "cannot change state"))
+                elif edge.callee in receivers or _path_contract(
+                        edge.callee, contract, tree):
                     # The declared type names a contract in this tree: a single
                     # contract cannot move its state, but the composition can, so
                     # the edge is resolvable and says which contract resolves it.
-                    linked_name = receivers[edge.callee]
+                    # A struct field is walked to its declared type, because
+                    # ``proposals[i].splitData[0].newDAO`` is a ``DAO`` even
+                    # though the receiver is not a bare state variable.
+                    linked_name = (receivers[edge.callee] if edge.callee in receivers
+                                   else _path_contract(edge.callee, contract, tree))
                     edge = replace(
                         edge, status=LINKED, kind="link", callee=linked_name,
                         evidence=f"{contract.name}.{func.name} -> {linked_name}.{edge.callee_op}",
@@ -688,9 +719,31 @@ def _is_native_transfer(call: Any, tree: Mapping[str, Any],
     does not run.
     """
     receiver = str(getattr(call, "receiver", ""))
-    return (is_native_transfer(call)
-            and receiver not in tree
-            and receiver not in receivers)
+    if is_native_transfer(call):
+        return receiver not in tree and receiver not in receivers
+    if not is_value_only_call(call):
+        return False
+    # A value-only low-level call runs only the callee's ether intake. A
+    # contract that declares no ``receive``/``fallback`` has none, so the call
+    # is a pure payment; a contract that declares one keeps the edge, because
+    # that body is real code the single-contract model does not run.
+    surface = tree.get(receiver) or tree.get(receivers.get(receiver, ""))
+    if surface is None:
+        return True
+    return not any(f.name in ("receive", "fallback") for f in surface.functions)
+
+
+def _is_getter_read(edge: Any, contract: ContractSurface,
+                    tree: Mapping[str, ContractSurface],
+                    receivers: Mapping[str, Any]) -> bool:
+    """Whether the edge calls a public state variable's getter on a known type."""
+    op = str(getattr(edge, "callee_op", ""))
+    if not op:
+        return False
+    receiver = str(getattr(edge, "callee", ""))
+    name = receivers.get(receiver) or _path_contract(receiver, contract, tree)
+    surface = tree.get(name) if name else None
+    return bool(surface) and op in (getattr(surface, "state_vars", ()) or ())
 
 
 def _is_actor_callback(edge: Any) -> bool:
@@ -778,6 +831,21 @@ def protocol_coverage(targets: dict[str, Any],
         for item in paths
     ]
 
+    def link_for(edge: CallEdgeCoverage) -> Any:
+        link = link_by_key.get((edge.caller, edge.caller_op, edge.callee_op))
+        if link is not None:
+            return link
+        # ``DAO`` inherits ``refund`` from ``TokenCreation``: the callgraph
+        # infers the link on the contract that *declares* the operation, while
+        # the target's model exposes it on the inheriting contract too. The
+        # same operation is the same link.
+        contract = getattr(targets.get(edge.caller), "contract", None)
+        for base in tuple(getattr(contract, "bases", ()) or ()):
+            link = link_by_key.get((base, edge.caller_op, edge.callee_op))
+            if link is not None:
+                return link
+        return None
+
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link
@@ -818,7 +886,7 @@ def protocol_coverage(targets: dict[str, Any],
                 evidence=edge.evidence, kind="actor-callback",
             ))
             continue
-        if edge.status == EXTERNAL:
+        if edge.status in (EXTERNAL, LINKED):
             # ``Base(address(this)).pay()`` dispatches virtually on the caller
             # object, so the caller's own implementation runs. The composition
             # resolves that receiver at run time and applies the state change,
@@ -836,7 +904,7 @@ def protocol_coverage(targets: dict[str, Any],
                     evidence=edge.evidence, kind="virtual-self-dispatch",
                 ))
                 continue
-            link = link_by_key.get((edge.caller, edge.caller_op, edge.callee_op))
+            link = link_for(edge)
             if link is not None:
                 callee = targets.get(link.callee)
                 model = callee.op_model(link.callee_op) if callee is not None else None
@@ -857,7 +925,27 @@ def protocol_coverage(targets: dict[str, Any],
         resolved.append(edge)
 
     if graph is not None:
+        # The callgraph reads receiver names from stripped text, so it sees
+        # ``creator.send`` where the model recorded ``proposals[i].creator.send``
+        # and already proved it is a native payment. A coarse gap for a call the
+        # model itself modelled is a duplicate, not a gap; a call the model did
+        # not record stays one.
+        modelled = [(e.caller, e.caller_op, e.callee_op, str(e.callee))
+                    for e in resolved if e.status == MODELLED]
+
+        def already_modelled(item: Mapping[str, Any]) -> bool:
+            receiver = str(item.get("receiver", ""))
+            return any(
+                caller == item.get("caller")
+                and caller_op == item.get("caller_op")
+                and callee_op == item.get("callee_op")
+                and (recorded == receiver or recorded.endswith("." + receiver))
+                for caller, caller_op, callee_op, recorded in modelled
+            )
+
         for item in getattr(graph, "unresolved", ()) or ():
+            if already_modelled(item):
+                continue
             resolved.append(CallEdgeCoverage(
                 caller=str(item.get("caller", "")),
                 caller_op=str(item.get("caller_op", "")),

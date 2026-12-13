@@ -5390,7 +5390,8 @@ def synthesize(contract: ContractSurface, *,
     # does not see it must not be able to call the result clean.
     from .model_coverage import coverage_for_contract
 
-    coverage = coverage_for_contract(contract, report, target)
+    coverage = coverage_for_contract(contract, report, target,
+                                     tree=registry or {})
     report.model_coverage = coverage.to_dict()
     target.model_coverage = report.model_coverage
     # Cache a pristine copy: a caller (the pipeline) attaches a declared seed
