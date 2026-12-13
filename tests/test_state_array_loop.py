@@ -45,3 +45,9 @@ def test_a_loop_over_a_state_array_runs_and_finds_the_bug():
 def test_the_guarded_loop_stays_clean():
     res = _certify(LOOP_OWNER_GUARDED, "LoopOwnerGuarded")
     assert not res.violations
+
+
+def test_the_array_bound_is_recorded_in_the_report():
+    c = next(x for x in scan_source(LOOP_OWNER, "LoopOwner.sol") if x.name == "LoopOwner")
+    _target, report = synthesize(c)
+    assert any("seeded with 2 elements" in n for n in report.notes)

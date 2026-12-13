@@ -5598,6 +5598,13 @@ def synthesize(contract: ContractSurface, *,
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(fork_notes)
+    looped_arrays = _looped_state_arrays(contract)
+    if looped_arrays:
+        names = ", ".join(var for var, _ in looped_arrays)
+        notes.append(
+            f"state array(s) {names} seeded with 2 elements so a loop over them "
+            "runs; a loop result is bounded to that array (a clean is clean for "
+            "that array, not a proof)")
     if refused_named:
         notes.append(
             "named-argument call(s) refused because the names did not match the "
