@@ -673,7 +673,12 @@ def _resolve_expr(expr: str, contract: Any, depth: int) -> "str | None":
         f = next((f for f in contract.functions if f.name == m.group(1)), None)
         if f is None:
             return None
-        r = re.search(r"\breturn\s+([A-Za-z_]\w*)\s*(\(\s*\))?\s*;", f.body or "")
+        body = f.body or ""
+        # A namespaced (ERC-7201) field: ``return Lib.layout()._owner;``.
+        r = re.search(r"\breturn\s+[A-Za-z_]\w*\s*\.\s*layout\s*\(\s*\)\s*\.\s*([A-Za-z_]\w*)\s*;", body)
+        if r:
+            return r.group(1)
+        r = re.search(r"\breturn\s+([A-Za-z_]\w*)\s*(\(\s*\))?\s*;", body)
         if not r:
             return None
         return _resolve_expr(r.group(1) + ("()" if r.group(2) else ""), contract, depth - 1)
@@ -739,6 +744,22 @@ def _guard_slot(model: Any, contract: Any, func: Any, depth: int = 4) -> "str | 
     return None
 
 
+def _only_guarded_callers(func: Any, contract: Any, slot: str) -> bool:
+    """True if every caller of an internal writer is guarded on the same slot.
+
+    An internal helper that writes the slot is not attacker-reachable when the
+    only functions that call it are themselves guarded on that slot (OZ routes
+    ``transferOwnership``/``renounceOwnership`` through ``_transferOwnership``).
+    Conservative: a writer with no discoverable caller, or with any unguarded
+    caller, is treated as reachable.
+    """
+    callers = [f for f in contract.functions
+               if f is not func and not f.is_constructor and func.name in (f.body or "")]
+    if not callers:
+        return False
+    return all(_func_guard_slot(c, contract) == slot for c in callers)
+
+
 def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
     """The guard slot if a direct/indirect owner guard excludes every actor.
 
@@ -762,6 +783,8 @@ def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
             continue
         if _func_guard_slot(other, contract) == slot:
             continue  # a writer guarded on the same slot is not attacker-callable
+        if not other.externally_callable and _only_guarded_callers(other, contract, slot):
+            continue  # an internal writer reached only through guarded callers
         return None
     return slot
 

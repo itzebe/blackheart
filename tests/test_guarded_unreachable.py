@@ -136,3 +136,58 @@ def test_an_unguarded_setter_keeps_the_indirect_case_a_gap():
 
 def test_an_unresolvable_guard_stays_a_gap():
     assert _status(OZ_UNRESOLVABLE, "OzUnresolvable", "upgrade") == UNMODELLED
+
+
+OZ_V4_HELPER = """
+contract OzV4Helper {
+    address internal _owner;
+    constructor() { _owner = msg.sender; }
+    modifier onlyOwner() { _checkOwner(); _; }
+    function _checkOwner() internal view { require(owner() == msg.sender, "no"); }
+    function owner() public view returns (address) { return _owner; }
+    function transferOwnership(address n) external onlyOwner { _transferOwnership(n); }
+    function renounceOwnership() external onlyOwner { _transferOwnership(address(0)); }
+    function _transferOwnership(address n) internal { _owner = n; }
+    function upgrade() external onlyOwner { assembly { let y := 1 } }
+}
+"""
+
+OZ_LEAKY = """
+contract OzLeaky {
+    address internal _owner;
+    constructor() { _owner = msg.sender; }
+    modifier onlyOwner() { _checkOwner(); _; }
+    function _checkOwner() internal view { require(owner() == msg.sender, "no"); }
+    function owner() public view returns (address) { return _owner; }
+    function transferOwnership(address n) external onlyOwner { _transferOwnership(n); }
+    function seize(address n) external { _transferOwnership(n); }
+    function _transferOwnership(address n) internal { _owner = n; }
+    function upgrade() external onlyOwner { assembly { let y := 1 } }
+}
+"""
+
+OZ_V5 = """
+library OwnableStorage {
+    struct Layout { address _owner; }
+    function layout() internal pure returns (Layout storage l) { assembly { l.slot := 0 } }
+}
+contract OzV5 {
+    modifier onlyOwner() { _checkOwner(); _; }
+    function _checkOwner() internal view { require(owner() == msg.sender, "no"); }
+    function owner() public view returns (address) { return _owner(); }
+    function _owner() internal view returns (address) { return OwnableStorage.layout()._owner; }
+    function upgrade() external onlyOwner { assembly { let y := 1 } }
+}
+"""
+
+
+def test_an_internal_writer_reached_only_through_guarded_callers_is_skipped():
+    assert _status(OZ_V4_HELPER, "OzV4Helper", "upgrade") == UNREACHABLE
+
+
+def test_an_unguarded_external_caller_of_the_writer_keeps_the_gap():
+    assert _status(OZ_LEAKY, "OzLeaky", "upgrade") == UNMODELLED
+
+
+def test_v5_namespaced_storage_resolves_to_the_field():
+    assert _status(OZ_V5, "OzV5", "upgrade") == UNREACHABLE
