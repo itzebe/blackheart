@@ -7,7 +7,7 @@
       "expect_safe": false,
       "outcome": "UNMODELLED",
       "invariant_id": "",
-      "reason": "model coverage incomplete: 37 reachable item(s) are outside the model; first at : (external: call). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 4 reachable item(s) are outside the model; first at : (external: call). A clean search is not a clean target"
     },
     {
       "id": "euler-2023-donation",
@@ -23,7 +23,7 @@
       "expect_safe": false,
       "outcome": "UNMODELLED",
       "invariant_id": "",
-      "reason": "belief is UNTESTED: 42 claim(s) were never actually tested; an untested claim is not believed; model coverage 168/249 reachable functions, 217 gap(s); a clean search is not a clean target"
+      "reason": "belief is UNTESTED: 42 claim(s) were never actually tested; an untested claim is not believed; model coverage 168/249 reachable functions, 215 gap(s); a clean search is not a clean target"
     },
     {
       "id": "compound-2021-distribution",
@@ -31,7 +31,7 @@
       "expect_safe": false,
       "outcome": "UNMODELLED",
       "invariant_id": "",
-      "reason": "belief is UNTESTED: 25 claim(s) were never actually tested; an untested claim is not believed; model coverage 44/59 reachable functions, 56 gap(s); a clean search is not a clean target"
+      "reason": "belief is UNTESTED: 25 claim(s) were never actually tested; an untested claim is not believed; model coverage 44/59 reachable functions, 55 gap(s); a clean search is not a clean target"
     },
     {
       "id": "dvdf-unstoppable",

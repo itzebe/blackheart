@@ -312,3 +312,34 @@ def test_a_run_writes_the_committed_evidence_beside_the_scorecard(tmp_path):
     assert payload["cases"][1]["expect_safe"] is True
     assert payload["cases"][0]["invariant_id"] == "Bank:ether:solvency:balanceOf"
     assert "seconds" not in payload["cases"][0]
+
+
+def test_a_narrowed_run_leaves_the_committed_evidence_alone(tmp_path, monkeypatch):
+    """`--only` must not replace the whole-corpus evidence with a subset.
+
+    `results.json` is what `test_capability` checks the published recall sentence
+    against. A narrowed run that overwrote it would silently weaken that check to
+    whatever subset happened to be run last, so the projection is written only
+    for a run that covered every case in the manifest.
+    """
+    from blackheart import benchmark, cli
+    from blackheart.benchmark.corpus import CaseResult, Scorecard
+
+    cases = [_case(id="a", kind="historical"),
+             _case(id="b", kind="historical", expect_safe=True)]
+    monkeypatch.setattr(benchmark, "load_manifest", lambda path: list(cases))
+    monkeypatch.setattr(
+        benchmark, "run_all",
+        lambda selected, root, progress=True: Scorecard(results=[
+            CaseResult(case=c, outcome=(Outcome.HIT if not c.expect_safe
+                                        else Outcome.CONTROL_CLEAN))
+            for c in selected]))
+    (tmp_path / "manifest.json").write_text("[]", encoding="utf-8")
+    evidence = tmp_path / "results.json"
+    sentinel = {"cases": [{"id": "a"}, {"id": "b"}]}
+    evidence.write_text(json.dumps(sentinel), encoding="utf-8")
+
+    assert cli.main(["benchmark", "run", "--root", str(tmp_path),
+                     "--only", "a"]) == 0
+    assert json.loads(evidence.read_text()) == sentinel
+    assert (tmp_path / "scorecard.json").exists()

@@ -10096,15 +10096,24 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         for reg in regressions:
             print(f"REGRESSION {reg.case_id}: {reg.before} -> {reg.after} "
                   f"({reg.reason})", file=sys.stderr)
+    # The published recall claim is checked against ``results.json``, so a
+    # narrowed run (``--only``/``--kind``) must not overwrite it: it would
+    # replace the evidence for the whole corpus with a subset and the honesty
+    # binding in ``tests/test_capability.py`` would fail. Write the projection
+    # only for a run that covered every case in the manifest.
+    whole_manifest = ({c.id for c in cases}
+                      == {c.id for c in load_manifest(manifest)})
+    if not whole_manifest and not args.out and not args.json:
+        print("benchmark: partial run; results.json is left as the full-corpus "
+              "evidence (use --out PATH to write this subset)", file=sys.stderr)
     payload = write_scorecard(
         scorecard,
         json_path=Path(args.out) if args.out else root / "scorecard.json",
         md_path=None if args.json else (Path(args.out).with_suffix(".md")
                                         if args.out else root / "scorecard.md"),
         title=args.title,
-        # The scorecard is run output and git-ignored; the rows behind the
-        # published recall claim are written where they can be committed.
-        evidence_path=None if args.out else root / "results.json",
+        evidence_path=(None if args.out or not whole_manifest
+                       else root / "results.json"),
     )
     if args.json:
         print(json.dumps(payload, indent=2))
