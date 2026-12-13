@@ -43,6 +43,32 @@ Ingest is idempotent: tactics merge by **content fingerprint**, so re-reading th
 same write-up adds nothing and a re-worded one with the same mechanism stays one
 tactic.
 
+## Learning how classes chain, from documents
+
+A declared pair table is an opinion. The corpus also records **observations**:
+for every document it reads, the modelled classes the document names, in the
+order it names them, as directed pairs (`oracle-manipulation -> asset-theft`).
+Each pair keeps the number of **distinct documents** that support it, so one
+anecdote cannot make a chain and re-ingesting the same feed cannot inflate one.
+
+```bash
+blackheart tactics edges            # every pair, its support and its origin
+blackheart tactics edges --min-support 3
+```
+
+Composition then reads both sources, observed first:
+
+| origin | what it means | how it is marked |
+| --- | --- | --- |
+| `observed` | N ≥ 2 distinct public documents name both classes | `blackheart-composition:observed`, support in the provenance |
+| `declared` | the prior table says the classes can chain | `blackheart-composition:declared` |
+
+Measured on the live feeds: **258 observations, 148 directed edges, 63 with
+support ≥ 2, 80 pairs, 40 chains — 30 of them learned from documents rather than
+declared.** The strongest edges are `access-control -> asset-theft` (11
+documents), `access-control -> silent-transfer-failure` (8) and
+`asset-theft -> silent-transfer-failure` (7).
+
 ## Composition is how it formulates new tactics
 
 `compose` pairs a tactic with another whose class chains (a manipulated oracle

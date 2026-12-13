@@ -97,6 +97,8 @@ class FeedResult:
 class IngestReport:
     results: list[FeedResult] = field(default_factory=list)
     tactics: list[Tactic] = field(default_factory=list)
+    #: Directed class pairs the documents name, for the corpus to count.
+    observations: list = field(default_factory=list)
     retrieved_at: str = ""
 
     @property
@@ -108,6 +110,7 @@ class IngestReport:
             "retrieved_at": self.retrieved_at,
             "feeds": [r.to_dict() for r in self.results],
             "tactics": len(self.tactics),
+            "observations": len(self.observations),
             "unavailable": [r.feed for r in self.unavailable],
         }
 
@@ -172,6 +175,34 @@ def fetch(url: str, cache: FeedCache, *, timeout: float = 20.0,
         return SOURCE_UNAVAILABLE, "", f"network error ({type(exc).__name__})"
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _observe_document(body: str, *, document: str, source: str) -> list:
+    """The class pairs one document names, per *incident* where it has sections.
+
+    A single index document (the disclosure README) describes hundreds of
+    incidents; counting its classes once would make one document support every
+    pair it mentions anywhere. Each dated section is its own document, so support
+    means "this many incidents named both classes".
+    """
+    from .extract import _DATED, observe
+
+    headings = list(_DATED.finditer(body))
+    if not headings:
+        return list(observe(body, document=document, source=source))
+    out: list = []
+    for index, heading in enumerate(headings):
+        start = heading.end()
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(body)
+        section = f"{heading.group(2)}\n{body[start:end]}"
+        stamp = heading.group(1)
+        out.extend(observe(section, document=f"{document}#{stamp}",
+                           source=source))
+    return out
+
+
 def ingest(feeds: Iterable[Feed] = FEEDS, *, cache_dir: os.PathLike | str,
            offline: bool = False, limit: Optional[int] = None,
            timeout: float = 20.0) -> IngestReport:
@@ -207,9 +238,12 @@ def ingest(feeds: Iterable[Feed] = FEEDS, *, cache_dir: os.PathLike | str,
                         url=entry_url))
                     continue
                 name = entry_url.rsplit("/", 1)[-1]
-                found = extract(entry_body, source=f"{feed.id}/{name}", url=entry_url,
+                source = f"{feed.id}/{name}"
+                found = extract(entry_body, source=source, url=entry_url,
                                 retrieved_at=report.retrieved_at, kind="registry")
                 report.tactics.extend(found)
+                report.observations.extend(_observe_document(
+                    entry_body, document=f"{source}:{_digest(entry_body)}", source=feed.id))
                 taken += len(found)
             report.results.append(FeedResult(
                 feed.id, status, tactics=taken,
@@ -223,7 +257,9 @@ def ingest(feeds: Iterable[Feed] = FEEDS, *, cache_dir: os.PathLike | str,
         found = extract(body, source=feed.id, url=feed.url,
                         retrieved_at=report.retrieved_at, kind=feed.kind)
         report.tactics.extend(found)
-        digest = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()
+        digest = _digest(body)
+        report.observations.extend(_observe_document(
+            body, document=f"{feed.id}:{digest}", source=feed.id))
         report.results.append(FeedResult(feed.id, status, tactics=len(found),
                                          detail=detail, sha256=digest, url=feed.url))
     return report

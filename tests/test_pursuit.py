@@ -177,3 +177,75 @@ def test_a_raising_round_is_recorded_and_escalated_not_fatal(monkeypatch):
     assert "Boom" in result.residual.detail
     assert result.next_actions
     assert all(round_.status == "ERROR" for round_ in result.rounds)
+
+
+def test_scope_is_passed_to_the_pipeline_only_when_the_operator_declares_it(monkeypatch):
+    """A pursuit can reach CONFIRMED only through a declared scope, never by default."""
+    import blackheart.pipeline as pipeline_module
+    from blackheart.pipeline import PipelineResult
+
+    seen: list = []
+
+    def recording_run(config):
+        seen.append(config)
+        return PipelineResult(address="", chain_id=0, status="INCOMPLETE",
+                              target="VulnerableQueue")
+
+    monkeypatch.setattr(pipeline_module, "run_source_pipeline", recording_run)
+    from blackheart.pursuit import pursue
+
+    pursue(FIXTURE, contract="VulnerableQueue", rounds=1, depth=2, budget_seconds=30)
+    pursue(FIXTURE, contract="VulnerableQueue", rounds=1, depth=2, budget_seconds=30,
+           in_scope=True, scope_reference="program:acme", authorized_by="alice")
+    undeclared, declared = seen[0], seen[-1]
+    assert undeclared.in_scope is None
+    assert undeclared.authorization_gate_passed is None
+    assert declared.in_scope is True
+    assert declared.authorization_gate_passed is True
+    assert declared.scope_reference == "program:acme"
+
+
+def test_a_round_that_adds_nothing_jumps_instead_of_stepping(monkeypatch):
+    """Geometric escalation: an unproductive round doubles the next bound."""
+    import blackheart.pipeline as pipeline_module
+    from blackheart.pipeline import PipelineResult
+
+    depths: list[int] = []
+
+    def flat_run(config):
+        depths.append(config.max_depth)
+        return PipelineResult(address="", chain_id=0, status="NO_VIOLATION",
+                              target="VulnerableQueue",
+                              model_coverage={"items": []})
+
+    monkeypatch.setattr(pipeline_module, "run_source_pipeline", flat_run)
+    from blackheart.pursuit import pursue
+
+    result = pursue(FIXTURE, contract="VulnerableQueue", rounds=4, depth=2,
+                    budget_seconds=60)
+    assert depths[0] == 2
+    assert max(depths) > 3, "a flat round must widen faster than +1"
+    assert any("added no reachable state" in note for note in result.notes)
+
+
+def test_the_residual_vocabulary_covers_every_status_and_never_reads_as_clean():
+    """One reader for drive/hunt/pursuit; an unknown status is a gap."""
+    from blackheart.pursuit import residual_for_status
+
+    assert residual_for_status("INCOMPLETE").kind == "NO_WITNESS"
+    assert residual_for_status("REPRODUCED").kind == "NO_DEPLOYMENT"
+    assert residual_for_status("BLOCKED").kind == "MODEL_GAP"
+    unknown = residual_for_status("SOMETHING_NEW")
+    assert unknown.kind == "MODEL_GAP" and "unclassified" in unknown.detail
+    for word in ("CLEAN", "SAFE", "HARD_TARGET", "NOT_VULNERABLE"):
+        assert residual_for_status(word).kind == "MODEL_GAP"
+
+
+def test_drive_reports_the_same_residual_as_every_other_layer(tmp_path):
+    """A stopped drive is legible in the shared vocabulary."""
+    from blackheart.drive import DriveResult
+
+    result = DriveResult(path=str(FIXTURE), status="LEADS_ONLY")
+    payload = result.residual
+    assert payload["kind"] == "NO_WITNESS"
+    assert "residual" in result.as_dict()

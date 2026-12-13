@@ -11106,12 +11106,14 @@ def cmd_tactics(args: argparse.Namespace) -> int:
     if sub == "ingest":
         report = ingest(cache_dir=cache_dir, offline=getattr(args, "offline", False),
                         limit=getattr(args, "limit", None))
+        edges = corpus.observe(report.observations)
         merged = corpus.merge(report.tactics)
-        if report.tactics:
+        if report.tactics or edges:
             corpus.save()
         payload = {
             "feeds": report.to_dict(),
             "merge": merged.to_dict(),
+            "edges": {"changed": edges, "supported": len(corpus.observed_edges())},
             "corpus": corpus.summary(),
         }
         emit(payload)
@@ -11145,6 +11147,47 @@ def cmd_tactics(args: argparse.Namespace) -> int:
             "note": "a match is a lead: it says what to probe, not what is true",
         })
 
+    if sub == "gaps":
+        from .tactics.compose import MODELLED, nearest_category
+
+        rows = []
+        for gap in corpus.gaps():
+            tactic = next((t for t in corpus.tactics if t.id == gap["id"]), None)
+            row = dict(gap)
+            if tactic is not None:
+                row["name"] = tactic.name
+                row["mechanism"] = tactic.mechanism[:200]
+                row["nearest"] = [{"category": c, "shared_words": n}
+                                  for c, n in nearest_category(tactic)]
+                row["needs"] = (
+                    "a model for this mechanism, or a write-up that names a class "
+                    "the engine already models"
+                )
+            rows.append(row)
+        return emit({
+            "corpus": str(corpus.path),
+            "modelled_classes": list(MODELLED),
+            "gaps": rows,
+            "note": ("a gap is a mechanism the engine cannot execute: naming the "
+                     "nearest modelled class is a lead for the next model, never a "
+                     "classification"),
+        })
+
+    if sub == "edges":
+        from .tactics.compose import class_pairs
+
+        return emit({
+            "corpus": str(corpus.path),
+            "edges": {k: corpus.edges[k] for k in sorted(corpus.edges)},
+            "supported": len(corpus.observed_edges(
+                min_support=getattr(args, "min_support", 2))),
+            "pairs": [{"first": f, "second": t, "origin": o, "support": n}
+                      for f, t, o, n in class_pairs(
+                          corpus, min_support=getattr(args, "min_support", 2))],
+            "note": ("an observed edge is two modelled classes named in the same "
+                     "public document; support counts distinct documents"),
+        })
+
     if sub == "explain":
         tactic = next((t for t in corpus.tactics if t.id == args.id), None)
         if tactic is None:
@@ -11152,7 +11195,8 @@ def cmd_tactics(args: argparse.Namespace) -> int:
             return 2
         return emit(tactic.to_dict())
 
-    print("usage: blackheart tactics {status,ingest,compose,match,explain}", file=sys.stderr)
+    print("usage: blackheart tactics {status,ingest,compose,match,gaps,edges,explain}",
+          file=sys.stderr)
     return 2
 
 
@@ -11167,6 +11211,9 @@ def cmd_pursue(args: argparse.Namespace) -> int:
         rounds=args.rounds, depth=args.depth, budget_seconds=args.budget_seconds,
         learn=args.learn, cache_dir=args.cache or "", offline=args.offline,
         poc=args.poc, protocol=args.protocol, time_budget=args.time_budget,
+        in_scope=args.in_scope, scope_reference=args.scope_reference or "",
+        authorized_by=args.authorized_by or "",
+        require_independent_engine=args.require_independent_engine,
     )
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=2) + "\n",
@@ -11178,6 +11225,11 @@ def cmd_pursue(args: argparse.Namespace) -> int:
             print(f"round {row.index} depth={row.depth} {row.status} "
                   f"({row.seconds:.1f}s) {row.note}"[:160])
         print(result.line())
+        if result.unmodelled_mechanisms:
+            print(f"unmodelled mechanisms seen in this target: "
+                  f"{len(result.unmodelled_mechanisms)}")
+            for hit in result.unmodelled_mechanisms[:3]:
+                print(f"  ! {hit['name']} (shared: {', '.join(hit['shared'][:4])})")
         for action in result.next_actions:
             print(f"  next [{action.cost}] {action.action}\n        because {action.why}")
     return 0 if result.status in ("REPRODUCED", "CERTIFIED_LEAD") else 1
@@ -13768,6 +13820,14 @@ def build_parser() -> argparse.ArgumentParser:
     _mat = tcs.add_parser("match", help="which learned tactics apply to this tree")
     _tactic_args(_mat, needs_source=True)
     _mat.set_defaults(func=cmd_tactics, sub="match")
+    _gap = tcs.add_parser("gaps", help="what the corpus cannot use, and the nearest model")
+    _tactic_args(_gap)
+    _gap.set_defaults(func=cmd_tactics, sub="gaps")
+    _edg = tcs.add_parser("edges", help="the class pairs the documents support")
+    _tactic_args(_edg)
+    _edg.add_argument("--min-support", type=int, default=2,
+                      help="distinct documents a pair must appear in")
+    _edg.set_defaults(func=cmd_tactics, sub="edges")
     _exp = tcs.add_parser("explain", help="one tactic, with its provenance and probe")
     _tactic_args(_exp, needs_id=True)
     _exp.set_defaults(func=cmd_tactics, sub="explain")
@@ -13790,6 +13850,14 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--offline", action="store_true")
     ps.add_argument("--poc", action="store_true", help="render and run a Foundry PoC")
     ps.add_argument("--protocol", action="store_true", help="compose the tree's contracts")
+    ps.add_argument("--in-scope", action="store_true",
+                    help="the target is inside the authorized program's scope")
+    ps.add_argument("--scope-reference", default="",
+                    help="the program/policy the scope is declared against")
+    ps.add_argument("--authorized-by", default="",
+                    help="who authorized this engagement (required to reach CONFIRMED)")
+    ps.add_argument("--require-independent-engine", action="store_true",
+                    help="refuse a same-engine replay as a confirmation")
     ps.add_argument("--out", default="", help="write the result JSON here")
     ps.add_argument("--json", action="store_true")
     ps.set_defaults(func=cmd_pursue)

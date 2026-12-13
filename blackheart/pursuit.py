@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 from .tactics.compose import Match, compose, match_tree
@@ -119,6 +120,10 @@ class Round:
 class PursuitResult:
     status: str
     target: str = ""
+    #: The corpus this run consulted (path, usable count, supported edges).
+    corpus: dict = field(default_factory=dict)
+    #: Learned mechanisms that speak like the target but have no model.
+    unmodelled_mechanisms: list[dict] = field(default_factory=list)
     rounds: list[Round] = field(default_factory=list)
     residual: Optional[Residual] = None
     next_actions: tuple[NextAction, ...] = ()
@@ -140,6 +145,8 @@ class PursuitResult:
             "residual": self.residual.to_dict() if self.residual else None,
             "next_actions": [a.to_dict() for a in self.next_actions],
             "tactics": self.tactics,
+            "corpus": self.corpus,
+            "unmodelled_mechanisms": self.unmodelled_mechanisms,
             "learned": self.learned,
             "pipeline_status": self.pipeline_status,
             "finding_status": self.finding_status,
@@ -234,12 +241,91 @@ def residual_for(payload: dict, *, notes: Optional[list[str]] = None) -> Residua
     return _residual_from(view, notes if notes is not None else [])
 
 
+#: What a bare status word means in residual terms, for callers that report a
+#: status and a next action but no coverage/verification dictionaries.
+_RESIDUAL_BY_STATUS = {
+    "REPRODUCED": NO_DEPLOYMENT, "VERIFIED": NO_DEPLOYMENT,
+    "CONFIRMED": NO_DEPLOYMENT, "FOUND": NO_DEPLOYMENT,
+    "INCOMPLETE": NO_WITNESS, "NO_VIOLATION": NO_WITNESS, "NOT_FOUND": NO_WITNESS,
+    "LEADS_ONLY": NO_WITNESS, "UNVERIFIED": NO_CONTROL,
+    "BLOCKED": MODEL_GAP, "UNMODELLED": NOT_DERIVABLE, "ERROR": ERROR,
+    "REFUSED": MODEL_GAP,
+}
+
+
+def residual_for_status(status: str, action: object = None, *,
+                        notes: Optional[list[str]] = None) -> Residual:
+    """A residual from a status word and one already-planned action.
+
+    ``drive``, ``mission`` and ``autonomy`` each name a next action; this reads it
+    into the shared residual so every stopped run is legible the same way, and a
+    status nobody has classified is a gap rather than a clean result.
+    """
+    word = str(status or "").upper()
+    kind = _RESIDUAL_BY_STATUS.get(word)
+    detail = ""
+    actions: list[NextAction] = []
+    if action is not None:
+        if hasattr(action, "reason"):
+            detail = str(getattr(action, "reason", ""))[:200]
+            actions.append(NextAction(
+                action=str(getattr(action, "id", "")) or "the planned action",
+                why=f"{getattr(action, 'engine', '')}: {detail}".strip(": "),
+                cost="cheap", rank=1))
+        elif isinstance(action, str):
+            detail = action[:200]
+            actions.append(NextAction(action=action, why="named by the run",
+                                      cost="cheap", rank=1))
+    if kind is None:
+        kind = MODEL_GAP
+        detail = detail or f"unclassified status {status!r}: read it as a gap"
+    return Residual(kind=kind, detail=detail, next_actions=tuple(actions))
+
+
+def _progress(pipeline: object) -> tuple[int, int]:
+    """A cheap signature of what a round could see, for geometric escalation."""
+    coverage = getattr(pipeline, "model_coverage", {}) or {}
+    items = coverage.get("items") or []
+    modelled = sum(1 for item in items
+                   if str(item.get("status", "")).upper() == "MODELLED")
+    certificate = getattr(pipeline, "certificate", {}) or {}
+    return modelled, int(certificate.get("sequences") or certificate.get("count") or 0)
+
+
+_SOURCE_SUFFIXES = (".sol", ".vy", ".rs", ".go", ".js", ".ts", ".py")
+
+
+def _tree_text(path: str, *, max_files: int = 200, max_bytes: int = 2_000_000) -> str:
+    """The target's source text, for matching a corpus against it.
+
+    Bounded on both axes: a large tree is read until the cap, and a cap that is
+    hit is a declared limit rather than a silent truncation of the match.
+    """
+    root = Path(path)
+    files = [root] if root.is_file() else sorted(
+        p for p in root.rglob("*") if p.is_file() and p.suffix in _SOURCE_SUFFIXES)
+    chunks: list[str] = []
+    total = 0
+    for file in files[:max_files]:
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        chunks.append(text)
+        total += len(text)
+        if total >= max_bytes:
+            break
+    return "\n".join(chunks)
+
+
 def pursue(source: str, *, contract: str = "", control_source: str = "",
            control_contract: str = "", rounds: int = 3, depth: int = 2,
            budget_seconds: float = 300.0, corpus: Optional[TacticCorpus] = None,
            learn: bool = False, cache_dir: str = "", offline: bool = False,
            poc: bool = False, protocol: bool = False,
-           time_budget: float = 120.0) -> PursuitResult:
+           time_budget: float = 120.0, in_scope: bool = False,
+           scope_reference: str = "", authorized_by: str = "",
+           require_independent_engine: bool = False) -> PursuitResult:
     """Work the target until it is reproduced, or name what is still unseen."""
     started = time.time()
     notes: list[str] = []
@@ -254,6 +340,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                               offline=offline)
         merged = store.merge(report.tactics)
         learned = {"feeds": report.to_dict(), "merge": merged.to_dict()}
+        store.observe(report.observations)
         notes.append(f"learned: {merged.line()}")
         if report.unavailable:
             notes.append("SOURCE_UNAVAILABLE: "
@@ -270,19 +357,37 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
         else:
             notes.append("no learned tactic applies: the corpus does not describe this "
                          "target's shape yet")
+    # A mechanism the corpus knows about but cannot execute, whose words appear in
+    # the target, is a coverage warning the operator must see.
+    unmodelled: list[dict] = []
+    try:
+        from .tactics.compose import unmodelled_mechanisms
+
+        unmodelled = list(unmodelled_mechanisms(store, _tree_text(source)))
+        if unmodelled:
+            notes.append(f"{len(unmodelled)} unmodelled mechanism(s) speak like this "
+                         "target: the search cannot look for them")
+    except OSError:
+        pass
 
     from .ingest.source_model import ModelNotDerivable, source_authority
     from .pipeline import PipelineConfig, run_source_pipeline
 
+    corpus_info = {"path": str(store.path), "usable": len(store.usable()),
+                   "edges_supported": len(store.observed_edges()),
+                   "composed": len(composed), "learned": bool(learn)}
     result: PursuitResult
     rounds_done: list[Round] = []
     errors: list[str] = []
     pipeline = None
+    depth_step = 0
+    last_progress: Optional[tuple[int, int]] = None
     status = INCOMPLETE
     try:
         with source_authority():
             for index in range(1, max(1, rounds) + 1):
-                attempt_depth = min(depth + index - 1, depth + rounds)
+                attempt_depth = min(depth + depth_step, depth + rounds)
+                depth_step = max(depth_step, index - 1)
                 remaining = budget_seconds - (time.time() - started)
                 if remaining <= 1.0:
                     notes.append("budget exhausted before the next round")
@@ -296,6 +401,12 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                     protocol=protocol, max_depth=attempt_depth,
                     time_budget=min(time_budget, remaining), run_poc=poc,
                     write_finding=False, write_report=False,
+                    # Scope is the operator's declaration. Without it the run
+                    # stays a certified lead and can never be CONFIRMED.
+                    in_scope=(True if in_scope else None),
+                    authorization_gate_passed=(True if authorized_by else None),
+                    scope_reference=(scope_reference or authorized_by),
+                    require_independent_engine=require_independent_engine,
                 )
                 round_started = time.time()
                 try:
@@ -323,6 +434,15 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                     # broke an invariant is a certified lead, never a finding.
                     status = REPRODUCED if pipeline.confirmed else CERTIFIED_LEAD
                     break
+                # Geometric escalation: a round that could see nothing more than
+                # the last one buys nothing, so the next bound jumps instead of
+                # stepping. Depth stays inside the caller's cap.
+                progress = _progress(pipeline)
+                if progress == last_progress:
+                    depth_step *= 2
+                    notes.append(f"round {index} added no reachable state; jumping to "
+                                 f"depth {min(depth + depth_step, depth + rounds)}")
+                last_progress = progress
     except ModelNotDerivable as exc:
         shapes = ", ".join(str(s) for s in getattr(exc, "shapes", ()) or ())
         not_derivable = (NextAction("read the tree with a scanner (blackheart ingest PATH)",
@@ -338,6 +458,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                               next_actions=not_derivable),
             next_actions=not_derivable,
             tactics=[m.to_dict() for m in tactics_matched],
+            corpus=corpus_info, unmodelled_mechanisms=unmodelled,
             learned=learned, seconds=time.time() - started, notes=notes)
         return result
 
@@ -373,6 +494,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                               next_actions=budget_actions),
             next_actions=budget_actions,
             tactics=[m.to_dict() for m in tactics_matched],
+            corpus=corpus_info, unmodelled_mechanisms=unmodelled,
             learned=learned, seconds=time.time() - started, notes=notes)
 
     if status == INCOMPLETE and pipeline is not None and str(
@@ -393,6 +515,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                               next_actions=blocked_actions),
             next_actions=blocked_actions,
             tactics=[m.to_dict() for m in tactics_matched],
+            corpus=corpus_info, unmodelled_mechanisms=unmodelled,
             learned=learned, pipeline_status=pipeline.status,
             seconds=time.time() - started, notes=notes)
 
@@ -422,7 +545,8 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
 
     result = PursuitResult(
         status=status, target=str(source), rounds=rounds_done,
-        tactics=[m.to_dict() for m in tactics_matched], learned=learned,
+        tactics=[m.to_dict() for m in tactics_matched],
+        corpus=corpus_info, unmodelled_mechanisms=unmodelled, learned=learned,
         pipeline_status=pipeline.status if pipeline else "",
         finding_status=pipeline.finding_status if pipeline else "",
         seconds=time.time() - started, notes=notes)

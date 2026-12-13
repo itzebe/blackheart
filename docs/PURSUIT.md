@@ -53,12 +53,59 @@ witness came out, the next action is *probe the matched tactics* — the corpus 
 what to look for, the pipeline does the looking. When nothing applies, the next
 action is *learn more*: the corpus does not yet describe this target's shape.
 
+## Scope is a declaration, and only a declaration
+
+A reproduction is not a finding. `pursue` passes the operator's scope straight
+through and records nothing on the operator's behalf:
+
+```bash
+blackheart pursue --source PATH --in-scope --scope-reference program:acme \
+    --authorized-by alice --require-independent-engine
+```
+
+Without those flags the pipeline receives `in_scope=None` and
+`authorization_gate_passed=None`, so a reproduced witness is `CERTIFIED LEAD` and
+the residual says `NO_DEPLOYMENT`. With them the run can reach `CONFIRMED` — and
+only then if the verifier is a distinct engine and the deployment is bound. The
+flags state who authorized the work; they never invent it.
+
+## Escalation is geometric, not a crawl
+
+A round that could see nothing more than the round before it buys nothing, so the
+next bound **doubles** instead of stepping, inside the caller's cap:
+
+```
+round 1 depth=2 NO_VIOLATION
+round 2 depth=2 NO_VIOLATION   (signature unchanged) -> jump to depth 4
+round 3 depth=4 ...
+```
+
+A round's signature is the number of modelled items and the certificate's
+sequence count. A jump is recorded in `notes`, so a reader can tell a deliberate
+escalation from a defect.
+
+## A mechanism the corpus cannot execute, in a target that looks like it
+
+When an `UNMAPPED` learned tactic shares distinctive words with the target, the
+run reports it in `unmodelled_mechanisms` and in the note line. The search cannot
+look for a mechanism it cannot model, so staying silent would be a false clean.
+The entry carries the shared words and the nearest modelled class: a warning and
+a lead, never a claim.
+
+## The corpus is named, not assumed
+
+Every result carries `corpus: {path, usable, edges_supported, composed, learned}`,
+so a verdict says which learned state produced it. `BLACKHEART_TACTICS` or
+`--corpus` points a run at a specific corpus instead of the home directory.
+
 ## It is shared, not a side command
 
 `hunt` attaches the same residual to any hunt that ends without a verified or
 reproduced candidate (`HuntResult.residual`), read by the same function
-(`pursuit.residual_for`), so every engine's stopped run names its gap instead of
-trailing off.
+(`pursuit.residual_for`); `drive` reports the same vocabulary through
+`DriveResult.residual` (`pursuit.residual_for_status`), so a stopped run of any
+engine names its gap instead of trailing off. A status nobody classified is a
+`MODEL_GAP`, never a clean result.
 
 Measured: the vulnerable fixture reproduces in ~0.1 s; the guarded twin returns
 `INCOMPLETE` with three ranked actions and no conclusion about safety.

@@ -40,6 +40,7 @@ from blackheart.tactics import (
     match_tree,
     signals_for,
 )
+from blackheart.tactics.extract import MECHANISM_SIGNALS
 from blackheart.tactics.feeds import CACHED, SOURCE_UNAVAILABLE, Feed, fetch, FeedCache
 from blackheart.tactics.model import Provenance, Tactic
 
@@ -356,3 +357,139 @@ def test_the_guide_names_the_new_commands():
 
     names = {name for group in COMMAND_GROUPS.values() for name in group}
     assert {"tactics", "pursue"} <= names
+
+
+# --------------------------------------------------------------- learned chains
+def test_observation_reads_classes_in_mention_order():
+    """A document names classes in an order; the pair is directed by it."""
+    from blackheart.tactics.extract import categories_in, observe
+
+    text = ("The attacker manipulated the oracle price, then drained the funds "
+            "without authorization.")
+    found = categories_in(text)
+    assert found[0] == "oracle-manipulation"
+    assert "asset-theft" in found and "auth-bypass" in found
+    pairs = observe(text, document="d1", source="feed")
+    assert ("oracle-manipulation", "asset-theft") in {(p.first, p.second) for p in pairs}
+
+
+def test_support_counts_distinct_documents_not_repeats(tmp_path):
+    """Re-ingesting one document cannot inflate a chain into existence."""
+    from blackheart.tactics.extract import observe
+
+    text = "the oracle price was manipulated and the funds were drained"
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    assert corpus.observe(observe(text, document="d1")) == 1
+    assert corpus.observe(observe(text, document="d1")) == 0
+    assert corpus.observed_edges(min_support=2) == {}
+    assert corpus.observe(observe(text, document="d2")) == 1
+    assert list(corpus.observed_edges(min_support=2)) == ["oracle-manipulation|asset-theft"]
+
+
+def test_a_chain_can_be_learned_from_documents_alone(tmp_path):
+    """An observed pair the declared table does not contain still composes."""
+    from blackheart.tactics.compose import MODELLED, class_pairs
+
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    declared = {(f, s) for f, s, _, _ in class_pairs(corpus)}
+    first, second = next((a, b) for a in MODELLED for b in MODELLED
+                         if a != b and (a, b) not in declared)
+    corpus.merge([_tactic(f"a {first} tactic", first),
+                  _tactic(f"a {second} tactic", second, mechanism="take the value out")])
+    corpus.observe([_pair(first, second, "d1"), _pair(first, second, "d2")])
+    chains = [t for t in compose(corpus) if t.provenance.source.endswith("observed")]
+    assert chains, "an observed pair must compose without a declared entry"
+    assert chains[0].provenance.source == "blackheart-composition:observed"
+    assert "observed in 2 public document" in chains[0].limitations
+
+
+def _tactic(name: str, category: str, *, mechanism: str = "manipulate the settlement",
+            family: str = "fund_release"):
+    return make_tactic(name=name, family=family, mechanism=mechanism,
+                       provenance=Provenance.of("test", name), category=category,
+                       signals=MECHANISM_SIGNALS.get(category, ())[:2])
+
+
+def _pair(first: str, second: str, document: str):
+    from blackheart.tactics.extract import ObservedPair
+
+    return ObservedPair(first, second, document, "test")
+
+
+def test_one_chain_per_class_pair(tmp_path):
+    """Two tactics of a class do not make two copies of the same question."""
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.merge([
+        _tactic("oracle one", "oracle-manipulation", mechanism="manipulate the price"),
+        _tactic("oracle two", "oracle-manipulation", mechanism="move the price oracle"),
+        _tactic("drain", "asset-theft", mechanism="withdraw the assets"),
+    ])
+    chains = compose(corpus)
+    assert chains, "usable tactics on both sides must compose"
+    keys = [(c.category, c.id) for c in chains]
+    assert len({k[0] for k in keys}) == len(keys), "one chain per class pair"
+    assert len({c.id for c in chains}) == len(chains)
+
+
+def test_nearest_class_is_a_lead_from_modelled_classes_only():
+    """A gap names the closest *modelled* class; it never invents a category."""
+    from blackheart.tactics.compose import MODELLED, nearest_category
+
+    tactic = make_tactic(name="Vault4626 hook rounding", family="market",
+                         provenance=Provenance.of("test", "x"),
+                         mechanism="a share price hook rounds in the caller's favour")
+    nearest = nearest_category(tactic)
+    assert nearest, "a tactic with recognisable words must name a neighbour"
+    assert {c for c, _ in nearest} <= set(MODELLED)
+    assert all(score >= 1 for _, score in nearest)
+
+
+def test_an_unmodelled_mechanism_that_speaks_like_the_target_is_reported(tmp_path):
+    """The engine says so when a target resembles a mechanism it cannot execute."""
+    from blackheart.tactics.compose import unmodelled_mechanisms
+
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.merge([make_tactic(
+        name="Vault4626 share price manipulation",
+        family="market",
+        provenance=Provenance.of("test", "v"),
+        mechanism="the vault share price is manipulated through a donation")])
+    hit = unmodelled_mechanisms(corpus, "contract Vault { uint sharePrice; } "
+                                        "// vault donation changes the share price")
+    assert hit and hit[0]["name"].startswith("Vault4626")
+    assert unmodelled_mechanisms(corpus, "contract Queue { struct Item {} }") == ()
+
+
+def test_the_gaps_command_names_a_neighbour_for_every_gap(tmp_path, capsys):
+    """`tactics gaps` is the model backlog: every gap carries a nearest class."""
+    from blackheart.cli import cmd_tactics
+
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.merge([make_tactic(name="odd mechanism", family="market",
+                              provenance=Provenance.of("test", "o"),
+                              mechanism="the settlement hook misprices the queue")])
+    corpus.save()
+    args = type("A", (), {"sub": "gaps", "corpus": str(corpus.path), "json": True})()
+    assert cmd_tactics(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["gaps"]
+    assert payload["gaps"][0]["nearest"], "a gap with no neighbour is still named"
+    assert payload["modelled_classes"]
+
+
+def test_the_edges_command_reports_support_and_origin(tmp_path, capsys):
+    """`tactics edges` separates what the documents support from the prior."""
+    from blackheart.cli import cmd_tactics
+
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.observe([_pair("oracle-manipulation", "asset-theft", "d1"),
+                    _pair("oracle-manipulation", "asset-theft", "d2")])
+    corpus.save()
+    args = type("A", (), {"sub": "edges", "corpus": str(corpus.path), "json": True,
+                          "min_support": 2})()
+    assert cmd_tactics(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["supported"] >= 1
+    row = next(p for p in payload["pairs"]
+               if (p["first"], p["second"]) == ("oracle-manipulation", "asset-theft"))
+    assert row["origin"] == "observed" and row["support"] == 2

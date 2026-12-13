@@ -77,6 +77,19 @@ class DriveResult:
         return list(seen.values())
 
     @property
+    def residual(self) -> dict:
+        """What this run could not see, in the one vocabulary every layer shares.
+
+        ``drive`` already names its next action; this states the same thing as a
+        residual kind so a stopped drive is read the same way as a stopped hunt or
+        pursuit, and a caller cannot mistake it for a clean result.
+        """
+        from ..pursuit import residual_for_status
+
+        return residual_for_status(self.status, self.next_action,
+                                   notes=self.trace[-3:]).to_dict()
+
+    @property
     def campaign(self) -> dict:
         """Price the whole run, de-duplicating nested witnesses.
 
@@ -143,6 +156,7 @@ class DriveResult:
             "plan": [a.as_dict() for a in self.actions],
             "steps": [s.as_dict() for s in self.steps],
             "next_action": self.next_action.as_dict() if self.next_action else None,
+            "residual": self.residual,
             "findings": self.findings,
             "probes": self.probes,
             "campaign": self.campaign,

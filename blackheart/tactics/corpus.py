@@ -19,13 +19,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from typing import Protocol
+
 from .model import PROPOSED, RETIRED, Tactic, UNMAPPED, USABLE
+
+
+class ObservedPairLike(Protocol):
+    """What :meth:`TacticCorpus.observe` needs from an observation."""
+
+    key: str
+    first: str
+    second: str
+    document: str
+    source: str
 
 #: Where the corpus lives by default. ``BLACKHEART_TACTICS`` overrides it, so a
 #: run can keep its learned corpus beside its evidence instead of in the home
 #: directory.
 DEFAULT_CORPUS = "~/.blackheart/tactics/corpus.json"
-VERSION = 1
+VERSION = 2
 
 
 def default_corpus_path() -> Path:
@@ -56,10 +68,17 @@ class MergeReport:
 
 @dataclass
 class TacticCorpus:
-    """The learned tactics, addressed by content fingerprint."""
+    """The learned tactics, addressed by content fingerprint.
+
+    ``edges`` is what the corpus has *observed* about how classes chain: a
+    directed pair of modelled classes named in the same public document, with the
+    number of distinct documents that support it. Composition reads it, so a new
+    chain is learned from evidence rather than asserted.
+    """
 
     path: Path = field(default_factory=default_corpus_path)
     tactics: list[Tactic] = field(default_factory=list)
+    edges: dict[str, dict] = field(default_factory=dict)
     updated_at: str = ""
 
     # ------------------------------------------------------------------ load
@@ -79,7 +98,9 @@ class TacticCorpus:
                 tactics.append(Tactic.from_dict(row))
             except ValueError:
                 continue
-        return cls(path=resolved, tactics=tactics,
+        edges = {str(k): dict(v) for k, v in (payload.get("edges") or {}).items()
+                 if isinstance(v, dict) and v.get("first") and v.get("second")}
+        return cls(path=resolved, tactics=tactics, edges=edges,
                    updated_at=str(payload.get("updated_at", "")))
 
     def save(self) -> Path:
@@ -91,6 +112,7 @@ class TacticCorpus:
             "version": VERSION,
             "updated_at": self.updated_at,
             "tactics": [t.to_dict() for t in sorted(self.tactics, key=lambda t: t.id)],
+            "edges": {k: self.edges[k] for k in sorted(self.edges)},
         }
         self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         return self.path
@@ -125,6 +147,38 @@ class TacticCorpus:
             (updated if chosen.status != tactic.status else added).append(chosen.id)
         unmapped = tuple(t.id for t in self.tactics if t.status == UNMAPPED)
         return MergeReport(tuple(added), tuple(updated), unchanged, unmapped)
+
+    # ------------------------------------------------------------- observe
+    def observe(self, pairs: Iterable["ObservedPairLike"]) -> int:
+        """Record directed class pairs, counting distinct documents as support.
+
+        A pair seen in one document has support 1; a second, different document
+        raises it. The same document counted twice does not, so re-ingesting an
+        unchanged feed cannot inflate a chain into existence.
+        """
+        changed = 0
+        for pair in pairs:
+            key = pair.key
+            edge = self.edges.get(key)
+            if edge is None:
+                self.edges[key] = {
+                    "first": pair.first, "second": pair.second, "support": 1,
+                    "documents": [pair.document][:20], "source": pair.source,
+                }
+                changed += 1
+                continue
+            if pair.document in edge.get("documents", []):
+                continue
+            edge.setdefault("documents", []).append(pair.document)
+            edge["documents"] = edge["documents"][:20]
+            edge["support"] = int(edge.get("support", 1)) + 1
+            changed += 1
+        return changed
+
+    def observed_edges(self, *, min_support: int = 2) -> dict[str, dict]:
+        """The edges at least ``min_support`` distinct documents agree on."""
+        return {k: v for k, v in self.edges.items()
+                if int(v.get("support", 0)) >= min_support}
 
     def retire(self, tactic_id: str) -> bool:
         for index, tactic in enumerate(self.tactics):
@@ -172,6 +226,8 @@ class TacticCorpus:
             "by_family": dict(sorted(families.items())),
             "by_category": dict(sorted(categories.items())),
             "gaps": len(self.gaps()),
+            "edges": len(self.edges),
+            "edges_supported": len(self.observed_edges()),
             "updated_at": self.updated_at,
         }
 

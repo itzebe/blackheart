@@ -1818,11 +1818,19 @@ close. Register: `docs/ROAD_TO_9.md`.
   nothing twice. A tactic is extracted only when the document carries a mechanism,
   a distinctive signal and a **modelled objective class**; a class with no model is
   `UNMAPPED` and never usable, so learning widens recall without inventing an
-  engine. `compose` records new `A then B` tactics as `PROPOSED` from a declared
-  pair table; they apply only when both mechanisms' fingerprints appear and stay
-  leads until a witness certifies them. **A feed that cannot be read is
-  `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".** Acceptance bar:
-  `tests/test_tactics.py`; see `docs/TACTICS.md`.
+  engine. `compose` records new `A then B` tactics as `PROPOSED`, from **observed**
+  co-occurrence first — a directed class pair named by ≥ 2 distinct documents,
+  counted per incident section so one README cannot support every pair — and the
+  declared pair table as a prior; the provenance says which
+  (`blackheart-composition:observed` / `:declared`). Measured live: 258
+  observations, 148 edges, 63 supported, 40 chains, 30 learned rather than
+  declared. `tactics edges` prints support and origin; `tactics gaps` prints every
+  unusable mechanism with its **nearest modelled class**, which is the model
+  backlog (a lead, never a classification). Deriving extra phrases from the
+  objective catalogue was measured at **0 added recall**, so the ceiling is the
+  write-up's vocabulary and it is reported, not papered over. **A feed that cannot
+  be read is `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".**
+  Acceptance bar: `tests/test_tactics.py`; see `docs/TACTICS.md`.
 - **The pursuit** (`blackheart/pursuit.py`, `blackheart pursue`) is the loop that
   refuses a terminal negative. Its only statuses are `REPRODUCED`,
   `CERTIFIED_LEAD`, `INCOMPLETE` and `BLOCKED`; `assert_no_negative` (run by
@@ -1833,10 +1841,20 @@ close. Register: `docs/ROAD_TO_9.md`.
   `NOT_DERIVABLE`) and ranked `NextAction`s with a cost and a reason — the cheapest
   first, always including *widen the bound*, because a miss inside the bound is not
   a proof. `--learn` matches the tactic corpus first, so a stopped run's next action
-  is *probe the matched tactics* or *learn more*. `hunt` attaches the same residual
-  to any hunt that stops without a verified candidate (`HuntResult.residual`, read
-  by `pursuit.residual_for`). It adds no engine. Acceptance bar:
-  `tests/test_pursuit.py`; see `docs/PURSUIT.md`.
+  is *probe the matched tactics* or *learn more*; an `UNMAPPED` mechanism whose
+  words appear in the target is reported in `unmodelled_mechanisms`, because a
+  search cannot look for what it cannot model. Escalation is **geometric**: a round
+  whose modelled-item/certificate signature did not change doubles the next bound
+  instead of stepping. A raising round is recorded as `ERROR` and the next round
+  runs; only if every round raised is the run `BLOCKED`. Scope is the operator's
+  declaration and nothing else: `--in-scope`, `--scope-reference` and
+  `--authorized-by` are passed to the pipeline, without them `in_scope=None` and a
+  reproduction stays `CERTIFIED_LEAD`. `hunt` attaches the same residual to any hunt
+  that stops without a verified candidate (`HuntResult.residual`, read by
+  `pursuit.residual_for`), and `drive` reports the same vocabulary
+  (`DriveResult.residual` via `pursuit.residual_for_status`; an unclassified status
+  is a `MODEL_GAP`). It adds no engine. Acceptance bar: `tests/test_pursuit.py`;
+  see `docs/PURSUIT.md`.
 
 ## The ranked upgrades (`blackheart improve`)
 

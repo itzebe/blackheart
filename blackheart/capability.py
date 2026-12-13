@@ -947,17 +947,21 @@ CAPABILITIES: tuple[Capability, ...] = (
         "vulnerable-contract catalogue, and a daily disclosure index) with no key "
         "and no install, extracts a tactic only when the document carries a "
         "mechanism, a distinctive signal and a modelled objective class, merges it "
-        "by content fingerprint, and records new A-then-B tactics from what it "
-        "knows.",
-        "`blackheart.tactics`, `blackheart tactics {status,ingest,compose,match,explain}`; "
-        "tests/test_tactics.py",
+        "by content fingerprint, learns how classes chain by counting the distinct "
+        "documents that name both, and names every mechanism it cannot execute as a "
+        "gap with its nearest modelled class.",
+        "`blackheart.tactics`, `blackheart tactics "
+        "{status,ingest,compose,match,gaps,edges,explain}`; tests/test_tactics.py",
         "A tactic is a lead with a probe, never a finding: it widens what the engine "
         "looks for, and only a certified witness becomes evidence. A learned mechanism "
         "whose class has no executable model is UNMAPPED and unusable, and a feed that "
         "cannot be read is SOURCE_UNAVAILABLE (a gap, exit 2), never 'nothing new'. The "
         "extractor reads prose and code spans with a fixed vocabulary, so a mechanism "
-        "the text does not spell out is not captured; the SWC registry has been archived "
-        "since 2020, so its entries are a stable baseline rather than new tactics.",
+        "the text does not spell out is not captured -- measured: deriving extra phrases "
+        "from the objective catalogue added 0 recall on the live corpus, so the ceiling is "
+        "the write-up's vocabulary, not the matcher's table; the SWC registry has been "
+        "archived since 2020, so its entries are a stable baseline rather than new tactics. "
+        "Composition is a declared prior plus observed co-occurrence, and it says which.",
     ),
     Capability(
         "pursuit",

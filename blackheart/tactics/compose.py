@@ -15,12 +15,14 @@ Two jobs, both deterministic and both bounded:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
 from .corpus import TacticCorpus
-from .model import Tactic, make_tactic
+from .extract import MECHANISM_SIGNALS
+from .model import Tactic, UNMAPPED, make_tactic
 
 #: ``A then B``: the classes that chain in the doctrine's own vocabulary. A pair
 #: absent from this table is not composed -- composition is declared, not guessed.
@@ -45,6 +47,23 @@ COMPOSES: dict[str, tuple[str, ...]] = {
 }
 
 MAX_COMPOSED = 40
+
+
+def _catalog() -> dict[str, str]:
+    """The modelled classes and their own words, read from the objective catalog.
+
+    Reading the catalog instead of restating it means a new modelled class is
+    immediately composable and immediately nameable by ``nearest_category``.
+    """
+    from ..objectives import _OBJECTIVE_CATALOG
+
+    return {key: f"{value.get('title', '')} {value.get('description', '')}"
+            for key, value in _OBJECTIVE_CATALOG.items()}
+
+
+_CATALOG_WORDS = _catalog()
+#: The modelled classes, in a stable order.
+MODELLED: tuple[str, ...] = tuple(sorted(_CATALOG_WORDS))
 
 
 @dataclass(frozen=True)
@@ -134,39 +153,120 @@ def match_tree(tactics: Iterable[Tactic], path: str | Path, *,
     return out
 
 
-def compose(corpus: TacticCorpus, *, max_chains: int = MAX_COMPOSED) -> tuple[Tactic, ...]:
-    """New ``A then B`` tactics from the usable ones, declared pairs only."""
+def class_pairs(corpus: TacticCorpus, *,
+                min_support: int = 2) -> tuple[tuple[str, str, str, int], ...]:
+    """The class pairs the corpus will compose, with where each came from.
+
+    **Observed** pairs come first: two or more distinct public documents name
+    both classes, so the chain is learned from evidence. **Declared** pairs fill
+    what the documents do not cover, and are marked as a prior. One entry per
+    ordered pair, observed winning.
+    """
+    pairs: dict[tuple[str, str], tuple[str, str, str, int]] = {}
+    for edge in corpus.observed_edges(min_support=min_support).values():
+        first, second = str(edge["first"]), str(edge["second"])
+        pairs[(first, second)] = (first, second, "observed", int(edge["support"]))
+    for first, seconds in COMPOSES.items():
+        for second in seconds:
+            pairs.setdefault((first, second), (first, second, "declared", 0))
+    return tuple(pairs[key] for key in sorted(pairs))
+
+
+def compose(corpus: TacticCorpus, *, max_chains: int = MAX_COMPOSED,
+            min_support: int = 2) -> tuple[Tactic, ...]:
+    """New ``A then B`` tactics, learned from documents and filled from the prior."""
     usable = corpus.usable()
     by_category: dict[str, list[Tactic]] = {}
     for tactic in usable:
         by_category.setdefault(tactic.category, []).append(tactic)
     composed: list[Tactic] = []
-    seen: set[tuple[str, str]] = set()
-    for first in usable:
-        for second_category in COMPOSES.get(first.category, ()):
-            pair = (first.category, second_category)
-            # One chain per class pair: a second tactic of the same class would
-            # repeat the same question under a different name.
-            if pair in seen or second_category not in by_category:
-                continue
-            seen.add(pair)
-            if len(composed) >= max_chains:
-                return tuple(composed)
-            composed.append(_chain(first, by_category[second_category][0]))
+    for first, second, origin, support in class_pairs(corpus,
+                                                      min_support=min_support):
+        if len(composed) >= max_chains:
+            break
+        head, tail = by_category.get(first), by_category.get(second)
+        if not head or not tail:
+            # A pair with no usable tactic on either side is not a question the
+            # corpus can ask yet: it is a gap, not a chain.
+            continue
+        composed.append(_chain(head[0], tail[0], origin=origin, support=support))
     return tuple(composed)
 
 
-def _chain(first: Tactic, second: Tactic) -> Tactic:
+def nearest_category(tactic: Tactic, *, limit: int = 3) -> tuple[tuple[str, int], ...]:
+    """The modelled classes closest to an unmapped mechanism, by shared words.
+
+    This is a lead for the next model to build, not a classification: the score
+    is the count of distinct distinctive words the class and the tactic share, and
+    a zero score says the corpus has nothing near it.
+    """
+    words = _words(f"{tactic.name} {tactic.mechanism}")
+    scored: list[tuple[str, int]] = []
+    for category in MODELLED:
+        shared = len(words & _words(" ".join(MECHANISM_SIGNALS.get(category, ()))
+                                    + " " + _CATALOG_WORDS.get(category, "")))
+        if shared:
+            scored.append((category, shared))
+    scored.sort(key=lambda item: (-item[1], item[0]))
+    return tuple(scored[:limit])
+
+
+def unmodelled_mechanisms(corpus: TacticCorpus, text: str, *,
+                          limit: int = 5) -> tuple[dict, ...]:
+    """Learned mechanisms that speak like this target but have no model.
+
+    An ``UNMAPPED`` tactic is a public write-up whose class the engine cannot
+    execute. If the target shares its distinctive words, the target may exhibit a
+    mechanism the engine is blind to -- and that must be reported, because a
+    search that cannot name it cannot look for it. This is a coverage warning, not
+    a finding: the words are shared, nothing is proven.
+    """
+    lowered = text.lower()
+    out: list[dict] = []
+    for tactic in corpus.tactics:
+        if tactic.status != UNMAPPED:
+            continue
+        words = _words(f"{tactic.name} {tactic.mechanism}")
+        if len(words) < 3:
+            continue
+        shared = {w for w in words if w in lowered}
+        if len(shared) < 2 or len(shared) < 0.4 * len(words):
+            continue
+        out.append({
+            "tactic": tactic.id,
+            "name": tactic.name,
+            "shared": sorted(shared)[:6],
+            "nearest": [{"category": c, "score": n}
+                        for c, n in nearest_category(tactic, limit=2)],
+        })
+        if len(out) >= limit:
+            break
+    return tuple(out)
+
+
+_STOP = set("the a an of to in on for with and or is are be by as at from that this "
+            "it its their into when which while not no".split())
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z][a-z\-]{3,}", text.lower()) if w not in _STOP}
+
+
+def _chain(first: Tactic, second: Tactic, *, origin: str = "declared",
+           support: int = 0) -> Tactic:
     from .model import Provenance
 
     name = f"{first.name} then {second.name}"
     text = f"{name}|{first.id}|{second.id}"
+    source = f"blackheart-composition:{origin}"
+    if support:
+        text += f"|support={support}"
     return make_tactic(
         name=name,
         family=second.family,
         mechanism=(f"{first.mechanism} Then, once the target is in that state, "
                    f"{second.mechanism}"),
-        provenance=Provenance.of("blackheart-composition", text),
+        provenance=Provenance.of(source, text),
         category=second.category,
         signals=first.signals,
         context=second.signals,
@@ -174,8 +274,12 @@ def _chain(first: Tactic, second: Tactic) -> Tactic:
         probe=f"run the {second.category} model with the {first.category} precondition",
         evidence="a witness that needs both mechanisms, and the guarded twin's rejection",
         limitations=(
-            "a declared composition: it says the two classes can chain, not that this "
-            "target chains them; both fingerprints must appear before it applies"
+            (f"observed in {support} public document(s): they name both classes, which "
+             f"is evidence the two chain in practice -- not that this target chains "
+             f"them; both fingerprints must appear before it applies")
+            if origin == "observed" else
+            ("a declared composition: it says the two classes can chain, not that this "
+             "target chains them; both fingerprints must appear before it applies")
         ),
         primitive="",
         proposed=True,

@@ -13,6 +13,7 @@ yields nothing yields nothing -- ``[]``, never a fabricated tactic.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Iterable, Optional
 
 from .model import Provenance, Tactic, make_tactic
@@ -478,6 +479,65 @@ def from_incident_table(text: str, *, source: str, url: str = "",
         if len(out) >= MAX_INCIDENT_ROWS:
             break
     return out
+
+
+@dataclass(frozen=True)
+class ObservedPair:
+    """Two modelled classes named in one document, in the order they appear.
+
+    This is the *evidence* behind a composed tactic: not an opinion that two
+    classes could chain, but a public write-up that names both. The pair is
+    directed by first mention, so a document that says "a manipulated oracle let
+    the attacker withdraw" yields ``oracle-manipulation -> asset-theft``.
+    """
+
+    first: str
+    second: str
+    document: str
+    source: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.first}|{self.second}"
+
+    def to_dict(self) -> dict:
+        return {"first": self.first, "second": self.second,
+                "document": self.document, "source": self.source}
+
+
+def categories_in(text: str) -> tuple[str, ...]:
+    """Every modelled class the text names, ordered by first mention.
+
+    The scan is the same vocabulary ``category_for`` uses, so a class is only
+    seen here when it is seen there -- there is one notion of "this document
+    names class X", not two.
+    """
+    lowered = text.lower()
+    positions: dict[str, int] = {}
+    for hint, category in CATEGORY_HINTS:
+        position = lowered.find(hint)
+        if position < 0:
+            continue
+        if category not in positions or position < positions[category]:
+            positions[category] = position
+    return tuple(sorted(positions, key=lambda c: positions[c]))
+
+
+def observe(text: str, *, document: str, source: str = "") -> tuple[ObservedPair, ...]:
+    """The directed class pairs one document names, adjacent and non-adjacent.
+
+    Every ordered pair of distinct classes is emitted, not only neighbours: a
+    write-up that mentions a manipulated price and a withdrawal states the chain
+    whatever else it says between them. The support a corpus counts is the number
+    of *distinct documents*, so one anecdote cannot make a chain.
+    """
+    found = categories_in(text)
+    pairs: list[ObservedPair] = []
+    for index, first in enumerate(found):
+        for second in found[index + 1:]:
+            if first != second:
+                pairs.append(ObservedPair(first, second, document, source))
+    return tuple(pairs)
 
 
 def extract(text: str, *, source: str, url: str = "", retrieved_at: str = "",
