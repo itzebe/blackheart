@@ -175,6 +175,9 @@ class AnvilFork:
     def call(self, to: str, data: str) -> str:
         return self.rpc("eth_call", [{"to": to, "data": data}, "latest"])
 
+    def get_storage(self, address: str, key: str) -> str:
+        return self.rpc("eth_getStorageAt", [address, key, "latest"])
+
 
 # --------------------------------------------------------------------------- #
 # The Target adapter
@@ -194,6 +197,7 @@ class ForkReader:
     name: str
     signature: str
     arg: str  # "actor" or a literal address
+    token: str = ""  # contract to call; defaults to the target
 
 
 class ForkTarget:
@@ -201,7 +205,8 @@ class ForkTarget:
 
     def __init__(self, fork: AnvilFork, address: str, actors: dict[str, str],
                  ops: list[ForkOp], readers: list[ForkReader],
-                 setup: list[dict], name: str = "") -> None:
+                 setup: list[dict], name: str = "",
+                 freeze_time: bool = False) -> None:
         self.fork = fork
         self.address = address
         self.actors = {k: v for k, v in actors.items()}
@@ -209,6 +214,7 @@ class ForkTarget:
         self.readers = readers
         self.setup = setup
         self.name = name or f"fork:{address}"
+        self.freeze_time = freeze_time
         # The fork runs the deployed runtime, not a model: there is no unmodelled
         # body. The relation set is still bounded, and the verdict says so.
         self.model_coverage = {"available": True, "complete": True,
@@ -222,6 +228,11 @@ class ForkTarget:
             self.fork.set_balance(addr, 100 * 10**18)
         for action in self.setup:
             self._apply(action)
+        if self.freeze_time:
+            # Freeze block time so two variants of a relation span the same
+            # duration; otherwise a time-dependent contract (a revenue stream, a
+            # reward index) diverges for a reason unrelated to its logic.
+            self.fork.rpc("anvil_setBlockTimestampInterval", [0])
 
     def _addr(self, value: str) -> str:
         return self.actors.get(value, value)
@@ -279,7 +290,8 @@ class ForkTarget:
 
     def _read(self, reader: ForkReader, actor: str) -> int:
         arg = self._addr(actor) if reader.arg == "actor" else reader.arg
-        raw = self.fork.call(self.address, encode_call(reader.signature, [("address", arg)]))
+        target = reader.token or self.address
+        raw = self.fork.call(target, encode_call(reader.signature, [("address", arg)]))
         return int(raw, 16) if raw and raw != "0x" else 0
 
     def snapshot(self, state: Any) -> dict:
@@ -318,10 +330,16 @@ def load_spec(path: str, fork: AnvilFork) -> ForkTarget:
                   amount_param=o["amount"], values=[int(v) for v in o["values"]])
            for o in spec["ops"]]
     readers = [ForkReader(name=r["name"], signature=r["signature"],
-                          arg=str(r.get("arg", "actor"))) for r in spec["readers"]]
+                          arg=str(r.get("arg", "actor")), token=str(r.get("token", "")))
+               for r in spec["readers"]]
     return ForkTarget(fork=fork, address=spec["address"], actors=spec["actors"],
                       ops=ops, readers=readers, setup=spec.get("setup") or [],
-                      name=spec.get("name", ""))
+                      name=spec.get("name", ""),
+                      # Time must be frozen by default: a vault accrues yield
+                      # between two mined blocks, so a round trip would read as a
+                      # gain for a reason unrelated to its logic. A spec that
+                      # deliberately exercises time sets "freeze_time": false.
+                      freeze_time=bool(spec.get("freeze_time", True)))
 
 
 def run_fork_spec(path: str, cfg: Any, rpc: Optional[str] = None,

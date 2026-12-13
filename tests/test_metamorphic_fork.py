@@ -26,6 +26,10 @@ from blackheart.metamorphic.fork import (
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 ATTACKER = "0x1111111111111111111111111111111111111111"
 VICTIM = "0x2222222222222222222222222222222222222222"
+DOLA = "0x865377367054516e17014ccded1e7d814edc9ce4"
+SDOLA = "0xb45ad160634c528cc3d2926d9807104fa3157305"
+INV = "0x41d5d79431a913c4ae7d69a668ecdfe5ff9dfb68"
+SINV = "0x08d23468A467d2bb86FaE0e32F247A26C7E2e994"
 
 
 # --------------------------------------------------------------------------- #
@@ -116,3 +120,37 @@ def test_the_relations_run_on_a_real_contract(tmp_path):
     report = run_fork_spec(str(spec_path), MetamorphicConfig(max_plans=20), rpc=rpc)
     assert report.verdict == NO_DIVERGENCE, report.render()
     assert any("bounded relation set" in n for n in report.notes)
+
+
+def _round_trip(rpc, vault, token, slot):
+    fork = AnvilFork(rpc, block=26622158)
+    fork.start()
+    try:
+        fork.impersonate(ATTACKER)
+        fork.set_balance(ATTACKER, 10**20)
+        fork.set_storage(token, mapping_slot(ATTACKER, slot), 10**21)
+        fork.send(ATTACKER, token, encode_call(
+            "approve(address,uint256)", [("address", vault), ("uint256", 10**21)]))
+        # Freeze time: without it a vault accrues yield between the deposit and
+        # the redeem block and the round trip reads as a dust gain.
+        fork.rpc("anvil_setBlockTimestampInterval", [0])
+        before = int(fork.call(token, encode_call("balanceOf(address)", [("address", ATTACKER)])), 16)
+        fork.send(ATTACKER, vault, encode_call(
+            "deposit(uint256,address)", [("uint256", 10**18), ("address", ATTACKER)]))
+        shares = int(fork.call(vault, encode_call("balanceOf(address)", [("address", ATTACKER)])), 16)
+        fork.send(ATTACKER, vault, encode_call(
+            "redeem(uint256,address,address)",
+            [("uint256", shares), ("address", ATTACKER), ("address", ATTACKER)]))
+        after = int(fork.call(token, encode_call("balanceOf(address)", [("address", ATTACKER)])), 16)
+        return after - before
+    finally:
+        fork.stop()
+
+
+@pytest.mark.slow
+def test_a_vault_round_trip_does_not_gain_with_frozen_time():
+    rpc = _rpc_or_skip()
+    for name, vault, token, slot in (
+            ("sDOLA", SDOLA, DOLA, 6), ("sINV", SINV, INV, 4)):
+        delta = _round_trip(rpc, vault, token, slot)
+        assert delta <= 0, f"{name} round trip gained {delta} wei with time frozen"

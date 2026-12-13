@@ -195,13 +195,29 @@ operations:
 Setup actions are `set_balance` (ETH), `set_storage` (an ERC20 `balanceOf`
 mapping slot) and `call` (an arbitrary ABI call, e.g. `approve`). The engine's
 `amount` parameter is the one split; a pointer parameter (`receiver`) resolves to
-the acting address. `anvil` impersonates and funds the actors, and every
-transaction is mined and its receipt checked -- a reverted step is recorded, not
-read as success. The fork is **local and read-only on the chain**: `anvil` reads
-the RPC and never writes to it; no transaction leaves the host.
+the acting address. A reader may name a second `token` (e.g. read DOLA beside the
+vault's shares). `anvil` impersonates and funds the actors, and every transaction
+is mined and its receipt checked -- a reverted step is recorded, not read as
+success. The fork is **local and read-only on the chain**: `anvil` reads the RPC
+and never writes to it; no transaction leaves the host.
 
-Measured on the live Inverse Finance **sDOLA** vault (DOLA asset, 1.36e25 shares)
-at block `26622158`: `deposit` split-additivity and two-actor commutativity both
-return `NO_DIVERGENCE`; splitting `1e18` into two `5e17` deposits mints 5.9e8
-fewer shares, the safe rounding direction and within tolerance. This is a result
-on real bytecode, bounded by the relation set -- still not a proof of safety.
+**Time is frozen by default** (`anvil_setBlockTimestampInterval(0)`), and this is
+load-bearing. A vault accrues yield between two mined blocks, so a round trip
+`deposit` then `redeem` reads as a **gain** for a reason unrelated to the
+contract. Measured on the live vaults at block `26622158`:
+
+| vault | round trip, time advancing | round trip, time frozen |
+|---|---|---|
+| sDOLA (DOLA) | +1.70e9 wei (GAIN) | **-1 wei** |
+| sINV (INV) | +7.94e8 wei (GAIN) | **-1 wei** |
+
+The apparent gain is yield for the elapsed block; with time frozen both vaults
+round **one wei against the depositor**, the safe direction. A spec that
+deliberately exercises time sets `"freeze_time": false`.
+
+Measured relations on the live Inverse Finance vaults (block `26622158`, frozen
+time): sDOLA `deposit` and `redeem` split-additivity + two-actor commutativity
+are `NO_DIVERGENCE` (splitting `1e18` into two `5e17` deposits mints 5.9e8 fewer
+shares, the safe rounding direction); sINV `deposit` and `redeem` split-additivity
+are `NO_DIVERGENCE`. These are results on real bytecode, bounded by the relation
+set -- still not a proof of safety.

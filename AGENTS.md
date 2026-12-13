@@ -1622,14 +1622,18 @@ close. Register: `docs/ROAD_TO_9.md`.
   It runs on a registered target, a local source tree (`--source`, with
   `--seed ACTOR=VALUE` to fund the actors), or a **deployed contract on a fork**
   (`--fork SPEC`: a local `anvil` fork at a pinned block, `blackheart/metamorphic/
-  fork.py`, with an ABI-encoded setup/ops/readers spec). A source model that is
+  fork.py`, with an ABI-encoded setup/ops/readers spec; **time is frozen by
+  default**, because a vault accrues yield between blocks and a round trip would
+  otherwise read as a dust gain). A source model that is
   incomplete (`model_coverage.complete` false) can never return `NO_DIVERGENCE` --
   it is `INCOMPLETE`, because an unmodelled body is a silent no-op.
   Measured on the 160 differential pairs: 2 vulnerable models (`rounding-precision`,
   `threshold-signing`) produce a transfer-shaped lead, **0 guarded twins** do.
-  Measured on the live Inverse Finance sDOLA vault on a mainnet fork:
-  `deposit` split-additivity and two-actor commutativity are `NO_DIVERGENCE`
-  (the split mints 5.9e8 fewer shares, the safe rounding direction).
+  Measured on the live Inverse Finance sDOLA and sINV vaults on a mainnet fork
+  (block 26622158): deposit/redeem split-additivity and two-actor commutativity
+  are `NO_DIVERGENCE`; a deposit->redeem round trip gains ~1e-9 while time
+  advances (yield for the elapsed block) and loses 1 wei with time frozen (the
+  safe rounding direction).
   Acceptance bar: `tests/test_metamorphic.py`, `tests/test_metamorphic_fork.py`
   (the live fork tests are `slow`); see `docs/METAMORPHIC.md`.
 - **Incident replay** (`blackheart/invariants/incident_targets.py`, `blackheart
