@@ -258,6 +258,11 @@ class MetamorphicConfig:
     max_plans: int = 120
     #: Whether to also try the operation at a second, smaller split point.
     second_split: bool = True
+    #: Give the actors starting capital in a source-derived model, so a
+    #: value-moving operation does not revert on an empty balance. Applied to
+    #: per-actor ASSET mappings only (the value engine's classifier decides), so
+    #: a seed cannot invent capital in a permission or a scalar.
+    seed: dict[str, int] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- #
@@ -271,6 +276,46 @@ def _snapshot(target: Any, state: Any) -> dict:
     except Exception:  # noqa: BLE001 -- an unreadable snapshot is unevaluable
         return {}
     return snap if isinstance(snap, dict) else {}
+
+
+class _SeedTarget:
+    """Give the actors starting capital in a source-derived model.
+
+    A composed source model starts every balance at zero, so a value-moving
+    operation reverts and every relation is ``UNEVALUABLE``. Seeding the per-actor
+    ASSET mappings lets the relation run on the real code. Only ASSET mappings are
+    seeded, so a seed cannot invent capital in a permission or a scalar.
+    """
+
+    def __init__(self, target: Any, seed: dict[str, int]) -> None:
+        self._target = target
+        self._seed = {str(actor): int(value) for actor, value in seed.items()}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target, name)
+
+    def reset(self) -> Any:
+        state = self._target.reset()
+        _seed_state(state, self._seed)
+        return state
+
+
+def _seed_state(state: Any, seed: dict[str, int]) -> None:
+    """Add ``seed`` to every per-actor ASSET mapping in a ``{contract: {...}}`` state."""
+    from ..value import FieldKind, classify_field
+
+    if not isinstance(state, dict):
+        return
+    for contract, sub in state.items():
+        if not isinstance(sub, dict):
+            continue
+        for var, value in list(sub.items()):
+            if not isinstance(value, dict):
+                continue
+            if classify_field(f"{contract}.{var}", value) is not FieldKind.ASSET:
+                continue
+            for actor, amount in seed.items():
+                value[actor] = int(value.get(actor, 0)) + amount
 
 
 def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int]:
@@ -728,6 +773,8 @@ def run_metamorphic(target: Any,
     in this bounded set produced a divergence", not a proof of equivalence.
     """
     cfg = config or MetamorphicConfig()
+    if cfg.seed:
+        target = _SeedTarget(target, cfg.seed)
     name = str(getattr(target, "name", "target"))
     actor = relations.attacker_actor(target)
     require_execution_authorized(name, "metamorphic")

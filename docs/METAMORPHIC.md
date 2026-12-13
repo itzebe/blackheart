@@ -97,9 +97,18 @@ blackheart metamorphic --source path/to/contracts --contract Vault
 
 # machine-readable, and a tighter tolerance
 blackheart metamorphic --target rounding-precision --json --tol 1e-6
+
+# give a source model capital, so value-moving operations do not revert
+blackheart metamorphic --source path/to/contracts \
+    --seed attacker=1000000000000000000 --seed victim=1000000000000000000
 ```
 
 Exit codes: `0` no lead, `1` a lead, `2` the run could not evaluate (fail closed).
+
+`--seed ACTOR=VALUE` adds starting capital to a source-derived model. Only
+per-actor **asset** mappings are seeded (the value engine's classifier decides),
+so a seed can never invent capital in a permission or a scalar. Without a seed a
+source model starts empty and reports `INCOMPLETE`, never `NO_DIVERGENCE`.
 
 The command requires an execution authority like every engine. `--target` runs
 under the repository self-test record; `--source` under the source authority.
@@ -144,6 +153,8 @@ other engines cannot reach, not a replacement for them.
   relations, not depth.
 * On a **source-derived model** (`--source`), the actors start with no seeded
   balance, so value-moving operations revert and the run is `INCOMPLETE`, not
-  `NO_DIVERGENCE`. That is the documented source-model limitation: seed the
-  per-actor value (as a fork or a hand-built model does) for the relations to
-  evaluate. An `INCOMPLETE` source run is never "safe".
+  `NO_DIVERGENCE`. `--seed ACTOR=VALUE` gives them capital (per-actor asset
+  mappings only), after which the relations evaluate. A nested struct mapping
+  (e.g. `accounts[vault][account].pendingRewards`) is not yet flattened into a
+  per-actor field, so such a contract stays `INCOMPLETE`. An `INCOMPLETE` source
+  run is never "safe".

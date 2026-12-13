@@ -27,6 +27,7 @@ from blackheart.invariants.registry import (
     make_target,
 )
 from blackheart.metamorphic import (
+    INCOMPLETE,
     LEAD,
     NO_DIVERGENCE,
     NOTHING_APPLICABLE,
@@ -254,6 +255,33 @@ class _PerCallFee(PureState, Target):
         return {"credited": dict(st.shares)}
 
 
+class _DictVault(PureState, Target):
+    """A dict-shaped state, like a composed source model: balances start empty."""
+
+    name = "synthetic-dict-vault"
+
+    def reset(self):
+        return {"Vault": {"balances": {}, "pool": 0}}
+
+    def ops(self):
+        return [OpSpec("join", ["attacker", "victim"], {"amount": [100]}, weight=1)]
+
+    def invariants(self):
+        return []
+
+    def step(self, st, op, actor, params):
+        if op != "join":
+            return
+        amount = int(params["amount"])
+        if st["Vault"]["balances"].get(actor, 0) < amount:
+            raise ValueError("insufficient balance")
+        st["Vault"]["balances"][actor] -= amount
+        st["Vault"]["pool"] += amount
+
+    def value_snapshot(self, st):
+        return {"balances": dict(st["Vault"]["balances"])}
+
+
 def _run(target):
     with self_test_authority(target.name):
         return run_metamorphic(target)
@@ -358,6 +386,19 @@ def test_a_safe_direction_loss_alone_is_not_an_unpriced_divergence():
     report = _run(_PerCallFee())
     assert report.leads == []
     assert report.verdict == NO_DIVERGENCE
+
+
+def test_seeding_gives_a_source_shaped_model_capital():
+    """A composed model starts empty; --seed lets the relation evaluate."""
+    unseeded = _run(_DictVault())
+    assert unseeded.verdict == INCOMPLETE  # empty balance -> every op reverts
+    with self_test_authority("synthetic-dict-vault"):
+        seeded = run_metamorphic(
+            _DictVault(),
+            MetamorphicConfig(seed={"attacker": 1000, "victim": 1000}),
+        )
+    assert seeded.plans_run > 0
+    assert seeded.verdict == NO_DIVERGENCE  # join(100) == join(50) + join(50)
 
 
 def test_tolerance_is_a_declared_assumption():

@@ -6213,9 +6213,24 @@ def cmd_metamorphic(args: argparse.Namespace) -> int:
     """
     from .metamorphic import MetamorphicConfig, run_metamorphic
 
+    seed: dict[str, int] = {}
+    for item in (getattr(args, "seed", None) or []):
+        actor, sep, value = str(item).partition("=")
+        if not sep:
+            print(f"metamorphic: --seed {item!r} is not ACTOR=INTEGER",
+                  file=sys.stderr)
+            return 2
+        try:
+            seed[actor.strip()] = int(value)
+        except ValueError:
+            print(f"metamorphic: --seed {item!r} is not ACTOR=INTEGER",
+                  file=sys.stderr)
+            return 2
+
     cfg = MetamorphicConfig(abs_tol=getattr(args, "abs_tol", 0),
                             rel_tol=getattr(args, "tol", 1e-9),
-                            max_plans=getattr(args, "max_plans", 120))
+                            max_plans=getattr(args, "max_plans", 120),
+                            seed=seed)
     source = getattr(args, "source", None)
     target = getattr(args, "target", None)
     if bool(source) == bool(target):
@@ -11823,6 +11838,9 @@ def build_parser() -> argparse.ArgumentParser:
     mt.add_argument("--abs-tol", type=int, default=0,
                     help="absolute tolerance floor (in the field's own unit)")
     mt.add_argument("--max-plans", type=int, default=120)
+    mt.add_argument("--seed", action="append", metavar="ACTOR=VALUE",
+                    help="give an actor starting capital in a --source model "
+                         "(repeatable; applied to per-actor asset mappings only)")
     mt.add_argument("--json", action="store_true")
     mt.set_defaults(func=cmd_metamorphic)
 
