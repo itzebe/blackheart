@@ -276,9 +276,28 @@ def receiver_contracts(contract: ContractSurface,
     a link: a composition has no body to compose, so it stays an unresolved call.
     """
     out: dict[str, str] = {}
+    seen: set[str] = set()
+
+    def visit(surface: ContractSurface) -> None:
+        if surface.name in seen:
+            return
+        seen.add(surface.name)
+        # Inherited state is state: a contract that declares nothing itself and
+        # inherits every variable (the DAO is one) had an empty map, so every
+        # call through an inherited contract-typed variable read as unresolved.
+        for base in getattr(surface, "bases", ()) or ():
+            base_name = _bare_type(base)
+            if base_name in tree and base_name != contract.name:
+                visit(tree[base_name])
+        for var, type_name in surface.state_types:
+            # A surface may record the type as the source spells it
+            # (``contract SolvencyToken``); the tree is keyed by the bare name.
+            name = _bare_type(type_name)
+            if name in tree and name != contract.name and _has_body(tree[name]):
+                out.setdefault(var, name)
+
+    visit(contract)
     for var, type_name in contract.state_types:
-        # A surface may record the type as the source spells it
-        # (``contract SolvencyToken``); the tree is keyed by the bare name.
         name = _bare_type(type_name)
         if name in tree and name != contract.name and _has_body(tree[name]):
             out[var] = name
