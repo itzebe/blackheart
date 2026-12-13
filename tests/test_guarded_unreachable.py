@@ -191,3 +191,39 @@ def test_an_unguarded_external_caller_of_the_writer_keeps_the_gap():
 
 def test_v5_namespaced_storage_resolves_to_the_field():
     assert _status(OZ_V5, "OzV5", "upgrade") == UNREACHABLE
+
+
+GUARDED_INTERNAL = """
+contract GuardedInternal {
+    uint256 internal total;
+    address internal _owner;
+    constructor() { _owner = msg.sender; }
+    modifier onlyOwner() { _checkOwner(); _; }
+    function _checkOwner() internal view { require(owner() == msg.sender, "no"); }
+    function owner() public view returns (address) { return _owner; }
+    function adminDanger() external onlyOwner { _danger(); }
+    function _danger() internal { total = 1; assembly { let y := 1 } }
+}
+"""
+
+GUARDED_INTERNAL_LEAK = """
+contract GuardedInternalLeak {
+    uint256 internal total;
+    address internal _owner;
+    constructor() { _owner = msg.sender; }
+    modifier onlyOwner() { _checkOwner(); _; }
+    function _checkOwner() internal view { require(owner() == msg.sender, "no"); }
+    function owner() public view returns (address) { return _owner; }
+    function adminDanger() external onlyOwner { _danger(); }
+    function publicDanger() external { _danger(); }
+    function _danger() internal { total = 1; assembly { let y := 1 } }
+}
+"""
+
+
+def test_an_internal_helper_under_a_guarded_caller_is_unreachable():
+    assert _status(GUARDED_INTERNAL, "GuardedInternal", "_danger") == UNREACHABLE
+
+
+def test_an_internal_helper_with_an_unguarded_caller_stays_a_gap():
+    assert _status(GUARDED_INTERNAL_LEAK, "GuardedInternalLeak", "_danger") == UNMODELLED

@@ -451,6 +451,11 @@ def _coverage_for_contract(
                 status = MODELLED
                 reason = ("internal helper is modelled and inlined at its call "
                           "point by the synthesizer")
+            elif _internal_only_guarded_callers(func, contract, op_models):
+                reachable = False
+                status, reason = UNREACHABLE, (
+                    "internal helper reachable only through attacker-excluding "
+                    "guarded callers; out of reach for an unprivileged actor")
             else:
                 status = UNMODELLED
                 reason = ("internal function is reachable but is not an operation in "
@@ -758,6 +763,25 @@ def _only_guarded_callers(func: Any, contract: Any, slot: str) -> bool:
     if not callers:
         return False
     return all(_func_guard_slot(c, contract) == slot for c in callers)
+
+
+def _internal_only_guarded_callers(func: Any, contract: Any, op_models: Any) -> bool:
+    """True if every caller of an internal function is an attacker-excluding
+    guarded *external* (so an unprivileged actor cannot reach it).
+
+    Bounded and conservative: an internal caller, an unguarded external caller,
+    or no discoverable caller keeps the function a real (UNMODELLED) gap.
+    """
+    callers = [f for f in contract.functions
+               if f is not func and not f.is_constructor and func.name in (f.body or "")]
+    if not callers:
+        return False
+    for c in callers:
+        if not c.externally_callable:
+            return False
+        if _guarded_unreachable(op_models.get(c.name), contract, c) is None:
+            return False
+    return True
 
 
 def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
