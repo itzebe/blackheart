@@ -2200,10 +2200,14 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             # A storage pointer aliases the state slot it names: a write through
             # it is a write to that slot, so resolve it rather than drop it.
             base = re.match(r"[A-Za-z_]\w*", value_text.strip())
-            if base is not None and state_names and base.group(0) in state_names:
-                if aliases is not None:
-                    aliases[name] = value_text.strip()
-                return True
+            if base is not None and state_names:
+                b = base.group(0)
+                # A struct state var is flattened to ``s.field`` in the model, so
+                # the bare name ``s`` is not itself in ``state_names``.
+                if b in state_names or any(n.startswith(b + ".") for n in state_names):
+                    if aliases is not None:
+                        aliases[name] = value_text.strip()
+                    return True
         if not _PRIMITIVE_TYPE_RE.match(type_name):
             # ``DAO dao = DAO(msg.sender)``: a contract-typed cast is identity,
             # so the local holds the cast expression and a call on it reaches
