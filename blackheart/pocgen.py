@@ -135,6 +135,42 @@ def call_param_types(files: dict[str, str]) -> dict[str, dict[str, list[str]]]:
     return out
 
 
+def ether_claim_shape(files: dict[str, str], contract: str,
+                      ledger: str) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+    """How the contract records an ether claim, or ``("unknown", "", ())``.
+
+    The invariant id names the ledger, not its shape. A public
+    ``mapping(address => uint256)`` getter reads as ``ledger(actor)``; an array
+    of structs reads as ``ledger(i)`` returning a tuple, and only the field the
+    derivation used may be summed -- so a struct with zero or several
+    claim-named numeric fields is refused rather than guessed at.
+    """
+    from .ingest.solidity import scan_source
+    from .ingest.synthesize import ETHER_CLAIM_HINTS
+
+    source = "\n".join(files.values())
+    for surface in scan_source(source, "source.sol"):
+        if surface.name != contract:
+            continue
+        declared = str(dict(getattr(surface, "state_types", ())).get(ledger, ""))
+        if declared.startswith("mapping"):
+            return "mapping", "", ()
+        struct_name = declared[:-2] if declared.endswith("[]") else ""
+        fields = tuple(dict(getattr(surface, "structs", ())).get(struct_name, ()))
+        if not fields:
+            return "unknown", "", ()
+        if any("mapping" in typ or "[" in typ for _name, typ in fields):
+            # A public getter omits a nested mapping/array, so the tuple arity
+            # no longer matches the struct and the read would be a guess.
+            return "unknown", "", ()
+        claim = [name for name, _typ in fields
+                 if any(hint in name.lower() for hint in ETHER_CLAIM_HINTS)]
+        if len(claim) != 1:
+            return "unknown", "", ()
+        return "array", claim[0], fields
+    return "unknown", "", ()
+
+
 def _typed_literal(
     value: Any,
     type_name: str,
@@ -379,6 +415,9 @@ def render_source_poc(
     body: list[str] = []
     reentrant_actors = {step.actor for step in steps if "__reenter__" in step.params}
     actor_vars = {name: name for name in ("attacker", "victim")}
+    for _name in reentrant_actors:
+        if _name in actor_vars:
+            actor_vars[_name] = f"address({_name}Actor)"
     actor_helper_lines: list[str] = []
     value_steps = False
     for step in steps:
@@ -393,21 +432,40 @@ def render_source_poc(
         value = _step_value(step)
         if value != "0":
             value_steps = True
-        if ether_solvency and actor in reentrant_actors:
-            if _ordinary_params(step):
+        if ether_solvency and "__reenter__" in step.params:
+            # A callback is a call back into the target, not necessarily into the
+            # same function: the model's re-entry domain is every modelled
+            # operation, and a witness that re-enters another one is real.
+            expected = str(step.params["__reenter__"])
+            prefix, _, callee = expected.rpartition(".")
+            if prefix and prefix != contract:
                 return PocCandidate(
                     "UNSUPPORTED", invariant_id=invariant_id,
-                    reason="a re-entrant actor step must have no ordinary arguments")
-            if "__reenter__" in step.params:
-                expected = str(step.params["__reenter__"])
-                if expected not in (f"{contract}.{action}", action):
-                    return PocCandidate(
-                        "UNSUPPORTED", invariant_id=invariant_id,
-                        reason=f"re-entry target {expected!r} is not {contract}.{action}")
-            method = "runReentrant" if "__reenter__" in step.params else "run"
+                    reason=f"a re-entry into {prefix!r} is a cross-contract "
+                           "callback the single-contract renderer does not deploy")
+            declared = _types.get(contract, {})
+            if callee not in declared:
+                return PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason=f"re-entry target {callee!r} is not an operation of {contract}")
+            if declared[callee]:
+                # The model carries the caller's own arguments into the callback,
+                # not a second set for the callee; inventing them would be a guess.
+                return PocCandidate(
+                    "UNSUPPORTED", invariant_id=invariant_id,
+                    reason=f"a re-entry into the parameterised operation {callee!r} "
+                           "carries no arguments in the witness")
+            types = list(declared[action])
+            call_args = _render_args(
+                _ordinary_params(step), types,
+                lambda name: "address(target)" if name == contract else "",
+            )
+            signature = f"{action}({','.join(types)})"
+            encoded = f'\"{signature}\"' + (f", {call_args}" if call_args else "")
             body.append(
-                f"        {actor}Actor.{method}{{value: {value}}}"
-                f"(abi.encodeWithSignature(\"{action}()\"));")
+                f"        {actor}Actor.runReentrant{{value: {value}}}"
+                f"(abi.encodeWithSignature({encoded}), "
+                f"abi.encodeWithSignature(\"{callee}()\"));")
             continue
         args = _render_args(
             _ordinary_params(step),
@@ -415,7 +473,7 @@ def render_source_poc(
             lambda name: "address(target)" if name == contract else "",
         )
         value_clause = f"{{value: {value}}}" if value != "0" else ""
-        body.append(f"        vm.prank({actor});")
+        body.append(f"        vm.prank({actor_vars.get(step.actor, actor)});")
         body.append(f"        target.{action}{value_clause}({args});")
     calls = "\n".join(body)
     if ether_solvency and reentrant_actors:
@@ -489,8 +547,8 @@ contract BHReentrantActor {
     bytes private reenterCalldata;
     constructor(address t) { target = t; }
     function run(bytes calldata data) external payable { _call(data); }
-    function runReentrant(bytes calldata data) external payable {
-        reenterCalldata = data;
+    function runReentrant(bytes calldata data, bytes calldata reenter) external payable {
+        reenterCalldata = reenter;
         _call(data);
         reenterCalldata = "";
     }
@@ -523,12 +581,39 @@ contract BHReentrantActor {
         assertion = (f"        require(target.{asset}() < target.{liability}(), "
                      f"\"solvency held: assets cover liabilities\");")
     elif ether_solvency:
-        mapping = ether_solvency.group(1)
-        assertion = (
-            f"        uint256 observed = target.{mapping}({actor_vars['attacker']}) + "
-            f"target.{mapping}({actor_vars['victim']});\n"
-            f"        require(address(target).balance < observed, "
-            f"\"solvency held: assets cover liabilities\");")
+        ledger = ether_solvency.group(1)
+        kind, field, fields = ether_claim_shape(files, contract, ledger)
+        if kind == "mapping":
+            assertion = (
+                f"        uint256 observed = target.{ledger}({actor_vars['attacker']}) + "
+                f"target.{ledger}({actor_vars['victim']});\n"
+                f"        require(address(target).balance < observed, "
+                f"\"solvency held: assets cover liabilities\");")
+        elif kind == "array":
+            # A public array of structs generates an element getter and no length
+            # getter, so the read is bounded by the witness and stops at the first
+            # index the getter rejects. Under-counting can only make the assertion
+            # fail to demonstrate, never demonstrate falsely.
+            bound = max(4, len(steps) + 2)
+            # Every component needs a type in a ``returns`` list; only the claim
+            # component needs a name.
+            pattern = ", ".join(
+                (f"{typ} {name}" if name == field else typ)
+                for name, typ in fields)
+            assertion = (
+                f"        uint256 observed = 0;\n"
+                f"        for (uint256 i = 0; i < {bound}; i++) {{\n"
+                f"            try target.{ledger}(i) returns ({pattern}) {{\n"
+                f"                observed += {field};\n"
+                f"            }} catch {{ break; }}\n"
+                f"        }}\n"
+                f"        require(address(target).balance < observed, "
+                f"\"solvency held: assets cover liabilities\");")
+        else:
+            return PocCandidate(
+                "INCOMPLETE", invariant_id=invariant_id,
+                reason=f"the claim ledger {ledger!r} is neither a mapping nor an "
+                       "array of structs with exactly one claim-named numeric field")
     else:
         field, bound = bounded.groups()
         assertion = (f"        require(target.{field}() > {bound}, "

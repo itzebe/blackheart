@@ -242,16 +242,43 @@ def test_an_ether_solvency_without_reentry_still_renders():
     assert "BHReentrantActor" not in candidate.solidity
 
 
-def test_an_ether_reentry_step_with_arguments_is_unsupported():
-    steps = list(ETHER_REENTRY_STEPS)
-    steps[-1] = AttackStep(index=2, actor="victim", action="withdraw",
-                           params={"__reenter__": "Bank.withdraw", "amount": 1},
-                           target_contract="Bank")
+PARAM_ETHER = """
+pragma solidity ^0.8.20;
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+    function deposit() external payable { balanceOf[msg.sender] += msg.value; }
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount);
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok);
+    }
+    receive() external payable {}
+}
+"""
+
+
+def test_an_ether_reentry_step_with_arguments_encodes_them():
+    """A callback step is a real call: its arguments go into the calldata.
+
+    The renderer used to refuse any re-entrant step with ordinary arguments,
+    which made a witness like ``withdraw(i)`` that also re-enters unrenderable.
+    The arguments are now encoded against the declared types, so the callback
+    exercises the same operation the model did, and it carries its own calldata
+    so it can re-enter a different operation.
+    """
+    steps = [
+        AttackStep(index=0, actor="attacker", action="deposit",
+                   params={"__value__": 1}, target_contract="Bank"),
+        AttackStep(index=1, actor="attacker", action="withdraw",
+                   params={"amount": 1, "__reenter__": "Bank.deposit"},
+                   target_contract="Bank"),
+    ]
     candidate = render_source_poc(
-        {"Bank.sol": ETHER_SOURCE}, "Bank", "Bank.sol",
+        {"Bank.sol": PARAM_ETHER}, "Bank", "Bank.sol",
         steps, "ether:solvency:balanceOf")
-    assert candidate.status == "UNSUPPORTED"
-    assert "ordinary arguments" in candidate.reason
+    assert candidate.rendered, candidate.to_dict()
+    assert 'abi.encodeWithSignature("withdraw(uint256)", 1)' in candidate.solidity
+    assert 'abi.encodeWithSignature("deposit()")' in candidate.solidity
 
 
 def test_a_protocol_ether_solvency_delegates_to_the_source_renderer():

@@ -204,3 +204,64 @@ def test_an_ether_reentry_witness_runs_and_the_control_rejects(tmp_path, forge):
         control, compatibility=self_test_record(),
         target_component="SafeReentrantBank", repository="blackheart", timeout=600)
     assert rejected.status == "FAIL", rejected.as_dict()
+
+
+ARRAY_QUEUE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract QueueV {
+    struct Item { address owner; uint256 owed; }
+    Item[] public items;
+
+    function fund() external payable { items.push(Item(msg.sender, msg.value)); }
+
+    function withdraw(uint256 i) external {
+        (bool ok,) = msg.sender.call{value: items[i].owed}("");
+        require(ok);
+    }
+}
+
+contract QueueG {
+    struct Item { address owner; uint256 owed; }
+    Item[] public items;
+
+    function fund() external payable { items.push(Item(msg.sender, msg.value)); }
+
+    function withdraw(uint256 i) external {
+        uint256 owed = items[i].owed;
+        items[i].owed = 0;
+        (bool ok,) = msg.sender.call{value: owed}("");
+        require(ok);
+    }
+}
+"""
+
+
+def test_an_array_ledger_witness_runs_and_the_control_rejects(tmp_path, forge):
+    """A pushed claim record is proven on a real EVM, not only in the model.
+
+    The witness withdraws an index that the caller does not own and re-enters
+    ``fund`` from the callback, so it needs both the array read and the
+    cross-operation re-entry the renderer used to refuse.
+    """
+    path = tmp_path / "Queue.sol"
+    path.write_text(ARRAY_QUEUE, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="QueueV",
+        control_source=str(path),
+        control_contract="QueueG",
+        max_depth=2,
+        run_poc=True,
+        poc_timeout=600,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    data = result.to_dict()
+    assert result.status == "REPRODUCED", data
+    assert result.invariant_id.endswith("ether:solvency:items"), data
+    assert result.poc.get("status") == "PASS", data
+    assert "test_certificate_witness" in result.poc.get("output", ""), data
+    assert result.verification["independence"] == "INDEPENDENT_ENGINE", data
+    assert result.verification["checks"]["control_integrity"]["passed"] is True
