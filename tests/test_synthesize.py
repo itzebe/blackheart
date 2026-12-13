@@ -1604,6 +1604,55 @@ contract Queue {
     assert "ether:solvency:items" not in report.invariants
 
 
+VIRTUAL_BASE = """
+pragma solidity 0.8.20;
+contract Base {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    uint256 public fee;
+    function onDeposit(address who, uint256 amount) internal virtual {
+        balances[who] += amount;
+        totalSupply += amount;
+    }
+    function deposit(uint256 amount) external payable { onDeposit(msg.sender, amount); }
+}
+"""
+
+VIRTUAL_DERIVED = VIRTUAL_BASE.replace(
+    "contract Base {", "contract FeeBase is Base {").replace(
+    "function deposit(uint256 amount) external payable { onDeposit(msg.sender, amount); }",
+    "function deposit(uint256 amount) external payable { onDeposit(msg.sender, amount); }\n"
+    "    function onDeposit(address who, uint256 amount) internal override {\n"
+    "        uint256 cut = amount / 10;\n"
+    "        fee += cut;\n"
+    "        balances[who] += amount - cut;\n"
+    "        totalSupply += amount - cut;\n"
+    "    }")
+
+
+def test_an_internal_virtual_call_executes_in_place_and_the_override_wins():
+    """``deposit`` calls ``onDeposit`` itself: the write is applied, and the
+    most-derived override is the body that runs.
+
+    A call with no receiver used to be described as an external call that only
+    a protocol composition could apply, which is wrong twice: the write does
+    happen in a single-contract step, and for ``FeeBase`` it is the override.
+    """
+    surfaces = {c.name: c for c in _contracts(VIRTUAL_BASE + "\n" + VIRTUAL_DERIVED)}
+    base, base_report = synthesize(surfaces["Base"])
+    assert base.op_model("deposit") is not None
+    state = base.reset()
+    assert base.step(state, "deposit", "attacker", {"amount": 1000, "__value__": 0})
+    assert state["balances"]["attacker"] == 1000
+    assert any("internal call" in note for note in base_report.notes)
+
+    derived, _ = synthesize(surfaces["FeeBase"], registry=surfaces)
+    state = derived.reset()
+    assert derived.step(state, "deposit", "attacker", {"amount": 1000, "__value__": 0})
+    assert state["fee"] == 100
+    assert state["balances"]["attacker"] == 900
+
+
 def test_the_guarded_mapping_to_struct_twin_is_clean_and_reproducibly_different(tmp_path):
     from blackheart.pipeline import PipelineConfig, run_source_pipeline
 

@@ -5327,12 +5327,21 @@ def synthesize(contract: ContractSurface, *,
     if unmodelled:
         notes.append(f"{len(unmodelled)} operation(s) are unmodelled and do not move "
                      "state; their reachability is not explored")
+    def _self_call(call: "_Call") -> bool:
+        """The contract runs this call itself: no receiver, or ``this``/``self``."""
+        return (call.receiver or "").strip() in ("", "this", "self")
+
     external_calls = tuple(f"{m.name}->{c.receiver}.{c.op}"
-                           for m in models for c in m.calls)
+                           for m in models for c in m.calls if not _self_call(c))
     if external_calls:
         notes.append(f"{len(external_calls)} external call(s) recorded; their effects "
                      "are applied only by a protocol composition, never by a "
                      "single-contract step")
+    internal_calls = tuple(f"{m.name}->{c.op}"
+                           for m in models for c in m.calls if _self_call(c))
+    if internal_calls:
+        notes.append(f"{len(internal_calls)} internal call(s) executed in place; an "
+                     "override declared in the same tree is the one that runs")
     opaque_ops = tuple(m.name for m in models if m.opaques)
     if opaque_ops:
         notes.append(
