@@ -77,6 +77,9 @@ walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
 | **Lesson loop: sync** (learn from public documents regularly — the built-in SWC registry, DeFiHackLabs index and Trail of Bits catalogue plus operator feeds from `--feed`/`~/.blackheart/feeds.json`; a lesson is usable only when it maps to a modelled class, and a feed that cannot be read is `SOURCE_UNAVAILABLE` and exit 2, never "nothing new") | `blackheart/lessons/feeds.py`, `blackheart lessons sync` | `tests/test_lessons.py` |
 | **Lesson loop: digest** (inventory a whole codebase — languages, chains, value-moving sinks, the gates in front of them, and the chain matrix's verdict; an unattributed file is counted, never guessed; a sink is a name the code uses, not a proven path) | `blackheart/lessons/digest.py`, `blackheart lessons digest` | `tests/test_lessons.py` |
 | **Lesson loop: plan + exercise** (ranked conjectures from compounds, learned tactics and *undeclared* class pairs, each naming the registered model pair that can falsify it; `--execute` runs that pair and reports `MODEL_FIRES`/`MODEL_SILENT`/`MODEL_UNGUARDED`/`UNMODELLED` — a firing model proves the model, not the target) | `blackheart/lessons/plan.py`, `blackheart/lessons/exercise.py`, `blackheart lessons plan --execute` | `tests/test_lessons.py` |
+| **Lesson loop: reach** (join each conjecture to the dataflow pass — `REACHABLE` / `GATED` / `UNREACHABLE` / `UNSUPPORTED`; EVM is SSA, Solana/TON/Move/Stellar are a labelled source-level approximation, and `UNSUPPORTED` is never "clean") | `blackheart/lessons/reach.py`, `blackheart lessons reach` | `tests/test_lessons.py`, `tests/test_dataflow.py` |
+| **Lesson loop: certify** (turn a compound lead into `chain:class:model` and certify the model pair to a depth — `CERTIFIED_BREAK` / `CERTIFIED_SAFE` / `INCOMPLETE` / `MODEL_UNSOUND`; a certificate is about the model, never the target) | `blackheart/lessons/certify.py`, `blackheart lessons certify` | `tests/test_lessons.py` |
+| **Lesson loop: scaffold** (write the failing-first test for a backlog entry; it must fail until the pair is registered and behaves, and `backlog --scaffolded` stops proposing it) | `blackheart/lessons/scaffold.py`, `blackheart lessons scaffold` | `tests/test_lessons.py` |
 | **Lesson loop: backlog** (every learned mechanism with no model becomes an implementation task with the file, the `Target` shape, the guarded twin, the registry line, the coverage mapping and the acceptance bar; a learned *name* with no mechanism is not a task) | `blackheart/lessons/backlog.py`, `blackheart lessons backlog` | `tests/test_lessons.py` |
 | Generic class demonstration (any pair → verified finding + report) | `blackheart/demonstrations.py` | `tests/test_cli_tools.py` |
 | Foundry adversarial harness (PoC + invariant tests) | `harnesses/erc4626/` | `forge test` (see below) |
@@ -258,7 +261,10 @@ python3 -m blackheart lessons sync                       # public sources -> usa
 python3 -m blackheart lessons digest path/to/protocol    # sinks, gates, chains: an inventory
 python3 -m blackheart lessons plan path/to/protocol      # conjectures, each with its model
 python3 -m blackheart lessons plan path/to/protocol --execute  # run the models (self-test)
+python3 -m blackheart lessons reach path/to/protocol     # reachable / gated / unsupported
+python3 -m blackheart lessons certify path/to/protocol   # compound objectives, certified
 python3 -m blackheart lessons backlog                    # lessons with no model -> tasks
+python3 -m blackheart lessons scaffold t-id --out dir    # the failing-first test
 ```
 
 The fork harness compiles the **real** in-scope source (pinned commit) against

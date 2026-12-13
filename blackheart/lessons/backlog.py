@@ -61,10 +61,17 @@ def name_only(corpus: TacticCorpus) -> tuple[str, ...]:
     return tuple(t.id for t in corpus.tactics if not t.signals)
 
 
-def backlog(corpus: TacticCorpus) -> list[ImplementationTask]:
-    """One implementation task per learned mechanism that has no model."""
+def backlog(corpus: TacticCorpus,
+            scaffolded: frozenset[str] = frozenset()) -> list[ImplementationTask]:
+    """One implementation task per learned mechanism that has no model.
+
+    ``scaffolded`` names the tactics that already have a failing-first test, so a
+    scaffolded lesson is not proposed again as if nothing had been written.
+    """
     out: list[ImplementationTask] = []
     for gap in corpus.gaps():
+        if gap["id"] in scaffolded:
+            continue
         tactic = next((t for t in corpus.tactics if t.id == gap["id"]), None)
         if tactic is None or not tactic.signals:
             continue

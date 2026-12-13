@@ -1970,6 +1970,17 @@ the class ledger and the stateful search -- and adds no search engine.
   target. Matching reads each file once (not once per tactic), covers Move and
   TON sources, and prints `coverage: read N of M code files`; a truncated match
   says so and never reads as "nothing here".
+- **`lessons reach`** joins each conjecture to the dataflow pass and labels it
+  `REACHABLE` / `GATED` / `UNREACHABLE` / `UNSUPPORTED`. EVM is SSA; Solana, TON,
+  Move and Stellar are a labelled source-level approximation (function boundary,
+  entry visibility, gate tokens, and whether the sink line carries a
+  caller-controlled name). `UNSUPPORTED` is not clean.
+- **`lessons certify`** turns a compound lead into `chain:class:model` and runs
+  the bounded certifier over the model and its guarded twin:
+  `CERTIFIED_BREAK` / `CERTIFIED_SAFE` / `INCOMPLETE` / `MODEL_UNSOUND`. A
+  certificate is about the model pair, never the target.
+- **`lessons scaffold`** writes the failing-first test for a backlog entry, and
+  `backlog --scaffolded DIR` skips what already has one.
 - **`lessons backlog`** turns a learned mechanism with no model into an
   implementation task (file, `Target` shape, guarded twin, registry line,
   coverage mapping, acceptance bar). A learned *name* with no mechanism is not a

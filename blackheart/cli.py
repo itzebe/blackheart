@@ -11610,6 +11610,9 @@ def cmd_lessons(args: argparse.Namespace) -> int:
     from .lessons import (FeedRefused, backlog, digest, exercise, formulate,
                           merged_feeds, name_only, render_backlog,
                           render_digest, render_exercise, render_plan)
+    from .lessons.certify import certify_plan, render as render_certify
+    from .lessons.reach import STATUSES, reach, render as render_reach
+    from .lessons.scaffold import scaffold, scaffolded_tactics, render as render_scaffold
     from .tactics import TacticCorpus, compose, ingest
     from .tactics.compose import MAX_MATCH_FILES
 
@@ -11661,8 +11664,15 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "scaffold":
+        result = scaffold(corpus, args.tactic, out=args.out, force=args.force)
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True)
+              if args.json else render_scaffold(result))
+        return 0 if result.status == "SCAFFOLDED" else 1
+
     if sub == "backlog":
-        tasks = backlog(corpus)
+        skip = scaffolded_tactics(args.scaffolded) if getattr(args, "scaffolded", "") else frozenset()
+        tasks = backlog(corpus, scaffolded=skip)
         names = name_only(corpus)
         if args.write:
             Path(args.write).write_text(render_backlog(tasks, len(names)),
@@ -11689,7 +11699,20 @@ def cmd_lessons(args: argparse.Namespace) -> int:
         tactics += list(compose(corpus))
     plan = formulate(digest(args.root), tactics=tactics, corpus=corpus,
                      max_conjectures=args.max,
-                     max_files=args.max_files or MAX_MATCH_FILES)
+                     max_files=getattr(args, "max_files", 0) or MAX_MATCH_FILES)
+
+    if sub == "reach":
+        report = reach(plan, statuses=tuple(args.status) or STATUSES)
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
+              if args.json else render_reach(report))
+        return 0
+
+    if sub == "certify":
+        report = certify_plan(plan, depth=args.depth,
+                              only_compounds=not args.all_origins)
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
+              if args.json else render_certify(report))
+        return 0
     runs = exercise(plan, runs=args.runs, steps=args.steps) if args.execute else []
     if args.json:
         payload = plan.to_dict()
@@ -12940,11 +12963,50 @@ def build_parser() -> argparse.ArgumentParser:
                           help="do not add the composed tactics to the matcher")
     les_plan.add_argument("--json", action="store_true", help="render the plan as JSON")
 
+    les_reach = lessub.add_parser(
+        "reach", help="is a conjecture's sink reachable, gated, unreachable or unsupported?")
+    les_reach.add_argument("root", nargs="?", default=".",
+                           help="source tree to plan and reach (default: current directory)")
+    les_reach.add_argument("--max-files", type=int, default=0,
+                           help="code files to match (default: the engine's own bound)")
+    les_reach.add_argument("--max", type=int, default=60,
+                           help="cap on conjectures considered (default: 60)")
+    les_reach.add_argument("--status", action="append", default=[],
+                           choices=["REACHABLE", "GATED", "UNREACHABLE", "UNSUPPORTED"],
+                           help="keep only this status (repeatable)")
+    les_reach.add_argument("--no-composed", dest="with_composed", action="store_false",
+                           help="do not add the composed tactics to the matcher")
+    les_reach.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    les_cert = lessub.add_parser(
+        "certify", help="certify each compound objective's model pair to a depth")
+    les_cert.add_argument("root", nargs="?", default=".",
+                          help="source tree to plan and certify (default: current directory)")
+    les_cert.add_argument("--depth", type=int, default=3,
+                          help="max sequence length enumerated (default: 3)")
+    les_cert.add_argument("--all", dest="all_origins", action="store_true",
+                          help="certify every modelled conjecture, not only compounds")
+    les_cert.add_argument("--max", type=int, default=60,
+                          help="cap on conjectures considered (default: 60)")
+    les_cert.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    les_scaffold = lessub.add_parser(
+        "scaffold", help="write the failing-first test for one backlog entry")
+    les_scaffold.add_argument("tactic", help="tactic id (see `blackheart lessons backlog`)")
+    les_scaffold.add_argument("--out", required=True,
+                              help="directory the test is written to")
+    les_scaffold.add_argument("--force", action="store_true",
+                              help="rewrite an existing scaffold")
+    les_scaffold.add_argument("--json", action="store_true", help="render the result as JSON")
+
     les_back = lessub.add_parser(
         "backlog", help="learned mechanisms with no model, as implementation tasks")
     les_back.add_argument("--write", default="", help="write the task list to a path")
+    les_back.add_argument("--scaffolded", default="",
+                          help="directory of scaffolds; skip tactics that already have one")
     les_back.add_argument("--json", action="store_true", help="render the tasks as JSON")
-    for les_sub in (les_sync, les_digest, les_plan, les_back):
+    for les_sub in (les_sync, les_digest, les_plan, les_back, les_reach,
+                    les_cert, les_scaffold):
         les_sub.add_argument("--corpus", default="",
                              help="the tactic corpus file (default: ~/.blackheart/tactics.json)")
         les_sub.add_argument("--cache", default="",

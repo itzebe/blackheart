@@ -360,8 +360,8 @@ class _Analyser:
             return
         match = _CALL_STMT_RE.match(stmt)
         if match:
-            self._call(match.group(1), match.group(2), match.group(3), line, stmt,
-                       options_text=_options_text(stmt))
+            self._call(match.group(1), match.group(2), match.group(4), line, stmt,
+                       options_text=match.group(3) or _options_text(stmt))
             return
         match = _BARE_CALL.match(stmt)
         if match:

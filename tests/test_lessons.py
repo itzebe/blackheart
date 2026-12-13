@@ -11,6 +11,7 @@ The bars these tests hold:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -21,10 +22,13 @@ from blackheart.chains.matrix import ChainReport, CompoundLead
 from blackheart.lessons import (Digest, FeedRefused, FeedSpec, backlog, digest,
                                 exercise, formulate, load_feed_specs,
                                 merged_feeds, name_only)
+from blackheart.lessons.certify import certify_plan
+from blackheart.lessons.reach import reach
+from blackheart.lessons.scaffold import scaffold, scaffolded_tactics
 from blackheart.lessons.plan import Conjecture, Plan
 from blackheart.tactics import TacticCorpus
 from blackheart.tactics.extract import category_for
-from blackheart.tactics.model import USABLE, Provenance, Tactic
+from blackheart.tactics.model import UNMAPPED, USABLE, Provenance, Tactic
 
 SOL = """pragma solidity ^0.8.0;
 contract Vault {
@@ -488,3 +492,285 @@ def test_a_single_file_can_be_digested(tmp_path):
 
     assert report.files == 1
     assert any(s.label == "token transfer" for s in report.sinks())
+
+
+# --------------------------------------------------------------------------- #
+# reach: a sink exists is not a sink is reachable
+# --------------------------------------------------------------------------- #
+
+def _plan_at(path: Path, line: int, *, chain: str = "", category: str = "asset-theft",
+             origin: str = "tactic", model: str = "") -> Plan:
+    return Plan(root=str(path), conjectures=[Conjecture(
+        id="c1", origin=origin, chain=chain, category=category, path=str(path),
+        line=line, evidence="test", question="test", model=model,
+        guarded=f"{model}-guarded" if model else "")])
+
+
+def test_a_tainted_transfer_is_reachable(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text('''pragma solidity ^0.8.0;
+contract V {
+    IERC20 token;
+    function pull(address to, uint256 n) external { token.transferFrom(msg.sender, to, n); }
+}
+''')
+
+    report = reach(_plan_at(source, 4))
+
+    assert [row.status for row in report.rows] == ["REACHABLE"]
+    assert report.rows[0].precision == "ssa"
+
+
+def test_an_owner_gate_makes_the_same_sink_gated(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text('''pragma solidity ^0.8.0;
+contract V {
+    address owner;
+    IERC20 token;
+    function sweep(address to, uint256 n) external {
+        require(msg.sender == owner);
+        token.transfer(to, n);
+    }
+}
+''')
+
+    report = reach(_plan_at(source, 7))
+
+    assert [row.status for row in report.rows] == ["GATED"]
+    assert "msg.sender == owner" in report.rows[0].gate
+
+
+def test_a_constant_only_sink_is_unreachable(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text('''pragma solidity ^0.8.0;
+contract V {
+    IERC20 token;
+    function burn() external { token.transfer(address(0), 1); }
+}
+''')
+
+    report = reach(_plan_at(source, 4))
+
+    assert [row.status for row in report.rows] == ["UNREACHABLE"]
+
+
+def test_a_solana_sink_without_a_signer_check_is_reachable(tmp_path):
+    source = tmp_path / "p.rs"
+    source.write_text(SOLANA)
+
+    report = reach(_plan_at(source, 6, chain="solana"))
+
+    row = report.rows[0]
+    assert row.status == "REACHABLE"
+    assert row.precision == "approximate"
+
+
+def test_a_solana_signer_check_makes_it_gated(tmp_path):
+    source = tmp_path / "p.rs"
+    source.write_text('''use anchor_lang::prelude::*;
+#[program]
+pub mod staking {
+    pub fn claim(ctx: Context<Claim>) -> Result<()> {
+        require!(ctx.accounts.authority.is_signer, E::NoSigner);
+        **ctx.accounts.vault.try_borrow_mut_lamports()? -= 1;
+        Ok(())
+    }
+}
+''')
+
+    report = reach(_plan_at(source, 7, chain="solana"))
+
+    assert [row.status for row in report.rows] == ["GATED"]
+    assert "is_signer" in report.rows[0].gate
+
+
+def test_a_move_entry_without_a_signer_is_reachable(tmp_path):
+    source = tmp_path / "v.move"
+    source.write_text('''module v::v {
+    use sui::transfer;
+    public entry fun take(c: Coin) { transfer::public_transfer(c, @0x1); }
+}
+''')
+
+    report = reach(_plan_at(source, 3, chain="sui"))
+
+    assert [row.status for row in report.rows] == ["REACHABLE"]
+
+
+def test_a_move_signer_assertion_makes_it_gated(tmp_path):
+    source = tmp_path / "v.move"
+    source.write_text('''module v::v {
+    use sui::transfer;
+    public entry fun take(s: &signer, c: Coin) {
+        assert!(signer::address_of(s) == @0x1, 0);
+        transfer::public_transfer(c, @0x1);
+    }
+}
+''')
+
+    report = reach(_plan_at(source, 5, chain="sui"))
+
+    assert [row.status for row in report.rows] == ["GATED"]
+
+
+def test_a_ton_handler_with_a_throw_is_gated(tmp_path):
+    source = tmp_path / "t.fc"
+    source.write_text('''() recv_internal(int v, cell m, slice b) impure {
+  throw_unless(1, 401);
+  send_raw_message(b, 1);
+}
+''')
+
+    report = reach(_plan_at(source, 3, chain="ton"))
+
+    assert [row.status for row in report.rows] == ["GATED"]
+
+
+def test_an_unanalysed_file_type_is_unsupported_not_clean(tmp_path):
+    source = tmp_path / "v.vy"
+    source.write_text("@external\ndef f():\n    raw_call(msg.sender, b'')\n")
+
+    report = reach(_plan_at(source, 3))
+
+    assert [row.status for row in report.rows] == ["UNSUPPORTED"]
+    assert any("not clean" in note for note in report.notes)
+
+
+def test_reach_reports_counts_and_the_doctrine(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text(SOL)
+
+    report = reach(_plan_at(source, 8))
+
+    payload = report.to_dict()
+    assert sum(payload["counts"].values()) == 1
+    assert "still has to be made to move value" in payload["doctrine"]
+
+
+# --------------------------------------------------------------------------- #
+# certify: a compound objective, proven broken-and-guarded to a depth
+# --------------------------------------------------------------------------- #
+
+def test_a_compound_objective_is_certified_broken(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text(SOL)
+    plan = Plan(root=str(tmp_path), conjectures=[Conjecture(
+        id="c1", origin="compound", chain="evm", category="silent-transfer-failure",
+        path=str(source), line=2, evidence="chain rule + business rule",
+        question="q", model="silent-transfer-failure", guarded="silent-transfer-guarded")])
+
+    report = certify_plan(plan, depth=3)
+
+    assert [row.status for row in report.rows] == ["CERTIFIED_BREAK"]
+    assert report.rows[0].objective == "evm:silent-transfer-failure:silent-transfer-failure"
+    assert report.rows[0].sequences > 0
+
+
+def test_certify_says_unmodelled_without_a_model(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text(SOL)
+    plan = Plan(root=str(tmp_path), conjectures=[Conjecture(
+        id="c1", origin="compound", chain="evm", category="not-a-class",
+        path=str(source), line=2, evidence="e", question="q")])
+
+    report = certify_plan(plan, depth=2)
+
+    assert [row.status for row in report.rows] == ["UNMODELLED"]
+
+
+def test_certify_with_no_compound_says_so(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text(SOL)
+    plan = Plan(root=str(tmp_path), conjectures=[Conjecture(
+        id="c1", origin="tactic", chain="", category="asset-theft", path=str(source),
+        line=2, evidence="e", question="q", model="vault-zero-deposit")])
+
+    report = certify_plan(plan)
+
+    assert report.rows == []
+    assert any("no compound" in note for note in report.notes)
+
+
+def test_certify_all_origins_covers_a_tactic(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text(SOL)
+    plan = Plan(root=str(tmp_path), conjectures=[Conjecture(
+        id="c1", origin="tactic", chain="", category="asset-theft", path=str(source),
+        line=2, evidence="e", question="q", model="vault-zero-deposit",
+        guarded="vault-zero-deposit-guarded")])
+
+    report = certify_plan(plan, depth=2, only_compounds=False)
+
+    assert len(report.rows) == 1
+    assert report.rows[0].status in {"CERTIFIED_BREAK", "CERTIFIED_SAFE", "INCOMPLETE"}
+
+
+# --------------------------------------------------------------------------- #
+# scaffold: a test that fails until the model exists
+# --------------------------------------------------------------------------- #
+
+def _unmodelled_corpus(tmp_path) -> TacticCorpus:
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.merge([dataclasses.replace(_tactic("t-new", "asset-theft", "unique-signal-xyz"),
+                                      status=UNMAPPED)])
+    corpus.save()
+    return TacticCorpus.load(corpus.path)
+
+
+def test_scaffold_writes_a_test_that_fails_first(tmp_path):
+    corpus = _unmodelled_corpus(tmp_path)
+
+    result = scaffold(corpus, "t-new", out=tmp_path / "scaffolds")
+
+    assert result.status == "SCAFFOLDED"
+    written = Path(result.path)
+    assert written.exists()
+    namespace: dict = {}
+    exec(compile(written.read_text(), str(written), "exec"), namespace)
+    with pytest.raises(KeyError):
+        namespace["test_the_model_pair_is_registered"]()
+
+
+def test_scaffold_refuses_to_overwrite_without_force(tmp_path):
+    corpus = _unmodelled_corpus(tmp_path)
+    out = tmp_path / "scaffolds"
+
+    first = scaffold(corpus, "t-new", out=out)
+    second = scaffold(corpus, "t-new", out=out)
+    forced = scaffold(corpus, "t-new", out=out, force=True)
+
+    assert first.status == "SCAFFOLDED"
+    assert second.status == "REFUSED"
+    assert forced.status == "SCAFFOLDED"
+
+
+def test_a_scaffolded_tactic_is_not_proposed_again(tmp_path):
+    corpus = _unmodelled_corpus(tmp_path)
+    out = tmp_path / "scaffolds"
+    scaffold(corpus, "t-new", out=out)
+
+    assert "t-new" in scaffolded_tactics(out)
+    assert backlog(corpus, scaffolded=scaffolded_tactics(out)) == []
+    assert [task.tactic_id for task in backlog(corpus)] == ["t-new"]
+
+
+def test_scaffold_refuses_a_name_with_no_mechanism(tmp_path):
+    corpus = TacticCorpus(path=tmp_path / "corpus.json")
+    corpus.merge([dataclasses.replace(_tactic("t-nameless", "asset-theft", "x"),
+                                      signals=(), status=UNMAPPED)])
+    corpus.save()
+    corpus = TacticCorpus.load(corpus.path)
+
+    result = scaffold(corpus, "t-nameless", out=tmp_path / "scaffolds")
+
+    assert result.status == "NAME_ONLY"
+    assert not (tmp_path / "scaffolds").exists()
+
+
+def test_the_chain_is_chosen_by_sink_shape_not_extension():
+    from blackheart.lessons.reach import _best_chain
+
+    assert _best_chain("invoke_signed(&ix, accounts, seeds, signer)",
+                       ["solana", "stellar"]) == "solana"
+    assert _best_chain("token::transfer_from(&env, &from, &to, 1)",
+                       ["solana", "stellar"]) == "stellar"

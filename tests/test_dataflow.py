@@ -73,3 +73,42 @@ contract Pools {
     result = analyse_source({"Pools.sol": source}, contract_name="Pools")
     assert result.ssa_nodes > 0
     assert result.to_dict()["unsupported"] == []
+
+
+TOKEN_SINK = """
+contract Pool {
+    IERC20 token;
+    address owner;
+
+    function pull(address to, uint256 amount) external {
+        token.transferFrom(msg.sender, to, amount);
+    }
+
+    function sweep(address to, uint256 amount) external {
+        require(msg.sender == owner);
+        token.transfer(to, amount);
+    }
+
+    function burn() external {
+        token.transfer(address(0), 1);
+    }
+}
+"""
+
+
+def test_a_member_call_carries_its_arguments_into_the_taint():
+    """`token.transfer(to, n)` is the DeFi sink shape; its arguments must be read.
+
+    The call-statement regex captures receiver, operation, options and arguments
+    in that order; reading the options group as the argument list silently
+    dropped every token/CPI argument, which made every such sink look clean.
+    """
+    result = analyse_source({"Pool.sol": TOKEN_SINK}, contract_name="Pool")
+    edges = result.to_dict()["call_edges"]
+    pull = next(e for e in edges if e["function"] == "pull")
+    assert pull["args"] == ["msg.sender", "to", "amount"]
+    assert "param:pull:amount" in pull["arg_taint"]
+    flows = result.to_dict()["flows"]
+    assert any(f["function"] == "pull" and f["unprivileged"] for f in flows)
+    assert any(f["function"] == "sweep" and f["guarded"] for f in flows)
+    assert not any(f["function"] == "burn" for f in flows)

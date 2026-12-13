@@ -9,7 +9,10 @@ was a loop that uses them together:
 2. **digest** a whole codebase into the surfaces an exploit needs;
 3. **formulate** conjectures, each with the model that can falsify it;
 4. **exercise** those models so a silent result is not mistaken for a clean one;
-5. **implement** the lessons that have no model yet, as concrete tasks.
+5. **reach** the sink: is the value caller-controlled, or is a gate in the way;
+6. **certify** a compound objective's model pair to a depth;
+7. **implement** the lessons that have no model yet, as concrete tasks -- with a
+   test that fails first.
 
 `blackheart lessons` is that loop. It adds no search engine: every conjecture is
 falsified by an existing executable model, and every model is a registered
@@ -23,7 +26,11 @@ blackheart lessons sync --feed https://...    # one more document, this run only
 blackheart lessons digest path/to/protocol    # languages, sinks, gates, chain primitives
 blackheart lessons plan path/to/protocol      # ranked conjectures, each with its model
 blackheart lessons plan path/to/protocol --execute   # run each model pair (self-test)
+blackheart lessons reach path/to/protocol     # reachable, gated, unreachable, unsupported
+blackheart lessons certify path/to/protocol   # compound objectives, certified to a depth
 blackheart lessons backlog                    # lessons with no model, as implementation tasks
+blackheart lessons scaffold t-id --out tests/scaffolds   # the failing-first test
+blackheart lessons backlog --scaffolded tests/scaffolds  # skip what is already scaffolded
 ```
 
 ### `lessons sync`
@@ -112,6 +119,68 @@ reports:
 `lessons sync` is idempotent and cheap on a second run (ETag-aware cache), so any
 scheduler you already run — cron, CI, an OpenHands automation — can call it.
 
+### `lessons reach`
+
+The plan says a sink exists; this says whether an unprivileged caller can reach
+it. Four statuses, and nothing softer:
+
+* `REACHABLE` — a tainted caller-controlled value reaches the sink with no gate
+  on the path. Still a lead: the value still has to be made to move.
+* `GATED` — the value reaches the sink, and the gate is named.
+* `UNREACHABLE` — the sink is there and no tainted path was found. Evidence at
+  the analysis's precision, not proof.
+* `UNSUPPORTED` — no analysis ran for that chain or file. Counted, never folded
+  into "clean".
+
+EVM uses the SSA/taint pass (`precision: ssa`). Solana, TON, Move (Aptos and
+Sui) and Stellar use a **source-level approximation** — function boundary,
+entry-point visibility, the chain's gate tokens, and whether the sink line
+carries a caller-controlled name — and every such row says
+`precision: approximate`. The approximation follows no values through
+assignments, so an approximate `REACHABLE` means the shape is unguarded, not
+that the value flows.
+
+The chain is chosen by the sinks a file actually uses, not by its extension: a
+`.rs` file is both Solana and Stellar until its code says which.
+
+Reach analyses one file at a time: a value that crosses a file boundary (a call
+into another contract or module) is not followed, so `UNREACHABLE` in a
+multi-file protocol means "not reachable within this file". Treat it as a
+filter, not a verdict.
+
+`--status REACHABLE` (repeatable) narrows the report. A truncated plan is still
+a truncated plan: raise `--max-files` and `--max` before reading a silent result
+as absence.
+
+### `lessons certify`
+
+Turns a compound lead — a chain primitive next to a value-moving business class
+— into an explicit objective, `chain:class:model`, and runs the
+bounded-exhaustive certifier over the model and its guarded twin:
+
+| status | means |
+|---|---|
+| `CERTIFIED_BREAK` | the model has a length-optimal counterexample and the guarded twin has none |
+| `CERTIFIED_SAFE` | exhaustive to the depth, no counterexample — about the model, never the target |
+| `INCOMPLETE` | the search hit its bound without closing |
+| `MODEL_UNSOUND` | the guarded twin broke too; nothing from this pair is usable |
+| `UNMODELLED` | the class has no executable model |
+
+`--depth` sets the bound (default 3), `--all` certifies every modelled
+conjecture rather than only compounds. A certificate is about the model pair at
+that depth. It is not a statement about the target code.
+
+### `lessons scaffold`
+
+Writes the failing-first test for one backlog entry: the pair must be
+registered, the vulnerable model must break, and the guarded twin must hold. Run
+it now and it fails — that is the deliverable, and it is the acceptance bar the
+backlog already stated. It never writes a model; a generated target would be a
+fake model.
+
+`backlog --scaffolded DIR` skips tactics that already have a scaffold, so a
+lesson is not proposed twice.
+
 ### `lessons backlog`
 
 A learned mechanism with no modelled class is `UNMAPPED`: a lesson with no
@@ -126,7 +195,11 @@ Those are counted separately.
 ## Honesty contract
 
 * A lesson is never a finding; a conjecture is never a finding.
+* `REACHABLE` is a lead, not a finding; `UNREACHABLE` is evidence at the stated
+  precision, not proof; `UNSUPPORTED` is not clean.
+* An approximate row is labelled approximate, and never claims value tracking.
 * `MODEL_FIRES` proves the model works, not that the target is vulnerable.
+* A certificate is about the model pair at its depth, never about the target.
 * A model with no guarded twin, or with a broken one, yields no usable result.
 * An unreadable feed exits 2 and never becomes "nothing new".
 * A corpus that cannot be parsed exits 2 as `CORPUS_UNREADABLE`; it is never

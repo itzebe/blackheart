@@ -8,6 +8,9 @@ The package adds no search engine. It composes what exists:
   into ranked conjectures, each naming the model that can falsify it;
 * :mod:`.exercise` -- run those models in an authorised self-test context;
 * :mod:`.backlog` -- turn a lesson with no model into an implementation task;
+* :mod:`.reach` -- say whether a conjecture's sink is reachable or gated;
+* :mod:`.certify` -- certify a compound objective's model pair to a depth;
+* :mod:`.scaffold` -- write the failing-first test for a backlog entry;
 * :mod:`.feeds` -- add lesson sources without a code change.
 
 Nothing here is a finding. A conjecture is a question with a model; a model
@@ -15,15 +18,20 @@ firing says the model works, not that a target is vulnerable.
 """
 
 from .backlog import ImplementationTask, backlog, name_only, render as render_backlog
+from .certify import Certification, CertifyReport, certify_plan, render as render_certify
 from .digest import Digest, Surface, digest, render as render_digest
 from .exercise import ModelRun, exercise, render as render_exercise
 from .feeds import FEEDS_PATH, FeedRefused, FeedSpec, load_feed_specs, merged_feeds
 from .plan import Conjecture, Plan, formulate, render as render_plan
+from .reach import Reach, ReachReport, reach, render as render_reach
+from .scaffold import Scaffold, scaffold, scaffolded_tactics, render as render_scaffold
 
 __all__ = [
-    "Conjecture", "Digest", "FEEDS_PATH", "FeedRefused", "FeedSpec",
-    "ImplementationTask", "ModelRun", "Plan", "Surface", "backlog", "digest",
-    "name_only",
+    "Certification", "CertifyReport", "Conjecture", "Digest", "FEEDS_PATH",
+    "FeedRefused", "FeedSpec", "ImplementationTask", "ModelRun", "Plan", "Reach",
+    "ReachReport", "Scaffold", "Surface", "backlog", "certify_plan", "digest",
+    "name_only", "reach", "scaffold", "scaffolded_tactics",
     "exercise", "formulate", "load_feed_specs", "merged_feeds",
-    "render_backlog", "render_digest", "render_exercise", "render_plan",
+    "render_backlog", "render_certify", "render_digest", "render_exercise",
+    "render_plan", "render_reach", "render_scaffold",
 ]
