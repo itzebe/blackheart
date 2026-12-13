@@ -9847,7 +9847,10 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
     if getattr(args, "sweep", None):
         from .symbolic.property import sweep
 
-        selectors = [int(t, 16) for t in args.sweep.split(",") if t.strip()]
+        if args.sweep.strip().lower() == "auto":
+            selectors = None
+        else:
+            selectors = [int(t, 16) for t in args.sweep.split(",") if t.strip()]
         rows = sweep(code, selectors, args.property,
                      caller=int(args.caller, 0) if getattr(args, "caller", None) else None,
                      initial_storage=initial_storage or None,
@@ -9902,7 +9905,8 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
             from .symbolic.property import reproduce
 
             payload["reproduction"] = reproduce(
-                result, args.property, code, initial_storage=initial_storage or None
+                result, args.property, code, initial_storage=initial_storage or None,
+                fork=getattr(args, "fork", False),
             ).to_dict()
     print(json.dumps(payload, indent=2))
     if verdict is not None:
@@ -14910,6 +14914,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="seed initial storage as slot=value (repeatable)")
     sym.add_argument("--reproduce", action="store_true",
                      help="replay a VIOLATED witness on the local EVM")
+    sym.add_argument("--fork", action="store_true",
+                     help="also cross-check the witness on anvil (UNAVAILABLE if absent)")
     sym.add_argument("--sweep", help="comma-separated selectors to check the property for")
     sym.set_defaults(func=cmd_symbolic_evm)
 

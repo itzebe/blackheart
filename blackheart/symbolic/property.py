@@ -171,6 +171,8 @@ class ReproductionResult:
     verdict: PropertyResult
     final_value: Optional[int] = None
     detail: str = ""
+    layer: str = "local-evm"
+    fork: Optional[dict] = None
 
     @property
     def reproduced(self) -> bool:
@@ -182,12 +184,15 @@ class ReproductionResult:
             "property": self.property,
             "final_value": self.final_value,
             "detail": self.detail,
+            "layer": self.layer,
+            "fork": self.fork,
             "verdict": self.verdict.to_dict(),
         }
 
 
 def reproduce(exploration: EvmExploration, spec: str, code: bytes, *,
-              initial_storage: Optional[dict[int, int]] = None) -> ReproductionResult:
+              initial_storage: Optional[dict[int, int]] = None,
+              fork: bool = False) -> ReproductionResult:
     """Replay a VIOLATED witness on the local EVM and confirm the state change.
 
     A symbolic violation is a lead; replaying the witness through the concrete
@@ -215,10 +220,25 @@ def reproduce(exploration: EvmExploration, spec: str, code: bytes, *,
         ok = final != 0
     else:
         ok = final != verdict.expected
-    return ReproductionResult(
+    rep = ReproductionResult(
         "REPRODUCED" if ok else "FAILED", spec, verdict,
         final_value=final, detail=f"storage[{verdict.slot}]={final}",
     )
+    if fork:
+        try:
+            from ..execution.route import run_routed
+
+            routed = run_routed(code, data, prefer="anvil", caller=caller,
+                                storage=initial_storage)
+            succeeded = bool(routed.result.get("succeeded")) if isinstance(routed.result, dict) else False
+            rep.fork = {
+                "engine": routed.engine if routed.engine == "anvil" else "UNAVAILABLE",
+                "reason": routed.reason,
+                "succeeded": succeeded,
+            }
+        except Exception as exc:  # pragma: no cover - transport guard
+            rep.fork = {"engine": "UNAVAILABLE", "reason": str(exc)}
+    return rep
 
 
 def sweep(code: bytes, selectors, spec: str, *, caller: Optional[int] = None,
@@ -226,6 +246,8 @@ def sweep(code: bytes, selectors, spec: str, *, caller: Optional[int] = None,
     """Run the oracle for each function selector over one bytecode blob."""
     from .evm import explore
 
+    if selectors is None:
+        selectors = discover_selectors(code)
     rows: list[dict] = []
     for sel in selectors:
         inputs = {"cd0": (sel << 224, sel << 224)}
@@ -237,3 +259,19 @@ def sweep(code: bytes, selectors, spec: str, *, caller: Optional[int] = None,
         row["selector"] = hex(sel)
         rows.append(row)
     return rows
+
+
+def discover_selectors(code: bytes) -> list[int]:
+    """Recover function selectors from a solc dispatcher (PUSH4 <sel> EQ)."""
+    found: list[int] = []
+    i, n = 0, len(code)
+    while i < n:
+        if code[i] == 0x63 and i + 5 <= n:
+            if i + 5 < n and code[i + 5] == 0x14:  # PUSH4 <sel>; EQ
+                sel = int.from_bytes(code[i + 1:i + 5], "big")
+                if sel not in found:
+                    found.append(sel)
+            i += 5
+            continue
+        i += 1
+    return found

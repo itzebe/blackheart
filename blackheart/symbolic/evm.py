@@ -136,7 +136,7 @@ def _sha3_branches(state, off, length, domains, pc):
     for w in idxs:
         word = state.memory.get(w, Const(0))
         if _const(word) is None:
-            values = _key_values(word, domains)
+            values = _key_values(word, domains, cap=64)
             if values is None:
                 return None
             symbolic.append((w, word, values))
@@ -145,7 +145,7 @@ def _sha3_branches(state, off, length, domains, pc):
     total = 1
     for _, _, vals in symbolic:
         total *= len(vals)
-    if total > 256:
+    if total > 4096:
         return None
     out = []
     for combo in itertools.product(*[vals for _, _, vals in symbolic]):
